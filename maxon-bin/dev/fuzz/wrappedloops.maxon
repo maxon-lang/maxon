@@ -1,0 +1,351 @@
+// The loops that step a bit pattern of each width, near an end of it or well inside, which every proof program runs in `wrappedLoops`. A
+// step past an end wraps, so a bound that holds of an integer's steps holds of these only where none does. The pattern is an index
+// into an array, a divisor and the complement in a divisor, each with a handler, which the fix takes away where the checker proves that
+// nothing fails. The generator steps the pattern itself and writes what each call must give (wantedLine).
+
+let wrappedName = "wrappedLoops"
+
+// wrappedSeedOffset keeps the draws of these loops apart from those of the seed's other parts.
+let wrappedSeedOffset = 15485863 as Count
+
+let wrappedFunctions = 8 as Count
+
+// wrappedEndsExtra is how many numbers by an end of its width the pattern may start at.
+let wrappedEndsExtra = 4 as Count
+
+// wrappedInside is the least of the starts that no step takes to an end.
+let wrappedInside = 60 as Count
+
+let wrappedTurnsLeast = 2 as Count
+
+let wrappedTurnsExtra = 4 as Count
+
+// wrappedFuel is how many turns a while loop runs at most, whatever its steps do to its condition.
+let wrappedFuel = 9 as Count
+
+let wrappedUsesLeast = 2 as Count
+
+let wrappedUsesExtra = 2 as Count
+
+let wrappedStepsExtra = 2 as Count
+
+let wrappedByExtra = 3 as Count
+
+// wrappedSomeTurns is every how many turns a step that not every turn makes is made.
+let wrappedSomeTurns = 2 as Count
+
+let wrappedSomeStepPercent = 25 as Count
+
+let wrappedOtherWayPercent = 15 as Count
+
+let wrappedAfterPercent = 60 as Count
+
+// An array has more than wrappedRoomLeast elements, so that the first indexes that the steps give lie inside.
+let wrappedRoomLeast = 3 as Count
+
+let wrappedRoomExtra = 6 as Count
+
+let wrappedSalt = 3 as Count
+
+let wrappedDividend = 200 as Count
+
+// wrappedFallback is what a use gives that fails.
+let wrappedFallback = 7 as Count
+
+// WrappedWidth is the bits of the pattern.
+enum WrappedWidth
+	byte = 8
+	half = 16
+	word = 32
+	whole = 64
+
+	function typeName() returns String
+		return "Wrapped{self.rawValue}"
+	end 'typeName'
+
+	// last is the greatest pattern of the width.
+	function last() returns Count
+		return match self 'width'
+			byte gives 255
+			half gives 65535
+			word gives 4294967295
+			whole gives maxCount
+		end 'width'
+	end 'last'
+end 'WrappedWidth'
+
+// WrappedFrom is where the pattern starts: by the lower end of its width, by the upper one, or inside.
+enum WrappedFrom
+	first
+	last
+	inside
+end 'WrappedFrom'
+
+// WrappedLoop is the loop around the steps.
+enum WrappedLoop
+	counted
+	nested
+	// below and movedBelow test the pattern against a number, and the pattern with a number added.
+	below
+	movedBelow
+end 'WrappedLoop'
+
+enum WrappedUse
+	index
+	divisor
+	complement
+end 'WrappedUse'
+
+// WrappedStep moves the pattern by a number, every turn or some.
+type WrappedStep
+	var by as Count
+	var down as bool
+	var some as bool
+
+	static function make(by Count, down bool, some bool) returns WrappedStep
+		return WrappedStep{by: by, down: down, some: some}
+	end 'make'
+end 'WrappedStep'
+
+union WrappedPart
+	use(kind WrappedUse)
+	step(made WrappedStep)
+end 'WrappedPart'
+
+typealias WrappedParts = Array with WrappedPart
+
+function wrappedQuotient(divisor Count) returns Count
+	return try wrappedDividend / divisor otherwise wrappedFallback
+end 'wrappedQuotient'
+
+// WrappedFunction is one function: the numbers it starts at, its loop and what a turn does.
+type WrappedFunction
+	var name as String
+	var width as WrappedWidth
+	var from as WrappedFrom
+	// least and most are the starts that the function's test lets through.
+	var least as Count
+	var most as Count
+	var loop as WrappedLoop
+	var turns as Count
+	var moved as Count
+	var limit as Count
+	// room is the index that the array's count is above, and elements the count itself.
+	var room as Count
+	var elements as Count
+	var parts as WrappedParts
+	var after as bool
+
+	static function make(mutates rng Rand, number Count) returns WrappedFunction
+		let width = chosen(rng, from: WrappedWidth.allCases)
+		let from = chosen(rng, from: WrappedFrom.allCases)
+		let last = width.last()
+		let extra = rng.pick(wrappedEndsExtra)
+		let least = match from 'from'
+			first gives 0
+			last gives try last - extra otherwise panic("fuzz: a start below 0")
+			inside gives wrappedInside
+		end 'from'
+		let most = match from 'from'
+			first gives extra
+			last gives last
+			inside gives wrapAdd(wrappedInside, b: extra)
+		end 'from'
+		let near = rng.atLeast(1, extra: wrappedFuel)
+		// A sum that the loop tests may be past the width, where it is small again, and a test of the pattern by the last ones leaves
+		// its step room or none.
+		let testsLast = rng.chance(50)
+		let limit = match from 'from'
+			first gives near
+			last gives (try last - near otherwise panic("fuzz: a limit below 0")) if testsLast else near
+			inside gives wrapAdd(least, b: near)
+		end 'from'
+		// Down from the first numbers and up from the last ones is where the steps wrap.
+		let down = from == WrappedFrom.first if from != WrappedFrom.inside else rng.chance(50)
+		var parts = WrappedParts.create(0)
+		for _ in 0 upto rng.atLeast(wrappedUsesLeast, extra: wrappedUsesExtra) 'uses'
+			parts.push(WrappedPart.use(chosen(rng, from: WrappedUse.allCases)))
+		end 'uses'
+		for _ in 0 to rng.pick(wrappedStepsExtra) 'steps'
+			let some = rng.chance(wrappedSomeStepPercent)
+			parts.insert(rng.pick(parts.count() + 1), value: WrappedPart.step(WrappedStep.make(rng.atLeast(1, extra: wrappedByExtra), down: down != rng.chance(wrappedOtherWayPercent), some: some)))
+		end 'steps'
+		let room = rng.atLeast(wrappedRoomLeast, extra: wrappedRoomExtra)
+		return WrappedFunction{name: "wrapped{number}", width: width, from: from, least: least, most: most, loop: chosen(rng, from: WrappedLoop.allCases), turns: rng.atLeast(wrappedTurnsLeast, extra: wrappedTurnsExtra), moved: rng.atLeast(1, extra: wrappedByExtra), limit: limit, room: room, elements: table.successor(room), parts: parts, after: rng.chance(wrappedAfterPercent)}
+	end 'make'
+
+	// stepped is the pattern at after the step.
+	function stepped(at Count, step WrappedStep) returns Count
+		let by = wrapAdd(maxCount - step.by, b: 1) if step.down else step.by
+		return wrapAdd(at, b: by) and width.last()
+	end 'stepped'
+
+	function usedLine(kind WrappedUse) returns String
+		let used = match kind 'kind'
+			index gives "({proofHandled("xs.get(at {kwAs} Count)", fallback: "{wrappedFallback}")})"
+			divisor gives "({proofHandled("{wrappedDividend} / at", fallback: "{wrappedFallback}")})"
+			complement gives "({proofHandled("{wrappedDividend} / ({kwNot} at)", fallback: "{wrappedFallback}")})"
+		end 'kind'
+		return "acc = (acc {kwShl} 1) {kwXor} ({used} {kwAs} WrappedSum)"
+	end 'usedLine'
+
+	function uses(kind WrappedUse, at Count) returns Count
+		let words = FreedArray.make(elements, salt: wrappedSalt).words()
+		return match kind 'kind'
+			index gives try words.get(at) otherwise wrappedFallback
+			divisor gives wrappedQuotient(at)
+			complement gives wrappedQuotient(width.last() xor at)
+		end 'kind'
+	end 'uses'
+
+	// turned is the pattern at after the part of the turn.
+	function turned(at Count, part WrappedPart, turn Count) returns Count
+		return match part 'part'
+			use(_) gives at
+			step(made) gives at if made.some and turn mod wrappedSomeTurns != 0 else self.stepped(at, step: made)
+		end 'part'
+	end 'turned'
+
+	// summed is the sum acc after the part of the turn, which finds the pattern at.
+	function summed(acc Count, part WrappedPart, at Count) returns Count
+		return match part 'part'
+			use(kind) gives freedAdded(acc, word: self.uses(kind, at: at))
+			step(_) gives acc
+		end 'part'
+	end 'summed'
+
+	function stepLine(step WrappedStep) returns String
+		let moves = "at = at {"-" if step.down else "+"} {step.by}"
+		return "{kwIf} turn {kwMod} {wrappedSomeTurns} == 0 {kwThen} {moves}" if step.some else moves
+	end 'stepLine'
+
+	function partLines() returns StringList
+		var out = StringList.create(0)
+		for part in parts 'parts'
+			match part 'part'
+				use(kind) then out.push(self.usedLine(kind))
+				step(made) then out.push(self.stepLine(made))
+			end 'part'
+		end 'parts'
+		return out
+	end 'partLines'
+
+	function readsTurn() returns bool
+		for part in parts 'parts'
+			let some = match part 'part'
+				use(_) gives false
+				step(made) gives made.some
+			end 'part'
+			if some then return true
+		end 'parts'
+		return false
+	end 'readsTurn'
+
+	function loopLines() returns StringList
+		let turn = "turn" if self.readsTurn() else "_"
+		var body = self.partLines()
+		if loop == WrappedLoop.counted then return block("{kwFor} {turn} {kwIn} 0 {kwUpto} {turns} 'each'", label: "each", body: body)
+		if loop == WrappedLoop.nested 'nested'
+			let inner = block("{kwFor} {turn} {kwIn} 0 {kwUpto} {turns} 'each'", label: "each", body: body)
+			return block("{kwFor} _ {kwIn} 0 {kwUpto} {wrappedTurnsLeast} 'round'", label: "round", body: inner)
+		end 'nested'
+		let tested = "at + {moved}" if loop == WrappedLoop.movedBelow else "at"
+		body.push("turn = turn + 1")
+		body.push("{kwIf} turn == {wrappedFuel} {kwThen} {kwBreak}")
+		var out = ["{kwVar} turn = 0 {kwAs} WrappedSum"] as StringList
+		out.append(block("{kwWhile} {tested} < {limit} 'each'", label: "each", body: body))
+		return out
+	end 'loopLines'
+
+	function declare(mutates out StringList)
+		out.push("{kwFunction} {name}(xs Counts, start {width.typeName()}) {kwReturns} Count")
+		out.push("{tabs(1)}{kwVar} acc = 1 {kwAs} WrappedSum")
+		let tested = match from 'from'
+			first gives "start <= {most}"
+			last gives "start >= {least}"
+			inside gives "start >= {least} {kwAnd} start <= {most}"
+		end 'from'
+		var body = ["{kwVar} at = start"] as StringList
+		body.append(self.loopLines())
+		if after 'after'
+			for kind in WrappedUse.allCases 'uses'
+				body.push(self.usedLine(kind))
+			end 'uses'
+		end 'after'
+		out.append(indented(block("{kwIf} {tested} {kwAnd} xs.count() > {room} 'known'", label: "known", body: body)))
+		out.push("{tabs(1)}{kwReturn} acc {kwAs} Count")
+		out.push("{kwEnd} '{name}'")
+		out.push("")
+	end 'declare'
+
+	// gives is what the function gives of start.
+	function gives(start Count) returns Count
+		var acc = 1 as Count
+		if start < least or start > most then return acc
+		var at = start
+		var turn = 0 as Count
+		var left = wrappedFuel
+		if loop == WrappedLoop.counted then left = turns
+		if loop == WrappedLoop.nested then left = try turns * wrappedTurnsLeast otherwise panic("fuzz: more turns than a word")
+		while left > 0 'turns'
+			if loop == WrappedLoop.below and at >= limit then break
+			if loop == WrappedLoop.movedBelow and self.stepped(at, step: WrappedStep.make(moved, down: false, some: false)) >= limit then break
+			if loop == WrappedLoop.nested and turn == turns then turn = 0
+			for part in parts 'parts'
+				acc = self.summed(acc, part: part, at: at)
+				at = self.turned(at, part: part, turn: turn)
+			end 'parts'
+			turn = table.successor(turn)
+			left = left - 1
+		end 'turns'
+		if not after then return acc
+		for kind in WrappedUse.allCases 'uses'
+			acc = freedAdded(acc, word: self.uses(kind, at: at))
+		end 'uses'
+		return acc
+	end 'gives'
+
+	// calls writes the calls of the function with each start that its test lets through, and with one it does not, read out of an
+	// array, so that no copy of it knows one.
+	function calls(mutates out StringList)
+		var starts = project.CountList.create(0)
+		for start in least to most 'starts'
+			starts.push(start)
+		end 'starts'
+		starts.push(0 if from == WrappedFrom.last else width.last())
+		let list = "{name}Starts"
+		var numbers = StringList.create(0)
+		for start in starts 'each'
+			numbers.push("{start}")
+		end 'each'
+		out.push("{tabs(1)}{kwLet} {name}Array = {FreedArray.make(elements, salt: wrappedSalt).made()}")
+		out.push("{tabs(1)}{kwLet} {list} = [{numbers.joined(separator: ", ")}] {kwAs} {width.typeName()}s")
+		for (i, start) in starts.enumerated() 'each'
+			let shown = "{name}({start})="
+			let call = "{name}({name}Array, start: {kwTry} {list}.get({i}) {kwOtherwise} 0)"
+			out.append(indented(heldToLine("{shown}{self.gives(start)}", shown: [printedText("{shown}{braced(call)}")])))
+		end 'each'
+	end 'calls'
+end 'WrappedFunction'
+
+// wrappedText declares the functions of the seed's program and `wrappedLoops`, which calls each.
+function wrappedText(seed Count) returns String
+	var rng = Rand.new((seed mod maxWord) + wrappedSeedOffset)
+	var out = ["{kwTypealias} WrappedSum = bits(64)", ""] as StringList
+	for width in WrappedWidth.allCases 'widths'
+		out.push("{kwTypealias} {width.typeName()} = bits({width.rawValue})")
+		out.push("")
+		out.push("{kwTypealias} {width.typeName()}s = Array {kwWith} {width.typeName()}")
+		out.push("")
+	end 'widths'
+	var calls = StringList.create(0)
+	for number in 0 upto wrappedFunctions 'functions'
+		let made = WrappedFunction.make(rng, number: number)
+		made.declare(out)
+		made.calls(calls)
+	end 'functions'
+	out.push("{kwFunction} {wrappedName}()")
+	out.append(calls)
+	out.push("{kwEnd} '{wrappedName}'")
+	return out.joined(separator: "\n")
+end 'wrappedText'

@@ -37,8 +37,8 @@ function tripBound(from Span, upper Span, inclusive bool) returns ast.I128
 end 'tripBound'
 
 // AccBound is the span that an accumulator has at every point of the loop being walked and after it, which may reach
-// past the type's: an operation whose exact result would leave the type is not stored, so it only has to be judged
-// against the bound. The accumulator is by its slot.
+// past an integer type's: an operation whose exact result would leave the type is not stored, so it only has to be judged
+// against the bound. A bit pattern's stays within the type (mayWrapIn). The accumulator is by its slot.
 type AccBound
 	export var local as Count
 	export var span as Span
@@ -60,6 +60,12 @@ function rangeBoundOf(r Ranges, local Count) returns Span throws ast.Miss
 	throw ast.Miss.notFound
 end 'rangeBoundOf'
 
+// mayWrapIn is whether steps whose exact results span reach may take a value of the type t past an end of t and on from the other:
+// a bit pattern's do, and leave it no bound but its type's on either side, where an integer's fail.
+function mayWrapIn(p ast.Project, ms ast.ModuleState, t ast.TypeID, reach Span) returns bool
+	return ast.isBitPattern(ms.types, reads: p.types, t: t) and not reach.within(heldSpan(ms.types, reads: p.types, t: t))
+end 'mayWrapIn'
+
 // rangeBind makes bound the bound of an accumulator for the loop being walked, within the one an enclosing loop gave it,
 // and narrows its span in the current state to it. A bound past the type on both sides says no more than the type does.
 function rangeBind(mutates r Ranges, p ast.Project, ms ast.ModuleState, local Count, bound Span)
@@ -67,10 +73,11 @@ function rangeBind(mutates r Ranges, p ast.Project, ms ast.ModuleState, local Co
 	if let outer = try rangeBoundOf(r, local: local) 'outer'
 		b = tighterBound(b, outer: outer)
 	end 'outer'
-	let t = heldSpan(ms.types, reads: p.types, t: r.typing.localAt(localAt(r, slot: local) as Count).ty)
-	if b.lo.lt(t.lo) and b.hi.gt(t.hi) then return
+	let t = r.typing.localType(localAt(r, slot: local))
+	let held = heldSpan(ms.types, reads: p.types, t: t)
+	if (b.lo.lt(held.lo) and b.hi.gt(held.hi)) or mayWrapIn(p, ms: ms, t: t, reach: b) then return
 	r.bounds.push(AccBound.make(local, span: b.clone()))
-	r.states.setSpan(r.st, slot: local, v: b.clamp(t))
+	r.states.setSpan(r.st, slot: local, v: b.clamp(held))
 end 'rangeBind'
 
 // tighterBound is a bound within the one an enclosing loop gave, when the two meet at all.

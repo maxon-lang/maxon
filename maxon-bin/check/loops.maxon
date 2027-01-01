@@ -582,6 +582,7 @@ end 'rangeRequireInvariant'
 // sum, which joined with where it was entered is its span at the top (rangeCountersAtTop), so the condition's own `i + k`
 // and the steps cannot fail where that fits the type. The bound is read at the top of the loop, where it is what it is at
 // the start of every trip, and so is k, which is a constant only where the body does not change it: moved is its expression, or 0.
+// Of a bit pattern all of that holds only where neither a step nor `i + k` can wrap.
 type LoopCounter
 	export var place as Place
 	export var node as ast.NodeID
@@ -649,7 +650,9 @@ function rangeCountersAtTop(mutates r Ranges, p ast.Project, ms ast.ModuleState,
 		var top = rangeStatedPeek(r, p: p, ms: ms, s: r.st, e: counter.bound).hi.sub(offset.lo).add(steps.sum)
 		if counter.strict then top = top.sub(ast.I128.one())
 		let reach = Span.make(counter.entered.lo.clone(), hi: ast.maxI128(counter.entered.hi, b: top))
-		let cur = rangeSpanAt(r, p: p, ms: ms, s: r.st, place: counter.place, t: typeOf(r, e: counter.node))
+		let ty = typeOf(r, e: counter.node)
+		if mayWrapIn(p, ms: ms, t: ty, reach: Span.make(reach.lo.clone(), hi: reach.hi.add(offset.lo))) then continue 'each'
+		let cur = rangeSpanAt(r, p: p, ms: ms, s: r.st, place: counter.place, t: ty)
 		var st = r.st
 		let from = r.st
 		rangeRefineAt(r, st: st, from: from, place: counter.place, cur: cur, next: cur.clamp(reach))

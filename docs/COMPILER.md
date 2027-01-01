@@ -10423,7 +10423,11 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   loop around the reading one, and writes and reads elements of it, through the helper or with no handler: each prints what it gives beside what the generator
   computed. `maxon-bin/dev/fuzzfreedreads.maxtest` plants in them a read of an array's buffer moved past an append (`Plant.appendReadPlant`: loop-invariant
   code motion takes a loop that appends to leave each box and its buffer where they are, and reads the buffer of the box that the loop was entered with before
-  it), which the loops of the first seed find and which they are clean without. Each program prints a checksum; an access the analysis proved that the interpreter finds outside its array
+  it), which the loops of the first seed find and which they are clean without. Eight more (`maxon-bin/dev/fuzz/wrappedloops.maxon`) step a `bits(n)`
+  of 8, 16, 32 or 64 bits up and down in a `for` loop, in two and in a `while` loop, from the first numbers of the width, from its last ones and from some
+  well inside, and take it, in the loop and after it, for an index of an array, for a divisor and by its complement for one: a bound that an integer's steps
+  would keep and that a pattern's, which wrap, do not, is a proof that the interpreter refuses. Each prints what it gives beside what the
+  generator computed. Each program prints a checksum; an access the analysis proved that the interpreter finds outside its array
   (`proven access out of range`), or an executable whose output is not the interpreter's, is a failure, which names the seed and
   keeps the program under `--keep=DIR` (the compiler's temporary directory, in `maxon-fuzz-proofs`, without it). The checker
   may refuse a program for what it knows of the code (a statically known index outside a `FixedArray`, a divisor that is 0), up to

@@ -54,6 +54,14 @@ release's version as its heading when the release is cut.
 
 #### Arithmetic and types
 
+- A `bits(n)` variable that a loop may step past an end of its width, where it wraps, has no bound from the loop: an index
+  or a divisor that leaned on that bound is `E3057`. 0.8.0 took the steps in a `for` loop, and those of the counter of a
+  `while` loop, for an integer's, which cannot wrap, and compiled the operation with no check. With `at = at - 1` in three
+  turns from 0, `at` was taken to stay 0, and `xs.get(at as Count)` read outside the array; with `at = at + 1` from the
+  last pattern, it was taken to stay there, and `700 / at` divided by 0. A variable that the loop keeps inside its width has
+  its bound as before.
+  Fix: state the bound with a condition where the variable is used, `if at != 0` for a divisor, and for an index
+  `let i = at as Count` and `if i < xs.count()`; or handle the failure, `try xs.get(at as Count) otherwise 0`.
 - What a closure captures, and a bare name of a field, have the typealias they are declared with, so one that goes where
   another typealias of the same instance is wanted is `E3005`, as is a value of another stored through a mutating closure
   into the variable it captured; and a captured `let` of a function holds its arguments to the function's parameters. 0.8.0

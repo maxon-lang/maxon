@@ -717,7 +717,8 @@ such a `try` or not), outside any loop inside it, in an if or not. A trip runs o
 held at its top, so at the top of the next the counter lies at most at the bound's highest less k, less one for `<`, plus
 the steps' constants, joined with where it was entered: `while i + 2 < toks.count()` with `i = i + 1` in the body needs a
 `try` on neither sum. A change of the counter of any other form, a step in a loop inside, or an opaque effect leaves it its
-type's span, as above.
+type's span, as above. So does a bit pattern whose sums wrap: a counter of a `bits(n)` keeps the bound only where that highest, and `k` more
+than it, is a value of the width (`mayWrapIn`).
 
 A `while` loop may state an invariant after its condition, `while lo < hi requires hi <= xs.count() 'search'`: comparisons
 joined by `and`, each with `<`, `<=`, `>`, `>=` or `==` between sides that are an integer place or a count, moved by a
@@ -840,7 +841,8 @@ bounded), add and subtract. That span holds everywhere in the loop and after it,
 guarded length needs no `try`, and an operation is judged against it too, which is how a sum that fits only because the
 loop is short is proven. Any other write to the local in the body (another assignment, a call that takes it as `mutates`,
 its declaration in the body), and a `when` in the body, make it an ordinary variable again, and so does a bound
-that is not smaller than the type's. What `e` adds is found by a probe, a walk of the body from the state that forgetting
+that is not smaller than the type's. A [bit pattern](#bit-patterns) wraps, so it is an accumulator only where that span lies inside its width
+(`mayWrapIn`): `at = at - 1` three times from 3 keeps `0 to 3`, and from 2 it may be any pattern. What `e` adds is found by a probe, a walk of the body from the state that forgetting
 gives, which records no error and no `Fails` and leaves no state behind; only a loop that contains such a statement, and
 that is not inside a probe, is probed, so the cost is at most one extra walk of each loop's body per loop around it. A
 `while` loop has no such bound, and neither has a loop whose `e` names the accumulator itself, since `v = v + v` has no
