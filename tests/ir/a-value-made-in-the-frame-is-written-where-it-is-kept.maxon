@@ -1,0 +1,192 @@
+// A value that a function writes word by word in its frame, and then only copies to one place, is written in that place: a clone and
+// an element taken out of an array, for a field of a record that is returned; a local literal that is read and then returned; two
+// calls beside a conditional, whose join is none of their business; a literal that a local record keeps, which a returned record
+// keeps; a tuple literal in a record literal and a record literal in a tuple, returned, passed on, before a field that fails, and in
+// a record on the heap. Each setfield that is left is one word of the result, once.
+// A literal that a call is lent before it is returned keeps its copy (lentFirst), so that it has every word twice.
+// Every function that a pinned one calls calls itself, so that the call stays a call.
+// expect-ir: Outer.cloned has no framearea
+// expect-ir: Outer.cloned has 11 setfield
+// expect-ir: Outer.taken has no framearea
+// expect-ir: Outer.taken has 11 setfield
+// expect-ir: Octet.litReturned has no framearea
+// expect-ir: Octet.litReturned has 8 setfield
+// expect-ir: Named.besideAChoice has no framearea
+// expect-ir: Named.besideAChoice has 1 setfield
+// expect-ir: Named.besideAChoice has 2 fieldaddr
+// expect-ir: Outer.chained has no framearea
+// expect-ir: Outer.chained has 11 setfield
+// expect-ir: Flat.flatReturned has no framearea
+// expect-ir: Flat.flatReturned has 9 setfield
+// expect-ir: Flat.flatPassedOn has 1 framearea
+// expect-ir: Flat.flatPassedOn has 9 setfield
+// expect-ir: Flat.flatFailing has no framearea
+// expect-ir: Flat.flatFailing has 9 setfield
+// expect-ir: Flat.recordInTuple has no framearea
+// expect-ir: Flat.recordInTuple has 11 setfield
+// expect-ir: FlatNamed.flatInHeapRecord has no framearea
+// expect-ir: FlatNamed.flatInHeapRecord has 10 setfield
+// expect-ir: FlatNamed.flatFailingInHeapRecord has no framearea
+// expect-ir: FlatNamed.flatFailingInHeapRecord has 10 setfield
+// expect-ir: Octet.lentFirst has 1 framearea
+// expect-ir: Octet.lentFirst has 16 setfield
+
+typealias Word = bits(64)
+
+typealias Eight = (Word, Word, Word, Word, Word, Word, Word, Word)
+
+enum Fault implements Error
+	past
+end 'Fault'
+
+type Octet
+	export var a as Word
+	export var b as Word
+	export var c as Word
+	export var d as Word
+	export var e as Word
+	export var f as Word
+	export var g as Word
+	export var h as Word
+
+	static function of(n Word) returns Self
+		return Self{a: n, b: n + 1, c: n + 2, d: n + 3, e: n + 4, f: n + 5, g: n + 6, h: n + 7}
+	end 'of'
+
+	static function litReturned(n Word) returns Self
+		let made = Self{a: n, b: n + 1, c: n + 2, d: n + 3, e: n + 4, f: n + 5, g: n + 6, h: n + 7}
+		note(made.a + made.h)
+		return made
+	end 'litReturned'
+
+	static function lentFirst(n Word) returns Self
+		let made = Self{a: n, b: n + 1, c: n + 2, d: n + 3, e: n + 4, f: n + 5, g: n + 6, h: n + 7}
+		note(sum(made))
+		return made
+	end 'lentFirst'
+end 'Octet'
+
+type Inner
+	export var block as Octet
+	export var m as Word
+
+	static function of(n Word) returns Self
+		return Self{block: octet(n), m: n}
+	end 'of'
+end 'Inner'
+
+typealias Inners = Array with Inner
+
+type Outer
+	export var k as Word
+	export var inner as Inner
+	export var n as Word
+
+	static function of(n Word) returns Self
+		return Self{k: n, inner: Inner.of(n + 1), n: n}
+	end 'of'
+
+	static function cloned(o Self, n Word) returns Self
+		return Self{k: n, inner: o.inner.clone(), n: n}
+	end 'cloned'
+
+	static function taken(mutates all Inners, n Word) returns Self
+		return Self{k: n, inner: try all.pop() otherwise panic("no element"), n: n}
+	end 'taken'
+
+	static function chained(o Self, n Word) returns Self
+		let inner = o.inner.clone()
+		let made = Self{k: n, inner: inner, n: n + 1}
+		note(n)
+		return made
+	end 'chained'
+end 'Outer'
+
+type Named
+	export var name as String
+	export var one as Octet
+	export var two as Octet
+
+	static function besideAChoice(n Word, short bool) returns Self
+		return Self{name: "x" if short else "y{n}", one: octet(n), two: octet(n + 1)}
+	end 'besideAChoice'
+end 'Named'
+
+type Flat
+	export var words as Eight
+	export var n as Word
+
+	static function flatReturned(n Word) returns Self
+		return Self{words: (n, n + 1, n + 2, n + 3, n + 4, n + 5, n + 6, n + 7), n: n + 9}
+	end 'flatReturned'
+
+	static function flatPassedOn(n Word) returns Word
+		let flat = Self{words: (n, n + 1, n + 2, n + 3, n + 4, n + 5, n + 6, n + 7), n: n + 9}
+		return weigh(flat)
+	end 'flatPassedOn'
+
+	static function flatFailing(n Word) returns Self throws Fault
+		return Self{words: (n, n + 1, n + 2, n + 3, n + 4, n + 5, n + 6, n + 7), n: try number(n)}
+	end 'flatFailing'
+
+	static function recordInTuple(n Word) returns (Self, Word)
+		return (Self{words: (n, n + 1, n + 2, n + 3, n + 4, n + 5, n + 6, n + 7), n: n + 9}, n + 10)
+	end 'recordInTuple'
+end 'Flat'
+
+type FlatNamed
+	export var name as String
+	export var words as Eight
+	export var n as Word
+
+	static function flatInHeapRecord(n Word) returns Self
+		return Self{name: "heap", words: (n, n + 1, n + 2, n + 3, n + 4, n + 5, n + 6, n + 7), n: n + 9}
+	end 'flatInHeapRecord'
+
+	static function flatFailingInHeapRecord(n Word) returns Self throws Fault
+		return Self{name: "heap", words: (n, n + 1, n + 2, n + 3, n + 4, n + 5, n + 6, n + 7), n: try number(n)}
+	end 'flatFailingInHeapRecord'
+end 'FlatNamed'
+
+function octet(n Word) returns Octet
+	if n == 999 then return octet(n + 1)
+	return Octet.of(n)
+end 'octet'
+
+function number(n Word) returns Word throws Fault
+	if n == 999 then return try number(n + 1)
+	if n >= 50 then throw Fault.past
+	return n
+end 'number'
+
+function weigh(f Flat) returns Word
+	if f.n == 999 then return weigh(f)
+	let (a, _, _, _, _, _, _, h) = f.words.clone()
+	return f.n + a + h
+end 'weigh'
+
+function sum(o Octet) returns Word
+	if o.a == 999 then return sum(o)
+	return o.a + o.h
+end 'sum'
+
+function note(n Word)
+	if n == 999 then note(n + 1)
+	print("noted {n}\n")
+end 'note'
+
+function main() returns ExitCode
+	let outer = Outer.of(1)
+	var all = [Inner.of(2), Inner.of(3)] as Inners
+	let cloned = Outer.cloned(outer, n: 4)
+	let taken = Outer.taken(all, n: 5)
+	let chained = Outer.chained(outer, n: 6)
+	print("{cloned.inner.block.h} {cloned.inner.m} {cloned.n} {taken.inner.block.a} {taken.inner.m} {taken.k} {chained.inner.block.b} {chained.inner.m} {chained.n}\n")
+	let named = Named.besideAChoice(7, short: false)
+	print("{Octet.litReturned(8).c} {Octet.lentFirst(9).d} {named.name} {named.one.a} {named.two.h}\n")
+	let failing = try Flat.flatFailing(10) otherwise return 1
+	let heapFailing = try FlatNamed.flatFailingInHeapRecord(11) otherwise return 2
+	let (flat, beside) = Flat.recordInTuple(12)
+	print("{weigh(Flat.flatReturned(13))} {Flat.flatPassedOn(14)} {weigh(failing)} {heapFailing.n} {weigh(flat)} {beside} {FlatNamed.flatInHeapRecord(15).words.7}\n")
+	return 0
+end 'main'

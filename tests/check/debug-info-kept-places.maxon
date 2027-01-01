@@ -1,0 +1,92 @@
+// Exercises debug info for locals whose value is written where it is kept, and not in an area of their own: in the function's own result
+// area, as a part of it and whole, and in the area of a record that is made behind the local; and for a local in a box whose field was
+// written there. Each function stops once its local is made and a word of it was read behind a call, and before the local is kept:
+// tests/servers/cli/debug-kept-places.maxtest stops there and reads the local and the word. The functions call themselves or one that does,
+// so that none has a copy of another that reads the locals by itself.
+typealias Word = bits(64)
+
+type Octet
+	export var a as Word
+	export var b as Word
+	export var c as Word
+	export var d as Word
+	export var e as Word
+	export var f as Word
+	export var g as Word
+	export var h as Word
+
+	static function of(n Word) returns Self
+		if n == 999 then return Self.of(n + 1)
+		return Self{a: n, b: n + 1, c: n + 2, d: n + 3, e: n + 4, f: n + 5, g: n + 6, h: n + 7}
+	end 'of'
+
+	static function returned(n Word) returns Self
+		let made = Self{a: n, b: n + 1, c: n + 2, d: n + 3, e: n + 4, f: n + 5, g: n + 6, h: n + 7}
+		note(n)
+		let word = made.b
+		print("returned {word}\n")
+		return made
+	end 'returned'
+end 'Octet'
+
+type Outer
+	export var k as Word
+	export var block as Octet
+	export var n as Word
+
+	// Small enough to be copied into what calls it.
+	static function around(block Octet, n Word) returns Self
+		return Self{k: n, block: block.clone(), n: n + 1}
+	end 'around'
+
+	static function cloned(o Self, n Word) returns Self
+		let inner = o.block.clone()
+		note(n)
+		let word = inner.h
+		print("cloned {word}\n")
+		return Self{k: n, block: inner, n: n}
+	end 'cloned'
+
+	static function within(o Self, n Word) returns Word
+		let inner = o.block.clone()
+		note(n)
+		let word = inner.c
+		print("within {word}\n")
+		let around = Self{k: n, block: inner, n: n + 1}
+		note(word)
+		print("around {word}\n")
+		return weigh(around)
+	end 'within'
+end 'Outer'
+
+type Named
+	export var name as String
+	export var block as Octet
+
+	static function cloned(o Outer, n Word) returns Self
+		let made = Self{name: "boxed", block: o.block.clone()}
+		note(n)
+		let word = made.block.g
+		print("named {word}\n")
+		return made
+	end 'cloned'
+end 'Named'
+
+function weigh(o Outer) returns Word
+	if o.k == 999 then return weigh(o)
+	note(o.k)
+	return o.k + o.block.a + o.block.h + o.n
+end 'weigh'
+
+function note(n Word)
+	if n == 999 then note(n + 1)
+	if n == 998 then print("never\n")
+end 'note'
+
+function main() returns ExitCode
+	let outer = Outer.around(Octet.of(20), n: 1)
+	let cloned = Outer.cloned(outer, n: 2)
+	let named = Named.cloned(outer, n: 3)
+	print("{Octet.returned(10).h} {cloned.block.a} {named.name} {named.block.c} {Outer.within(outer, n: 30)}\n")
+	return 0
+end 'main'

@@ -1,0 +1,427 @@
+// A value that a function writes word by word in its frame may be written where it is kept instead: where it is returned, in a box, and in
+// a record that is made only once the value is. Nothing tells the two apart: a word of it that is read before it is kept, what a way
+// that leaves gives instead, what is written to the value, to its copy or to its source afterwards, the last pass of a loop that is kept
+// behind it, a later field that fails, which drops the record that was being made once, a choice between the value and its copy, values of
+// fewer bytes than a word, and one of 32 words.
+// The functions that make the values call themselves, or call one that does, so that they stay as they are written.
+//> cloned: 7 1,2,3,4,5,6,7,8 9 7
+//> taken: 8 31,32,33,34,35,36,37,38 39 8 left 1
+//> taken: nothing
+//> read before: 3,4,5,6,7,8,9,10 after 13
+//> read before in a field: c3 3,4,5,6,7,8,9,10 13 16
+//> chained: 5 1,2,3,4,5,6,7,8 9 6
+//> three deep: d2 2 1,2,3,4,5,6,7,8 9 3 4
+//> beside a choice: short 4,5,6,7,8,9,10,11 5,6,7,8,9,10,11,12
+//> beside a choice: y54 54,55,56,57,58,59,60,61 55,56,57,58,59,60,61,62
+//> past a choice: 2,3,4,5,6,7,8,9
+//> past a choice: 20,21,22,23,24,25,26,27
+//> past a choice: 130,131,132,133,134,135,136,137
+//> past a choice: 7,8,9,10,11,12,13,14
+//> beside one that may be returned: 2,3,4,5,6,7,8,9
+//> beside one that may be returned: 50,51,52,53,54,55,56,57
+//> beside one that may be returned: 8,9,10,11,12,13,14,15
+//> changed: 1,90,3,4,5,6,7,8 1,2,3,4,5,6,7,8 91,2,3,4,5,6,7,8
+//> changed within: 1,2,3,4,5,6,7,8 9 then 1,2,70,4,5,6,7,8 9
+//> kept behind a loop: 4,5,6,7,8,9,10,11 3,4,5,6,7,8,9,10 sum 48
+//> turned: 4,5,6,7,8,1,2,3
+//> in a loop: 0,1,2,3,4,5,6,7 0 | 1,2,3,4,5,6,7,8 2 | 2,3,4,5,6,7,8,9 4 | 3,4,5,6,7,8,9,10 6
+//> a later field: f4 1,2,3,4,5,6,7,8 9 4
+//> a later field: dropped
+//> a later field of a tuple: 6 7 13 6
+//> a later field of a tuple: dropped
+//> literals: 5,6,7,8,9,10,11,12 14 15
+//> narrow: true 7 -3 4294967290 false 250
+//> narrow in a field: 9 true 7 -3 4294967290 false 250 10
+//> wide: 1 2 31 32 528 and 2 3 32 33 560
+
+typealias Word = bits(64)
+
+typealias Eight = (Word, Word, Word, Word, Word, Word, Word, Word)
+
+typealias Small = int(0 to 255)
+
+typealias Short = int(-128 to 127)
+
+typealias Wide = int(0 to 4294967295)
+
+enum Fault implements Error
+	past
+end 'Fault'
+
+type Octet
+	export var a as Word
+	export var b as Word
+	export var c as Word
+	export var d as Word
+	export var e as Word
+	export var f as Word
+	export var g as Word
+	export var h as Word
+
+	static function of(n Word) returns Self
+		if n == 999 then return Self.of(n + 1)
+		return Self{a: n, b: n + 1, c: n + 2, d: n + 3, e: n + 4, f: n + 5, g: n + 6, h: n + 7}
+	end 'of'
+
+	static function plain(n Word) returns Self
+		return Self{a: n, b: n + 1, c: n + 2, d: n + 3, e: n + 4, f: n + 5, g: n + 6, h: n + 7}
+	end 'plain'
+
+	static function readBefore(n Word) returns Self
+		let made = Self{a: n, b: n + 1, c: n + 2, d: n + 3, e: n + 4, f: n + 5, g: n + 6, h: n + 7}
+		note("read before: {made.text()} after {made.a + made.h}")
+		return made
+	end 'readBefore'
+
+	// A way to the join and one that leaves it make values of their own, and one of the two that come to it prints a word of a third.
+	static function pastAChoice(n Word, other Self) returns Self
+		let made = Self{a: n, b: n + 1, c: n + 2, d: n + 3, e: n + 4, f: n + 5, g: n + 6, h: n + 7}
+		if n > 5 'large'
+			let beside = Self{a: n * 10, b: n * 10 + 1, c: n * 10 + 2, d: n * 10 + 3, e: n * 10 + 4, f: n * 10 + 5, g: n * 10 + 6, h: n * 10 + 7}
+			noteWord(beside.h)
+			if n == 13 then return beside
+		end 'large' else 'little'
+			noteWord(other.a)
+			if n == 3 then return other.clone()
+		end 'little'
+		noteWord(n)
+		return made
+	end 'pastAChoice'
+
+	// The one way makes a value that it may return, and goes on to the other: what it was is not what is returned then.
+	static function besideAnother(n Word) returns Self
+		let made = Self{a: n, b: n + 1, c: n + 2, d: n + 3, e: n + 4, f: n + 5, g: n + 6, h: n + 7}
+		noteWord(made.a)
+		if n > 3 'large'
+			let other = Self{a: n * 10, b: n * 10 + 1, c: n * 10 + 2, d: n * 10 + 3, e: n * 10 + 4, f: n * 10 + 5, g: n * 10 + 6, h: n * 10 + 7}
+			noteWord(other.b)
+			if n == 5 then return other
+			noteWord(n)
+		end 'large'
+		noteWord(made.h)
+		return made
+	end 'besideAnother'
+
+	// Each of the three values is changed once the other two are made.
+	static function changed(source Self)
+		var first = source.clone()
+		var second = first.clone()
+		first.b = 90
+		noteWord(second.b)
+		second.a = second.a + 90
+		print("changed: {first.text()} {source.text()} {second.text()}\n")
+	end 'changed'
+
+	static function keptBehindALoop(n Word) returns (Self, Self, Word)
+		var last = Self{a: 0, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0, h: 0}
+		var before = last.clone()
+		var sum = 0 as Word
+		var i = 0 as Word
+		while i < n 'turns'
+			let made = Self{a: i, b: i + 1, c: i + 2, d: i + 3, e: i + 4, f: i + 5, g: i + 6, h: i + 7}
+			before = last.clone()
+			last = made
+			noteWord(i)
+			sum = sum + last.a + last.h - before.h
+			i = i + 1
+		end 'turns'
+		let rest = before.g * 3
+		return (last, before, sum + rest)
+	end 'keptBehindALoop'
+
+	// The value is read while it is being written over from a copy of it.
+	static function turned(n Word) returns Self
+		var turning = Self{a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8}
+		for _ in 0 upto n 'turns'
+			let old = turning.clone()
+			noteWord(old.a)
+			turning = Self{a: old.b, b: old.c, c: old.d, d: old.e, e: old.f, f: old.g, g: old.h, h: old.a}
+		end 'turns'
+		return turning
+	end 'turned'
+
+	function text() returns String
+		return "{a},{b},{c},{d},{e},{f},{g},{h}"
+	end 'text'
+end 'Octet'
+
+type Inner
+	export var block as Octet
+	export var m as Word
+
+	static function of(n Word) returns Self
+		return Self{block: Octet.of(n), m: n + 8}
+	end 'of'
+
+	static function with(block Octet, m Word) returns Self
+		return Self{block: block.clone(), m: m}
+	end 'with'
+
+	function text() returns String
+		return "{block.text()} {m}"
+	end 'text'
+end 'Inner'
+
+typealias Inners = Array with Inner
+
+type Outer
+	export var k as Word
+	export var inner as Inner
+	export var n as Word
+
+	static function of(n Word) returns Self
+		return Self{k: n, inner: Inner.of(n), n: n}
+	end 'of'
+
+	static function around(inner Inner, n Word) returns Self
+		return Self{k: n, inner: inner.clone(), n: n + 1}
+	end 'around'
+
+	static function cloned(o Self, n Word) returns Self
+		return Self{k: n, inner: o.inner.clone(), n: n}
+	end 'cloned'
+
+	static function taken(mutates all Inners, n Word) returns Self throws Fault
+		return Self{k: n, inner: try all.pop() otherwise throw Fault.past, n: n}
+	end 'taken'
+
+	static function chained(o Self, n Word) returns Self
+		let inner = o.inner.clone()
+		noteWord(inner.block.h)
+		let made = Self{k: n, inner: inner, n: n + 1}
+		noteWord(made.inner.m)
+		return made
+	end 'chained'
+
+	// The inner value is changed in the outer one, and is as it was itself.
+	static function changedWithin(o Self)
+		let inner = o.inner.clone()
+		var made = Self{k: 1, inner: inner.clone(), n: 2}
+		made.inner.block.c = 70
+		noteWord(made.k)
+		print("changed within: {inner.text()} then {made.inner.text()}\n")
+	end 'changedWithin'
+
+	static function eachTurn(n Word)
+		var said = ""
+		var i = 0 as Word
+		while i < n 'turns'
+			let block = Octet.plain(i)
+			noteWord(block.b)
+			let made = Self{k: i, inner: Inner.with(block, m: i), n: i}
+			said = "{said}{"" if i == 0 else " | "}{weigh(made)}"
+			i = i + 1
+		end 'turns'
+		print("in a loop: {said}\n")
+	end 'eachTurn'
+
+	function text() returns String
+		return "{k} {inner.text()} {n}"
+	end 'text'
+end 'Outer'
+
+type Named
+	export var name as String
+	export var inner as Inner
+	export var n as Word
+
+	static function readBefore(n Word) returns Self
+		let inner = Inner.with(Octet.of(n), m: n + 10)
+		let sum = inner.block.a + inner.m
+		noteWord(sum)
+		return Self{name: "c{n}", inner: inner, n: sum}
+	end 'readBefore'
+
+	static function failing(o Outer, n Word) returns Self throws Fault
+		return Self{name: "f{n}", inner: o.inner.clone(), n: try checked(n)}
+	end 'failing'
+
+	function text() returns String
+		return "{name} {inner.text()} {n}"
+	end 'text'
+end 'Named'
+
+type Deep
+	export var name as String
+	export var outer as Outer
+	export var n as Word
+
+	static function of(o Outer, n Word) returns Self
+		let inner = o.inner.clone()
+		noteWord(inner.m)
+		let outer = Outer.around(inner, n: n)
+		noteWord(outer.k)
+		return Self{name: "d{n}", outer: outer, n: n + 2}
+	end 'of'
+end 'Deep'
+
+type Twins
+	export var name as String
+	export var one as Octet
+	export var two as Octet
+
+	static function besideAChoice(n Word, short bool) returns Self
+		return Self{name: "short" if short else "y{n}", one: Octet.of(n), two: Octet.of(n + 1)}
+	end 'besideAChoice'
+end 'Twins'
+
+type Flat
+	export var words as Eight
+	export var n as Word
+
+	static function failing(n Word) returns Self throws Fault
+		return Self{words: (n, n + 1, n + 2, n + 3, n + 4, n + 5, n + 6, n + 7), n: try checked(n)}
+	end 'failing'
+
+	static function inTuple(n Word) returns (Self, Word)
+		return (Self{words: (n, n + 1, n + 2, n + 3, n + 4, n + 5, n + 6, n + 7), n: n + 9}, n + 10)
+	end 'inTuple'
+
+	function text() returns String
+		let (a, b, c, d, e, f, g, h) = words.clone()
+		return "{a},{b},{c},{d},{e},{f},{g},{h} {n}"
+	end 'text'
+end 'Flat'
+
+type Mixed
+	export var on as bool
+	export var small as Small
+	export var short as Short
+	export var wide as Wide
+	export var off as bool
+	export var last as Small
+
+	static function of(n Small) returns Self
+		let made = Self{on: n > 3, small: n, short: -3, wide: 4294967290, off: n > 8, last: 250}
+		noteWord(made.small as Word)
+		return made
+	end 'of'
+
+	function text() returns String
+		return "{on} {small} {short} {wide} {off} {last}"
+	end 'text'
+end 'Mixed'
+
+type Holder
+	export var n as Word
+	export var mixed as Mixed
+	export var m as Word
+
+	static function of(mixed Mixed, n Word) returns Self
+		return Self{n: n, mixed: mixed.clone(), m: n + 1}
+	end 'of'
+end 'Holder'
+
+type Quad
+	export var a as Octet
+	export var b as Octet
+	export var c as Octet
+	export var d as Octet
+
+	static function of(n Word) returns Self
+		let a = Octet.of(n)
+		noteWord(a.a)
+		return Self{a: a, b: Octet.of(n + 8), c: Octet.of(n + 16), d: Octet.of(n + 24)}
+	end 'of'
+
+	static function again(q Self) returns Self
+		let copied = q.clone()
+		noteWord(copied.d.h)
+		return copied
+	end 'again'
+
+	function sum() returns Word
+		var total = 0 as Word
+		for o in [a.clone(), b.clone(), c.clone(), d.clone()] as Octets 'each'
+			total = total + o.a + o.b + o.c + o.d + o.e + o.f + o.g + o.h
+		end 'each'
+		return total
+	end 'sum'
+
+	function text() returns String
+		return "{a.a} {a.b} {d.g} {d.h} {self.sum()}"
+	end 'text'
+end 'Quad'
+
+typealias Octets = Array with Octet
+
+function checked(n Word) returns Word throws Fault
+	if n == 999 then return try checked(n + 1)
+	if n >= 50 then throw Fault.past
+	return n
+end 'checked'
+
+function weigh(o Outer) returns String
+	if o.k == 999 then return weigh(o)
+	return "{o.inner.block.text()} {o.k + o.n}"
+end 'weigh'
+
+function note(said String)
+	if said.count() == 0 then note("nothing")
+	print("{said}\n")
+end 'note'
+
+function noteWord(n Word)
+	if n == 999999 then noteWord(n + 1)
+	if n == 999998 then print("never\n")
+end 'noteWord'
+
+function main() returns ExitCode
+	let outer = Outer.of(1)
+	print("cloned: {Outer.cloned(outer, n: 7).text()}\n")
+	var all = [Inner.of(21), Inner.of(31)] as Inners
+	let taken = try Outer.taken(all, n: 8) otherwise return 1
+	print("taken: {taken.text()} left {all.count()}\n")
+	all.clear()
+	if let none = try Outer.taken(all, n: 9) 'some'
+		print("taken: {none.text()}\n")
+	end 'some' else 'nothing'
+		print("taken: nothing\n")
+	end 'nothing'
+	_ = Octet.readBefore(3)
+	print("read before in a field: {Named.readBefore(3).text()}\n")
+	print("chained: {Outer.chained(outer, n: 5).text()}\n")
+	let deep = Deep.of(outer, n: 2)
+	print("three deep: {deep.name} {deep.outer.text()} {deep.n}\n")
+	let short = Twins.besideAChoice(4, short: true)
+	print("beside a choice: {short.name} {short.one.text()} {short.two.text()}\n")
+	let long = Twins.besideAChoice(54, short: false)
+	print("beside a choice: {long.name} {long.one.text()} {long.two.text()}\n")
+	for n in [2, 3, 13, 7] as Words 'choices'
+		print("past a choice: {Octet.pastAChoice(n, other: Octet.of(20)).text()}\n")
+	end 'choices'
+	for n in [2, 5, 8] as Words 'others'
+		print("beside one that may be returned: {Octet.besideAnother(n).text()}\n")
+	end 'others'
+	Octet.changed(Octet.of(1))
+	Outer.changedWithin(outer)
+	let (last, before, sum) = Octet.keptBehindALoop(5)
+	print("kept behind a loop: {last.text()} {before.text()} sum {sum}\n")
+	print("turned: {Octet.turned(3).text()}\n")
+	Outer.eachTurn(4)
+	for n in [4, 60] as Words 'laterFields'
+		if let named = try Named.failing(outer, n: n) 'made'
+			print("a later field: {named.text()}\n")
+		end 'made' else 'dropped'
+			print("a later field: dropped\n")
+		end 'dropped'
+	end 'laterFields'
+	for n in [6, 60] as Words 'laterOfATuple'
+		if let flat = try Flat.failing(n) 'made'
+			print("a later field of a tuple: {flat.words.0} {flat.words.1} {flat.words.7} {flat.n}\n")
+		end 'made' else 'dropped'
+			print("a later field of a tuple: dropped\n")
+		end 'dropped'
+	end 'laterOfATuple'
+	let (flat, beside) = Flat.inTuple(5)
+	print("literals: {flat.text()} {beside}\n")
+	let mixed = Mixed.of(7)
+	print("narrow: {mixed.text()}\n")
+	let holder = Holder.of(mixed, n: 9)
+	print("narrow in a field: {holder.n} {holder.mixed.text()} {holder.m}\n")
+	let quad = Quad.of(1)
+	print("wide: {quad.text()} and {Quad.again(Quad.of(2)).text()}\n")
+	return 0
+end 'main'
+
+typealias Words = Array with Word

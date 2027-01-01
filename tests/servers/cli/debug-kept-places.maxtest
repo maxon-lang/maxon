@@ -1,0 +1,45 @@
+let KeptPlacesCase = "cli-debug-kept-places"
+
+typealias KeptWord = int(0 to 1000)
+
+// eightWordsFrom is what the debugger shows of the fields a to h of a record that holds first and the seven numbers behind it.
+function eightWordsFrom(first KeptWord) returns String
+	var fields = StringArray.create(0)
+	var word = first
+	for name in ["a", "b", "c", "d", "e", "f", "g", "h"] 'fields'
+		fields.push("\{\"name\":\"{name}\",\"type\":\"Word\",\"kind\":\"IntRanged\",\"display\":\"{word}\"\}")
+		word = try word + 1 otherwise panic("a word past those of the program")
+	end 'fields'
+	return "\"children\":[{fields.joined(separator: ",")}]"
+end 'eightWordsFrom'
+
+test 'a local that is written where it is kept shows its value between the last word written and the copy that is left out'
+	if not (try harness.sessionsRun()) then return
+	let source = harness.checkoutDocumentText("tests/check/debug-info-kept-places.maxon")
+	let executable = harness.debuggeeIn(KeptPlacesCase, source: source, extraArguments: ["--verify-ir"])
+	let caseDir = harness.testScratchDir().join(KeptPlacesCase)
+	// Each stop in the order that the program comes to it: the line, the local to read there, and what it and the word hold.
+	let stops = [("cloned", "inner", 20 as KeptWord, 27 as KeptWord), ("named", "made", 20 as KeptWord, 26 as KeptWord), ("returned", "made", 10 as KeptWord, 11 as KeptWord), ("within", "inner", 20 as KeptWord, 22 as KeptWord), ("around", "around", 20 as KeptWord, 22 as KeptWord)]
+	var commands = StringArray.create(0)
+	for (said, _, _, _) in stops 'breaks'
+		commands.push("break main.maxon:{sourceLineStarting(source, text: "print(\"{said} ")}")
+	end 'breaks'
+	commands.push("run")
+	for (_, local, _, _) in stops 'reads'
+		commands.push("print {local}")
+		commands.push("print word")
+		commands.push("continue")
+	end 'reads'
+	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands={commands.joined(separator: ";")}", executable.path.clone()], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
+	try Expect.isTrue(session.succeeded(), message: "the session {session.status.description()}. {said}")
+	let shown = eventLines(session.stdout, start: ThreadedJoinEventStart)
+	try Expect.equal(shown.count(), expected: 2 * stops.count(), message: "the session did not answer at each stop. {said}")
+	var at = 0 as Count
+	for (_, _, first, word) in stops 'shown'
+		try Expect.contains(shown.get(at), needle: eightWordsFrom(first))
+		try Expect.contains(shown.get(at + 1), needle: "\"display\":\"{word}\"")
+		at = at + 2
+	end 'shown'
+end 'a local that is written where it is kept shows its value between the last word written and the copy that is left out'

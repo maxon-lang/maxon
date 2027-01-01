@@ -1,6 +1,7 @@
-// Which calls are given the place that their result is for (handed.maxon), on IR built by hand. Each case is the steps that build
+// Which values are made in the place that they are for (handed.maxon), on IR built by hand. Each case is the steps that build
 // the function, and what is left of its calls, each with what it is given for its result, and of its loads and stores of fields, a
-// store with where it goes.
+// store with how far past the start of what it is in it goes. Where a join leaves what is around it as it was is held by
+// handedways.maxtest.
 //
 // A step names the registers it makes and reads by words of its own. Those of a function that gives a value of the type result in the
 // area that its caller gives:
@@ -22,6 +23,9 @@
 //                                                    the store says that it is part N + PAST of an OWNER
 //                                                    `raw` in place of a WHOLE or an AROUND makes that access one of raw memory
 //   loadplace V FROM AT                              an address that lies there
+//   part A FROM AT                                   the address of a part of FROM
+//   select A B C                                     B or C, by a number
+//   lends A B                                        A is what a call that is lent B, the address of a words, lends of it
 //   local N V [EDGE]                                 the local N of the program holds V from here on, or from the edge of the block's end on,
 //                                                    and where EDGE is `dropped`, from here on since a pass dropped its edge
 //   another N V DEPTH                                another local N, which is declared behind DEPTH others around it, and holds V from here on
@@ -118,13 +122,14 @@ type HandedTrial
 		return made
 	end 'typeNamed'
 
-	// giver is a function named name that gives a value of the type result, and that consumes one of the type taken, where that is a type.
+	// giver is a function named name that gives a value of the type result, or lends it, and that consumes one of the type taken, or is lent it
+	// where it lends, where that is a type.
 	function giver(mutates self, name String, result ast.TypeID, lends bool = false, taken ast.TypeID = ast.noType) returns ast.FuncID
 		var entry = ir.interpEntry(p, name: name, convs: ir.convs0())
 		entry.retTy = result
 		if taken != ast.noType 'taken'
 			ir.lets(entry, name: "taken", t: taken)
-			(try entry.params.get(0) otherwise panic("opt: a parameter past the function's")).conv = ast.Convention.convConsumes
+			if not lends then (try entry.params.get(0) otherwise panic("opt: a parameter past the function's")).conv = ast.Convention.convConsumes
 		end 'taken'
 		if lends then entry.result = ast.ResultConv.resultBorrowed
 		return ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
@@ -166,6 +171,9 @@ type HandedTrial
 			"loadbox" then self.loads(first, from: second, offset: stepNumber(words, at: 3), form: ir.RegForm.managed)
 			"store" then self.stores(first, offset: stepNumber(words, at: 2), src: wordAt(words, at: 3), borrow: false)
 			"borrow" then self.stores(first, offset: stepNumber(words, at: 2), src: wordAt(words, at: 3), borrow: true)
+			"part" then self.makesPart(first, of: second, offset: stepNumber(words, at: 3))
+			"select" then self.selects(first, b: second, c: wordAt(words, at: 3))
+			"lends" then self.callsLending(first, from: second)
 			"narrow" then self.storesAs(ir.rawScalar(4), into: first, offset: stepNumber(words, at: 2), src: wordAt(words, at: 3), borrow: false)
 			"spot" then self.copiesSpot(words)
 			"local" then self.holdsLocal(first, r: second, edge: wordAt(words, at: 3, fallback: ""))
@@ -193,6 +201,28 @@ type HandedTrial
 		let r = self.make(name, form: ir.RegForm.address)
 		fn.b.emit(at, i: ir.newFrameArea(r, bytes: bytes, box: box))
 	end 'makesArea'
+
+	function makesPart(mutates self, name String, of String, offset Count)
+		let whole = self.named(of)
+		let r = self.make(name, form: ir.RegForm.address)
+		fn.b.emit(at, i: ir.newFieldAddr(r, obj: whole, offset: offset, place: ir.rawArea()))
+	end 'makesPart'
+
+	function selects(mutates self, name String, b String, c String)
+		let cond = self.number("cond")
+		let left = self.named(b)
+		let right = self.named(c)
+		let r = self.make(name, form: ir.RegForm.address)
+		fn.b.emit(at, i: ir.newSelect(r, kind: ir.SelectKind.selectWord, cond: cond, ifTrue: left, ifFalse: right))
+	end 'selects'
+
+	function callsLending(mutates self, result String, from String)
+		let words = self.typeNamed("words")
+		let callee = self.giver("lends", result: words, lends: true, taken: words)
+		let args = ir.regs1(self.named(from))
+		let r = self.make(result, form: ir.RegForm.address)
+		emitWordCall(fn, block: at, callee: callee, args: args, result: r)
+	end 'callsLending'
 
 	function number(mutates self, name String) returns ir.Reg
 		let r = self.make(name)
@@ -498,16 +528,14 @@ test 'R1: an area that is no result of its call, or that something else names or
 	expectHanded("a result passed on", steps: "area a 24; call v a; to 1 v; block 1 p; own o; copy p o; ret o", want: keptWhole)
 end 'R1: an area that is no result of its call, or that something else names or reads, stays'
 
-test 'R2: a word that is read twice, copied to two places, borrowed, no scalar, moved in another width or read ahead of the call stays with the others'
-	expectHanded("a word read twice", steps: "own o; area a 24; call v a; load w v 0; store o 0 w; copy v o 0 8,16; takes w; ret o", want: "call(area) field set0 field field set8 set16 call(word)")
-	expectHanded("a word read before it is stored", steps: "own o; area a 24; call v a; load w v 0; takes w; store o 0 w; copy v o 0 8,16; ret o", want: "call(area) field call(word) set0 field field set8 set16")
+test 'R2: a word that is copied to two places, borrowed, no scalar, moved in another width or read ahead of the call stays with the others'
 	expectHanded("two destinations", steps: "area d 24; area e 24; area a 24; call v a; copy v d 0 0,8; copy v e 0 16; takes d; takes e; ret", want: "call(area) field field set0 set8 field set16 call(area) call(area)")
 	expectHanded("a borrow stored", steps: "own o; area a 24; call v a; load w v 0; borrow o 0 w; copy v o 0 8,16; ret o", want: "call(area) field set0 field field set8 set16")
 	expectHanded("a word that owns something", keepsRules: false, steps: "box d; area a 24; call v a; loadbox w v 0; store d 16 w; copy v d 16 8,16; ret", want: "call(area) field set16 field field set24 set32")
 	expectHanded("a word stored in fewer bytes", steps: "own o; area a 24; call v a; load w v 0; narrow o 0 w; copy v o 0 8,16; ret o", want: "call(area) field set0 field field set8 set16")
 	expectHanded("a load ahead of the call", steps: "area a 24; to 1; block 1; load w a 0; call v a; area d 24; store d 0 w; takes d; if 1 2; block 2; ret", want: "field call(area) set0 call(area)")
 	expectHanded("one word of three ahead of the call", steps: "own o; area a 24; to 1; block 1; load w a 0; call v a; if 1 2; block 2; store o 0 w; copy a o 0 8,16; ret o", want: "field call(area) set0 field field set8 set16")
-end 'R2: a word that is read twice, copied to two places, borrowed, no scalar, moved in another width or read ahead of the call stays with the others'
+end 'R2: a word that is copied to two places, borrowed, no scalar, moved in another width or read ahead of the call stays with the others'
 
 test 'R3: words of which some are left out, or lie in another order, stay a copy'
 	expectHanded("a place with no room for the third word", steps: "area d 16; area a 24; call v a; copy v d 0 0,8; takes d; ret", want: "call(area) field field set0 set8 call(area)")
@@ -527,13 +555,111 @@ test 'R3: a value with padding stays a copy where the place keeps none of its ty
 	expectHanded("a store that names another part", result: "spots", keepsRules: false, steps: "own o; area a 8; call v a spots; spot 0 v o 0 - - spots 1; ret o", want: "call(area) field set0")
 end 'R3: a value with padding stays a copy where the place keeps none of its type, or the loads and stores do not say so'
 
-test 'R4: a place that is made behind the call, or a copy that a join, a loop or a branch parts from it, keeps the copy'
-	expectHanded("a place made behind the call", steps: "area a 24; call v a; area d 24; copy v d; takes d; ret", want: "{keptWhole} call(area)")
-	expectHanded("a copy behind a join", steps: "own o; area a 24; call v a; if 1 2; block 1; to 3; block 2; to 3; block 3; copy v o; ret o", want: keptWhole)
+test 'R4: a copy that a loop or a branch parts from the call, or a place that is stored to on one of two ways before, keeps the copy'
 	expectHanded("a join between the place and the call, stored to on one side", steps: "area d 24; if 1 2; block 1; number n; store d 8 n; to 3; block 2; to 3; block 3; area a 24; call v a; copy v d; takes d; ret", want: "set8 {keptWhole} call(area)")
 	expectHanded("a copy in a loop behind the call", steps: "own o; area a 24; call v a; to 1; block 1; copy v o; if 1 2; block 2; ret o", want: keptWhole)
 	expectHanded("a copy on two ways", steps: "own o; area a 24; call v a; load w v 0; load x v 8; load y v 16; if 1 2; block 1; store o 0 w; store o 8 x; ret o; block 2; store o 16 y; ret o", want: keptWhole)
-end 'R4: a place that is made behind the call, or a copy that a join, a loop or a branch parts from it, keeps the copy'
+end 'R4: a copy that a loop or a branch parts from the call, or a place that is stored to on one of two ways before, keeps the copy'
+
+let storedWhole = "number n; store a 0 n; store a 8 n; store a 16 n"
+
+// filledText is the stores of storedWhole, and keptFilled those and the copy.
+let filledText = "set0 set8 set16"
+
+let keptFilled = "set0 set8 set16 field field field set0 set8 set16"
+
+test 'an area that stores fill is written where it is copied to, as is one that a call fills and stores change'
+	expectHanded("the own area", steps: "area a 24; {storedWhole}; own o; copy a o; ret o", want: filledText)
+	expectHanded("a field of the own area", result: "holder", steps: "own o; number n; store o 0 n; area a 24; {storedWhole}; copy a o 8; ret o", want: "set0 set8 set16 set24")
+	expectHanded("a field of a box", steps: "box d; area a 24; {storedWhole}; copy a d 16; drop d; ret", want: "set16 set24 set32")
+	expectHanded("a field of an area", steps: "area d 32; area a 24; {storedWhole}; copy a d 8; number m; store d 0 m; takes d; ret", want: "set8 set16 set24 set0 call(area)")
+	expectHanded("two words, beside one that is stored in the place itself", steps: "own o; area a 24; number n; store a 0 n; store o 16 n; store a 8 n; copy a o 0 0,8; ret o", want: "set0 set16 set8")
+	expectHanded("a word stored from another of the area", result: "pair", steps: "area a 16; number n; store a 0 n; load w a 0; store a 8 w; own o; copy a o 0 0,8; ret o", want: "set0 field set8")
+	expectHanded("a word stored twice", steps: "own o; area a 24; {storedWhole}; store a 8 n; copy a o; ret o", want: "set0 set8 set16 set8")
+	expectHanded("a copy that ends on one of two ways", steps: "own o; area a 24; {storedWhole}; copy a o 0 0,8; if 1 2; block 1; copy a o 0 16; to 3; block 2; store o 16 n; to 3; block 3; ret o", want: "set0 set8 set16 set16")
+	expectHanded("a word of a call's stored again", steps: "own o; area a 24; call v a; number n; store a 8 n; copy v o; ret o", want: "call(own) set8")
+end 'an area that stores fill is written where it is copied to, as is one that a call fills and stores change'
+
+test 'S1: an area that has two names, that something else is done with, or that is stored to before its call or with no scalar keeps the copy'
+	expectHanded("an area with a second name", steps: "area a 24; {storedWhole}; again b; takes b; own o; copy a o; ret o", want: "set0 set8 set16 call(area) field field field set0 set8 set16")
+	expectHanded("an area that a call is lent", steps: "area a 24; {storedWhole}; takes a; own o; copy a o; ret o", want: "set0 set8 set16 call(area) field field field set0 set8 set16")
+	expectHanded("an area whose address is stored", steps: "area e 24; area a 24; {storedWhole}; store e 0 a; takes e; own o; copy a o; ret o", want: "set0 set8 set16 set0 call(area) field field field set0 set8 set16")
+	expectHanded("an area that an edge passes", steps: "own o; area a 24; {storedWhole}; copy a o; to 1 a; block 1 p; takes p; ret o", want: "{keptFilled} call(word)")
+	expectHanded("an area that one call is given twice", steps: "own o; area a 24; turns v a a; copy v o; ret o", want: keptWhole)
+	expectHanded("an area stored to before its call", steps: "area a 24; number n; store a 0 n; call v a; own o; copy v o; ret o", want: "set0 {keptWhole}")
+	expectHanded("a borrow stored in the area", steps: "area a 24; {storedWhole}; borrow a 8 n; own o; copy a o; ret o", want: "set0 set8 set16 set8 field field field set0 set8 set16")
+	expectHanded("a box stored in the area", keepsRules: false, steps: "box b; area a 24; {storedWhole}; store a 8 b; own o; copy a o; ret o", want: "set0 set8 set16 set8 field field field set0 set8 set16")
+end 'S1: an area that has two names, that something else is done with, or that is stored to before its call or with no scalar keeps the copy'
+
+test 'S2: a word that is stored otherwise than it is copied, behind its copy, not on every way to it or not at all keeps the copy'
+	expectHanded("a word stored in fewer bytes", steps: "area a 24; number n; narrow a 0 n; store a 8 n; store a 16 n; own o; copy a o; ret o", want: keptFilled)
+	expectHanded("a part of a word stored", steps: "area a 24; {storedWhole}; narrow a 4 n; own o; copy a o; ret o", want: "set0 set8 set16 set4 field field field set0 set8 set16")
+	expectHanded("a word stored across two", keepsRules: false, steps: "area a 24; {storedWhole}; store a 4 n; own o; copy a o; ret o", want: "set0 set8 set16 set4 field field field set0 set8 set16")
+	expectHanded("a word copied within the area alone", steps: "area a 16; number n; store a 0 n; load w a 0; store a 8 w; load v a 8; takes v; ret", want: "set0 field set8 field call(word)")
+	expectHanded("a word stored again once its copy has loaded it", steps: "own o; area a 24; {storedWhole}; load w a 0; store a 0 n; store o 0 w; copy a o 0 8,16; ret o", want: "set0 set8 set16 field set0 set0 field field set8 set16")
+	expectHanded("a word that nothing stores", steps: "own o; area a 24; number n; store a 0 n; store a 8 n; copy a o; ret o", want: "set0 set8 field field field set0 set8 set16")
+	expectHanded("a word stored on one of two ways", steps: "own o; area a 24; number n; store a 0 n; store a 8 n; if 1 2; block 1; store a 16 n; to 3; block 2; to 3; block 3; copy a o; ret o", want: keptFilled)
+	expectHanded("a word that the pass before of a loop left", steps: "area a 24; to 1; block 1; area d 24; load w a 0; {storedWhole}; store d 0 w; copy a d 0 8,16; takes d; if 1 2; block 2; ret", want: "field set0 set8 set16 set0 field field set8 set16 call(area)")
+	expectHanded("a word copied twice", steps: "own o; area a 24; {storedWhole}; copy a o; copy a o 0 8; ret o", want: "{keptFilled} field set8")
+end 'S2: a word that is stored otherwise than it is copied, behind its copy, not on every way to it or not at all keeps the copy'
+
+test 'S3: what nothing reads of an area is not written, and an area that nothing reads is not made, but a word of which one byte is read is'
+	expectHanded("a word that is not copied", steps: "own o; area a 24; {storedWhole}; copy a o 0 0,8; store o 16 n; ret o", want: filledText)
+	expectHanded("an area that nothing reads", steps: "area a 24; {storedWhole}; ret", want: "")
+	expectHanded("an area that is copied to one that nothing reads", steps: "area d 24; area a 24; {storedWhole}; copy a d; ret", want: "")
+	expectHanded("a call's area that is copied to one that nothing reads", steps: "area d 24; area a 24; call v a; copy v d; ret", want: "call(area)")
+	expectHanded("the address of a part that nothing reads", steps: "area a 24; {storedWhole}; part p a 8; part q p 8; own o; copy a o; ret o", want: filledText)
+	expectHanded("the address of a part of a place that nothing reads", steps: "area a 24; area d 24; part p d 8; own o; part q o 8; {storedWhole}; copy a d; takes d; area b 24; call v b; copy v o; ret o", want: "set0 set8 set16 call(area) call(own)")
+	expectHanded("the address of a part that is read", steps: "area a 24; {storedWhole}; part p a 8; takes p; own o; copy a o; ret o", want: "set0 set8 set16 call(area+8) field field field set0 set8 set16")
+	expectHanded("one byte read of a word", steps: "area d 8; area a 8; number n; store a 0 n; spot 1 a d 0 - -; takes d; ret", want: "set0 field set4 call(area)")
+	expectHanded("a word that the next pass of a loop reads", steps: "area a 24; to 1; block 1; load w a 0; takes w; number n; store a 0 n; if 1 2; block 2; ret", want: "field call(word) set0")
+	expectHanded("a word that a call writes and another is stored for", steps: "area a 24; call v a; area d 24; copy v d; own o; number n; copy d o 0 0,8; store o 16 n; ret o", want: "call(area) field field set0 set8 set16")
+end 'S3: what nothing reads of an area is not written, and an area that nothing reads is not made, but a word of which one byte is read is'
+
+test 'S4: a word that is read once more before the copy ends is read where it is kept, and one that is read behind it, otherwise or in part, or that is not copied keeps the copy'
+	expectHanded("a word read twice", steps: "own o; area a 24; call v a; load w v 0; store o 0 w; copy v o 0 8,16; takes w; ret o", want: "call(own) field call(word)")
+	expectHanded("a word read before it is stored", steps: "own o; area a 24; call v a; load w v 0; takes w; store o 0 w; copy v o 0 8,16; ret o", want: "call(own) field call(word)")
+	expectHanded("a word loaded twice", steps: "area a 24; {storedWhole}; load w a 8; takes w; own o; copy a o; ret o", want: "set0 set8 set16 field call(word)")
+	expectHanded("a word of a part, loaded twice", result: "holder", steps: "own o; number n; store o 0 n; area a 24; {storedWhole}; load w a 8; takes w; copy a o 8; ret o", want: "set0 set8 set16 set24 field call(word)")
+	expectHanded("a word that is not copied", steps: "own o; area a 24; {storedWhole}; load w a 16; takes w; copy a o 0 0,8; store o 16 n; ret o", want: "set0 set8 set16 field call(word) field field set0 set8 set16")
+	expectHanded("a word whose copy nothing reads", steps: "area a 24; {storedWhole}; area d 24; load w a 8; takes w; store d 8 w; copy a d 0 0,16; own o; copy d o 0 0,16; store o 8 n; ret o", want: "set0 set8 set16 field call(word) field field set0 set16 set8")
+	expectHanded("a load behind the copy", steps: "own o; area a 24; {storedWhole}; copy a o; load w a 0; takes w; ret o", want: "{keptFilled} field call(word)")
+	expectHanded("a load of one byte of a word", steps: "own o; area e 8; area a 24; {storedWhole}; spot 1 a e 0 - -; takes e; copy a o; ret o", want: "set0 set8 set16 field set4 call(area) field field field set0 set8 set16")
+	expectHanded("a load of fewer bytes of a word", steps: "own o; area e 8; area a 24; {storedWhole}; spot 0 a e 0 - -; takes e; copy a o; ret o", want: "set0 set8 set16 field set0 call(area) field field field set0 set8 set16")
+	expectHanded("a load on one of two ways", steps: "own o; area a 24; {storedWhole}; if 1 2; block 1; load w a 0; takes w; to 3; block 2; to 3; block 3; copy a o; ret o", want: "set0 set8 set16 field call(word) field field field set0 set8 set16")
+	expectHanded("a load before the word is stored", steps: "own o; area a 24; load w a 0; takes w; {storedWhole}; copy a o; ret o", want: "field call(word) {keptFilled}")
+end 'S4: a word that is read once more before the copy ends is read where it is kept, and one that is read behind it, otherwise or in part, or that is not copied keeps the copy'
+
+test 'S5: an area made behind what it is for has its address made ahead, but a box, one with a second name and one that an edge passes are not'
+	expectHanded("an area made behind a call", steps: "area a 24; call v a; area d 24; copy v d; takes d; ret", want: "call(area) call(area)")
+	expectHanded("a field of an area made behind a call", steps: "area a 24; call v a; area d 32; copy v d 8; number n; store d 0 n; takes d; ret", want: "call(area+8) set0 call(area)")
+	expectHanded("an area made between two stores", steps: "area a 24; number n; store a 0 n; area d 24; store a 8 n; store a 16 n; copy a d; takes d; ret", want: "set0 set8 set16 call(area)")
+	expectHanded("two fields of an area made behind both", steps: "area a 24; call v a; area b 24; call w b; area d 48; copy v d; copy w d 24; takes d; ret", want: "call(area+0) call(area+24) call(area)")
+	expectHanded("a box", steps: "area a 24; {storedWhole}; box d; copy a d 16; drop d; ret", want: "set0 set8 set16 field field field set16 set24 set32")
+	expectHanded("an area with a second name", steps: "area e 24; takes e; area a 24; {storedWhole}; again d; copy a d; takes d; ret", want: "call(area) {keptFilled} call(area)")
+	expectHanded("an area that the edge of a loop passes", steps: "area e 24; to 1 e; block 1 p; area a 24; {storedWhole}; takes p; area d 24; copy a d; if 2 3; block 2; to 1 d; block 3; ret", want: "set0 set8 set16 call(word) field field field set0 set8 set16")
+	expectHanded("an area of whose part the edge of a loop passes the address", steps: "area e 24; part s e 8; to 1 s; block 1 p; area a 24; {storedWhole}; takes p; area d 24; copy a d; if 2 3; block 2; part q d 8; part r q 8; to 1 r; block 3; ret", want: "set0 set8 set16 call(word) field field field set0 set8 set16")
+	let round = "area e 24; to 1 e; block 1 p; area a 24; {storedWhole}; takes p; area d 24; copy a d; if 2 3; block 2"
+	let keptRound = "set0 set8 set16 call(word) field field field set0 set8 set16"
+	expectHanded("an area that the edge of a loop may pass by a choice", steps: "{round}; area s 24; select r d s; to 1 r; block 3; ret", want: keptRound)
+	expectHanded("an area of which a call lends what the edge of a loop passes", steps: "{round}; lends r d; to 1 r; block 3; ret", want: "{keptRound} call(area)")
+	expectHanded("an area whose address is read from where it was stored and then passed by the edge of a loop", steps: "{round}; area s 24; store s 0 d; loadplace r s 0; to 1 r; block 3; ret", want: "{keptRound} set0 field")
+	expectHanded("an area that an edge passes, made ahead", steps: "area e 24; to 1 e; block 1 p; takes p; area d 24; area a 24; {storedWhole}; copy a d; if 2 3; block 2; to 1 d; block 3; ret", want: "call(word) set0 set8 set16")
+end 'S5: an area made behind what it is for has its address made ahead, but a box, one with a second name and one that an edge passes are not'
+
+test 'S7: what is made in an area that is itself a source goes where that goes, each as far as it may'
+	expectHanded("stores", result: "holder", steps: "area a 24; {storedWhole}; area d 32; store d 0 n; copy a d 8; own o; copy d o 0 0,8,16,24; ret o", want: "set8 set16 set24 set0")
+	expectHanded("a call", result: "holder", steps: "area a 24; call v a; area d 32; copy v d 8; number n; store d 0 n; own o; copy d o 0 0,8,16,24; ret o", want: "call(own+8) set0")
+	expectHanded("a call through two areas", steps: "box b; area a 24; call v a; area d 24; copy v d; area e 24; copy d e; copy e b 16; drop b; ret", want: "call(box+16)")
+	expectHanded("two calls in one area", result: "double", steps: "area a 24; call v a; area c 24; call w c; area d 48; copy v d; copy w d 24; own o; copy d o 0 0,8,16,24,32,40; ret o", want: "call(own+0) call(own+24)")
+	expectHanded("the area within is lent", steps: "area a 24; {storedWhole}; takes a; area d 24; copy a d; own o; copy d o; ret o", want: "set0 set8 set16 call(area) field field field set0 set8 set16")
+	expectHanded("the area around is lent", steps: "area a 24; {storedWhole}; area d 24; copy a d; takes d; own o; copy d o; ret o", want: "set0 set8 set16 call(area) field field field set0 set8 set16")
+	expectHanded("the outermost made between the two", steps: "area a 24; {storedWhole}; area e 32; area d 24; copy a d; copy d e 8; store e 0 n; takes e; ret", want: "set8 set16 set24 set0 call(area)")
+	expectHanded("a box made between the two", steps: "area a 24; {storedWhole}; box b; area d 24; copy a d; copy d b 16; drop b; ret", want: "set0 set8 set16 field field field set16 set24 set32")
+	expectHanded("a word of the area within read where the outermost keeps it", result: "holder", steps: "area a 24; {storedWhole}; load w a 8; takes w; area d 32; store d 0 n; copy a d 8; own o; copy d o 0 0,8,16,24; ret o", want: "set8 set16 set24 field call(word) set0")
+	expectHanded("padding that a call writes, and the area around moves by its type", result: "keeper", steps: "own o; area a 8; call v a spots; area d 8; spot 0 v d 0 - -; spot 1 v d 0 - -; spot 0 d o 8 - keeper; spot 1 d o 8 - keeper; ret o", want: "call(own+8)")
+	expectHanded("padding that a call writes, and the area around does not move", result: "keeper", steps: "own o; area a 8; call v a spots; area d 8; spot 0 v d 0 - -; spot 1 v d 0 - -; spot 0 d o 8 - raw; spot 1 d o 8 - raw; ret o", want: "call(area) field set8 field set12")
+end 'S7: what is made in an area that is itself a source goes where that goes, each as far as it may'
 
 test 'R5: a place that is stored to before the call, or between it and the copy, in a byte that the call is to write, keeps the copy'
 	expectHanded("a box stored to before", steps: "box d; number n; store d 24 n; area a 24; call v a; copy v d 16; drop d; ret", want: "set24 call(area) field field field set16 set24 set32")
@@ -595,6 +721,16 @@ test 'a local that lay in the area of a call lies in the place, and a word of th
 	expectHanded("a word of the copy", steps: "own o; area a 24; call v a; load w v 0; local word w; store o 0 w; copy v o 0 8,16; ret o", want: "call(own) word=?")
 	expectHanded("an area before the call", steps: "own o; area a 24; local early a; call v a; copy v o; ret o", want: "early=? call(own)")
 	expectHanded("a call that stays", steps: "area a 24; local held a; takes a; ret", want: "held=area call(area)")
+	expectHanded("an area that stores fill", steps: "own o; area a 24; {storedWhole}; local held a; copy a o; ret o", want: "set0 set8 set16 held=own")
+	expectHanded("one that they fill for a part of a place", result: "holder", steps: "own o; number m; store o 0 m; area a 24; {storedWhole}; local held a; copy a o 8; ret o", want: "set0 set8 set16 set24 held=own+8")
+	expectHanded("a word that is still read", steps: "own o; area a 24; {storedWhole}; load w a 8; local word w; takes w; copy a o; ret o", want: "set0 set8 set16 field word=word call(word)")
+	expectHanded("an area that nothing reads", steps: "area a 24; {storedWhole}; local held a; ret", want: "held=?")
+	expectHanded("a part of an area that nothing reads", steps: "own o; area a 24; {storedWhole}; part p a 8; local held a; local within p; copy a o; ret o", want: "set0 set8 set16 held=own within=?")
+	expectHanded("a part of an area that stays", steps: "area a 24; {storedWhole}; part p a 8; local within p; takes a; ret", want: "set0 set8 set16 within=area+8 call(area)")
+	expectHanded("an area made in one that is made ahead", steps: "area a 24; {storedWhole}; local held a; area d 24; copy a d; local other d; takes d; ret", want: "set0 set8 set16 held=area other=area held=? call(area)")
+	expectHanded("two locals, one made in the other", result: "holder", steps: "area a 24; {storedWhole}; local inner a; area d 32; store d 0 n; copy a d 8; local outer d; own o; copy d o 0 0,8,16,24; ret o", want: "set8 set16 set24 inner=own+8 set0 outer=own")
+	expectHanded("a store to the outer one where the inner one lies", result: "holder", steps: "area a 24; {storedWhole}; local inner a; area d 32; store d 0 n; copy a d 8; store d 16 n; local outer d; own o; copy d o 0 0,8,16,24; ret o", want: "set8 set16 set24 inner=own+8 set0 inner=? set16 outer=own")
+	expectHanded("a store behind both", result: "holder", steps: "area a 24; {storedWhole}; local inner a; area d 32; store d 0 n; copy a d 8; local outer d; own o; copy d o 0 0,8,16,24; store o 16 n; ret o", want: "set8 set16 set24 inner=own+8 set0 outer=own inner=? outer=? set16")
 end 'a local that lay in the area of a call lies in the place, and a word of the copy and what the area held before the call nowhere'
 
 test 'a local in a place has its value up to where something else may change it, on each way from the call, and no further'
@@ -629,6 +765,7 @@ test 'the address of a local that only lies in places may be made again, but for
 end 'the address of a local that only lies in places may be made again, but for one that another local of its name in scope would be taken for'
 
 test 'a local that gets its value on an edge has it in the place where no other edge enters the block, and one of two ways its end behind both'
+	expectHanded("a join between the value and the copy", steps: "area d 24; area a 24; call v a; if 1 2; block 1; to 3; block 2; to 3; block 3; local held v; copy v d; takes d; ret", want: "call(area) held=area held=? call(area)")
 	expectHanded("an edge alone", steps: "area d 24; area a 24; call v a; copy v d; to 1; local held v 0; block 1; takes d; ret", want: "call(area) held~0=area held=? call(area)")
 	expectHanded("an edge of two", steps: "area d 24; area a 24; call v a; copy v d; if 1 2; block 1; to 3; local held v 0; block 2; to 3; local held v 0; block 3; takes d; ret", want: "call(area) held~0=? held~0=? held=? call(area)")
 	expectHanded("an edge that a pass dropped", steps: "area d 24; area a 24; call v a; copy v d; local held v dropped; takes d; ret", want: "call(area) held=area held=? call(area)")
@@ -638,8 +775,8 @@ end 'a local that gets its value on an edge has it in the place where no other e
 // HandedCalls is how many calls a function that holds the pass to linear growth has.
 typealias HandedCalls = int(0 to 1000)
 
-// handingWork is how many marks the pass makes and reads, and how many uses of areas it looks at, of the function that the steps build, of
-// which it gives calls calls their places.
+// handingWork is how many marks the pass makes and reads, how many uses of areas it looks at and how many segments between joins, of the
+// function that the steps build, of which it makes calls values in their places.
 function handingWork(steps String, calls HandedCalls) returns Count
 	var trial = HandedTrial.of("words", steps: steps)
 	var f = trial.fn.b.clone().finish()
@@ -653,7 +790,7 @@ function handingWork(steps String, calls HandedCalls) returns Count
 	if given != calls as Count then panic("opt: {given} calls of {calls} are given their places")
 	pass.give(f, p: trial.p, ms: ms)
 	ast.giveBack(trial.p, ms: ms)
-	return sum(pass.marks.looks, b: pass.usesSeen)
+	return sum(sum(pass.marks.looks, b: pass.usesSeen), b: pass.ways.steps)
 end 'handingWork'
 
 // StepsOfNumber makes the steps of one number: of a part of a function, or of how many parts it has.
@@ -679,9 +816,15 @@ function expectSteady(label String, shaped StepsOfNumber)
 end 'expectSteady'
 
 // callsInTurn are the steps of a function of n calls, each of them in the steps that part makes of its number.
-function callsInTurn(n HandedCalls, part StepsOfNumber, before String = "number start") returns String
-	return "{before}; {stepsOf(n, made: part)}; ret"
+function callsInTurn(n HandedCalls, part StepsOfNumber, before String = "number start", after String = "ret") returns String
+	return "{before}; {stepsOf(n, made: part)}; {after}"
 end 'callsInTurn'
+
+// filledInTurn are the steps of a function of n values, each made in an area of its own by the steps fill and kept by those that kept makes of its
+// number, and a call that reads the area d behind them.
+function filledInTurn(n HandedCalls, fill String, before String, kept StepsOfNumber) returns String
+	return callsInTurn(n, part: function(i) gives "area a 24; {fill}; local held{i} a; {kept(i)}", before: before, after: "takes d; ret")
+end 'filledInTurn'
 
 function partsOfOneResult(n HandedCalls) returns String
 	let calls = stepsOf(n, made: function(i) gives "area a 24; call v{i} a; local held{i} v{i}")
@@ -691,15 +834,39 @@ end 'partsOfOneResult'
 
 function callsOfOneArea(n HandedCalls) returns String
 	let reads = stepsOf(n, made: function(_) gives "load w s 0")
-	let calls = stepsOf(n, made: function(_) gives "call u s; area d 24; area a 24; call v a; copy v d")
+	let calls = stepsOf(n, made: function(_) gives "call u s; area d 24; area a 24; call v a; copy v d; takes d")
 	return "area s 24; {reads}; {calls}; ret"
 end 'callsOfOneArea'
+
+// joinsWithin are the steps of n calls whose copies each lie behind a join around the join of the next.
+function joinsWithin(n HandedCalls) returns String
+	let opened = stepsOf(n, made: function(i) gives "area d{i} 24; area a{i} 24; call v{i} a{i}; if {i * 3 + 1} {i * 3 + 2}; block {i * 3 + 1}")
+	var closed = ast.StringList.create(0)
+	for i in 0 upto n 'joins'
+		let at = try (n - 1 - i) as HandedCalls otherwise panic("opt: a join past those opened")
+		closed.push("to {at * 3 + 3}; block {at * 3 + 2}; to {at * 3 + 3}; block {at * 3 + 3}; copy v{at} d{at}; takes d{at}")
+	end 'joins'
+	return "{opened}; {closed.joined(separator: "; ")}; ret"
+end 'joinsWithin'
+
+// madeInEachOther are the steps of n areas each of which is copied to the next, the last to the function's own.
+function madeInEachOther(n HandedCalls) returns String
+	let last = try (n - 1) as HandedCalls otherwise panic("opt: no area to make in another")
+	let areas = stepsOf(last, made: function(i) gives "area v{i + 1} 24; copy v{i} v{i + 1}; local held{i} v{i}")
+	return "area v0 24; number n; store v0 0 n; store v0 8 n; store v0 16 n; {areas}; own o; copy v{last} o; ret o"
+end 'madeInEachOther'
 
 test 'the work for the calls of a function grows as their number, however many share a destination, a way or a chain of branches'
 	expectSteady("a return behind each of many branches", shaped: function(n) gives callsInTurn(n, part: function(i) gives "if {i * 2 + 1} {i * 2 + 2}; block {i * 2 + 1}; area a 24; call v a; local held v; own o; copy v o; ret o; block {i * 2 + 2}"))
 	expectSteady("many parts of one result", shaped: partsOfOneResult)
-	expectSteady("many parts of one area, each stored at once", shaped: function(n) gives callsInTurn(n, part: function(i) gives "area a 24; call v a; local held{i} v; copy v d {i * 24}", before: "area d {n * 24}"))
-	expectSteady("many parts of one result, each stored at once", shaped: function(n) gives callsInTurn(n, part: function(i) gives "area a 24; call v a; local held{i} v; copy v o {i * 24}", before: "own o"))
 	expectSteady("one area read and given to a call over and over", shaped: callsOfOneArea)
 	expectSteady("many boxes", shaped: function(n) gives callsInTurn(n, part: function(i) gives "box d; area a 24; call v a; local held{i} v; copy v d 16"))
+	for fill in ["call v a", storedWhole] 'fills'
+		expectSteady("many parts of one area, each stored at once, by {fill}", shaped: function(n) gives filledInTurn(n, fill: fill, before: "area d {n * 24}", kept: function(i) gives "copy a d {i * 24}"))
+		expectSteady("many parts of one result, each stored at once, by {fill}", shaped: function(n) gives filledInTurn(n, fill: fill, before: "own o; area d 24", kept: function(i) gives "copy a o {i * 24}"))
+		expectSteady("many areas made behind what they are for, by {fill}", shaped: function(n) gives filledInTurn(n, fill: fill, before: "area d 24", kept: function(_) gives "area e 24; copy a e; takes e"))
+	end 'fills'
+	expectSteady("many joins, one behind another", shaped: function(n) gives callsInTurn(n, part: function(i) gives "area a 24; call v a; if {i * 3 + 1} {i * 3 + 2}; block {i * 3 + 1}; to {i * 3 + 3}; block {i * 3 + 2}; to {i * 3 + 3}; block {i * 3 + 3}; copy v d {i * 24}", before: "area d {n * 24}", after: "takes d; ret"))
+	expectSteady("many joins, one in another", shaped: joinsWithin)
+	expectSteady("many areas, one made in another", shaped: madeInEachOther)
 end 'the work for the calls of a function grows as their number, however many share a destination, a way or a chain of branches'

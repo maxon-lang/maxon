@@ -1,0 +1,172 @@
+// The ways of a function, by which a value is given its place (handed.maxon): in what order its code runs, and from where to where it is
+// known what ran in between.
+//
+// A way leads from one instruction to another that runs only where the first has run before it. What stands between them on every path is
+// what the dominators of its end hold past its start, as long as each segment on it is entered from one before alone, or is a join that is
+// passed: one that all paths from its dominator come to without a loop, and where nothing beside the dominators touches a place that was made
+// before they part. What such a path does is then nothing that a place on the way can tell. A path that leaves them, as to a failure, never
+// comes to the join, so nothing is asked of it.
+
+// wayCut is what Ways says of the places touched between a join and its dominator where a loop is among the ways there, so that no number of
+// a place passes.
+let wayCut = 0 as Count
+
+// A user of a register is the instruction that reads it, by its place, or past the last one the block whose terminator does.
+type Ways
+	var flow as ir.Flow
+	// By user: its segment, and how many users come before it in downwards, those of a segment that nothing reaches behind all.
+	var segmentOf as PlaceList
+	var rankOf as PlaceList
+	// The users of the segments that the function's entry reaches, each segment's in their order and right before those of all it dominates.
+	var downwards as PlaceList
+	// By segment: the one that the only way to it starts at.
+	var wayOf as PlaceList
+	// By segment, the number of the outermost place touched there (placeNumber), and for a join between it and its dominator as well.
+	var touched as PlaceList
+	// By segment, how many dominate it; one that dominates it, which the climbs up the dominators jump to, each at most as many times as the
+	// logarithm of their number; and the outermost place touched from the segment up to that one.
+	var depthOf as PlaceList
+	var jumpTo as PlaceList
+	var leastTo as PlaceList
+	var work as PlaceList
+	// steps is how many segments the climbs came to, which a test holds to the growth of the function.
+	var steps as Count
+
+	static function new() returns Ways
+		return Ways{flow: ir.Flow.new(), segmentOf: PlaceList.create(0), rankOf: PlaceList.create(0), downwards: PlaceList.create(0), wayOf: PlaceList.create(0), touched: PlaceList.create(0), depthOf: PlaceList.create(0), jumpTo: PlaceList.create(0), leastTo: PlaceList.create(0), work: PlaceList.create(0), steps: 0}
+	end 'new'
+
+	// begin finds the segments and the order of the users of f, none of which touches a place yet.
+	function begin(mutates self, f ir.IrFunction)
+		steps = 0
+		flow.build(f)
+		segmentsByInstr(flow, count: f.instrs.count(), segmentOf: segmentOf)
+		for b in 0 upto f.blocks.count() 'terms'
+			segmentOf.push(table.predecessor(flow.segBaseAt(table.successor(b))))
+		end 'terms'
+		table.resetCounts(work, n: flow.graph.order.count())
+		for s in flow.graph.order 'preorder'
+			table.setItemAt(work, at: flow.graph.treeInAt(s), value: s)
+		end 'preorder'
+		downwards.clear()
+		for i in 0 upto work.count() 'order'
+			let s = table.itemAt(work, at: i)
+			for k in flow.segFirstAt(s) upto flow.segEndAt(s) 'instrs'
+				downwards.push(k)
+			end 'instrs'
+			if not flow.endsInFailure(s) then downwards.push(sum(f.instrs.count(), b: flow.segBlockAt(s)))
+		end 'order'
+		rankOf = PlaceList.filled(segmentOf.count(), value: downwards.count())
+		for i in 0 upto downwards.count() 'ranks'
+			table.setItemAt(rankOf, at: table.itemAt(downwards, at: i), value: i)
+		end 'ranks'
+		touched = PlaceList.filled(flow.segCount(), value: self.untouched())
+	end 'begin'
+
+	// placeNumber numbers a place by the segment home that it is made in, the lower the further out: one made in a segment has a greater number
+	// than all that are made in those that dominate it.
+	function placeNumber(home Count) returns Count
+		return table.successor(flow.graph.treeInAt(home))
+	end 'placeNumber'
+
+	// untouched is greater than the number of each place.
+	function untouched() returns Count
+		return table.successor(flow.segCount())
+	end 'untouched'
+
+	// touch says that user may touch a place made in the segment home.
+	function touch(mutates self, user Count, home Count)
+		let s = table.itemAt(segmentOf, at: user)
+		table.setItemAt(touched, at: s, value: min(table.itemAt(touched, at: s), self.placeNumber(home)))
+	end 'touch'
+
+	// find finds the ways, once every touch is said.
+	function find(mutates self)
+		table.resetCounts(wayOf, n: flow.segCount())
+		table.resetCounts(depthOf, n: flow.segCount())
+		table.resetCounts(jumpTo, n: flow.segCount())
+		table.resetCounts(leastTo, n: flow.segCount())
+		table.setItemAt(leastTo, at: 0, value: self.untouched())
+		for i in 1 upto flow.graph.order.count() 'downwards'
+			let s = flow.graph.orderAt(i)
+			let over = flow.graph.idomAt(s)
+			var isPassed = true
+			if flow.graph.pred.rowLength(s) != 1 'join'
+				let between = self.touchedBefore(s)
+				isPassed = between > self.placeNumber(over)
+				table.setItemAt(touched, at: s, value: min(table.itemAt(touched, at: s), between))
+			end 'join'
+			table.setItemAt(wayOf, at: s, value: table.itemAt(wayOf, at: over) if isPassed else s)
+			self.addJump(s, over: over)
+		end 'downwards'
+	end 'find'
+
+	// touchedBefore is the number of the outermost place touched between the dominator of the join s and s, or wayCut where a path there goes
+	// round a loop: every path is then a chain of dominators, from a segment before s up, and what lies before each join among them.
+	function touchedBefore(mutates self, s Count) returns Count
+		let over = flow.graph.idomAt(s)
+		var least = self.untouched()
+		for e in flow.graph.pred.rowStart(s) upto flow.graph.pred.rowEnd(s) 'ways'
+			let before = flow.graph.pred.entryAt(e)
+			if not flow.graph.reachedAt(before) then continue 'ways'
+			// An edge back to a loop's head comes from a segment that is not looked at yet, and the head stays cut for the code behind it.
+			if flow.graph.rpoAt(before) >= flow.graph.rpoAt(s) then return wayCut
+			least = min(least, self.leastBelow(over, from: before))
+		end 'ways'
+		return least
+	end 'touchedBefore'
+
+	// leastBelow is the number of the outermost place touched from the segment from up to over, which dominates it, without over itself.
+	function leastBelow(mutates self, over Count, from Count) returns Count
+		var least = self.untouched()
+		var at = from
+		while at != over 'climb'
+			steps = table.successor(steps)
+			let jump = table.itemAt(jumpTo, at: at)
+			let isBelow = table.itemAt(depthOf, at: jump) >= table.itemAt(depthOf, at: over)
+			least = min(least, table.itemAt(leastTo, at: at) if isBelow else table.itemAt(touched, at: at))
+			at = jump if isBelow else flow.graph.idomAt(at)
+		end 'climb'
+		return least
+	end 'leastBelow'
+
+	// addJump gives s, whose dominator over has its own, the segment that climbs jump to from it: over itself, or the end of over's second jump
+	// where its two are as long as each other.
+	function addJump(mutates self, s Count, over Count)
+		let first = table.itemAt(jumpTo, at: over)
+		let second = table.itemAt(jumpTo, at: first)
+		let isPair = sum(table.itemAt(depthOf, at: over), b: table.itemAt(depthOf, at: second)) == sum(table.itemAt(depthOf, at: first), b: table.itemAt(depthOf, at: first))
+		let least = table.itemAt(touched, at: s)
+		table.setItemAt(depthOf, at: s, value: table.successor(table.itemAt(depthOf, at: over)))
+		table.setItemAt(jumpTo, at: s, value: second if isPair else over)
+		table.setItemAt(leastTo, at: s, value: min(least, min(table.itemAt(leastTo, at: over), table.itemAt(leastTo, at: first))) if isPair else least)
+	end 'addJump'
+
+	// runsAhead is whether the user b runs only where a, another one or itself, has run before it.
+	function runsAhead(a Count, b Count) returns bool
+		let from = table.itemAt(segmentOf, at: a)
+		let to = table.itemAt(segmentOf, at: b)
+		return a <= b if from == to else flow.graph.reachedAt(to) and flow.graph.reachedAt(from) and flow.graph.dominates(from, b: to)
+	end 'runsAhead'
+
+	// earlier is the one of two users, neither of which need run ahead of the other, that comes first in downwards.
+	function earlier(a Count, b Count) returns Count
+		return a if table.itemAt(rankOf, at: a) <= table.itemAt(rankOf, at: b) else b
+	end 'earlier'
+
+	// keepEarlier puts user, plus 1, in the place at of first, where 0 or one that comes later is there.
+	function keepEarlier(mutates first PlaceList, at Count, user Count)
+		let before = table.itemAt(first, at: at)
+		table.setItemAt(first, at: at, value: table.successor(user if before == 0 else self.earlier(table.predecessor(before), b: user)))
+	end 'keepEarlier'
+
+	// isOneWay is whether a way leads from start to last.
+	function isOneWay(start Count, last Count) returns bool
+		return self.runsAhead(start, b: last) and self.isOnWayOf(table.itemAt(segmentOf, at: last), start: start)
+	end 'isOneWay'
+
+	// isOnWayOf is whether the segment s, which that of start dominates, is come to from there on one way.
+	function isOnWayOf(s Count, start Count) returns bool
+		return table.itemAt(wayOf, at: s) == table.itemAt(wayOf, at: table.itemAt(segmentOf, at: start))
+	end 'isOnWayOf'
+end 'Ways'
