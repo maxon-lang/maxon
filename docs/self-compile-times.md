@@ -2490,6 +2490,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 00:17:54 | 1954db89 | safeffi check compares records with the library's own debug information (#1251) | 496663 | 8583 | 8112 | 6760 | 22187712 | 1492.5 | 1526.7 | eric-pc x64-windows | Instructions +1.02% | 4291 | 127801 | 5.8 | 2.0 | 0.9 | 28000 | — | 234144940137 (index 89.432538, f9abec09) |
 | 2027-01-01 00:26:24 | ffd49291 | `Rec.layoutInC` gives C's layout of a record that crosses to C (#1251) | 496820 | 8753 | 8110 | 7611 | 22194816 | 1501.8 | 1537.4 | eric-pc x64-windows | busy machine | 4219 | 127812 | 12.0 | 1.9 | 0.4 | 27500 | — | 234213833610 (index 89.434791, per 1000 lines) |
 | 2027-01-01 00:50:39 | 6b006e4d | The record of a resolve is named among the kinds of the cache, and a refused build of a warm cache compiles twice | 498796 | 8575 | 8734 | 6970 | 22262528 | 1504.6 | 1539.4 | eric-pc x64-windows | Peak MB +0.9% | 4230 | 127850 | 4.3 | 2.7 | 0.0 | 27206 | — | 235268949877 (index 89.548956, per 1000 lines) |
+| 2027-01-01 00:52:29 | c5d19469 | The fuzzer's ownership lane answers deferred replies | 498796 | 8625 | 8321 | 7079 | 22262528 | 1509.1 | 1543.5 | eric-pc x64-windows | Peak MB +1.2% since 6b006e4d | 4240 | 127850 | 4.6 | 3.8 | 0.3 | 27187 | — | 235784932092 (index 89.519438, 6b006e4d) |
 
 ## Accepted rises
 
@@ -4173,6 +4174,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 00:17:54 | 1954db89 | eric-pc x64-windows | 6 | 50785096 | 9181.2 | 63093 | 1007.5 | 1.994 | 5.80 | 4.28 | — | 31396890 | 2.001 |
 | 2027-01-01 00:26:24 | ffd49291 | eric-pc x64-windows | 6 | 50785133 | 9181.2 | 62640 | 1007.1 | 1.994 | 6.10 | 4.40 | — | 31396927 | 2.001 |
 | 2027-01-01 00:50:39 | 6b006e4d | eric-pc x64-windows | 6 | 50813491 | 9184.7 | 64187 | 1011.8 | 1.994 | 6.24 | 4.37 | — | 31412569 | 2.001 |
+| 2027-01-01 00:52:29 | c5d19469 | eric-pc x64-windows | 6 | 50813491 | 9184.7 | 64546 | 1011.1 | 1.994 | 6.15 | 4.46 | — | 31412569 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
