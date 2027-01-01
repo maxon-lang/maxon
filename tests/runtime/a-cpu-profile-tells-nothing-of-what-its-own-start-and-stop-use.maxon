@@ -11,6 +11,7 @@
 // unsupported-targets: wasm32-wasi
 // expect-scheduler: used
 //> the start works: stored, started
+//> the start worked on one thread: yes
 //> the stop works: stored
 //> the profile tells one period at most: yes
 
@@ -20,6 +21,20 @@ let testRate = 1000 as Count
 
 // What each works more, in tenths of a period.
 let testTenths = 50 as Count
+
+// What the hook records: the words of the work, whether it worked where the start stored the mark, where the start had started and where the stop stored it, and
+// whether the start's two points were on the thread that calls it. It prints nothing: a print may leave the green thread on another thread.
+let testWordsOffset = 0 as Count
+
+let testStoredOffset = 8 as Count
+
+let testStartedOffset = 16 as Count
+
+let testStopStoredOffset = 24 as Count
+
+let testMovedOffset = 32 as Count
+
+let testRecordBytes = 40 as Count
 
 function main() returns ExitCode
 	#if os(Windows) or os(Linux) or os(macOS)
@@ -35,18 +50,26 @@ end 'main'
 		// The work stands for the runtime's own code, which no stop of a green thread breaks off.
 		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
 		let profile = __Raw.addressFromBits(__Raw.cpuProfileAddress())
-		__Raw.storeAddress(profile, offset: cpuProfileHookWordOffset, value: words)
+		let record = keep(testRecordBytes)
+		fillWords(record, bytes: testRecordBytes, word: 0)
+		__Raw.storeAddress(record, offset: testWordsOffset, value: words)
+		__Raw.storeAddress(profile, offset: cpuProfileHookWordOffset, value: record)
 		__Raw.storeReleaseAt(profile, offset: cpuProfileHookOffset, value: __Raw.codeAddress("testAsks"))
-		print("the start works:")
 		let (started, startError) = startCpuProfile(testPath, rate: testRate)
 		if started != CpuProfileStart.started then panic("no profile started, errno {startError}")
-		print("\nthe stop works:")
 		let (file, length) = cpuProfileEnded(testPath)
 		let first = __Raw.displace(file, bytes: mxcpuHeaderBytes)
 		let past = __Raw.displace(file, bytes: length)
 		let samples = recordsOf(first, past: past, tag: mxcpuRecSample)
 		let lost = lostTold(first, past: past)
 		let few = __Raw.wrappingAdd(samples, right: lost) <= 1
+		print("the start works:")
+		if __Raw.loadWordAt(record, offset: testStoredOffset) == set then print(" stored")
+		if __Raw.loadWordAt(record, offset: testStartedOffset) == set then print(", started")
+		print("\n")
+		reportIs("the start worked on one thread", ok: __Raw.loadWordAt(record, offset: testMovedOffset) == unset)
+		print("the stop works:")
+		if __Raw.loadWordAt(record, offset: testStopStoredOffset) == set then print(" stored")
 		print("\n")
 		reportIs("the profile tells one period at most", ok: few)
 		if not few then print("{samples} samples and {lost} lost\n")
@@ -57,9 +80,15 @@ end 'main'
 	function testAsks(what Count, first Count, second Count) returns Count
 		let stored = what == profileHookWalkStep and second == testStepStored
 		if not stored and what != profileHookStarted then return 0
-		let words = __Raw.loadAddress(__Raw.addressFromBits(__Raw.cpuProfileAddress()), offset: cpuProfileHookWordOffset)
+		let record = __Raw.loadAddress(__Raw.addressFromBits(__Raw.cpuProfileAddress()), offset: cpuProfileHookWordOffset)
+		let words = __Raw.loadAddress(record, offset: testWordsOffset)
 		worksFor(words, tenths: testTenths, from: ownUse(words))
-		print(" stored" if stored else ", started")
+		// The start has started before its stop stores, and gives the hook the thread that calls it.
+		let stops = stored and __Raw.loadWordAt(record, offset: testStartedOffset) == set
+		if not stored and first != __Raw.threadContext() then __Raw.storeWordAt(record, offset: testMovedOffset, value: set)
+		var worked = testStartedOffset
+		if stored then worked = testStopStoredOffset if stops else testStoredOffset
+		__Raw.storeWordAt(record, offset: worked, value: set)
 		return 0
 	end 'testAsks'
 #endif
