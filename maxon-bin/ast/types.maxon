@@ -1931,8 +1931,9 @@ export type TypeSlot implements SealedSlot
 	var carriesFunctionCache as table.IntMap with bool
 	var heldInPlaceCache as table.IntMap with bool
 	var unionCache as table.IntMap with UnionSummary
-	// reaches are the answers of answerOfParts that the task keeps.
+	// reaches are the answers of answerOfParts that the task keeps, which it does where keepsReaches.
 	var reaches as ReachMaps
+	var keepsReaches as bool
 	// scratchCleared is whether this slot's dead scratch maps were cleared before freezing into a shared prefix.
 	var scratchCleared as bool
 
@@ -1947,8 +1948,19 @@ export type TypeSlot implements SealedSlot
 	// none is a slot that holds nothing and makes nothing: what stands where a slot was lent, and what work that makes no type
 	// reads through, which reads every slot in the project's table.
 	export static function none() returns TypeSlot
-		return TypeSlot{slot: scratchSlot, parts: StagedParts.new(), phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.empty(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), layouts: LayoutViews.create(0), carriesFunctionCache: table.IntMap.new(), heldInPlaceCache: table.IntMap.new(), unionCache: table.IntMap.new(), reaches: ReachMaps.create(0), scratchCleared: false}
+		return TypeSlot{slot: scratchSlot, parts: StagedParts.new(), phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.empty(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), layouts: LayoutViews.create(0), carriesFunctionCache: table.IntMap.new(), heldInPlaceCache: table.IntMap.new(), unionCache: table.IntMap.new(), reaches: ReachMaps.create(0), keepsReaches: false, scratchCleared: false}
 	end 'none'
+
+	// whileTypesStand has the answers about the parts of types kept until typesChange, in a stage that may still write a type: the
+	// caller writes none in between.
+	export function whileTypesStand(mutates self)
+		keepsReaches = true
+	end 'whileTypesStand'
+
+	export function typesChange(mutates self)
+		keepsReaches = false
+		reaches = ReachMaps.create(0)
+	end 'typesChange'
 
 	// keptReach is the answer kept of the declaration origin to the question at place.
 	function keptReach(place Count, origin TypeID) returns PartsAnswer throws Miss
@@ -2021,7 +2033,7 @@ export type TypeSlot implements SealedSlot
 
 	function besideOf(consumes held StagedParts with TypeEntryList, writing Count) returns TypeSlot
 		requireScratch("shapeIndex")
-		return TypeSlot{slot: slot, parts: held, phase: writing, shapeIndex: shapeIndex.clone(), reads: reads.clone(), imported: imported.clone(), shells: ShellList.create(0), layouts: LayoutViews.create(0), carriesFunctionCache: table.IntMap.new(), heldInPlaceCache: table.IntMap.new(), unionCache: table.IntMap.new(), reaches: ReachMaps.create(0), scratchCleared: false}
+		return TypeSlot{slot: slot, parts: held, phase: writing, shapeIndex: shapeIndex.clone(), reads: reads.clone(), imported: imported.clone(), shells: ShellList.create(0), layouts: LayoutViews.create(0), carriesFunctionCache: table.IntMap.new(), heldInPlaceCache: table.IntMap.new(), unionCache: table.IntMap.new(), reaches: ReachMaps.create(0), keepsReaches: false, scratchCleared: false}
 	end 'besideOf'
 
 	// readFrom makes slots the slots the slot reads besides its own and sharedSlot: what its index found of the slots that
@@ -2654,6 +2666,8 @@ function beginTypeSegment(mutates held TypeSlot, segment Count, reads TypeTable,
 	held.heldInPlaceCache = table.IntMap.new()
 	held.unionCache = table.IntMap.new()
 	held.reaches = ReachMaps.create(0)
+	// The stage declare writes the last field, case and mark of a type.
+	held.keepsReaches = segment > Phase.declare.ordinal
 	held.seal(segmentList(segment, kind: nominalTypes))
 	importShapes(held, reads: reads, inputs: inputs)
 end 'beginTypeSegment'
