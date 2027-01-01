@@ -301,7 +301,7 @@ end 'signatureOf'
 function expectPlainFunction(u CodeUnit, expected String, label String)
 	expectWasmHex(u.asm.code, expected: expected, label: label)
 	let f = signatureOf(u, at: 0)
-	if f.words != 1 or f.throwing then panic("{label} is {f.words} words, throwing {f.throwing}")
+	if f.params.count() != 1 or f.throws() then panic("{label} is {f.params.count()} words, throwing {f.throws()}")
 end 'expectPlainFunction'
 
 test 'wasm the body of a function of one block is its instructions, with the result after its two words'
@@ -343,7 +343,7 @@ test 'wasm a function that throws returns its error as a third word, and the cal
 	let thrower = unitOf(p, f: halfFunction(half))
 	expectWasmHex(thrower.asm.code, expected: "0340024002400240200b0e03000102020b200021014201210220012002832103200342005204404101210b0c03054102210b0c030b0b420121044200420020040f0b42022105200120057f21062006420042000f0b00", label: "half")
 	let signature = signatureOf(thrower, at: 0)
-	if signature.words != 1 or not signature.throwing then panic("half is {signature.words} words, throwing {signature.throwing}")
+	if signature.params.count() != 1 or not signature.throws() then panic("half is {signature.params.count()} words, throwing {signature.throws()}")
 	var b = ir.FnBuilder.new(caller, name: "main", paramCount: 0)
 	let result = callHalf(b, half: half, value: 4, fails: 1, goesOn: 2)
 	b.finish(ir.newRet(result))
@@ -397,12 +397,12 @@ test 'wasm a program is linked into a component that holds its module, which exp
 	end 'exports'
 end 'wasm a program is linked into a component that holds its module, which exports run, cabi_realloc and its memory'
 
-// wasmNamingFunction gives u a function of words, whose code takes the index of each function of codeNames and the address
+// wasmNamingFunction gives u a function of the type of signature, whose code takes the index of each function of codeNames and the address
 // of each datum of dataNames, and gives 0.
-function wasmNamingFunction(mutates u CodeUnit, symbol String, words Count, codeNames StringArray, dataNames StringArray = StringArray.create(0))
+function wasmNamingFunction(mutates u CodeUnit, symbol String, consumes signature WasmSignature, codeNames StringArray, dataNames StringArray = StringArray.create(0))
 	u.beginSection(SectionKind.compiled)
 	u.defineFunction(symbol, instance: false)
-	u.beginWasmFunction(WasmSignature.make(words, throwing: false))
+	u.beginWasmFunction(signature)
 	for name in codeNames 'code'
 		wasmTake(u, kind: FixupKind.wasmIndex, symbol: name)
 	end 'code'
@@ -413,6 +413,15 @@ function wasmNamingFunction(mutates u CodeUnit, symbol String, words Count, code
 	result.i64Const(0)
 	u.asm.code.append(result.bytes())
 end 'wasmNamingFunction'
+
+// wasmPlainFunctions gives u the allocator that a component calls and a function of the type of a routine for each symbol, none of which names
+// anything.
+function wasmPlainFunctions(mutates u CodeUnit, symbols StringArray)
+	wasmNamingFunction(u, symbol: wasmReallocSymbol, signature: WasmSignature.make([asAddress, asNumber, asNumber, asNumber], first: asAddress), codeNames: StringArray.create(0))
+	for symbol in symbols 'symbols'
+		wasmNamingFunction(u, symbol: symbol, signature: routineSignature(), codeNames: StringArray.create(0))
+	end 'symbols'
+end 'wasmPlainFunctions'
 
 // wasmTake writes into u the code that takes the value of symbol by a fixup of the kind, and drops it.
 function wasmTake(mutates u CodeUnit, kind FixupKind, symbol String)
@@ -429,12 +438,11 @@ function linkNaming(codeNames StringArray, dataNames StringArray)
 	var u = CodeUnit.new()
 	var entryCode = [wasmReallocSymbol] as StringArray
 	entryCode.append(codeNames.clone())
-	wasmNamingFunction(u, symbol: ir.rtSymbol(ir.Rt.rtEntry), words: routineWords, codeNames: entryCode, dataNames: dataNames)
-	wasmNamingFunction(u, symbol: wasmReallocSymbol, words: 4, codeNames: StringArray.create(0))
-	wasmNamingFunction(u, symbol: namedFunction, words: routineWords, codeNames: StringArray.create(0))
+	wasmNamingFunction(u, symbol: ir.rtSymbol(ir.Rt.rtEntry), signature: routineSignature(), codeNames: entryCode, dataNames: dataNames)
+	wasmPlainFunctions(u, symbols: [namedFunction])
 	u.beginSection(SectionKind.routine)
 	u.defineFunction(interfaceTable, instance: true)
-	beginTableEntry(u, a: ast.TargetArch.wasm32, signature: routineSignature())
+	beginTypedRoutine(u, a: ast.TargetArch.wasm32, signature: routineSignature())
 	RoutineOp.ret.emit(u, a: ast.TargetArch.wasm32)
 	defineCodeWord(u, symbol: codeWord, named: namedFunction, instance: false)
 	_ = linkedAlone(u, platform: ast.Target.make(ast.TargetArch.wasm32, system: ast.TargetSystem.wasi))
@@ -469,10 +477,8 @@ let wasmCodeMarker = 0x1122334455667788 as ir.Word
 test 'wasm a word of data that names code holds the function\'s index in the table, and code that only dead data names has none'
 	let entry = ir.rtSymbol(ir.Rt.rtEntry)
 	var u = CodeUnit.new()
-	wasmNamingFunction(u, symbol: entry, words: routineWords, codeNames: [wasmReallocSymbol, namedFunction], dataNames: [codeWord])
-	wasmNamingFunction(u, symbol: wasmReallocSymbol, words: 4, codeNames: StringArray.create(0))
-	wasmNamingFunction(u, symbol: unnamedFunction, words: routineWords, codeNames: StringArray.create(0))
-	wasmNamingFunction(u, symbol: namedFunction, words: routineWords, codeNames: StringArray.create(0))
+	wasmNamingFunction(u, symbol: entry, signature: routineSignature(), codeNames: [wasmReallocSymbol, namedFunction], dataNames: [codeWord])
+	wasmPlainFunctions(u, symbols: [unnamedFunction, namedFunction])
 	let at = u.data.startPiece(false)
 	target.pushU64(u.data.bytes, v: ir.bitsOfWord(wasmCodeMarker))
 	pushCodePointer(u.data, symbol: namedFunction)

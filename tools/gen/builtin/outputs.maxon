@@ -320,38 +320,86 @@ function rtFunctionsText(t Types, runtime RuntimeTable, built Built) returns Str
 	end 'functions'
 	let fnsSplit = output.splitRows("rtFunctions", params: "b ast.Builtins, mutates fns RtFunctionList", args: "b, fns: fns", rows: rows)
 	sb = "{sb}{fnsSplit.body}\treturn fns\nend 'rtFunctions'\n{fnsSplit.parts}"
-	sb = "{sb}\n// rtGives is what a call holds that calls the function that defines an entry, by the type that the function declares its result of.\nfunction rtGives(r Rt) returns Representation\n\treturn match r 'entry'\n"
-	for what in EntryResult.allCases 'results'
+	sb = "{sb}\n// rtGives is what a call holds that calls the function that defines an entry, by the type that the function declares its result of.\nexport function rtGives(r Rt) returns Representation\n\treturn match r 'entry'\n"
+	for what in EntryWord.allCases 'results'
 		var names = StringArray.create(0)
-		if what == EntryResult.word then names.push("rtNone")
+		if what == EntryWord.word then names.push("rtNone")
 		for e in runtime.entries 'entries'
 			if entryResultOf(built, name: e.name) == what then names.push("rt{e.name}")
 		end 'entries'
 		if names.count() > 0 then sb = "{sb}\t\t{names.joined(separator: " or\n\t\t")} gives Representation.{what.name}\n"
 	end 'results'
-	return "{sb}\tend 'entry'\nend 'rtGives'\n"
+	return "{sb}\tend 'entry'\nend 'rtGives'\n\n{entryParametersText(runtime, built: built)}"
 end 'rtFunctionsText'
 
-// EntryResult is what a function of the runtime gives, named as the representations of the IR (ir.Representation) are.
-enum EntryResult
+// PassedAlike are the entries whose functions take the same, and what that is, as the elements of an array.
+type PassedAlike
+	var held as String
+	var names as StringArray
+
+	static function make(held String, name String) returns PassedAlike
+		return PassedAlike{held: held.clone(), names: [name.clone()] as StringArray}
+	end 'make'
+end 'PassedAlike'
+
+// entryParametersText is the function of the IR that says what each entry is passed, by the types of the parameters of the function that
+// defines it.
+function entryParametersText(runtime RuntimeTable, built Built) returns String
+	var rows = [PassedAlike.make("", name: "rtNone")] as Array with PassedAlike
+	for e in runtime.entries 'entries'
+		let held = entryParametersOf(built, name: e.name)
+		for i in 0 upto rows.count() 'alike'
+			if rows.get(i).held == held 'known'
+				rows.get(i).names.push("rt{e.name}")
+				continue 'entries'
+			end 'known'
+		end 'alike'
+		rows.push(PassedAlike.make(held, name: "rt{e.name}"))
+	end 'entries'
+	var sb = "// rtPassed is what each argument holds of a call of the function that defines an entry, by the types of its parameters.\nexport function rtPassed(r Rt) returns Array with Representation\n\treturn match r 'entry'\n"
+	for row in rows 'rows'
+		let value = "Array.create(0)" if row.held == "" else "[{row.held}]"
+		sb = "{sb}\t\t{row.names.joined(separator: " or\n\t\t")} gives {value}\n"
+	end 'rows'
+	return "{sb}\tend 'entry'\nend 'rtPassed'\n"
+end 'entryParametersText'
+
+// entryParametersOf is what the parameters hold of the function that defines the entry of the name, as elements of an array.
+function entryParametersOf(built Built, name String) returns String
+	var held = StringArray.create(0)
+	for r in built.rtFuncs 'functions'
+		if r.entry.name != name then continue 'functions'
+		for p in r.params 'params'
+			held.push("Representation.{entryWordOf(p.ty.name).name}")
+		end 'params'
+	end 'functions'
+	return held.joined(separator: ", ")
+end 'entryParametersOf'
+
+// EntryWord is what a function of the runtime takes or gives, named as the representations of the IR (ir.Representation) are.
+enum EntryWord
 	string
 	dataAddress
 	taggedReference
 	codeReference
 	word
-end 'EntryResult'
+end 'EntryWord'
+
+// entryWordOf is what a value of a type of the runtime's entries holds.
+function entryWordOf(name String) returns EntryWord
+	if name == stringName then return EntryWord.string
+	if name == "Address" then return EntryWord.dataAddress
+	if name == "TaggedAddress" then return EntryWord.taggedReference
+	if name == "Code" then return EntryWord.codeReference
+	return EntryWord.word
+end 'entryWordOf'
 
 // entryResultOf is what the runtime's function that defines the entry of the name gives, a word for an entry that none defines.
-function entryResultOf(built Built, name String) returns EntryResult
+function entryResultOf(built Built, name String) returns EntryWord
 	for r in built.rtFuncs 'functions'
-		if r.entry.name != name then continue 'functions'
-		if r.result.name == stringName then return EntryResult.string
-		if r.result.name == "Address" then return EntryResult.dataAddress
-		if r.result.name == "TaggedAddress" then return EntryResult.taggedReference
-		if r.result.name == "Code" then return EntryResult.codeReference
-		return EntryResult.word
+		if r.entry.name == name then return entryWordOf(r.result.name)
 	end 'functions'
-	return EntryResult.word
+	return EntryWord.word
 end 'entryResultOf'
 
 // intrinsicsText is maxon-bin/ir's dispatch from an intrinsic to its lowering: the call of its runtime entry with its arguments

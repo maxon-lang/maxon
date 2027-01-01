@@ -123,6 +123,11 @@ function wordAs(mutates l Lowerer, v Reg, form RegForm) returns Reg
 	return d
 end 'wordAs'
 
+// asNumberWord is the word of v as a number, which the first word of a String is, whatever v is made as.
+function asNumberWord(mutates l Lowerer, v Reg) returns Reg
+	return wordAs(l, v: v, form: RegForm.number) if l.b.f.holdsAt(v) == Representation.dataAddress else v
+end 'asNumberWord'
+
 function lowerRawAddressBits(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	return wordAs(l, v: argAt(args, index: 0), form: RegForm.number)
 end 'lowerRawAddressBits'
@@ -324,7 +329,8 @@ function lowerRawStoreString(mutates l Lowerer, p ast.Project, ms ast.ModuleStat
 	let word = ownedWord(l, length: argAt(args, index: 3), ascii: argAt(args, index: 4))
 	let at = argAddress(l, args: args)
 	let bytesAt = binConst(l, op: BinOp.binAdd, a: at, value: countWord(stringBytesOffset), unsigned: true)
-	emit(l, i: newStoreRaw(bytesAt, src: argAt(args, index: 2), width: RawWidth.width64))
+	let bytes = asNumberWord(l, v: argAt(args, index: 2))
+	emit(l, i: newStoreRaw(bytesAt, src: bytes, width: RawWidth.width64))
 	let wordAt = binConst(l, op: BinOp.binAdd, a: at, value: countWord(stringWordOffset), unsigned: true)
 	emit(l, i: newStoreRaw(wordAt, src: word, width: RawWidth.width64))
 	return konst(l, value: 0 as Word)
@@ -469,15 +475,22 @@ function lowerRawAskWholeStack(mutates l Lowerer, p ast.Project, ms ast.ModuleSt
 	return konst(l, value: 0 as Word)
 end 'lowerRawAskWholeStack'
 
+// lowerRawFramePointer is the address of the function's own frame record, as the number that it is where the call is of a Count.
 function lowerRawFramePointer(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let d = newReg(l, kind: IrKind.kindScalar)
+	let record = frameRecord(l)
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info(p).fn).retTy == p.builtins.addressTy then return record
+	return asNumberWord(l, v: record)
+end 'lowerRawFramePointer'
+
+function frameRecord(mutates l Lowerer) returns Reg
+	let d = newAddress(l)
 	emit(l, i: newFramePointer(d))
 	return d
-end 'lowerRawFramePointer'
+end 'frameRecord'
 
 // lowerRawReturnAddress reads the return slot of the function's own frame record, a word above the caller's record.
 function lowerRawReturnAddress(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let frame = lowerRawFramePointer(l, p: p, ms: ms, c: c, recv: recv, args: args)
+	let frame = frameRecord(l)
 	return loadWordAt(l, w: frame, offset: wordBytes)
 end 'lowerRawReturnAddress'
 

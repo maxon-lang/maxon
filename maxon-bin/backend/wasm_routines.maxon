@@ -1,23 +1,24 @@
 // The routines as WebAssembly: the drop and copy routines, the tables of interface values, the starts and the other code that
 // RoutineOp writes, translated at the link from the steps their sections recorded (CodeUnit.steps), so that the routines have
 // the one writer there is, and no second one for a target that has no registers. The registers the routines work in are locals
-// of the function, as are the words of its arguments; a frame is a part of the shadow stack, whose top its frame register holds;
+// of the function, as are the words of its arguments, each of the type that what it holds is carried in; a frame is a part of the shadow stack, whose top its frame register holds;
 // a label is a block of the dispatcher that a function of several blocks has; a call is a call of the function a symbol names,
 // with as many of the argument words as that function takes, and takes the result words it gives.
 
 // WasmPlan is what a translation reads of the link: the function index of each live symbol of code and the address of each of data,
 // the type of each function, and the module's types.
 type WasmPlan
+	// words writes what depends on how a word is carried.
+	let words as WasmWords
 	var codeIndices as table.StringMap with Count
 	var dataAddresses as table.StringMap with Count
-	// signatures hold the type of each symbol of code, as words twice and one more where it throws.
+	// typed are the types of the symbols of code, and signatures where each symbol's is among them.
+	var typed as WasmSignatures
 	var signatures as table.StringMap with Count
-	// givens hold, by the same symbol, how many words the function gives back beside its result.
-	var givens as table.StringMap with Count
 	var module as WasmModuleBuilder
 
-	static function new(consumes module WasmModuleBuilder) returns WasmPlan
-		return WasmPlan{codeIndices: table.StringMap.new(), dataAddresses: table.StringMap.new(), signatures: table.StringMap.new(), givens: table.StringMap.new(), module: module}
+	static function new(consumes module WasmModuleBuilder, addressBytes Count) returns WasmPlan
+		return WasmPlan{words: WasmWords.of(addressBytes), codeIndices: table.StringMap.new(), dataAddresses: table.StringMap.new(), typed: WasmSignatures.create(0), signatures: table.StringMap.new(), module: module}
 	end 'new'
 
 	// codeIndexOf is what a code reference to symbol holds, and dataAddressOf what a data address of it does.
@@ -38,44 +39,36 @@ type WasmPlan
 		return "link: '{symbol}' is named by {given}, and the link keeps no definition of it"
 	end 'refusalOf'
 
-	function signatureOf(symbol String) returns WasmSignature
+	function signatureOf(symbol String) returns borrowed WasmSignature
 		let slot = try self.signatures.find(symbol) otherwise panic("{self.refusalOf(symbol, given: "a code reference")}")
-		let packed = self.signatures.valueAt(slot)
-		let at = try self.givens.find(symbol) otherwise panic("link: a routine calls {symbol}, which the link keeps no code of")
-		return WasmSignature.giving(packed / 2, throwing: packed mod 2 == 1, given: self.givens.valueAt(at))
+		return try self.typed.get(self.signatures.valueAt(slot)) otherwise panic("link: a routine calls {symbol}, which the link keeps no code of")
 	end 'signatureOf'
 
 	function keepData(mutates self, symbol String, address Count)
 		self.dataAddresses.insert(symbol.clone(), value: address)
 	end 'keepData'
 
-	function keepCode(mutates self, symbol String, index Count, signature WasmSignature)
+	function keepCode(mutates self, symbol String, index Count, consumes signature WasmSignature)
 		self.codeIndices.insert(symbol.clone(), value: index)
-		self.signatures.insert(symbol.clone(), value: target.sum(try signature.words * 2 otherwise panic("link: a function of more words than memory"), b: 1 if signature.throwing else 0))
-		self.givens.insert(symbol.clone(), value: signature.given)
+		self.signatures.insert(symbol.clone(), value: self.typed.count())
+		self.typed.push(signature)
 	end 'keepCode'
 
 	// typeOf is the index in the module's types of the type of a signature.
 	function typeOf(mutates self, signature WasmSignature) returns Count
-		var params = WasmTypeList.create(0)
-		for _ in 0 upto signature.words 'words'
-			params.push(WasmValType.i64)
-		end 'words'
-		var results = WasmTypeList.create(0)
-		for _ in 0 upto wasmResultWords(signature) 'results'
-			results.push(WasmValType.i64)
-		end 'results'
+		let params = self.words.types(signature.params)
+		let results = self.words.types(signature.results())
 		return self.module.internFuncType(params, results: results)
 	end 'typeOf'
 end 'WasmPlan'
 
-// wasmResultWords is how many words a function of a signature gives: its value's, its error where it throws, and those it gives back.
-function wasmResultWords(signature WasmSignature) returns Count
-	let value = target.sum(wasmValueResultWords, b: 1) if signature.throwing else wasmValueResultWords
-	return target.sum(value, b: signature.given)
-end 'wasmResultWords'
+typealias WasmSignatures = Array with WasmSignature
 
-// RoutineLocals is where the registers of a routine are among the locals of its function.
+// routineRegisters is how many locals hold the registers of a routine that are no arguments, and the word of a step's own.
+let routineRegisters = 13 as Count
+
+// RoutineLocals is where the registers of a routine are among the locals of its function. Each has a second local from twins on, of the other
+// type, where an i32 carries a reference: a register of a routine holds a number in one part of it and an address in another.
 type RoutineLocals
 	var arguments as Count
 	var base as Count
@@ -83,12 +76,12 @@ type RoutineLocals
 	var frameLow as Count
 	var address as Count
 	var scratch as Count
+	var twins as Count
 
 	static function layout(arguments Count) returns RoutineLocals
 		let base = arguments
-		let registers = 13 as Count
-		let ints = target.sum(base, b: registers)
-		return RoutineLocals{arguments: arguments, base: base, pc: target.sum(ints, b: 2), frameLow: ints, address: target.sum(ints, b: 1), scratch: target.sum(base, b: 12)}
+		let ints = target.sum(base, b: routineRegisters)
+		return RoutineLocals{arguments: arguments, base: base, pc: target.sum(ints, b: 2), frameLow: ints, address: target.sum(ints, b: 1), scratch: target.sum(base, b: 12), twins: target.sum(ints, b: 3)}
 	end 'layout'
 
 	// register is the local of a register of the routines by its role: the roles of the first three arguments are those
@@ -114,46 +107,101 @@ type RoutineLocals
 	end 'register'
 end 'RoutineLocals'
 
+// RegisterHeld is what the steps up to a place leave in a register of a routine: nothing, a word that an i32 carries or one that an i64 does,
+// or one of the two by the path that came there.
+enum RegisterHeld
+	nothing
+	narrow
+	whole
+	either
+end 'RegisterHeld'
+
+typealias RegistersHeld = Array with RegisterHeld
+
 // RoutineBody is a function being written from steps: its instructions, the locals it declares, and where the dispatcher is.
 type RoutineBody
 	var body as WasmBody
+	let words as WasmWords
 	var locals as RoutineLocals
 	var signature as WasmSignature
 	var blocks as Count
 	var block as Count
 	var labelBlock as WasmCounts
+	// held is what each register holds where the step being written runs, by its local, and heldAt what it holds where a branch to a label runs,
+	// by the label. Both are empty where an i64 carries every word.
+	var held as RegistersHeld
+	var heldAt as Array with RegistersHeld
+	// runs is whether the step being written is reached from the one before it.
+	var runs as bool
 
-	static function make(consumes locals RoutineLocals, consumes signature WasmSignature, blocks Count) returns RoutineBody
-		return RoutineBody{body: WasmBody.make(), locals: locals, signature: signature, blocks: blocks, block: 0, labelBlock: WasmCounts.create(0)}
+	static function make(consumes locals RoutineLocals, words WasmWords, consumes signature WasmSignature, blocks Count) returns RoutineBody
+		var held = RegistersHeld.create(0)
+		if words.narrows(ir.Representation.dataAddress) 'narrow'
+			for what in signature.params 'params'
+				held.push(RegisterHeld.narrow if words.narrows(what) else RegisterHeld.whole)
+			end 'params'
+			for _ in held.count() upto locals.frameLow 'rest'
+				held.push(RegisterHeld.nothing)
+			end 'rest'
+		end 'narrow'
+		return RoutineBody{body: WasmBody.make(), words: words.clone(), locals: locals, signature: signature, blocks: blocks, block: 0, labelBlock: WasmCounts.create(0), held: held, heldAt: Array.create(0), runs: true}
 	end 'make'
 
-	function get(mutates self, r RoutineReg)
-		self.body.localGet(self.locals.register(r))
+	// carrying is the local of the register at place that carries a word as an i32, or as an i64: its own where that has the type, else its twin.
+	function carrying(place Count, narrow bool) returns Count
+		let own = place < self.signature.params.count() and self.words.narrows(table.itemAt(self.signature.params, at: place))
+		return place if own == narrow else target.sum(self.locals.twins, b: place)
+	end 'carrying'
+
+	// read pushes the register at place as a word that is what. A reference in it is read as the number that it is where a number is wanted,
+	// and a number as no reference but by a recast. spare is whether the word may be one that nobody reads, such as an argument that a callee
+	// takes by the routines' convention alone.
+	function read(mutates self, place Count, what ir.Representation, spare bool = false)
+		if self.held.isEmpty() 'whole'
+			self.body.localGet(place)
+			return
+		end 'whole'
+		let narrow = self.words.narrows(what)
+		let holds = table.itemAt(self.held, at: place)
+		if holds == RegisterHeld.narrow and not narrow 'number'
+			self.body.localGet(self.carrying(place, narrow: true))
+			self.words.widen(self.body)
+			return
+		end 'number'
+		let wanted = RegisterHeld.narrow if narrow else RegisterHeld.whole
+		if holds != wanted and not (spare and not narrow) then panic("link: a step of a routine reads register {place}, which holds {holds.name}, as a {what.name}")
+		self.body.localGet(self.carrying(place, narrow: narrow))
+	end 'read'
+
+	// write pops a word that is what into the register at place.
+	function write(mutates self, place Count, what ir.Representation)
+		if self.held.isEmpty() 'whole'
+			self.body.localSet(place)
+			return
+		end 'whole'
+		let narrow = self.words.narrows(what)
+		self.body.localSet(self.carrying(place, narrow: narrow))
+		table.setItemAt(self.held, at: place, value: RegisterHeld.narrow if narrow else RegisterHeld.whole)
+	end 'write'
+
+	function get(mutates self, r RoutineReg, what ir.Representation = ir.Representation.word)
+		self.read(self.locals.register(r), what: what)
 	end 'get'
 
-	function set(mutates self, r RoutineReg)
-		self.body.localSet(self.locals.register(r))
+	function set(mutates self, r RoutineReg, what ir.Representation = ir.Representation.word)
+		self.write(self.locals.register(r), what: what)
 	end 'set'
 
-	function getArg(mutates self, index Count)
-		self.body.localGet(index)
-	end 'getArg'
-
-	function setArg(mutates self, index Count)
-		self.body.localSet(index)
-	end 'setArg'
+	// getNumber pushes a register that is what as the number that it is.
+	function getNumber(mutates self, r RoutineReg, what ir.Representation)
+		self.get(r, what: what)
+		self.words.turn(self.body, was: what, what: ir.Representation.word)
+	end 'getNumber'
 
 	// address pushes the i32 address of the word a register holds plus disp, and gives the displacement left for the access.
-	function address(mutates self, base RoutineReg, disp FullRangeInt) returns Count
-		self.get(base)
-		if disp >= 0 and disp <= wasmMaxOffset 'near'
-			self.body.i32WrapI64()
-			return disp as Count
-		end 'near'
-		self.body.i64Const(disp)
-		self.body.i64Add()
-		self.body.i32WrapI64()
-		return 0
+	function address(mutates self, base RoutineReg, disp Imm32) returns Count
+		self.get(base, what: ir.Representation.dataAddress)
+		return self.words.toMemory(self.body, what: ir.Representation.dataAddress, disp: disp as FullRangeInt)
 	end 'address'
 
 	// jump goes to the block of a label, in extra more regions than the block's own.
@@ -163,8 +211,33 @@ type RoutineBody
 		self.body.localSet(self.locals.pc)
 		let wrappers = try self.blocks - 1 - self.block otherwise panic("link: a block past the routine's")
 		self.body.br(target.sum(wrappers, b: extra))
+		if self.held.isEmpty() then return
+		while self.heldAt.count() <= (label as Count) 'room'
+			self.heldAt.push(RegistersHeld.create(0))
+		end 'room'
+		table.setItemAt(self.heldAt, at: label as Count, value: heldWhereMet(table.itemAt(self.heldAt, at: label as Count), other: self.held))
 	end 'jump'
+
+	// arrive begins the steps of a label: a register holds what each way there leaves in it. A branch back to the label is not seen.
+	function arrive(mutates self, label LabelID)
+		if self.held.isEmpty() then return
+		let at = label as Count
+		let jumped = at < self.heldAt.count() and not table.itemAt(self.heldAt, at: at).isEmpty()
+		if jumped then self.held = heldWhereMet(table.itemAt(self.heldAt, at: at), other: self.held) if self.runs else table.itemAt(self.heldAt, at: at).clone()
+		self.runs = true
+	end 'arrive'
 end 'RoutineBody'
+
+// heldWhereMet is what the registers hold where two ways meet, the first of which may be none yet.
+function heldWhereMet(held RegistersHeld, other RegistersHeld) returns RegistersHeld
+	if held.isEmpty() then return other.clone()
+	var out = RegistersHeld.create(0)
+	for i in 0 upto held.count() 'registers'
+		let one = table.itemAt(held, at: i)
+		out.push(one if one == table.itemAt(other, at: i) else RegisterHeld.either)
+	end 'registers'
+	return out
+end 'heldWhereMet'
 
 // routineArgumentWords is how many argument words the steps of a routine may read: its own, the first three, which the roles of
 // the arguments are, and those of the functions it calls or jumps to.
@@ -179,15 +252,16 @@ end 'routineArgumentWords'
 // stepArgumentWords is how many argument words a step reads or writes.
 function stepArgumentWords(plan WasmPlan, op RoutineOp) returns Count
 	return match op 'op'
-		loadArgWord(index, _, _) gives table.successor(index)
-		argFrom(index, from) gives table.successor(maxOf(index, b: from))
-		argOfRole(index, _) gives table.successor(index)
-		roleOfArg(_, index) gives table.successor(index)
-		addImmArg(index, _) gives table.successor(index)
-		callSymbol(symbol) gives plan.signatureOf(symbol).words
-		jumpSymbol(symbol) gives plan.signatureOf(symbol).words
-		tailSymbol(symbol) gives plan.signatureOf(symbol).words
-		callRegister(_) gives routineWords
+		loadArgWord(index, _, _, _) gives table.successor(index)
+		argFrom(index, from, _) gives table.successor(maxOf(index, b: from))
+		argOfRole(index, _, _) gives table.successor(index)
+		roleOfArg(_, index, _) gives table.successor(index)
+		addImmArg(index, _, _) gives table.successor(index)
+		recastArg(index, _, _) gives table.successor(index)
+		callSymbol(symbol) gives plan.signatureOf(symbol).params.count()
+		jumpSymbol(symbol) gives plan.signatureOf(symbol).params.count()
+		tailSymbol(symbol) gives plan.signatureOf(symbol).params.count()
+		callRegister(_, callee) gives calleeSignature(callee).params.count()
 		checkStack or
 		prologue or
 		leaveFrame or
@@ -201,6 +275,7 @@ function stepArgumentWords(plan WasmPlan, op RoutineOp) returns Count
 		move or
 		moveImm or
 		zero or
+		recast or
 		addImm or
 		shrImm or
 		add or
@@ -232,7 +307,7 @@ end 'stepArgumentWords'
 // its start names, so that the link keeps it.
 let wasmStackOverflowSymbol = "rt.stackOverflow"
 
-// compareWords compares the two words on the stack by a condition, which gives an i32.
+// compareWords compares the two numbers on the stack by a condition, which gives an i32.
 function compareWords(mutates b RoutineBody, cond MCond)
 	match cond 'cond'
 		equal then b.body.i64Eq()
@@ -263,33 +338,38 @@ end 'branchWhen'
 
 // callReturned takes the words a call gave into the result registers: its two, and its error where it throws.
 function callReturned(mutates b RoutineBody, callee WasmSignature)
-	if callee.throwing then b.set(RoutineReg.error)
+	for what in callee.thrown 'error'
+		b.set(RoutineReg.error, what: what)
+	end 'error'
 	b.set(RoutineReg.resultWord)
-	b.set(RoutineReg.result)
+	b.set(RoutineReg.result, what: callee.first)
 end 'callReturned'
 
-// pushArguments pushes the first words of the arguments that a callee takes.
-function pushArguments(mutates b RoutineBody, words Count)
-	for i in 0 upto words 'arguments'
-		b.getArg(i)
+// pushArguments pushes the arguments that a callee takes.
+function pushArguments(mutates b RoutineBody, callee WasmSignature)
+	for (i, what) in callee.params.enumerated() 'arguments'
+		b.read(i as Count, what: what, spare: true)
 	end 'arguments'
 end 'pushArguments'
 
 function stepCall(mutates b RoutineBody, plan WasmPlan, symbol String)
 	let callee = plan.signatureOf(symbol)
 	// A routine reaches a function that gives words back only through its stub.
-	if callee.given > 0 then panic("link: a routine calls {symbol}, which gives words back")
-	pushArguments(b, words: callee.words)
+	if not callee.given.isEmpty() then panic("link: a routine calls {symbol}, which gives words back")
+	pushArguments(b, callee: callee)
 	b.body.call(plan.codeIndexOf(symbol))
 	callReturned(b, callee: callee)
 end 'stepCall'
 
 // stepReturn gives the result registers, and the error register where the routine throws.
 function stepReturn(mutates b RoutineBody)
-	b.get(RoutineReg.result)
-	b.get(RoutineReg.resultWord)
-	if b.signature.throwing then b.get(RoutineReg.error)
+	b.read(b.locals.register(RoutineReg.result), what: b.signature.first, spare: true)
+	b.read(b.locals.register(RoutineReg.resultWord), what: ir.Representation.word, spare: true)
+	for what in b.signature.thrown.clone() 'error'
+		b.get(RoutineReg.error, what: what)
+	end 'error'
 	b.body.returnOp()
+	b.runs = false
 end 'stepReturn'
 
 function stepJumpSymbol(mutates b RoutineBody, plan WasmPlan, symbol String)
@@ -297,17 +377,25 @@ function stepJumpSymbol(mutates b RoutineBody, plan WasmPlan, symbol String)
 	stepReturn(b)
 end 'stepJumpSymbol'
 
+// stepTailSymbol goes to a function in the place of the routine, whose result is the routine's where the two are of one type.
 function stepTailSymbol(mutates b RoutineBody, plan WasmPlan, symbol String)
-	pushArguments(b, words: plan.signatureOf(symbol).words)
+	let callee = plan.signatureOf(symbol)
+	if b.words.narrows(callee.first) != b.words.narrows(b.signature.first) 'apart'
+		stepJumpSymbol(b, plan: plan, symbol: symbol)
+		return
+	end 'apart'
+	pushArguments(b, callee: callee)
 	b.body.returnCall(plan.codeIndexOf(symbol))
+	b.runs = false
 end 'stepTailSymbol'
 
-function stepCallRegister(mutates b RoutineBody, mutates plan WasmPlan, reg RoutineReg)
-	pushArguments(b, words: routineWords)
-	b.get(reg)
-	b.body.i32WrapI64()
-	b.body.callIndirect(plan.typeOf(routineSignature()))
-	callReturned(b, callee: routineSignature())
+function stepCallRegister(mutates b RoutineBody, mutates plan WasmPlan, reg RoutineReg, callee RoutineCallee)
+	let signature = calleeSignature(callee)
+	pushArguments(b, callee: signature)
+	b.get(reg, what: ir.Representation.codeReference)
+	b.words.toIndex(b.body, what: ir.Representation.codeReference)
+	b.body.callIndirect(plan.typeOf(signature))
+	callReturned(b, callee: signature)
 end 'stepCallRegister'
 
 // stepPrologue takes the routine's frame off the shadow stack, its top in the frame register, and stores the first argument in the
@@ -315,8 +403,8 @@ end 'stepCallRegister'
 function stepPrologue(mutates b RoutineBody, plan WasmPlan, words Count)
 	let bytes = fullOf(try words * wordBytes otherwise panic("link: a routine with locals past memory"))
 	b.body.globalGet(wasmStackPointerGlobal)
-	b.body.i64ExtendI32U()
-	b.set(RoutineReg.frame)
+	b.words.fromIndex(b.body, what: ir.Representation.dataAddress)
+	b.set(RoutineReg.frame, what: ir.Representation.dataAddress)
 	b.body.globalGet(wasmStackPointerGlobal)
 	b.body.i32Const(bytes)
 	b.body.i32Sub()
@@ -324,66 +412,81 @@ function stepPrologue(mutates b RoutineBody, plan WasmPlan, words Count)
 	b.body.globalGet(wasmStackLimitGlobal)
 	b.body.i32LtU()
 	b.body.beginIf()
-	pushArguments(b, words: routineWords)
+	pushArguments(b, callee: plan.signatureOf(wasmStackOverflowSymbol))
 	b.body.call(plan.codeIndexOf(wasmStackOverflowSymbol))
 	b.body.unreachable()
 	b.body.endOp()
 	b.body.localGet(b.locals.frameLow)
 	b.body.globalSet(wasmStackPointerGlobal)
-	let at = b.address(RoutineReg.frame, disp: routineArg as FullRangeInt)
-	b.getArg(0)
-	b.body.memory(WasmMemOp.i64Store, offset: at)
+	let argument = table.itemAt(b.signature.params, at: 0)
+	let at = b.address(RoutineReg.frame, disp: routineArg)
+	b.read(0, what: argument)
+	b.words.store(b.body, what: argument, offset: at)
 end 'stepPrologue'
 
 function stepLeaveFrame(mutates b RoutineBody)
-	b.get(RoutineReg.frame)
-	b.body.i32WrapI64()
+	b.get(RoutineReg.frame, what: ir.Representation.dataAddress)
+	b.words.toIndex(b.body, what: ir.Representation.dataAddress)
 	b.body.globalSet(wasmStackPointerGlobal)
 end 'stepLeaveFrame'
 
-function stepLoad(mutates b RoutineBody, dst RoutineReg, base RoutineReg, disp Imm32)
-	let at = b.address(base, disp: disp as FullRangeInt)
-	b.body.memory(WasmMemOp.i64Load, offset: at)
-	b.set(dst)
+// stepLoad loads the word that is what at the address of a register plus disp into the register at place.
+function stepLoad(mutates b RoutineBody, place Count, base RoutineReg, disp Imm32, what ir.Representation)
+	let at = b.address(base, disp: disp)
+	b.words.load(b.body, what: what, offset: at)
+	b.write(place, what: what)
 end 'stepLoad'
 
 function stepLoadNarrow(mutates b RoutineBody, dst RoutineReg, base RoutineReg, disp Imm32, access WasmMemOp)
-	let at = b.address(base, disp: disp as FullRangeInt)
+	let at = b.address(base, disp: disp)
 	b.body.memory(access, offset: at)
 	b.set(dst)
 end 'stepLoadNarrow'
 
-function stepStore(mutates b RoutineBody, base RoutineReg, disp Imm32, src RoutineReg, access WasmMemOp)
-	let at = b.address(base, disp: disp as FullRangeInt)
-	b.get(src)
-	b.body.memory(access, offset: at)
+function stepStore(mutates b RoutineBody, base RoutineReg, disp Imm32, src RoutineReg, what ir.Representation)
+	let at = b.address(base, disp: disp)
+	b.get(src, what: what)
+	b.words.store(b.body, what: what, offset: at)
 end 'stepStore'
 
-// StepArithmetic is an operation of a routine that sets a register to itself and another.
-enum StepArithmetic
-	sum
-	difference
-	product
-end 'StepArithmetic'
+function stepStoreNarrow(mutates b RoutineBody, base RoutineReg, disp Imm32, src RoutineReg, width ir.RawWidth)
+	let at = b.address(base, disp: disp)
+	b.get(src)
+	b.body.memory(wasmStoreOf(width), offset: at)
+end 'stepStoreNarrow'
 
-// stepArithmetic sets the register to itself and the operand by the operation.
-function stepArithmetic(mutates b RoutineBody, dst RoutineReg, src RoutineReg, op StepArithmetic)
+// stepAdd moves a register that is what by another, which is what by says.
+function stepAdd(mutates b RoutineBody, dst RoutineReg, src RoutineReg, what ir.Representation, by ir.Representation)
+	b.get(dst, what: what)
+	b.get(src, what: by)
+	b.words.turn(b.body, was: by, what: what)
+	b.words.move(b.body, what: what)
+	b.set(dst, what: what)
+end 'stepAdd'
+
+// stepSubtract takes a register from another, both of which are what what says, as the result is.
+function stepSubtract(mutates b RoutineBody, dst RoutineReg, src RoutineReg, what ir.Representation)
+	b.getNumber(dst, what: what)
+	b.getNumber(src, what: what)
+	b.body.i64Sub()
+	b.words.turn(b.body, was: ir.Representation.word, what: what)
+	b.set(dst, what: what)
+end 'stepSubtract'
+
+function stepMultiply(mutates b RoutineBody, dst RoutineReg, src RoutineReg)
 	b.get(dst)
 	b.get(src)
-	match op 'op'
-		sum then b.body.i64Add()
-		difference then b.body.i64Sub()
-		product then b.body.i64Mul()
-	end 'op'
+	b.body.i64Mul()
 	b.set(dst)
-end 'stepArithmetic'
+end 'stepMultiply'
 
-function stepAddImm(mutates b RoutineBody, dst RoutineReg, imm Imm32)
-	b.get(dst)
-	b.body.i64Const(imm as FullRangeInt)
-	b.body.i64Add()
-	b.set(dst)
-end 'stepAddImm'
+// stepMoveBy moves the register at place, which is what, by a constant.
+function stepMoveBy(mutates b RoutineBody, place Count, imm Imm32, what ir.Representation)
+	b.read(place, what: what)
+	b.words.constant(b.body, what: what, value: imm as FullRangeInt)
+	b.words.move(b.body, what: what)
+	b.write(place, what: what)
+end 'stepMoveBy'
 
 function stepShiftRight(mutates b RoutineBody, dst RoutineReg, shift Count)
 	b.get(dst)
@@ -392,9 +495,10 @@ function stepShiftRight(mutates b RoutineBody, dst RoutineReg, shift Count)
 	b.set(dst)
 end 'stepShiftRight'
 
-function stepBranchCompare(mutates b RoutineBody, cond MCond, left RoutineReg, right RoutineReg, label LabelID)
-	b.get(left)
-	b.get(right)
+// stepBranchCompare compares two registers that are what as numbers, as stepBranchTest tests them.
+function stepBranchCompare(mutates b RoutineBody, cond MCond, left RoutineReg, right RoutineReg, label LabelID, what ir.Representation)
+	b.getNumber(left, what: what)
+	b.getNumber(right, what: what)
 	compareWords(b, cond: cond)
 	branchWhen(b, label: label)
 end 'stepBranchCompare'
@@ -406,56 +510,60 @@ function stepBranchCompareImm(mutates b RoutineBody, cond MCond, left RoutineReg
 	branchWhen(b, label: label)
 end 'stepBranchCompareImm'
 
-function stepBranchTest(mutates b RoutineBody, cond MCond, left RoutineReg, right RoutineReg, label LabelID)
-	b.get(left)
-	b.get(right)
+function stepBranchTest(mutates b RoutineBody, cond MCond, left RoutineReg, right RoutineReg, label LabelID, what ir.Representation)
+	b.getNumber(left, what: what)
+	b.getNumber(right, what: what)
 	b.body.i64And()
 	b.body.i64Const(0)
 	compareWords(b, cond: cond)
 	branchWhen(b, label: label)
 end 'stepBranchTest'
 
-function stepLoadSymbol(mutates b RoutineBody, plan WasmPlan, dst RoutineReg, symbol String)
+function stepLoadSymbol(mutates b RoutineBody, plan WasmPlan, dst RoutineReg, symbol String, what ir.Representation)
 	b.body.i32Const(fullOf(plan.dataAddressOf(symbol)))
-	b.body.memory(WasmMemOp.i64Load, offset: 0)
-	b.set(dst)
+	b.words.load(b.body, what: what, offset: 0)
+	b.set(dst, what: what)
 end 'stepLoadSymbol'
 
-function stepStoreSymbol(mutates b RoutineBody, plan WasmPlan, symbol String, src RoutineReg)
+function stepStoreSymbol(mutates b RoutineBody, plan WasmPlan, symbol String, src RoutineReg, what ir.Representation)
 	b.body.i32Const(fullOf(plan.dataAddressOf(symbol)))
-	b.get(src)
-	b.body.memory(WasmMemOp.i64Store, offset: 0)
+	b.get(src, what: what)
+	b.words.store(b.body, what: what, offset: 0)
 end 'stepStoreSymbol'
 
-// stepLockAdd adds the source to the word at the address and leaves the word it found in the source: a program of WebAssembly's has
+// stepLockAdd adds the source to the number at the address and leaves the one it found in the source: a program of WebAssembly's has
 // one thread, so it is plain.
 function stepLockAdd(mutates b RoutineBody, base RoutineReg, disp Imm32, src RoutineReg)
-	let at = b.address(base, disp: disp as FullRangeInt)
+	let at = b.address(base, disp: disp)
 	b.body.localTee(b.locals.address)
-	b.body.memory(WasmMemOp.i64Load, offset: at)
+	b.words.load(b.body, what: ir.Representation.word, offset: at)
 	b.body.localSet(b.locals.scratch)
 	b.body.localGet(b.locals.address)
 	b.body.localGet(b.locals.scratch)
 	b.get(src)
 	b.body.i64Add()
-	b.body.memory(WasmMemOp.i64Store, offset: at)
+	b.words.store(b.body, what: ir.Representation.word, offset: at)
 	b.body.localGet(b.locals.scratch)
 	b.set(src)
 end 'stepLockAdd'
 
 function stepCopyBytes(mutates b RoutineBody)
-	b.get(RoutineReg.copyTo)
-	b.body.i32WrapI64()
-	b.get(RoutineReg.copyFrom)
-	b.body.i32WrapI64()
-	b.get(RoutineReg.second)
-	b.body.i32WrapI64()
+	pushIndex(b, r: RoutineReg.copyTo, what: ir.Representation.dataAddress)
+	pushIndex(b, r: RoutineReg.copyFrom, what: ir.Representation.dataAddress)
+	pushIndex(b, r: RoutineReg.second, what: ir.Representation.word)
 	b.body.memoryCopy()
 end 'stepCopyBytes'
+
+// pushIndex pushes a register that is what as the i32 that a copy of memory takes.
+function pushIndex(mutates b RoutineBody, r RoutineReg, what ir.Representation)
+	b.get(r, what: what)
+	b.words.toIndex(b.body, what: what)
+end 'pushIndex'
 
 function stepBind(mutates b RoutineBody, label LabelID)
 	b.body.endOp()
 	b.block = try b.labelBlock.get(label as Count) otherwise panic("link: a label that was not counted")
+	b.arrive(label)
 end 'stepBind'
 
 // stepOf writes one step of a routine.
@@ -466,41 +574,43 @@ function stepOf(mutates b RoutineBody, mutates plan WasmPlan, op RoutineOp)
 		leaveFrame then stepLeaveFrame(b)
 		enterStub or
 		leaveStub then b.body.op(wasmNop)
-		load(dst, base, disp) then stepLoad(b, dst: dst, base: base, disp: disp)
-		loadRelaxed(dst, base, disp) then stepLoad(b, dst: dst, base: base, disp: disp)
+		load(dst, base, disp, holds) then stepLoad(b, place: b.locals.register(dst), base: base, disp: disp, what: holds)
+		loadRelaxed(dst, base, disp) then stepLoad(b, place: b.locals.register(dst), base: base, disp: disp, what: ir.Representation.word)
 		loadNarrow(dst, base, disp, width, signed) then stepLoadNarrow(b, dst: dst, base: base, disp: disp, access: wasmLoadOf(width, signed: signed))
-		store(base, disp, src) then stepStore(b, base: base, disp: disp, src: src, access: WasmMemOp.i64Store)
-		storeNarrow(base, disp, src, width) then stepStore(b, base: base, disp: disp, src: src, access: wasmStoreOf(width))
-		move(dst, src) then stepMove(b, dst: dst, src: src)
-		moveImm(dst, imm) then stepMoveImm(b, dst: dst, imm: imm)
-		zero(dst) then stepMoveImm(b, dst: dst, imm: 0)
-		addImm(dst, imm) then stepAddImm(b, dst: dst, imm: imm)
+		store(base, disp, src, holds) then stepStore(b, base: base, disp: disp, src: src, what: holds)
+		storeNarrow(base, disp, src, width) then stepStoreNarrow(b, base: base, disp: disp, src: src, width: width)
+		move(dst, src, holds) then stepMove(b, dst: b.locals.register(dst), src: b.locals.register(src), what: holds)
+		moveImm(dst, imm, holds) then stepMoveImm(b, dst: dst, imm: imm, what: holds)
+		zero(dst, holds) then stepMoveImm(b, dst: dst, imm: 0, what: holds)
+		recast(reg, was, holds) then stepRecast(b, place: b.locals.register(reg), was: was, what: holds)
+		addImm(dst, imm, holds) then stepMoveBy(b, place: b.locals.register(dst), imm: imm, what: holds)
 		shrImm(dst, shift) then stepShiftRight(b, dst: dst, shift: shift)
-		add(dst, src) then stepArithmetic(b, dst: dst, src: src, op: StepArithmetic.sum)
-		sub(dst, src) then stepArithmetic(b, dst: dst, src: src, op: StepArithmetic.difference)
-		mul(dst, src) then stepArithmetic(b, dst: dst, src: src, op: StepArithmetic.product)
-		branchCompare(cond, left, right, label) then stepBranchCompare(b, cond: cond, left: left, right: right, label: label)
+		add(dst, src, holds, by) then stepAdd(b, dst: dst, src: src, what: holds, by: by)
+		sub(dst, src, holds) then stepSubtract(b, dst: dst, src: src, what: holds)
+		mul(dst, src) then stepMultiply(b, dst: dst, src: src)
+		branchCompare(cond, left, right, label, holds) then stepBranchCompare(b, cond: cond, left: left, right: right, label: label, what: holds)
 		branchCompareImm(cond, left, imm, label) then stepBranchCompareImm(b, cond: cond, left: left, imm: imm, label: label)
-		branchTest(cond, left, right, label) then stepBranchTest(b, cond: cond, left: left, right: right, label: label)
-		jump(label) then b.jump(label, extra: 0)
+		branchTest(cond, left, right, label, holds) then stepBranchTest(b, cond: cond, left: left, right: right, label: label, what: holds)
+		jump(label) then stepJump(b, label: label)
 		bind(label) then stepBind(b, label: label)
 		callSymbol(symbol) then stepCall(b, plan: plan, symbol: symbol)
 		jumpSymbol(symbol) then stepJumpSymbol(b, plan: plan, symbol: symbol)
 		tailSymbol(symbol) then stepTailSymbol(b, plan: plan, symbol: symbol)
-		callRegister(reg) then stepCallRegister(b, plan: plan, reg: reg)
-		address(dst, symbol) then stepMoveImm(b, dst: dst, imm: fullOf(plan.dataAddressOf(symbol)))
-		codeAddress(dst, symbol) then stepMoveImm(b, dst: dst, imm: fullOf(plan.codeIndexOf(symbol)))
-		loadSymbol(dst, symbol) then stepLoadSymbol(b, plan: plan, dst: dst, symbol: symbol)
-		storeSymbol(symbol, src) then stepStoreSymbol(b, plan: plan, symbol: symbol, src: src)
+		callRegister(reg, callee) then stepCallRegister(b, plan: plan, reg: reg, callee: callee)
+		address(dst, symbol) then stepMoveImm(b, dst: dst, imm: fullOf(plan.dataAddressOf(symbol)), what: ir.Representation.dataAddress)
+		codeAddress(dst, symbol) then stepMoveImm(b, dst: dst, imm: fullOf(plan.codeIndexOf(symbol)), what: ir.Representation.codeReference)
+		loadSymbol(dst, symbol, holds) then stepLoadSymbol(b, plan: plan, dst: dst, symbol: symbol, what: holds)
+		storeSymbol(symbol, src, holds) then stepStoreSymbol(b, plan: plan, symbol: symbol, src: src, what: holds)
 		ret then stepReturn(b)
-		trap then b.body.unreachable()
+		trap then stepTrap(b)
 		lockAdd(base, disp, src) then stepLockAdd(b, base: base, disp: disp, src: src)
 		copyBytes then stepCopyBytes(b)
-		loadArgWord(index, base, disp) then stepLoadArg(b, index: index, base: base, disp: disp)
-		argFrom(index, from) then stepArgFrom(b, index: index, from: from)
-		argOfRole(index, src) then stepArgOfRole(b, index: index, src: src)
-		roleOfArg(dst, index) then stepRoleOfArg(b, dst: dst, index: index)
-		addImmArg(index, imm) then stepAddImmArg(b, index: index, imm: imm)
+		loadArgWord(index, base, disp, holds) then stepLoad(b, place: index, base: base, disp: disp, what: holds)
+		argFrom(index, from, holds) then stepMove(b, dst: index, src: from, what: holds)
+		argOfRole(index, src, holds) then stepMove(b, dst: index, src: b.locals.register(src), what: holds)
+		roleOfArg(dst, index, holds) then stepMove(b, dst: b.locals.register(dst), src: index, what: holds)
+		addImmArg(index, imm, holds) then stepMoveBy(b, place: index, imm: imm, what: holds)
+		recastArg(index, was, holds) then stepRecast(b, place: index, was: was, what: holds)
 		openArgs or
 		passArg or
 		closeArgs or
@@ -510,43 +620,34 @@ function stepOf(mutates b RoutineBody, mutates plan WasmPlan, op RoutineOp)
 	end 'op'
 end 'stepOf'
 
-function stepMove(mutates b RoutineBody, dst RoutineReg, src RoutineReg)
-	b.get(src)
-	b.set(dst)
+function stepJump(mutates b RoutineBody, label LabelID)
+	b.jump(label, extra: 0)
+	b.runs = false
+end 'stepJump'
+
+function stepTrap(mutates b RoutineBody)
+	b.body.unreachable()
+	b.runs = false
+end 'stepTrap'
+
+// stepMove sets the register at dst to the one at src, which is what.
+function stepMove(mutates b RoutineBody, dst Count, src Count, what ir.Representation)
+	b.read(src, what: what)
+	b.write(dst, what: what)
 end 'stepMove'
 
-function stepMoveImm(mutates b RoutineBody, dst RoutineReg, imm FullRangeInt)
-	b.body.i64Const(imm)
-	b.set(dst)
+function stepMoveImm(mutates b RoutineBody, dst RoutineReg, imm FullRangeInt, what ir.Representation)
+	b.words.constant(b.body, what: what, value: imm)
+	b.set(dst, what: what)
 end 'stepMoveImm'
 
-function stepLoadArg(mutates b RoutineBody, index Count, base RoutineReg, disp Imm32)
-	let at = b.address(base, disp: disp as FullRangeInt)
-	b.body.memory(WasmMemOp.i64Load, offset: at)
-	b.setArg(index)
-end 'stepLoadArg'
-
-function stepArgFrom(mutates b RoutineBody, index Count, from Count)
-	b.getArg(from)
-	b.setArg(index)
-end 'stepArgFrom'
-
-function stepArgOfRole(mutates b RoutineBody, index Count, src RoutineReg)
-	b.get(src)
-	b.setArg(index)
-end 'stepArgOfRole'
-
-function stepRoleOfArg(mutates b RoutineBody, dst RoutineReg, index Count)
-	b.getArg(index)
-	b.set(dst)
-end 'stepRoleOfArg'
-
-function stepAddImmArg(mutates b RoutineBody, index Count, imm Imm32)
-	b.getArg(index)
-	b.body.i64Const(imm as FullRangeInt)
-	b.body.i64Add()
-	b.setArg(index)
-end 'stepAddImmArg'
+// stepRecast has the register at place, which is one that is was, hold its word as one that is what.
+function stepRecast(mutates b RoutineBody, place Count, was ir.Representation, what ir.Representation)
+	if b.words.narrows(was) == b.words.narrows(what) then return
+	b.read(place, what: was)
+	b.words.turn(b.body, was: was, what: what)
+	b.write(place, what: what)
+end 'stepRecast'
 
 // TranslatedBody is the function that the steps of a routine are: its instructions and the types of the locals it declares past
 // its parameters.
@@ -561,7 +662,7 @@ end 'TranslatedBody'
 
 // translateRoutine writes the function of the steps first up to until of a unit's steps, of a type.
 function translateRoutine(mutates plan WasmPlan, steps RoutineSteps, first Count, until Count, signature WasmSignature) returns TranslatedBody
-	let argWords = routineArgumentWords(plan, steps: steps, first: first, until: until, own: signature.words)
+	let argWords = routineArgumentWords(plan, steps: steps, first: first, until: until, own: signature.params.count())
 	var labels = WasmCounts.create(0)
 	var blocks = 1 as Count
 	for k in first upto until 'labels'
@@ -573,7 +674,7 @@ function translateRoutine(mutates plan WasmPlan, steps RoutineSteps, first Count
 		labels.set(label, value: blocks)
 		blocks = table.successor(blocks)
 	end 'labels'
-	var b = RoutineBody.make(RoutineLocals.layout(argWords), signature: signature.clone(), blocks: blocks)
+	var b = RoutineBody.make(RoutineLocals.layout(argWords), words: plan.words, signature: signature.clone(), blocks: blocks)
 	b.labelBlock = labels
 	if blocks > 1 'dispatch'
 		b.body.beginDispatch(b.locals.pc, blocks: blocks)
@@ -585,14 +686,14 @@ function translateRoutine(mutates plan WasmPlan, steps RoutineSteps, first Count
 	if blocks > 1 then b.body.endOp()
 	b.body.unreachable()
 	var types = WasmTypeList.create(0)
-	for _ in signature.words upto b.locals.base 'arguments'
-		types.push(WasmValType.i64)
-	end 'arguments'
-	for _ in 0 upto 13 'registers'
+	for _ in signature.params.count() upto b.locals.frameLow 'registers'
 		types.push(WasmValType.i64)
 	end 'registers'
 	types.push(WasmValType.i32)
 	types.push(WasmValType.i32)
 	types.push(WasmValType.i32)
+	for place in 0 upto b.held.count() 'twins'
+		types.push(WasmValType.i64 if b.carrying(place, narrow: true) == place else WasmValType.i32)
+	end 'twins'
 	return TranslatedBody.make(b.body.bytes(), locals: types)
 end 'translateRoutine'

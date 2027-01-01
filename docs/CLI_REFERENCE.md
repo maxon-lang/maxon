@@ -3642,7 +3642,7 @@ and blobs.
 
 `--target=wasm32-wasi` builds a WebAssembly component of WASI 0.2.6, a `.wasm` file, and the compiler writes all of it: no external tool is
 run or needed at build time (the release carries no `wasm-tools`). Each module's IR is translated into wasm function bodies by `backend/wasm_emit.maxon` (with
-`wasm_ops.maxon` for the operations and `wasm_routines.maxon` for the drop and copy routines), with no instruction selection or
+`wasm_ops.maxon` for the operations, `wasm_routines.maxon` for the drop and copy routines and `wasm_words.maxon` for the types of their words), with no instruction selection or
 register allocation, since a function has as many locals as it wants; `wasm_link.maxon` keeps the live code and data and lays out one core
 module that imports 12 fixed WASI functions and exports its memory, `cabi_realloc` and `wasi:cli/run@0.2.6#run`; and `wasm_component.maxon` wraps
 that module in the envelope a runtime runs, written by the compiler's own encoder (`wasm_binary.maxon`) and the same bytes for every program but the module it embeds. A word is 64 bits and an

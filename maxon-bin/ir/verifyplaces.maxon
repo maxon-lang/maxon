@@ -102,7 +102,7 @@ let accessCodeBits = 8 as Count
 let accessCodeMask = 255 as Count
 
 // boxFaults adds to problems what f, the function name, breaks of the rules of the boxes that its bodies are given.
-function boxFaults(name String, f IrFunction, mutates problems ast.StringList)
+function boxFaults(name String, f IrFunction, addressBytes Count, mutates problems ast.StringList)
 	for (i, body) in f.bodies.enumerated() 'bodies'
 		if body.received.count() == 0 then continue 'bodies'
 		try holdLayout(body.received.layout()) otherwise (fault) 'broken'
@@ -112,7 +112,7 @@ function boxFaults(name String, f IrFunction, mutates problems ast.StringList)
 	if f.bodies.isEmpty() then return
 	for (k, x) in f.instrs.enumerated() 'instrs'
 		let (body, first, count) = try boxMade(f, x: x) otherwise continue 'instrs'
-		try holdValues(f, box: f.bodyAt(body).received, first: first, count: count) otherwise (fault) 'broken'
+		try holdValues(f, box: f.bodyAt(body).received, first: first, count: count, addressBytes: addressBytes) otherwise (fault) 'broken'
 			problems.push("{name}: {opcodeName(x.op)}, instruction {k}, {fault.words()}")
 		end 'broken'
 	end 'instrs'
@@ -138,17 +138,16 @@ export function boxMade(f IrFunction, x Instr) returns (Count, Count, Count) thr
 	throw Miss.notFound
 end 'boxMade'
 
-// holdValues holds the count arguments of f from first on to the parts of box: a String in its two words, and a number alone in a part of
-// fewer bytes than a word.
-function holdValues(f IrFunction, box ast.GivenBox, first Count, count Count) throws PlaceFault
+// holdValues holds the count arguments of f from first on to the parts of box: a String in its two words, a reference in the
+// addressBytes that it takes, and a number in a part of no more bytes than a word.
+function holdValues(f IrFunction, box ast.GivenBox, first Count, count Count, addressBytes Count) throws PlaceFault
 	if count != box.count() then throw PlaceFault.broken("gives {count} values to a box of {box.count()}")
 	if count == 0 then return
 	let layout = box.layout().clone()
 	for (i, part) in layout.parts.enumerated() 'parts'
 		let r = f.argAt(try first + i otherwise panic("ir: an argument past the pool"))
-		let kind = f.kindAt(r)
-		let fits = kind == IrKind.kindScalar if part.isNarrow() else bytesOfKind(kind) == part.bytes
-		if not fits then throw PlaceFault.broken("gives the {kindName(kind)} %{r} for value {i} of its body's box, which has {part.bytes} bytes for it")
+		let fits = (part.isNarrow() and f.kindAt(r) == IrKind.kindScalar) or bytesHeld(f.formAt(r), addressBytes: addressBytes) == part.bytes
+		if not fits then throw PlaceFault.broken("gives the {kindName(f.kindAt(r))} %{r} for value {i} of its body's box, which has {part.bytes} bytes for it")
 	end 'parts'
 end 'holdValues'
 
@@ -329,10 +328,13 @@ function holdAccess(p ast.Project, tt ast.TypeSlot, f IrFunction, captured ast.G
 	let access = accessIn(x.placed())
 	if not isAccess(access) then throw PlaceFault.broken("says nothing of how it reads or writes")
 	let number = x.place()
-	let moved = try movedBytes(f, x: x) otherwise accessBytes(access)
+	let addressBytes = ast.emittedAddressBytes(p)
+	let moved = try movedBytes(f, x: x, addressBytes: addressBytes) otherwise accessBytes(access)
 	// The layout of a typed place says how many bytes of a number's register go there, and a step over raw memory moves what it says.
 	let isNumber = isNarrow(x.placed()) and movesNumber(f, x: x)
-	if accessBytes(access) != moved and not isNumber then throw PlaceFault.broken("moves {moved} bytes, and its access says {accessWords(access)}")
+	// A word of raw memory keeps a reference in its low bytes, where it takes fewer.
+	let isInWord = number == rawPlace and addressBytes < wordBytes and moved == addressBytes and accessBytes(access) == wordBytes
+	if accessBytes(access) != moved and not isNumber and not isInWord then throw PlaceFault.broken("moves {moved} bytes, and its access says {accessWords(access)}")
 	if number == rawPlace then return
 	try requirePlace(f, number: number)
 	let place = f.placeAt(number)
@@ -490,12 +492,13 @@ function holdGiven(p ast.Project, tt ast.TypeSlot, box ast.GivenBox, place Stora
 	if offset != part.offset then throw PlaceFault.broken("goes to offset {offset} for {placeWords(p, tt: tt, place: place)}, which its layout has at {part.offset}")
 end 'holdGiven'
 
-// movedBytes is how many bytes the operation of x moves, by itself or by the register that it moves; a field's address moves none.
-function movedBytes(f IrFunction, x Instr) returns Count throws Miss
+// movedBytes is how many bytes the operation of x moves, by itself or by the register that it moves, of which a reference takes addressBytes;
+// a field's address moves none.
+function movedBytes(f IrFunction, x Instr, addressBytes Count) returns Count throws Miss
 	let op = x.op
 	if op == Opcode.opFieldAddr then throw Miss.notFound
 	if op == Opcode.opLoadByteAt or op == Opcode.opStoreByteAt then return 1
-	return bytesOfKind(f.kindAt(movedRegister(x)))
+	return bytesHeld(f.formAt(movedRegister(x)), addressBytes: addressBytes)
 end 'movedBytes'
 
 // movesNumber is whether the access x reads or writes a register that holds a number.

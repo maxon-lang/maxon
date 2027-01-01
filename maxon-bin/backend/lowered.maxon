@@ -57,6 +57,9 @@ export union CallArg
 	word(value FullRangeInt)
 	// address is the address the link gives the symbol.
 	address(symbol String)
+	// noAddress is the address of nothing: of the name of the type of a box that the code names none for (the runtime's noTypeDatum),
+	// whose report names the box by its kind.
+	noAddress
 	// boxBytes is how many bytes the box an allocation makes holds.
 	boxBytes
 	// value is the value the instruction drops or copies: its words, two for a String.
@@ -84,10 +87,6 @@ end 'CallArg'
 
 export typealias CallArgs = Array with CallArg
 
-// noTypeDatum is the address of the name datum that rt.allocTyped is given for a box of no type the code names, the runtime's
-// noTypeDatum, whose report names the box by its kind.
-let noTypeDatum = 0 as FullRangeInt
-
 // BoxRecord is what the allocation of a box names in a build given --sanitize: the box's kind (a kind row of abi.tsv) and the
 // link name of the name of the type it holds, anonymous for a box that holds no type of the program.
 export type BoxRecord
@@ -100,7 +99,7 @@ export type BoxRecord
 end 'BoxRecord'
 
 // allocCall is the call that allocates a box: entry with the box's bytes, or, where the build names what each box holds (a
-// record), rt.allocTyped with its bytes, its kind and the address of its type's name, or noTypeDatum for none. A record of the
+// record), rt.allocTyped with its bytes, its kind and the address of its type's name, or noAddress for none. A record of the
 // runtime's own is never named.
 export function allocCall(entry ir.Rt, consumes record BoxTracking) returns LoweredCall
 	var args = CallArgs.create(0)
@@ -121,7 +120,7 @@ end 'typedAllocCall'
 function typeNameArg(typeName BoxTypeName) returns CallArg
 	return match typeName 'name'
 		named(symbol) gives CallArg.address(symbol.clone())
-		anonymous gives CallArg.word(noTypeDatum)
+		anonymous gives CallArg.noAddress
 	end 'name'
 end 'typeNameArg'
 
@@ -530,7 +529,7 @@ end 'givenValues'
 function storeParts(layout ast.BodyLayout, base Count, mutates stores BoxStores)
 	for (i, part) in layout.parts.enumerated() 'parts'
 		let place = i as Count
-		let field = BoxField.lowBytes(place, width: ir.rawWidthOfBytes(part.bytes)) if part.isNarrow() else BoxField.value(place)
+		let field = BoxField.lowBytes(place, width: ir.rawWidthOfBytes(part.bytes)) if isNarrowNumber(part) else BoxField.value(place)
 		stores.push(BoxStore.make(try base + part.offset otherwise panic("backend: a box past memory"), field: field))
 	end 'parts'
 end 'storeParts'

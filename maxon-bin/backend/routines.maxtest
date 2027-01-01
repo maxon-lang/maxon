@@ -144,11 +144,11 @@ test 'a routine loads a word of its frame that it gives to the runtime straight 
 end 'a routine loads a word of its frame that it gives to the runtime straight into the argument register'
 
 test 'an op of a routine gives the address of the stack to nothing, and reaches memory from it and compares it'
-	let refused = [RoutineOp.move(rWork, src: rFrame), RoutineOp.move(rArg, src: RoutineReg.stack), RoutineOp.addImm(rFrame, imm: 8), RoutineOp.add(rWork, src: rFrame), RoutineOp.sub(rWork, src: rFrame), RoutineOp.passArg(0, src: rFrame), RoutineOp.argOfRole(1, src: rFrame), RoutineOp.store(rWork, disp: 0, src: rFrame), RoutineOp.storeSymbol("word", src: rFrame), RoutineOp.lockAdd(rWork, disp: 0, src: rFrame)]
+	let refused = [RoutineOp.move(rWork, src: rFrame, holds: asAddress), RoutineOp.move(rArg, src: RoutineReg.stack, holds: asAddress), RoutineOp.addImm(rFrame, imm: 8, holds: asAddress), RoutineOp.add(rWork, src: rFrame, holds: asNumber, by: asAddress), RoutineOp.sub(rWork, src: rFrame, holds: asAddress), RoutineOp.passArg(0, src: rFrame), RoutineOp.argOfRole(1, src: rFrame, holds: asAddress), RoutineOp.store(rWork, disp: 0, src: rFrame, holds: asAddress), RoutineOp.storeSymbol("word", src: rFrame, holds: asAddress), RoutineOp.lockAdd(rWork, disp: 0, src: rFrame)]
 	for op in refused 'refused'
 		if not takesStackValue(op) then panic("an op that takes the frame pointer as a value is let through")
 	end 'refused'
-	let taken = [RoutineOp.load(rWork, base: rFrame, disp: 0), RoutineOp.store(rFrame, disp: 0, src: rWork), RoutineOp.move(rWork, src: rArg), RoutineOp.branchCompare(MCond.equal, left: rFrame, right: rWork, label: 0)]
+	let taken = [RoutineOp.load(rWork, base: rFrame, disp: 0, holds: asNumber), RoutineOp.store(rFrame, disp: 0, src: rWork, holds: asNumber), RoutineOp.move(rWork, src: rArg, holds: asNumber), RoutineOp.branchCompare(MCond.equal, left: rFrame, right: rWork, label: 0, holds: asAddress)]
 	for op in taken 'taken'
 		if takesStackValue(op) then panic("an op that takes no address of the stack as a value is refused")
 	end 'taken'
@@ -174,7 +174,7 @@ end 'functionValueRoutine'
 
 function opText(op RoutineOp) returns String
 	let kept = keptOpOf(op)
-	return "{kept.tag.name} {kept.first.name} {kept.second.name} {kept.count} {kept.other} {kept.signed} {kept.symbol}"
+	return "{kept.tag.name} {kept.first.name} {kept.second.name} {kept.count} {kept.other} {kept.signed} {kept.symbol} {kept.holds.name} {kept.was.name}"
 end 'opText'
 
 function opsText(ops RoutineOps) returns String
@@ -197,7 +197,7 @@ end 'routineStepsText'
 
 function sharedCopyOps() returns RoutineOps
 	let uncounted = 0 as LabelID
-	let ops = [RoutineOp.loadRelaxed(rWork, base: rArg, disp: closureCountOffset), RoutineOp.branchTest(MCond.sign, left: rWork, right: rWork, label: uncounted), RoutineOp.moveImm(rWork, imm: 1), RoutineOp.lockAdd(rArg, disp: closureCountOffset, src: rWork), RoutineOp.bind(uncounted), RoutineOp.move(rResult, src: rArg), RoutineOp.ret]
+	let ops = [RoutineOp.loadRelaxed(rWork, base: rArg, disp: closureCountOffset), RoutineOp.branchTest(MCond.sign, left: rWork, right: rWork, label: uncounted, holds: asNumber), RoutineOp.moveImm(rWork, imm: 1, holds: asNumber), RoutineOp.lockAdd(rArg, disp: closureCountOffset, src: rWork), RoutineOp.bind(uncounted), RoutineOp.move(rResult, src: rArg, holds: asAddress), RoutineOp.ret]
 	return ops
 end 'sharedCopyOps'
 
@@ -205,7 +205,7 @@ end 'sharedCopyOps'
 function lastDropOps(consumes lastOwner RoutineOp) returns RoutineOps
 	let done = 0 as LabelID
 	let bare = 1 as LabelID
-	let ops = [RoutineOp.branchTest(MCond.equal, left: rArg, right: rArg, label: done), RoutineOp.loadRelaxed(rWork, base: rArg, disp: closureCountOffset), RoutineOp.branchTest(MCond.sign, left: rWork, right: rWork, label: done), RoutineOp.moveImm(rWork, imm: -1), RoutineOp.lockAdd(rArg, disp: closureCountOffset, src: rWork), RoutineOp.branchCompareImm(MCond.notEqual, left: rWork, imm: 1, label: done), RoutineOp.load(rArgThird, base: rArg, disp: closureDropOffset), RoutineOp.branchTest(MCond.equal, left: rArgThird, right: rArgThird, label: bare), lastOwner, RoutineOp.bind(bare), RoutineOp.jumpSymbol(ir.rtSymbol(ir.Rt.rtFree)), RoutineOp.bind(done), RoutineOp.ret]
+	let ops = [RoutineOp.branchTest(MCond.equal, left: rArg, right: rArg, label: done, holds: asAddress), RoutineOp.loadRelaxed(rWork, base: rArg, disp: closureCountOffset), RoutineOp.branchTest(MCond.sign, left: rWork, right: rWork, label: done, holds: asNumber), RoutineOp.moveImm(rWork, imm: -1, holds: asNumber), RoutineOp.lockAdd(rArg, disp: closureCountOffset, src: rWork), RoutineOp.branchCompareImm(MCond.notEqual, left: rWork, imm: 1, label: done), RoutineOp.load(rArgThird, base: rArg, disp: closureDropOffset, holds: asCode), RoutineOp.branchTest(MCond.equal, left: rArgThird, right: rArgThird, label: bare, holds: asCode), lastOwner, RoutineOp.bind(bare), RoutineOp.jumpSymbol(ir.rtSymbol(ir.Rt.rtFree)), RoutineOp.bind(done), RoutineOp.ret]
 	return ops
 end 'lastDropOps'
 
@@ -213,7 +213,7 @@ end 'lastDropOps'
 function lastDropRoutineOps(a ast.TargetArch) returns RoutineOps
 	// The frame record and one word, which arm64 keeps aligned.
 	let frame = 16 as Count if a == ast.TargetArch.x64 else 32 as Count
-	let ops = [RoutineOp.checkStack(frame), RoutineOp.prologue(1), RoutineOp.callRegister(rArgThird), RoutineOp.load(rArg, base: rFrame, disp: routineArg), RoutineOp.leaveFrame, RoutineOp.tailSymbol(ir.rtSymbol(ir.Rt.rtFree))]
+	let ops = [RoutineOp.checkStack(frame), RoutineOp.prologue(1), RoutineOp.callRegister(rArgThird, callee: RoutineCallee.closureDrop), RoutineOp.load(rArg, base: rFrame, disp: routineArg, holds: asAddress), RoutineOp.leaveFrame, RoutineOp.tailSymbol(ir.rtSymbol(ir.Rt.rtFree))]
 	return ops
 end 'lastDropRoutineOps'
 
@@ -233,7 +233,7 @@ test 'a function value is copied and dropped with no frame and no call, and its 
 	end 'targets'
 	// WebAssembly has no frame to go without, so its drop calls the drop word itself.
 	expectRoutine(functionValueRoutine(ast.TargetArch.wasm32, kind: RoutineKind.copyRoutine, sanitizes: false), ops: sharedCopyOps(), behind: none, label: "wasm32 copy")
-	expectRoutine(functionValueRoutine(ast.TargetArch.wasm32, kind: RoutineKind.dropRoutine, sanitizes: false), ops: lastDropOps(RoutineOp.callRegister(rArgThird)), behind: none, label: "wasm32 drop")
+	expectRoutine(functionValueRoutine(ast.TargetArch.wasm32, kind: RoutineKind.dropRoutine, sanitizes: false), ops: lastDropOps(RoutineOp.callRegister(rArgThird, callee: RoutineCallee.closureDrop)), behind: none, label: "wasm32 drop")
 end 'a function value is copied and dropped with no frame and no call, and its last owner jumps to the free'
 
 // startOfSymbol is where the code of a symbol that the unit defines starts.

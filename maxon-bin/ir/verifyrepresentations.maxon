@@ -176,8 +176,14 @@ type HeldRegisters
 		self.rawMoves(f, r: r, width: width)
 	end 'raw'
 
+	// step holds an access at address of one step, which orders others: it moves all of the word that r is, whatever bytes that takes.
+	function step(mutates self, f IrFunction, address Reg, r Reg)
+		self.base(f, r: address)
+		self.oneWord(f, r: r)
+	end 'step'
+
 	function exchanged(mutates self, f IrFunction, x Instr)
-		self.raw(f, address: atomicExchangeAddr(x), r: atomicExchangeSrc(x), width: RawWidth.width64)
+		self.step(f, address: atomicExchangeAddr(x), r: atomicExchangeSrc(x))
 		if x.dst != noReg then self.alike(f, a: x.dst, b: atomicExchangeSrc(x))
 	end 'exchanged'
 
@@ -187,7 +193,7 @@ type HeldRegisters
 		let address = argAt(scratch, index: 0)
 		let expected = argAt(scratch, index: 1)
 		let desired = argAt(scratch, index: 2)
-		self.raw(f, address: address, r: expected, width: RawWidth.width64)
+		self.step(f, address: address, r: expected)
 		self.alike(f, a: expected, b: desired)
 		if x.dst != noReg then self.alike(f, a: x.dst, b: expected)
 	end 'compareExchanged'
@@ -412,11 +418,13 @@ type HeldRegisters
 	end 'sum'
 
 	// constant holds a constant of a register of numbers to any value, and one of any other to 0, which is no address, no code and no value, or
-	// to the poison that the sanitizer's tests compare a word with. The tag alone, of a tagged reference to nothing, is any.
+	// to the poison that the sanitizer's tests compare a word with. The tag alone, of a tagged reference to nothing, is any, and so is an
+	// address that the function's code makes of a number.
 	function constant(mutates self, f IrFunction, x Instr)
 		let what = f.holdsAt(x.dst)
 		let value = constValue(x)
-		if value == 0 or value == poisonWord or f.formAt(x.dst) == RegForm.reference or self.agree(what, b: Representation.word) then return
+		let isMade = what == Representation.dataAddress and f.conversions != Conversions.none
+		if value == 0 or isPoison(value, addressBytes: addressBytes) or isMade or f.formAt(x.dst) == RegForm.reference or self.agree(what, b: Representation.word) then return
 		faults.push("gives the number {value} in %{x.dst}, which is made as {representationText(what)}")
 	end 'constant'
 
@@ -492,8 +500,8 @@ type HeldRegisters
 			opLoadGlobal then self.makes(f, dst: x.dst, what: Representation.word)
 			opLoadRaw then self.raw(f, address: loadRawAddr(x), r: x.dst, width: loadRawWidth(x))
 			opStoreRaw then self.raw(f, address: storeRawAddr(x), r: storeRawSrc(x), width: storeRawWidth(x))
-			opLoadAcquire then self.raw(f, address: loadAcquireAddr(x), r: x.dst, width: RawWidth.width64)
-			opStoreRelease then self.raw(f, address: storeReleaseAddr(x), r: storeReleaseSrc(x), width: RawWidth.width64)
+			opLoadAcquire then self.step(f, address: loadAcquireAddr(x), r: x.dst)
+			opStoreRelease then self.step(f, address: storeReleaseAddr(x), r: storeReleaseSrc(x))
 			opAtomicAdd then self.added(f, x: x)
 			opAtomicExchange then self.exchanged(f, x: x)
 			opCompareExchange then self.compareExchanged(f, x: x)
@@ -506,11 +514,11 @@ type HeldRegisters
 			opLength then self.turns(f, src: lengthSrc(x), what: collectionHeld(lengthOf(x)), dst: x.dst, into: Representation.word)
 			opBounds then self.compared(f, a: boundsIndex(x), b: boundsLength(x), dst: noReg)
 			opElemAddr then self.indexed(f, address: elemAddrArr(x), by: elemAddrIndex(x), dst: x.dst, into: Representation.dataAddress)
-			opElemLoad then self.indexed(f, address: elemLoadArr(x), by: elemLoadIndex(x), dst: x.dst, into: elementHeld(f, dst: x.dst, shift: elemLoadShift(x)))
+			opElemLoad then self.indexed(f, address: elemLoadArr(x), by: elemLoadIndex(x), dst: x.dst, into: elementHeld(f, dst: x.dst, shift: elemLoadShift(x), addressBytes: addressBytes))
 			opLoadByte then self.collectionRead(f, src: loadByteSrc(x), of: loadByteOf(x), index: loadByteIndex(x), dst: x.dst)
 			opLoadWord then self.collectionRead(f, src: loadWordSrc(x), of: loadWordOf(x), index: loadWordIndex(x), dst: x.dst)
 			opBuffer then self.turns(f, src: bufferSrc(x), what: Representation.dataAddress, dst: x.dst, into: Representation.dataAddress)
-			opElemAt then self.indexed(f, address: elemAtData(x), by: elemAtIndex(x), dst: x.dst, into: elementHeld(f, dst: x.dst, shift: elemAtShift(x)))
+			opElemAt then self.indexed(f, address: elemAtData(x), by: elemAtIndex(x), dst: x.dst, into: elementHeld(f, dst: x.dst, shift: elemAtShift(x), addressBytes: addressBytes))
 			opElemAddrAt then self.indexed(f, address: elemAddrAtData(x), by: elemAddrAtIndex(x), dst: x.dst, into: Representation.dataAddress)
 			opByteAt then self.indexed(f, address: byteAtData(x), by: byteAtIndex(x), dst: x.dst, into: Representation.word)
 			opWordAt then self.indexed(f, address: wordAtData(x), by: wordAtIndex(x), dst: x.dst, into: Representation.word)
@@ -600,7 +608,6 @@ type HeldRegisters
 	function added(mutates self, f IrFunction, x Instr)
 		let into = Representation.word if x.dst == noReg or f.holdsAt(x.dst) != Representation.dataAddress else Representation.dataAddress
 		self.indexed(f, address: atomicAddAddr(x), by: atomicAddSrc(x), dst: x.dst, into: into)
-		if into == Representation.dataAddress then self.rawMoves(f, r: x.dst, width: RawWidth.width64)
 	end 'added'
 
 	function binary(mutates self, f IrFunction, x Instr)
@@ -704,10 +711,10 @@ function collectionHeld(of Collection) returns Representation
 end 'collectionHeld'
 
 // elementHeld is what a read of an element of 1 shl shift bytes may give in dst: what its slot has, which may be an address only where it is as
-// wide as one, and never a reference to code.
-function elementHeld(f IrFunction, dst Reg, shift Count) returns Representation
+// wide as the addressBytes of one, and never a reference to code.
+function elementHeld(f IrFunction, dst Reg, shift Count, addressBytes Count) returns Representation
 	let what = f.holdsAt(dst)
-	if what == Representation.dataAddress and accessBytes(elementMoved(shift, signed: false)) != bytesOfKind(IrKind.kindManaged) then return Representation.word
+	if what == Representation.dataAddress and accessBytes(elementMoved(shift, signed: false)) != addressBytes then return Representation.word
 	return Representation.word if what == Representation.codeReference else what
 end 'elementHeld'
 
@@ -716,5 +723,8 @@ function firstWordHeld(f IrFunction, dst Reg) returns Representation
 	return Representation.dataAddress if f.holdsAt(dst) == Representation.dataAddress else Representation.word
 end 'firstWordHeld'
 
-// poisonWord is the word of a freed box, the poison in each of its bytes.
-let poisonWord = 0x0101010101010101 * (poisonByte as Word)
+// isPoison is whether the value is what an address of addressBytes reads as in a freed box, the poison in each of its bytes.
+function isPoison(value Word, addressBytes Count) returns bool
+	let everyByte = 0x0101010101010101 as Word if addressBytes == wordBytes else 0x01010101
+	return value == everyByte * (poisonByte as Word)
+end 'isPoison'

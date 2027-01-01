@@ -117,9 +117,9 @@ end 'ElementRoom'
 function elementRoom(way ast.HoldingKind, stride Count) returns ElementRoom
 	return match way 'way'
 		packed gives ElementRoom.byte
-		word gives ElementRoom.word if stride == wordBytes else ElementRoom.sizedWord
+		word or
 		box or
-		tagged gives ElementRoom.word
+		tagged gives ElementRoom.word if stride == wordBytes else ElementRoom.sizedWord
 		text gives ElementRoom.string
 		inPlace gives ElementRoom.record if stride mod wordBytes == 0 else ElementRoom.sizedRecord
 		address gives panic("ir: an element held as the address of words elsewhere")
@@ -318,23 +318,23 @@ function elementOfWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	end 'form'
 end 'elementOfWord'
 
-// popSized moves the last scalar, at last, of an array of scalars in under a word out: its value is read, and the length is one less.
+// popSized moves the last element, at last, of an array of elements in under a word out: its value is read, and the length is one less.
 function popSized(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, last Reg, checked bool) returns Reg
 	let at = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: last, checked: checked)
-	let d = lentForm(l, p: p, ms: ms, elem: arrayElem(p, ms: ms, box: box), addr: at)
+	let d = takenForm(l, p: p, ms: ms, elem: arrayElem(p, ms: ms, box: box), addr: at)
 	entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayShrink, args: argsOf2(arr, b: last))
 	return d
 end 'popSized'
 
 // removeFound moves out the element at index of an array whose elements are found by their bytes, a record's words to a
-// frame area of its own and a scalar by its value, and closes its room.
+// frame area of its own and one of under a word by its value, and closes its room.
 function removeFound(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool, scalar bool) returns Reg
 	let bytes = elementBytes(l, p: p, ms: ms, box: box)
 	let at = accessEntry(l, p: p, site: box.site, symbol: Rt.rtRecsElem, kind: IrKind.kindScalar, args: argsOf3(arr, b: index, c: bytes), checked: checked)
 	var d as Reg
 	if scalar 'value'
 		let elem = arrayElem(p, ms: ms, box: box)
-		d = lentForm(l, p: p, ms: ms, elem: elem, addr: at)
+		d = takenForm(l, p: p, ms: ms, elem: elem, addr: at)
 	end 'value' else 'words'
 		d = placedCopy(l, p: p, ms: ms, v: at, t: arrayElem(p, ms: ms, box: box))
 	end 'words'
@@ -342,13 +342,20 @@ function removeFound(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	return d
 end 'removeFound'
 
+// takenForm moves the value of the type elem that a register holds out of the element at addr: a number is read, and a reference leaves none.
+function takenForm(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, elem ast.TypeID, addr Reg) returns Reg
+	let form = formOf(l, p: p, ms: ms, t: elem)
+	if form.kind() == IrKind.kindScalar then return lentForm(l, p: p, ms: ms, elem: elem, addr: addr)
+	let d = newFormReg(l, form: form)
+	let place = formPlace(l, p: p, ms: ms, t: elem)
+	emit(l, i: newMoveAt(d, addr: addr, place: place))
+	return d
+end 'takenForm'
+
 // removeString moves the String at index of an array of Strings out.
 function removeString(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool) returns Reg
 	let at = elementEntry(l, p: p, site: box.site, symbol: Rt.rtStrsElem, args: argsOf2(arr, b: index), checked: checked)
-	let elem = arrayElem(p, ms: ms, box: box)
-	let d = newFormReg(l, form: formOf(l, p: p, ms: ms, t: elem))
-	let place = formPlace(l, p: p, ms: ms, t: elem)
-	emit(l, i: newMoveAt(d, addr: at, place: place))
+	let d = takenForm(l, p: p, ms: ms, elem: arrayElem(p, ms: ms, box: box), addr: at)
 	entryVoid(l, p: p, site: box.site, symbol: Rt.rtStrsClose, args: argsOf2(arr, b: index))
 	return d
 end 'removeString'

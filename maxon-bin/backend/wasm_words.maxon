@@ -1,0 +1,332 @@
+// What a WebAssembly function holds of each word of a value, by what the word is (ir.Representation) and how many bytes the code keeps an
+// address in (ast.emittedAddressBytes): the type of the local that carries it, and the access that moves it. Everything that the width of an
+// address decides is decided here, for the code of a module (wasm_emit.maxon, wasm_ops.maxon), its routines (wasm_routines.maxon) and the
+// functions the link writes alike.
+//
+// A reference, which is an address, a tagged reference or the index of a function, is carried in an i32 where it takes four bytes and in an
+// i64 where it takes a word. A number is an i64 whatever bytes it takes in memory, and so is the first word of a String, which may be bytes of
+// its own. What is computed of addresses as numbers, a range or an end that may be the end of memory, is computed in an i64.
+
+typealias WordKinds = Array with ir.Representation
+
+// WasmCarrier is how a word is carried: in an i32, as a reference that takes four bytes, or in an i64.
+enum WasmCarrier
+	narrow
+	whole
+
+	// local is the type of the local of the word.
+	function local() returns WasmValType
+		return match self 'carrier'
+			narrow gives WasmValType.i32
+			whole gives WasmValType.i64
+		end 'carrier'
+	end 'local'
+
+	// load and store are the accesses that read and write all of the word.
+	function load() returns WasmMemOp
+		return match self 'carrier'
+			narrow gives WasmMemOp.i32Load
+			whole gives WasmMemOp.i64Load
+		end 'carrier'
+	end 'load'
+
+	function store() returns WasmMemOp
+		return match self 'carrier'
+			narrow gives WasmMemOp.i32Store
+			whole gives WasmMemOp.i64Store
+		end 'carrier'
+	end 'store'
+end 'WasmCarrier'
+
+// isReference is whether a word names a place or code.
+function isReference(what ir.Representation) returns bool
+	return match what 'what'
+		dataAddress or
+		taggedReference or
+		codeReference gives true
+		word gives false
+		string or
+		wide or
+		vector or
+		vector256 gives panic("wasm: a {what.name} is no one word")
+	end 'what'
+end 'isReference'
+
+// wasmCarrier is the one table of how a word that is what is carried where an address takes addressBytes bytes.
+function wasmCarrier(what ir.Representation, addressBytes Count) returns WasmCarrier
+	if not isReference(what) then return WasmCarrier.whole
+	return match addressBytes 'bytes'
+		4 gives WasmCarrier.narrow
+		8 gives WasmCarrier.whole
+		default gives panic("wasm: an address of {addressBytes} bytes")
+	end 'bytes'
+end 'wasmCarrier'
+
+// wasmLoadOf is the load of a number of a width, which extends the sign where signed says so and zeros otherwise, and wasmStoreOf the store
+// of it, which writes the low bytes.
+function wasmLoadOf(width ir.RawWidth, signed bool = false) returns WasmMemOp
+	return match width 'width'
+		width8 gives WasmMemOp.i64Load8S if signed else WasmMemOp.i64Load8U
+		width16 gives WasmMemOp.i64Load16S if signed else WasmMemOp.i64Load16U
+		width32 gives WasmMemOp.i64Load32S if signed else WasmMemOp.i64Load32U
+		width64 gives WasmMemOp.i64Load
+	end 'width'
+end 'wasmLoadOf'
+
+function wasmStoreOf(width ir.RawWidth) returns WasmMemOp
+	return match width 'width'
+		width8 gives WasmMemOp.i64Store8
+		width16 gives WasmMemOp.i64Store16
+		width32 gives WasmMemOp.i64Store32
+		width64 gives WasmMemOp.i64Store
+	end 'width'
+end 'wasmStoreOf'
+
+// WasmWords writes the steps on words that the table decides, for code whose addresses take addressBytes bytes. It alone writes an
+// i32.wrap_i64 and an i64.extend_i32, each given what the word is.
+type WasmWords
+	let addressBytes as Count
+
+	static function of(addressBytes Count) returns Self
+		return Self{addressBytes: addressBytes}
+	end 'of'
+
+	function carrier(what ir.Representation) returns WasmCarrier
+		return wasmCarrier(what, addressBytes: addressBytes)
+	end 'carrier'
+
+	// narrows is whether an i32 carries a word that is what.
+	function narrows(what ir.Representation) returns bool
+		return self.carrier(what) == WasmCarrier.narrow
+	end 'narrows'
+
+	// wrap turns the i64 on the stack, which is what, into an i32. A reference that an i32 carries is no i64, so a wrap of one is of a
+	// word that was taken for what it is not.
+	function wrap(mutates body WasmBody, what ir.Representation)
+		if self.narrows(what) then panic("wasm: a wrap of a {what.name}, which an i32 carries")
+		body.i32WrapI64()
+	end 'wrap'
+
+	// widen turns the i32 on the stack into the number that it is without a sign, and widenSigned with one.
+	function widen(mutates body WasmBody)
+		body.i64ExtendI32U()
+	end 'widen'
+
+	function widenSigned(mutates body WasmBody)
+		body.i64ExtendI32S()
+	end 'widenSigned'
+
+	// toIndex turns the word on the stack, which is what, into the i32 that an access of memory and a call through the table take, and
+	// fromIndex such an i32 into a word that is what.
+	function toIndex(mutates body WasmBody, what ir.Representation)
+		if not self.narrows(what) then self.wrap(body, what: what)
+	end 'toIndex'
+
+	function fromIndex(mutates body WasmBody, what ir.Representation)
+		if not self.narrows(what) then self.widen(body)
+	end 'fromIndex'
+
+	// turn has the word on the stack, which is one that is was, carried as one that is what: a reference as the number that it is, and a
+	// number that is known to be a reference as one.
+	function turn(mutates body WasmBody, was ir.Representation, what ir.Representation)
+		if self.narrows(was) == self.narrows(what) then return
+		if self.narrows(was) 'number'
+			self.widen(body)
+		end 'number' else 'reference'
+			self.wrap(body, what: was)
+		end 'reference'
+	end 'turn'
+
+	// constant pushes a word that is what: a number, a distance, or the 0 that is no reference.
+	function constant(mutates body WasmBody, what ir.Representation, value FullRangeInt)
+		if self.narrows(what) 'narrow'
+			body.i32Const(value)
+		end 'narrow' else 'whole'
+			body.i64Const(value)
+		end 'whole'
+	end 'constant'
+
+	// constantPadded is a constant of what that the link fills in, and gives where the five bytes of it are.
+	function constantPadded(mutates body WasmBody, what ir.Representation) returns Count
+		return body.i32ConstPadded() if self.narrows(what) else body.i64ConstPadded()
+	end 'constantPadded'
+
+	// move adds the word on the stack, carried as one that is what, to the one below it, which is what.
+	function move(mutates body WasmBody, what ir.Representation)
+		if self.narrows(what) 'narrow'
+			body.i32Add()
+		end 'narrow' else 'whole'
+			body.i64Add()
+		end 'whole'
+	end 'move'
+
+	// toMemory turns the address on the stack, which is what, plus disp into the i32 of an access, and gives the displacement that the memory
+	// argument of the access holds: all of disp where it fits, else it is added first.
+	function toMemory(mutates body WasmBody, what ir.Representation, disp FullRangeInt) returns Count
+		if disp >= 0 and disp <= wasmMaxOffset 'near'
+			self.toIndex(body, what: what)
+			return disp as Count
+		end 'near'
+		self.constant(body, what: what, value: disp)
+		self.move(body, what: what)
+		self.toIndex(body, what: what)
+		return 0
+	end 'toMemory'
+
+	// load pushes the word that is what at the address that toMemory left, offset bytes on, and store writes the one on the stack there.
+	function load(mutates body WasmBody, what ir.Representation, offset Count)
+		body.memory(self.carrier(what).load(), offset: offset)
+	end 'load'
+
+	function store(mutates body WasmBody, what ir.Representation, offset Count)
+		body.memory(self.carrier(what).store(), offset: offset)
+	end 'store'
+
+	// rawLoad is the access that loads the bytes of a width of raw memory into a word that is what, and rawStore the one that stores them: a
+	// reference is moved whole.
+	function rawLoad(what ir.Representation, width ir.RawWidth, signed bool = false) returns WasmMemOp
+		if not isReference(what) then return wasmLoadOf(width, signed: signed)
+		self.requireWhole(what, width: width)
+		return self.carrier(what).load()
+	end 'rawLoad'
+
+	function rawStore(what ir.Representation, width ir.RawWidth) returns WasmMemOp
+		if not isReference(what) then return wasmStoreOf(width)
+		self.requireWhole(what, width: width)
+		return self.carrier(what).store()
+	end 'rawStore'
+
+	function requireWhole(what ir.Representation, width ir.RawWidth)
+		if ir.rawWidthBytes(width) != addressBytes then panic("wasm: a {what.name} moved in {ir.rawWidthBytes(width)} bytes, and it takes {addressBytes}")
+	end 'requireWhole'
+
+	// types are the types of the locals, the parameters or the results that hold words.
+	function types(words WordKinds) returns WasmTypeList
+		var list = WasmTypeList.create(0)
+		for what in words 'words'
+			list.push(self.carrier(what).local())
+		end 'words'
+		return list
+	end 'types'
+end 'WasmWords'
+
+// wasmValueResultWords is how many words every function gives for its value, before the error of one that throws.
+let wasmValueResultWords = 2 as Count
+
+// WasmSignature is the type of a function of a WebAssembly module, by what each word that it takes and gives holds, in their order: a String
+// is two numbers. Every function gives two words for its value, the first of which is what first says and the second a number, then the error
+// of one that throws, and then the words that come back beside its result (ir.WordPlan).
+type WasmSignature
+	var params as WordKinds
+	var first as ir.Representation
+	// thrown is what the error is, and holds none for a function that throws none.
+	var thrown as WordKinds
+	var given as WordKinds
+
+	static function make(consumes params WordKinds, first ir.Representation = ir.Representation.word) returns WasmSignature
+		return WasmSignature{params: params, first: first, thrown: WordKinds.create(0), given: WordKinds.create(0)}
+	end 'make'
+
+	function throws() returns bool
+		return not thrown.isEmpty()
+	end 'throws'
+
+	// results are the words that it gives, in their order.
+	function results() returns WordKinds
+		var words = [first, ir.Representation.word] as WordKinds
+		words.append(thrown.clone())
+		words.append(given.clone())
+		return words
+	end 'results'
+
+	function sameAs(other WasmSignature) returns bool
+		return params == other.params and first == other.first and thrown == other.thrown and given == other.given
+	end 'sameAs'
+end 'WasmSignature'
+
+// firstWordKind is what the first word of a value that is what holds: a String's, and that of a vector, is a number.
+function firstWordKind(what ir.Representation) returns ir.Representation
+	return match what 'what'
+		word or
+		string or
+		vector or
+		vector256 gives ir.Representation.word
+		dataAddress or
+		taggedReference or
+		codeReference gives what
+		wide gives panic("wasm: a value held in place in a register")
+	end 'what'
+end 'firstWordKind'
+
+// passedKinds are the words of the arguments from from up to count of a call, or a function, of the signature passes, whose sets are of wide.
+function passedKinds(passes ir.Signature, wide table.WideArgs, from Count, count Count) returns WordKinds
+	var words = WordKinds.create(0)
+	for i in from upto count 'arguments'
+		let what = passes.holdsAt(i, wide: wide)
+		words.push(firstWordKind(what))
+		if what == ir.Representation.string then words.push(ir.Representation.word)
+	end 'arguments'
+	return words
+end 'passedKinds'
+
+// thrownBy is the error of the function fid, or nothing where it throws none: what the error is held by (errorHolds).
+function thrownBy(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns WordKinds
+	let errTy = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).errTy
+	if errTy == ast.noType then return WordKinds.create(0)
+	return [errorHolds(p, ms: ms, errTy: errTy)]
+end 'thrownBy'
+
+// wasmFuncSignature is the type of the function fid, which gives no words back: its receiver, its parameters and the area for its result.
+function wasmFuncSignature(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns WasmSignature
+	var wide = table.WideArgs.none
+	let passes = ir.funcSignature(p, ms: ms, fid: fid, wide: wide).passes.clone()
+	let places = target.sum(signaturePlaces(p, ms: ms, fid: fid), b: resultAreasOf(p, ms: ms, fid: fid))
+	var signature = WasmSignature.make(passedKinds(passes, wide: wide, from: 0, count: places), first: firstWordKind(passes.result))
+	signature.thrown = thrownBy(p, ms: ms, fid: fid)
+	return signature
+end 'wasmFuncSignature'
+
+// wasmCalledSignature is the type that the call x of f, of code that it does not name, says of that code, which takes the arguments from
+// from on.
+function wasmCalledSignature(f ir.IrFunction, x ir.Instr, from Count, count Count) returns WasmSignature
+	let passes = ir.callSignature(f, x: x)
+	return WasmSignature.make(passedKinds(passes, wide: f.wideArgs, from: from, count: count), first: firstWordKind(passes.result))
+end 'wasmCalledSignature'
+
+// routineWords is how many words every routine takes by the routines' convention, whatever it reads of them: the most that a call of one
+// passes.
+let routineWords = 3 as Count
+
+// routineKinds are the words that a routine takes whose first is what first says.
+function routineKinds(first ir.Representation) returns WordKinds
+	return [first, ir.Representation.word, ir.Representation.word]
+end 'routineKinds'
+
+// routineSignature is the type of a routine that no other is given: numbers, and no error.
+function routineSignature() returns WasmSignature
+	return WasmSignature.make(routineKinds(ir.Representation.word))
+end 'routineSignature'
+
+// typeEntrySignature is the type of the entry of the table of an interface value that gives the name of the type that the value has.
+function typeEntrySignature() returns WasmSignature
+	return WasmSignature.make(routineKinds(ir.Representation.word), first: ir.Representation.dataAddress)
+end 'typeEntrySignature'
+
+// typeRoutineSignature is the type of the routine of a kind of a type whose values' first word is what held says. A copy into a place takes
+// the place, and the key of it, and a copy gives a value of the type.
+function typeRoutineSignature(kind RoutineKind, held ir.Representation) returns WasmSignature
+	return match kind 'kind'
+		dropRoutine gives WasmSignature.make(routineKinds(held))
+		copyRoutine gives WasmSignature.make(routineKinds(held), first: held)
+		copyIntoRoutine gives WasmSignature.make([held, ir.Representation.dataAddress, ir.Representation.taggedReference])
+	end 'kind'
+end 'typeRoutineSignature'
+
+// calleeSignature is the type of what a routine calls by a register.
+function calleeSignature(callee RoutineCallee) returns WasmSignature
+	return match callee 'callee'
+		closureDrop gives WasmSignature.make(routineKinds(ir.Representation.dataAddress))
+		tableRoutine or
+		stateEnd gives routineSignature()
+	end 'callee'
+end 'calleeSignature'

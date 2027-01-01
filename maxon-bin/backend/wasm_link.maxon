@@ -85,7 +85,7 @@ function emitWasmRuntime(calls EntryCalls, options RuntimeOptions, platform ast.
 	u.beginSection(SectionKind.routine)
 	u.defineCode(wasmStackOverflowSymbol)
 	RoutineOp.address(rArg, symbol: textSymbol).emit(u, a: a)
-	RoutineOp.moveImm(rArgWord, imm: literalWord(wasmStackOverflowText)).emit(u, a: a)
+	RoutineOp.moveImm(rArgWord, imm: literalWord(wasmStackOverflowText), holds: asNumber).emit(u, a: a)
 	RoutineOp.callSymbol(ir.rtSymbol(ir.Rt.rtPanic)).emit(u, a: a)
 	RoutineOp.trap.emit(u, a: a)
 	u.beginSection(SectionKind.routine)
@@ -94,11 +94,11 @@ function emitWasmRuntime(calls EntryCalls, options RuntimeOptions, platform ast.
 	RoutineOp.codeAddress(rWork, symbol: wasmReallocSymbol).emit(u, a: a)
 	RoutineOp.callSymbol(runMainSymbol).emit(u, a: a)
 	if count 'leaks'
-		RoutineOp.move(rArg, src: rResult).emit(u, a: a)
+		RoutineOp.move(rArg, src: rResult, holds: asNumber).emit(u, a: a)
 		RoutineOp.callSymbol(ir.rtSymbol(ir.Rt.rtCheckLeaks)).emit(u, a: a)
 	end 'leaks'
-	RoutineOp.move(rArg, src: rResult).emit(u, a: a)
-	RoutineOp.moveImm(rArgWord, imm: stubExitReturned).emit(u, a: a)
+	RoutineOp.move(rArg, src: rResult, holds: asNumber).emit(u, a: a)
+	RoutineOp.moveImm(rArgWord, imm: stubExitReturned, holds: asNumber).emit(u, a: a)
 	RoutineOp.callSymbol(ir.rtSymbol(ir.Rt.rtStubExit)).emit(u, a: a)
 	RoutineOp.ret.emit(u, a: a)
 	return u
@@ -276,7 +276,7 @@ type Adapter
 end 'Adapter'
 
 // adaptersOf are the substitutes of the link that have another type than the function they replace and that live code reaches.
-function adaptersOf(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, substituted SavedTargetList, functions FunctionPlaces) returns Array with Adapter
+function adaptersOf(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, substituted SavedTargetList, functions FunctionPlaces, words WasmWords) returns Array with Adapter
 	var adapters = Array.create(0) as Array with Adapter
 	for i in 0 upto substituted.count() 'substituted'
 		let saved = substituted.get(i)
@@ -288,8 +288,8 @@ function adaptersOf(links LinkUnitList, units LinkUnits, symbols SymbolIds, defi
 		let holder = units.at(now.unit)
 		let place = functionAt(holder, offset: now.offset)
 		let substitute = functionOf(holder, place: place).signature.clone()
-		if replaced.words == substitute.words and replaced.throwing == substitute.throwing and replaced.given == substitute.given then continue 'substituted'
-		if replaced.given > 0 or substitute.given > 0 then panic("link: a substitute of another type than a function that gives words back")
+		if words.types(replaced.params) == words.types(substitute.params) and words.types(replaced.results()) == words.types(substitute.results()) and replaced.throws() == substitute.throws() then continue 'substituted'
+		if not replaced.given.isEmpty() or not substitute.given.isEmpty() then panic("link: a substitute of another type than a function that gives words back")
 		var symbol = ""
 		for j in 0 upto original.codeSymbols.count() 'named'
 			let name = original.codeSymbolAt(j).symbol.clone()
@@ -303,18 +303,25 @@ end 'adaptersOf'
 
 // adapterBody calls the substitute with the words it takes of the words of the replaced function, and gives what it gives in the
 // shape of the replaced function's results.
-function adapterBody(a Adapter) returns ByteArray
+function adapterBody(a Adapter, words WasmWords) returns ByteArray
 	var body = WasmBody.make()
-	for i in 0 upto a.substitute.words 'words'
-		if i < a.replaced.words 'given'
-			body.localGet(i)
+	for (i, what) in a.substitute.params.enumerated() 'words'
+		let at = i as Count
+		if at < a.replaced.params.count() 'given'
+			body.localGet(at)
+			words.turn(body, was: table.itemAt(a.replaced.params, at: at), what: what)
 		end 'given' else 'zero'
-			body.i64Const(0)
+			words.constant(body, what: what, value: 0)
 		end 'zero'
 	end 'words'
 	body.call(a.target)
-	if a.substitute.throwing and not a.replaced.throwing then body.drop()
-	if a.replaced.throwing and not a.substitute.throwing then body.i64Const(0)
+	if a.substitute.throws() and not a.replaced.throws() then body.drop()
+	if words.narrows(a.substitute.first) != words.narrows(a.replaced.first) then panic("link: a substitute for {a.symbol} gives a {a.substitute.first.name}, and the function a {a.replaced.first.name}")
+	if a.replaced.throws() and not a.substitute.throws() 'error'
+		for what in a.replaced.thrown 'word'
+			words.constant(body, what: what, value: 0)
+		end 'word'
+	end 'error'
 	return body.bytes()
 end 'adapterBody'
 
@@ -324,6 +331,12 @@ function referencedBy(plan WasmPlan, fixup SymbolFixup) returns Count
 	if fixup.kind == FixupKind.wasmAddress then return plan.dataAddressOf(fixup.symbol)
 	panic("link: a fixup of kind {fixup.kind.name} in a WebAssembly function names {fixup.symbol}")
 end 'referencedBy'
+
+// constantOf is a reference as the constant that code holds it in, which an i32 holds too without a sign.
+function constantOf(reference Count) returns Count
+	if fullOf(reference) > wasmMaxOffset then panic("link: a reference to {reference}, past what a constant of 32 bits holds")
+	return reference
+end 'constantOf'
 
 // patchedBody is the bytes of the function at a place among a unit's, up to a code offset, with the references in them filled in:
 // each symbol's index or address, each constant of the data's address, and the type of each indirect call.
@@ -338,12 +351,12 @@ function patchedBody(mutates plan WasmPlan, links LinkUnitList, units LinkUnits,
 	for j in begin.symbolFixups upto next.symbolFixups 'symbols'
 		let fixup = u.asm.symbolFixupAt(j)
 		if fixup.pos < fn.at or fixup.pos >= finish then continue 'symbols'
-		patchPaddedLeb(code, at: fixup.pos - fn.at, v: target.sum(referencedBy(plan, fixup: fixup), b: fixup.addend))
+		patchPaddedLeb(code, at: fixup.pos - fn.at, v: constantOf(target.sum(referencedBy(plan, fixup: fixup), b: fixup.addend)))
 	end 'symbols'
 	for j in begin.dataFixups upto next.dataFixups 'data'
 		let fixup = u.asm.dataFixupAt(j)
 		if fixup.pos < fn.at or fixup.pos >= finish then continue 'data'
-		patchPaddedLeb(code, at: fixup.pos - fn.at, v: addressOfData(links, places: places, unit: unit, offset: fixup.dataOffset))
+		patchPaddedLeb(code, at: fixup.pos - fn.at, v: constantOf(addressOfData(links, places: places, unit: unit, offset: fixup.dataOffset)))
 	end 'data'
 	for indirect in fn.indirects 'indirects'
 		patchPaddedLeb(code, at: try indirect.pos - fn.at otherwise panic("link: an indirect call before its function"), v: plan.typeOf(indirect.signature.clone()))
@@ -420,49 +433,49 @@ end 'addWasiImports'
 // importFieldSeparator is the byte that ends the interface of a function of a component in its name and begins its field.
 let importFieldSeparator = 35 as Byte
 
-// runBody is the `run` the module exports: it calls the program's entry, with the words every routine takes, and ends the process
-// with what it gives as its code, which the host does not return from.
-function runBody(entry Count) returns ByteArray
+// runBody is the `run` the module exports: it calls the program's entry, of the type of signature, with zeros for the words every routine
+// takes, and ends the process with what it gives as its code, which the host does not return from.
+function runBody(entry Count, signature WasmSignature, words WasmWords) returns ByteArray
 	var body = WasmBody.make()
-	for _ in 0 upto routineWords 'words'
-		body.i64Const(0)
+	for what in signature.params 'words'
+		words.constant(body, what: what, value: 0)
 	end 'words'
 	body.call(entry)
 	body.drop()
-	body.i32WrapI64()
+	words.wrap(body, what: signature.first)
 	body.call(wasiExitWithCode)
 	body.i32Const(0)
 	return body.bytes()
 end 'runBody'
 
-// reallocBody is the `cabi_realloc` the module exports, of the types the canonical ABI gives it: the four words of the runtime's
-// allocator, which it calls, and its address.
-function reallocBody(allocator Count) returns ByteArray
+// reallocBody is the `cabi_realloc` the module exports, of the types the canonical ABI gives it: the words of the runtime's
+// allocator, of the type of signature, which it calls, and its address.
+function reallocBody(allocator Count, signature WasmSignature, words WasmWords) returns ByteArray
 	var body = WasmBody.make()
-	for i in 0 upto 4 'words'
-		body.localGet(i)
-		body.i64ExtendI32U()
+	for (i, what) in signature.params.enumerated() 'words'
+		body.localGet(i as Count)
+		words.fromIndex(body, what: what)
 	end 'words'
 	body.call(allocator)
 	body.drop()
-	body.i32WrapI64()
+	words.toIndex(body, what: signature.first)
 	return body.bytes()
 end 'reallocBody'
 
 // linkWasm is the program's image, a component: the live functions and data of the units laid out as the top of this file says,
 // the module they make, and the envelope a runtime runs it by. substituted are the definitions that a substitute of the link
-// stands in for.
-function linkWasm(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, substituted SavedTargetList) returns Image
+// stands in for, and addressBytes is how many bytes an address takes.
+function linkWasm(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, substituted SavedTargetList, addressBytes Count) returns Image
 	var module = WasmModuleBuilder.make()
 	addWasiImports(module)
-	var plan = WasmPlan.new(module)
+	var plan = WasmPlan.new(module, addressBytes: addressBytes)
 	var data = DataPlaces.new()
 	var bytes = layOutData(links, units: units, places: data)
 	var functions = FunctionPlaces.new()
 	numberFunctions(links, units: units, places: functions)
 	var names = FunctionNames.create(0)
 	keepSymbols(plan, links: links, units: units, symbols: symbols, defined: defined, functions: functions, data: data, names: names)
-	let adapters = adaptersOf(links, units: units, symbols: symbols, defined: defined, substituted: substituted, functions: functions)
+	let adapters = adaptersOf(links, units: units, symbols: symbols, defined: defined, substituted: substituted, functions: functions, words: plan.words)
 	var next = functions.count
 	for adapter in adapters 'adapters'
 		plan.keepCode(adapter.symbol.clone(), index: next, signature: adapter.replaced.clone())
@@ -473,19 +486,19 @@ function linkWasm(links LinkUnitList, units LinkUnits, symbols SymbolIds, define
 	addFunctions(plan, links: links, units: units, places: data)
 	for adapter in adapters 'bodies'
 		let typeIndex = plan.typeOf(adapter.replaced.clone())
-		_ = plan.module.addFunction(typeIndex, localTypes: WasmTypeList.create(0), body: adapterBody(adapter), debugName: "")
+		_ = plan.module.addFunction(typeIndex, localTypes: WasmTypeList.create(0), body: adapterBody(adapter, words: plan.words), debugName: "")
 	end 'bodies'
 	let entry = plan.codeIndexOf(ir.rtSymbol(ir.Rt.rtEntry))
 	let allocator = plan.codeIndexOf(wasmReallocSymbol)
-	if plan.signatureOf(wasmReallocSymbol).words != 4 then panic("link: {wasmReallocSymbol} takes {plan.signatureOf(wasmReallocSymbol).words} words, not the four of the allocator the host calls")
+	if plan.signatureOf(wasmReallocSymbol).params.count() != 4 then panic("link: {wasmReallocSymbol} takes {plan.signatureOf(wasmReallocSymbol).params.count()} words, not the four of the allocator the host calls")
 	let runType = plan.module.internFuncType(WasmTypeList.create(0), results: singleType(WasmValType.i32))
-	let runIndex = plan.module.addFunction(runType, localTypes: WasmTypeList.create(0), body: runBody(entry), debugName: "run")
+	let runIndex = plan.module.addFunction(runType, localTypes: WasmTypeList.create(0), body: runBody(entry, signature: plan.signatureOf(ir.rtSymbol(ir.Rt.rtEntry)), words: plan.words), debugName: "run")
 	var realloc = WasmTypeList.create(0)
 	for _ in 0 upto 4 'words'
 		realloc.push(WasmValType.i32)
 	end 'words'
 	let reallocType = plan.module.internFuncType(realloc, results: singleType(WasmValType.i32))
-	let reallocIndex = plan.module.addFunction(reallocType, localTypes: WasmTypeList.create(0), body: reallocBody(allocator), debugName: "cabi_realloc")
+	let reallocIndex = plan.module.addFunction(reallocType, localTypes: WasmTypeList.create(0), body: reallocBody(allocator, signature: plan.signatureOf(wasmReallocSymbol), words: plan.words), debugName: "cabi_realloc")
 	for name in names 'names'
 		plan.module.nameFunction(name.index, name: name.name.clone())
 	end 'names'

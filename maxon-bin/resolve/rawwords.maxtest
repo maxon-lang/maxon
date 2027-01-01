@@ -1,0 +1,46 @@
+// How a WebAssembly function carries a word is decided in one file, backend/wasm_words.maxon, by what the word holds. The scan finds each
+// step that another file of the compiler writes past it: a wrap of an i64, an extension of an i32, and an access that moves all of a word.
+
+let wordStepsFile = "backend/wasm_words.maxon"
+
+// The encoder of every instruction, which these are among.
+let wordStepsEncoder = "backend/wasm_binary.maxon"
+
+let wordSteps = ["i32WrapI64", "i64ExtendI32U", "i64ExtendI32S", "i32Load", "i32Store", "i64Load", "i64Store"]
+
+// rawWordSteps are the names of wordSteps in the code of a file's text.
+function rawWordSteps(file String, text String) returns StringArray
+	var errs = diag.ErrorList.create(0)
+	let toks = try syntax.lexSource(syntax.sourceOf(text.clone(), path: file), errs: errs) otherwise panic("rawwords: {file} does not lex")
+	var found = StringArray.create(0)
+	for token in toks 'tokens'
+		if token.kind != syntax.TokenKind.name then continue 'tokens'
+		let name = token.text(text)
+		if wordSteps.contains(name) then found.push("{file}: {name}")
+	end 'tokens'
+	return found
+end 'rawWordSteps'
+
+test 'the wraps, the extensions and the whole accesses of WebAssembly are written by the one file that decides them'
+	var holder = false
+	var found = StringArray.create(0)
+	for source in compilerSources() 'sources'
+		if ast.endsWithMaxtest(source.file) or source.file == wordStepsEncoder then continue 'sources'
+		if not source.file.startsWith("backend/") and not source.file.startsWith("driver/") then continue 'sources'
+		let steps = rawWordSteps(source.file, text: sourceText(source.path))
+		if source.file == wordStepsFile 'holder'
+			holder = not steps.isEmpty()
+			continue 'sources'
+		end 'holder'
+		found.append(steps)
+	end 'sources'
+	if not holder then panic("rawwords: {wordStepsFile} writes none of the steps, so the scan reads the wrong file")
+	expectNoScanFaults(found)
+end 'the wraps, the extensions and the whole accesses of WebAssembly are written by the one file that decides them'
+
+test 'a wrap in the code of a file is found, and one that a comment or a text names is not'
+	let wrapping = "function wrapping(mutates body WasmBody)\n\tbody.i32WrapI64()\nend 'wrapping'\n"
+	expectScanFaults(rawWordSteps("backend/wrapping.maxon", text: wrapping), count: 1, holding: "backend/wrapping.maxon: i32WrapI64")
+	let naming = "// i32WrapI64 is a step.\nfunction named() returns String\n\treturn \"i32WrapI64\"\nend 'named'\n"
+	expectNoScanFaults(rawWordSteps("backend/naming.maxon", text: naming))
+end 'a wrap in the code of a file is found, and one that a comment or a text names is not'

@@ -74,7 +74,27 @@ export enum RoutineFraming
 	anywhere
 end 'RoutineFraming'
 
-// RoutineOp is an instruction of the routines, whatever the architecture writes it as. An op that names an argument by its
+// What a word of a routine holds (ir.Representation): a number, an address of data, a reference to code, or a tagged reference, which the key
+// that it is made with is one of too.
+let asNumber = ir.Representation.word
+
+let asAddress = ir.Representation.dataAddress
+
+let asCode = ir.Representation.codeReference
+
+let asTagged = ir.Representation.taggedReference
+
+// RoutineCallee is what a routine calls by a register, which says what it passes and takes: the drop word of a closure, which takes the
+// closure; a routine of the table of an interface value, which takes the words that the box holds, whatever they are, and gives the
+// two of a copy; and the destructor of a service's state, which takes the state.
+export enum RoutineCallee
+	closureDrop
+	tableRoutine
+	stateEnd
+end 'RoutineCallee'
+
+// RoutineOp is an instruction of the routines, whatever the architecture writes it as. An op that moves, passes or calls says what the word
+// holds, since a target may carry an address in fewer bytes than a word. An op that names an argument by its
 // index names the internal convention's word argument of that place; a label is one of the section's, bound by its bind.
 export union RoutineOp
 	// checkStack is the entry check of a routine that takes bytes of the stack, not counting its return address (stackcheck.maxon):
@@ -89,30 +109,35 @@ export union RoutineOp
 	// record also keeps the link register, which the call writes.
 	enterStub
 	leaveStub
-	load(dst RoutineReg, base RoutineReg, disp Imm32)
-	// loadRelaxed is a load of a word that other threads may be adding to (lockAdd), which orders nothing: the instruction of an
+	load(dst RoutineReg, base RoutineReg, disp Imm32, holds ir.Representation)
+	// loadRelaxed is a load of a number that other threads may be adding to (lockAdd), which orders nothing: the instruction of an
 	// aligned load is atomic on every architecture, and a model of the machine's threads takes it for an atomic access.
 	loadRelaxed(dst RoutineReg, base RoutineReg, disp Imm32)
 	// loadNarrow loads into dst as many bits as width says at base plus disp, extended to the register by their sign where signed says so
 	// and with zeros otherwise.
 	loadNarrow(dst RoutineReg, base RoutineReg, disp Imm32, width ir.RawWidth, signed bool)
-	store(base RoutineReg, disp Imm32, src RoutineReg)
+	store(base RoutineReg, disp Imm32, src RoutineReg, holds ir.Representation)
 	// storeNarrow stores as many of the low bits of src as width says at base plus disp.
 	storeNarrow(base RoutineReg, disp Imm32, src RoutineReg, width ir.RawWidth)
-	move(dst RoutineReg, src RoutineReg)
-	moveImm(dst RoutineReg, imm FullRangeInt)
-	zero(dst RoutineReg)
-	// addImm, shrImm, add, sub and mul set dst to itself and the operand.
-	addImm(dst RoutineReg, imm Imm32)
+	move(dst RoutineReg, src RoutineReg, holds ir.Representation)
+	moveImm(dst RoutineReg, imm FullRangeInt, holds ir.Representation)
+	zero(dst RoutineReg, holds ir.Representation)
+	// recast says that the word in a register, which is one that is was, is taken from here on as one that is holds: the address that a String's
+	// word is once its form is known, or the number that an address is where nobody reads what it was. It writes nothing but where the two are
+	// carried in registers of two widths.
+	recast(reg RoutineReg, was ir.Representation, holds ir.Representation)
+	// addImm, shrImm, add, sub and mul set dst to itself and the operand, which holds what dst does but for the number that by says of an
+	// add to an address. What mul and shrImm take and give are numbers.
+	addImm(dst RoutineReg, imm Imm32, holds ir.Representation)
 	shrImm(dst RoutineReg, shift Count)
-	add(dst RoutineReg, src RoutineReg)
-	sub(dst RoutineReg, src RoutineReg)
+	add(dst RoutineReg, src RoutineReg, holds ir.Representation, by ir.Representation)
+	sub(dst RoutineReg, src RoutineReg, holds ir.Representation)
 	mul(dst RoutineReg, src RoutineReg)
 	// branchCompare, branchCompareImm and branchTest go to label where cond holds of left compared with right or with imm, or
 	// of the and of left and right compared with 0. No other op reads or leaves a condition.
-	branchCompare(cond MCond, left RoutineReg, right RoutineReg, label LabelID)
+	branchCompare(cond MCond, left RoutineReg, right RoutineReg, label LabelID, holds ir.Representation)
 	branchCompareImm(cond MCond, left RoutineReg, imm Imm32, label LabelID)
-	branchTest(cond MCond, left RoutineReg, right RoutineReg, label LabelID)
+	branchTest(cond MCond, left RoutineReg, right RoutineReg, label LabelID, holds ir.Representation)
 	jump(label LabelID)
 	bind(label LabelID)
 	callSymbol(symbol String)
@@ -121,13 +146,13 @@ export union RoutineOp
 	// but on WebAssembly, where jumpSymbol calls and returns and this takes no stack: a module holding one needs an engine
 	// with tail calls, so only the routines of types on a cycle write it.
 	tailSymbol(symbol String)
-	callRegister(reg RoutineReg)
+	callRegister(reg RoutineReg, callee RoutineCallee)
 	// address puts the address of a symbol of data in a register and codeAddress that of a symbol of code, and loadSymbol and
 	// storeSymbol read and write the word a symbol of data names.
 	address(dst RoutineReg, symbol String)
 	codeAddress(dst RoutineReg, symbol String)
-	loadSymbol(dst RoutineReg, symbol String)
-	storeSymbol(symbol String, src RoutineReg)
+	loadSymbol(dst RoutineReg, symbol String, holds ir.Representation)
+	storeSymbol(symbol String, src RoutineReg, holds ir.Representation)
 	ret
 	// trap stops the program where no code should run.
 	trap
@@ -147,12 +172,13 @@ export union RoutineOp
 	closeArgs(count Count)
 	// loadArgWord loads into argument index the word at base plus disp; argFrom moves argument from into argument index;
 	// argOfRole moves a routine register into argument index and roleOfArg argument index into a routine register;
-	// addImmArg adds a constant to argument index.
-	loadArgWord(index Count, base RoutineReg, disp Imm32)
-	argFrom(index Count, from Count)
-	argOfRole(index Count, src RoutineReg)
-	roleOfArg(dst RoutineReg, index Count)
-	addImmArg(index Count, imm Imm32)
+	// addImmArg adds a constant to argument index, and recastArg is recast of argument index.
+	loadArgWord(index Count, base RoutineReg, disp Imm32, holds ir.Representation)
+	argFrom(index Count, from Count, holds ir.Representation)
+	argOfRole(index Count, src RoutineReg, holds ir.Representation)
+	roleOfArg(dst RoutineReg, index Count, holds ir.Representation)
+	addImmArg(index Count, imm Imm32, holds ir.Representation)
+	recastArg(index Count, was ir.Representation, holds ir.Representation)
 	// loadPlace loads into the register of a place in one, by its number in the register file of the architecture the op
 	// was written for, the word at base plus disp: a float's bits into its vector register.
 	loadPlace(place Count, float bool, base RoutineReg, disp Imm32)
@@ -178,6 +204,7 @@ export union RoutineOp
 			move or
 			moveImm or
 			zero or
+			recast or
 			addImm or
 			shrImm or
 			add or
@@ -207,6 +234,7 @@ export union RoutineOp
 			argOfRole or
 			roleOfArg or
 			addImmArg or
+			recastArg or
 			loadPlace or
 			vectorOfRole or
 			resultFromFloat gives false
@@ -234,6 +262,7 @@ export union RoutineOp
 			move or
 			moveImm or
 			zero or
+			recast or
 			addImm or
 			shrImm or
 			add or
@@ -259,6 +288,7 @@ export union RoutineOp
 			argOfRole or
 			roleOfArg or
 			addImmArg or
+			recastArg or
 			loadPlace or
 			vectorOfRole or
 			resultFromFloat gives RoutineFraming.anywhere
@@ -281,6 +311,7 @@ export union RoutineOp
 			move or
 			moveImm or
 			zero or
+			recast or
 			addImm or
 			shrImm or
 			add or
@@ -310,6 +341,7 @@ export union RoutineOp
 			argOfRole or
 			roleOfArg or
 			addImmArg or
+			recastArg or
 			loadPlace or
 			vectorOfRole or
 			resultFromFloat throws Miss.notFound
@@ -341,8 +373,8 @@ function routineSymbolOf(op RoutineOp) returns (String, FixupKind) throws Miss
 		tailSymbol(symbol) gives (symbol.clone(), FixupKind.wasmIndex)
 		codeAddress(_, symbol) gives (symbol.clone(), FixupKind.wasmIndex)
 		address(_, symbol) gives (symbol.clone(), FixupKind.wasmAddress)
-		loadSymbol(_, symbol) gives (symbol.clone(), FixupKind.wasmAddress)
-		storeSymbol(symbol, _) gives (symbol.clone(), FixupKind.wasmAddress)
+		loadSymbol(_, symbol, _) gives (symbol.clone(), FixupKind.wasmAddress)
+		storeSymbol(symbol, _, _) gives (symbol.clone(), FixupKind.wasmAddress)
 		checkStack or
 		prologue or
 		leaveFrame or
@@ -356,6 +388,7 @@ function routineSymbolOf(op RoutineOp) returns (String, FixupKind) throws Miss
 		move or
 		moveImm or
 		zero or
+		recast or
 		addImm or
 		shrImm or
 		add or
@@ -379,6 +412,7 @@ function routineSymbolOf(op RoutineOp) returns (String, FixupKind) throws Miss
 		argOfRole or
 		roleOfArg or
 		addImmArg or
+		recastArg or
 		loadPlace or
 		vectorOfRole or
 		resultFromFloat throws Miss.notFound
@@ -410,19 +444,19 @@ end 'isStackRole'
 // them but as the base of a load or a store and in a comparison.
 function takesStackValue(op RoutineOp) returns bool
 	return match op 'op'
-		store(_, _, src) gives isStackRole(src)
+		store(_, _, src, _) gives isStackRole(src)
 		storeNarrow(_, _, src, _) gives isStackRole(src)
-		move(_, src) gives isStackRole(src)
-		addImm(dst, _) gives isStackRole(dst)
+		move(_, src, _) gives isStackRole(src)
+		addImm(dst, _, _) gives isStackRole(dst)
 		shrImm(dst, _) gives isStackRole(dst)
-		add(dst, src) gives isStackRole(dst) or isStackRole(src)
-		sub(dst, src) gives isStackRole(dst) or isStackRole(src)
+		add(dst, src, _, _) gives isStackRole(dst) or isStackRole(src)
+		sub(dst, src, _) gives isStackRole(dst) or isStackRole(src)
 		mul(dst, src) gives isStackRole(dst) or isStackRole(src)
-		callRegister(reg) gives isStackRole(reg)
-		storeSymbol(_, src) gives isStackRole(src)
+		callRegister(reg, _) gives isStackRole(reg)
+		storeSymbol(_, src, _) gives isStackRole(src)
 		lockAdd(_, _, src) gives isStackRole(src)
 		passArg(_, src) gives isStackRole(src)
-		argOfRole(_, src) gives isStackRole(src)
+		argOfRole(_, src, _) gives isStackRole(src)
 		checkStack or
 		prologue or
 		leaveFrame or
@@ -433,6 +467,7 @@ function takesStackValue(op RoutineOp) returns bool
 		loadNarrow or
 		moveImm or
 		zero or
+		recast or
 		branchCompare or
 		branchCompareImm or
 		branchTest or
@@ -453,6 +488,7 @@ function takesStackValue(op RoutineOp) returns bool
 		argFrom or
 		roleOfArg or
 		addImmArg or
+		recastArg or
 		loadPlace or
 		vectorOfRole or
 		resultFromFloat gives false
@@ -478,6 +514,7 @@ function routineStackOf(op RoutineOp, a ast.TargetArch) returns (Count, Count)
 		move or
 		moveImm or
 		zero or
+		recast or
 		addImm or
 		shrImm or
 		add or
@@ -507,6 +544,7 @@ function routineStackOf(op RoutineOp, a ast.TargetArch) returns (Count, Count)
 		argOfRole or
 		roleOfArg or
 		addImmArg or
+		recastArg or
 		loadPlace or
 		vectorOfRole or
 		resultFromFloat or
@@ -579,32 +617,34 @@ function x64Op(mutates u CodeUnit, op RoutineOp)
 		leaveFrame then x64LeaveFrame(u)
 		enterStub then x64EnterFrame(u, start: u.asm.pos(), below: 0)
 		leaveStub then u.asm.pop(rbp)
-		load(dst, base, disp) then u.asm.load(x64RoutineRegister(dst), base: x64RoutineRegister(base), disp: disp)
+		load(dst, base, disp, _) then u.asm.load(x64RoutineRegister(dst), base: x64RoutineRegister(base), disp: disp)
 		loadRelaxed(dst, base, disp) then u.asm.load(x64RoutineRegister(dst), base: x64RoutineRegister(base), disp: disp)
 		loadNarrow(dst, base, disp, width, signed) then u.asm.loadNarrow(x64RoutineRegister(dst), base: x64RoutineRegister(base), disp: disp, width: width, signed: signed)
-		store(base, disp, src) then u.asm.store(x64RoutineRegister(base), disp: disp, src: x64RoutineRegister(src))
+		store(base, disp, src, _) then u.asm.store(x64RoutineRegister(base), disp: disp, src: x64RoutineRegister(src))
 		storeNarrow(base, disp, src, width) then u.asm.storeNarrow(x64RoutineRegister(base), disp: disp, src: x64RoutineRegister(src), width: width)
-		move(dst, src) then u.asm.mov(x64RoutineRegister(dst), src: x64RoutineRegister(src))
-		moveImm(dst, imm) then u.asm.movImm(x64RoutineRegister(dst), imm: imm)
-		zero(dst) then u.asm.bitXor(x64RoutineRegister(dst), src: x64RoutineRegister(dst))
-		addImm(dst, imm) then u.asm.addImm(x64RoutineRegister(dst), imm: imm)
+		move(dst, src, _) then u.asm.mov(x64RoutineRegister(dst), src: x64RoutineRegister(src))
+		moveImm(dst, imm, _) then u.asm.movImm(x64RoutineRegister(dst), imm: imm)
+		zero(dst, _) then u.asm.bitXor(x64RoutineRegister(dst), src: x64RoutineRegister(dst))
+		recast or
+		recastArg then return
+		addImm(dst, imm, _) then u.asm.addImm(x64RoutineRegister(dst), imm: imm)
 		shrImm(dst, shift) then u.asm.shrImm(x64RoutineRegister(dst), imm: try shift as Imm8 otherwise panic("routines: a shift past the word"))
-		add(dst, src) then u.asm.add(x64RoutineRegister(dst), src: x64RoutineRegister(src))
-		sub(dst, src) then u.asm.sub(x64RoutineRegister(dst), src: x64RoutineRegister(src))
+		add(dst, src, _, _) then u.asm.add(x64RoutineRegister(dst), src: x64RoutineRegister(src))
+		sub(dst, src, _) then u.asm.sub(x64RoutineRegister(dst), src: x64RoutineRegister(src))
 		mul(dst, src) then u.asm.imul(x64RoutineRegister(dst), src: x64RoutineRegister(src))
-		branchCompare(cond, left, right, label) then x64BranchCompare(u, cond: cond, left: left, right: right, label: label)
+		branchCompare(cond, left, right, label, _) then x64BranchCompare(u, cond: cond, left: left, right: right, label: label)
 		branchCompareImm(cond, left, imm, label) then x64BranchCompareImm(u, cond: cond, left: left, imm: imm, label: label)
-		branchTest(cond, left, right, label) then x64BranchTest(u, cond: cond, left: left, right: right, label: label)
+		branchTest(cond, left, right, label, _) then x64BranchTest(u, cond: cond, left: left, right: right, label: label)
 		jump(label) then u.asm.jmp(label)
 		bind(label) then u.asm.bind(label)
 		callSymbol(symbol) then u.asm.callSymbol(symbol)
 		jumpSymbol(symbol) then u.asm.jmpSymbol(symbol)
 		tailSymbol(symbol) then u.asm.jmpSymbol(symbol)
-		callRegister(reg) then u.callRegister(x64RoutineRegister(reg))
+		callRegister(reg, _) then u.callRegister(x64RoutineRegister(reg))
 		address(dst, symbol) then u.asm.leaSymbol(x64RoutineRegister(dst), symbol: symbol)
 		codeAddress(dst, symbol) then u.asm.leaSymbol(x64RoutineRegister(dst), symbol: symbol)
-		loadSymbol(dst, symbol) then u.asm.loadSymbol(x64RoutineRegister(dst), symbol: symbol)
-		storeSymbol(symbol, src) then u.asm.storeSymbol(symbol, src: x64RoutineRegister(src))
+		loadSymbol(dst, symbol, _) then u.asm.loadSymbol(x64RoutineRegister(dst), symbol: symbol)
+		storeSymbol(symbol, src, _) then u.asm.storeSymbol(symbol, src: x64RoutineRegister(src))
 		ret then u.asm.ret()
 		trap then u.asm.ud2()
 		lockAdd(base, disp, src) then u.asm.lockXadd(x64RoutineRegister(base), disp: disp, src: x64RoutineRegister(src))
@@ -612,11 +652,11 @@ function x64Op(mutates u CodeUnit, op RoutineOp)
 		openArgs(_) then return
 		passArg(_, src) then u.asm.push(x64RoutineRegister(src))
 		closeArgs(count) then x64CloseArgs(u, count: count)
-		loadArgWord(index, base, disp) then u.asm.load(x64InternalArg(index), base: x64RoutineRegister(base), disp: disp)
-		argFrom(index, from) then u.asm.mov(x64InternalArg(index), src: x64InternalArg(from))
-		argOfRole(index, src) then u.asm.mov(x64InternalArg(index), src: x64RoutineRegister(src))
-		roleOfArg(dst, index) then u.asm.mov(x64RoutineRegister(dst), src: x64InternalArg(index))
-		addImmArg(index, imm) then u.asm.addImm(x64InternalArg(index), imm: imm)
+		loadArgWord(index, base, disp, _) then u.asm.load(x64InternalArg(index), base: x64RoutineRegister(base), disp: disp)
+		argFrom(index, from, _) then u.asm.mov(x64InternalArg(index), src: x64InternalArg(from))
+		argOfRole(index, src, _) then u.asm.mov(x64InternalArg(index), src: x64RoutineRegister(src))
+		roleOfArg(dst, index, _) then u.asm.mov(x64RoutineRegister(dst), src: x64InternalArg(index))
+		addImmArg(index, imm, _) then u.asm.addImm(x64InternalArg(index), imm: imm)
 		loadPlace(place, float, base, disp) then x64LoadPlace(u, number: regNumOfCount(place), float: float, base: x64RoutineRegister(base), disp: disp)
 		vectorOfRole(place, src) then u.asm.moveToVector(x64VectorOfNumber(regNumOfCount(place)), src: x64RoutineRegister(src))
 		resultFromFloat then u.asm.moveFromVector(resultWord(), src: x64VectorOfNumber(x64InternalFloatResult))
@@ -630,32 +670,34 @@ function arm64Op(mutates u CodeUnit, op RoutineOp)
 		leaveFrame then arm64LeaveFrame(u)
 		enterStub then arm64EnterFrame(u, below: 0)
 		leaveStub then u.asm.arm64Leave()
-		load(dst, base, disp) then u.asm.arm64Load(arm64RoutineRegister(dst), base: arm64RoutineRegister(base), disp: disp as FullRangeInt)
+		load(dst, base, disp, _) then u.asm.arm64Load(arm64RoutineRegister(dst), base: arm64RoutineRegister(base), disp: disp as FullRangeInt)
 		loadRelaxed(dst, base, disp) then u.asm.arm64Load(arm64RoutineRegister(dst), base: arm64RoutineRegister(base), disp: disp as FullRangeInt)
 		loadNarrow(dst, base, disp, width, signed) then u.asm.arm64LoadNarrow(arm64RoutineRegister(dst), base: arm64RoutineRegister(base), disp: disp as FullRangeInt, width: width, signed: signed)
-		store(base, disp, src) then u.asm.arm64Store(arm64RoutineRegister(base), disp: disp as FullRangeInt, src: arm64RoutineRegister(src))
+		store(base, disp, src, _) then u.asm.arm64Store(arm64RoutineRegister(base), disp: disp as FullRangeInt, src: arm64RoutineRegister(src))
 		storeNarrow(base, disp, src, width) then u.asm.arm64StoreNarrow(arm64RoutineRegister(base), disp: disp as FullRangeInt, src: arm64RoutineRegister(src), width: width)
-		move(dst, src) then arm64Move(u, dst: arm64RoutineRegister(dst), src: arm64RoutineRegister(src))
-		moveImm(dst, imm) then u.asm.arm64MovImm(arm64RoutineRegister(dst), value: imm)
-		zero(dst) then u.asm.arm64MovImm(arm64RoutineRegister(dst), value: 0)
-		addImm(dst, imm) then u.asm.arm64AddImm(arm64RoutineRegister(dst), src: arm64RoutineRegister(dst), value: imm as FullRangeInt)
+		move(dst, src, _) then arm64Move(u, dst: arm64RoutineRegister(dst), src: arm64RoutineRegister(src))
+		moveImm(dst, imm, _) then u.asm.arm64MovImm(arm64RoutineRegister(dst), value: imm)
+		zero(dst, _) then u.asm.arm64MovImm(arm64RoutineRegister(dst), value: 0)
+		recast or
+		recastArg then return
+		addImm(dst, imm, _) then u.asm.arm64AddImm(arm64RoutineRegister(dst), src: arm64RoutineRegister(dst), value: imm as FullRangeInt)
 		shrImm(dst, shift) then u.asm.arm64ShrImm(arm64RoutineRegister(dst), src: arm64RoutineRegister(dst), shift: try shift as Arm64Imm6 otherwise panic("routines: a shift past the word"))
-		add(dst, src) then u.asm.arm64Add(arm64RoutineRegister(dst), left: arm64RoutineRegister(dst), right: arm64RoutineRegister(src))
-		sub(dst, src) then u.asm.arm64Sub(arm64RoutineRegister(dst), left: arm64RoutineRegister(dst), right: arm64RoutineRegister(src))
+		add(dst, src, _, _) then u.asm.arm64Add(arm64RoutineRegister(dst), left: arm64RoutineRegister(dst), right: arm64RoutineRegister(src))
+		sub(dst, src, _) then u.asm.arm64Sub(arm64RoutineRegister(dst), left: arm64RoutineRegister(dst), right: arm64RoutineRegister(src))
 		mul(dst, src) then u.asm.arm64Mul(arm64RoutineRegister(dst), left: arm64RoutineRegister(dst), right: arm64RoutineRegister(src))
-		branchCompare(cond, left, right, label) then arm64BranchCompare(u, cond: cond, left: left, right: right, label: label)
+		branchCompare(cond, left, right, label, _) then arm64BranchCompare(u, cond: cond, left: left, right: right, label: label)
 		branchCompareImm(cond, left, imm, label) then arm64BranchCompareImm(u, cond: cond, left: left, imm: imm, label: label)
-		branchTest(cond, left, right, label) then arm64BranchTest(u, cond: cond, left: left, right: right, label: label)
+		branchTest(cond, left, right, label, _) then arm64BranchTest(u, cond: cond, left: left, right: right, label: label)
 		jump(label) then u.asm.arm64Jump(label)
 		bind(label) then u.asm.bind(label)
 		callSymbol(symbol) then u.asm.arm64CallSymbol(symbol)
 		jumpSymbol(symbol) then u.asm.arm64JumpSymbol(symbol)
 		tailSymbol(symbol) then u.asm.arm64JumpSymbol(symbol)
-		callRegister(reg) then u.arm64CallRegister(arm64RoutineRegister(reg))
+		callRegister(reg, _) then u.arm64CallRegister(arm64RoutineRegister(reg))
 		address(dst, symbol) then u.asm.arm64Address(arm64RoutineRegister(dst), symbol: symbol)
 		codeAddress(dst, symbol) then u.asm.arm64Address(arm64RoutineRegister(dst), symbol: symbol)
-		loadSymbol(dst, symbol) then u.asm.arm64LoadSymbol(arm64RoutineRegister(dst), symbol: symbol)
-		storeSymbol(symbol, src) then u.asm.arm64StoreSymbol(symbol, src: arm64RoutineRegister(src))
+		loadSymbol(dst, symbol, _) then u.asm.arm64LoadSymbol(arm64RoutineRegister(dst), symbol: symbol)
+		storeSymbol(symbol, src, _) then u.asm.arm64StoreSymbol(symbol, src: arm64RoutineRegister(src))
 		ret then u.asm.arm64Ret()
 		trap then u.asm.arm64Brk()
 		lockAdd(base, disp, src) then arm64LockAdd(u, base: arm64RoutineRegister(base), disp: disp, src: arm64RoutineRegister(src))
@@ -663,11 +705,11 @@ function arm64Op(mutates u CodeUnit, op RoutineOp)
 		openArgs(count) then arm64OpenArgs(u, count: count)
 		passArg(slot, src) then u.asm.arm64Store(target.Arm64Register.sp, disp: arm64Disp(try slot * wordBytes otherwise panic("routines: an argument past memory")), src: arm64RoutineRegister(src))
 		closeArgs(count) then arm64CloseArgs(u, count: count)
-		loadArgWord(index, base, disp) then u.asm.arm64Load(arm64InternalArg(index), base: arm64RoutineRegister(base), disp: disp as FullRangeInt)
-		argFrom(index, from) then u.asm.arm64Mov(arm64InternalArg(index), src: arm64InternalArg(from))
-		argOfRole(index, src) then u.asm.arm64Mov(arm64InternalArg(index), src: arm64RoutineRegister(src))
-		roleOfArg(dst, index) then u.asm.arm64Mov(arm64RoutineRegister(dst), src: arm64InternalArg(index))
-		addImmArg(index, imm) then u.asm.arm64AddImm(arm64InternalArg(index), src: arm64InternalArg(index), value: imm as FullRangeInt)
+		loadArgWord(index, base, disp, _) then u.asm.arm64Load(arm64InternalArg(index), base: arm64RoutineRegister(base), disp: disp as FullRangeInt)
+		argFrom(index, from, _) then u.asm.arm64Mov(arm64InternalArg(index), src: arm64InternalArg(from))
+		argOfRole(index, src, _) then u.asm.arm64Mov(arm64InternalArg(index), src: arm64RoutineRegister(src))
+		roleOfArg(dst, index, _) then u.asm.arm64Mov(arm64RoutineRegister(dst), src: arm64InternalArg(index))
+		addImmArg(index, imm, _) then u.asm.arm64AddImm(arm64InternalArg(index), src: arm64InternalArg(index), value: imm as FullRangeInt)
 		loadPlace(place, float, base, disp) then arm64LoadPlace(u, number: regNumOfCount(place), float: float, base: arm64RoutineRegister(base), disp: disp)
 		vectorOfRole(place, src) then encodeArm64FmovDX(u.asm.code, dest: arm64VectorOfNumber(arm64PlaceVector(regNumOfCount(place))), src: arm64RoutineRegister(src))
 		resultFromFloat then encodeArm64FmovXD(u.asm.code, dest: arm64ResultWord(), src: arm64VectorOfNumber((arm64InternalFloatResult as Count) - target.arm64FirstVector))

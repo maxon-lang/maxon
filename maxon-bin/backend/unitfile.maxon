@@ -679,6 +679,8 @@ enum RoutineOpTag
 	checkStack
 	loadRelaxed
 	codeAddress
+	recast
+	recastArg
 end 'RoutineOpTag'
 
 // KeptOp is a RoutineOp as a kept unit lays it out: its case and a field of each kind that a case holds, which the case it
@@ -692,9 +694,11 @@ type KeptOp
 	var signed as FullRangeInt
 	var symbol as String
 	var float as bool
+	var holds as ir.Representation
+	var was as ir.Representation
 
-	static function of(tag RoutineOpTag, first RoutineReg = RoutineReg.work, second RoutineReg = RoutineReg.work, count Count = 0, other Count = 0, signed FullRangeInt = 0, symbol String = "", float bool = false) returns KeptOp
-		return KeptOp{tag: tag, first: first, second: second, count: count, other: other, signed: signed, symbol: symbol.clone(), float: float}
+	static function of(tag RoutineOpTag, first RoutineReg = RoutineReg.work, second RoutineReg = RoutineReg.work, count Count = 0, other Count = 0, signed FullRangeInt = 0, symbol String = "", float bool = false, holds ir.Representation = ir.Representation.word, was ir.Representation = ir.Representation.word) returns KeptOp
+		return KeptOp{tag: tag, first: first, second: second, count: count, other: other, signed: signed, symbol: symbol.clone(), float: float, holds: holds, was: was}
 	end 'of'
 
 	function disp() returns Imm32
@@ -708,6 +712,10 @@ type KeptOp
 	function cond() returns MCond
 		return try MCond.fromRawValue(other) otherwise panic("backend: a kept routine's branch of no condition")
 	end 'cond'
+
+	function callee() returns RoutineCallee
+		return try RoutineCallee.fromRawValue(other) otherwise panic("backend: a kept routine's call of nothing")
+	end 'callee'
 end 'KeptOp'
 
 function keptOpOf(op RoutineOp) returns KeptOp
@@ -716,30 +724,30 @@ function keptOpOf(op RoutineOp) returns KeptOp
 		leaveFrame gives KeptOp.of(RoutineOpTag.leaveFrame)
 		enterStub gives KeptOp.of(RoutineOpTag.enterStub)
 		leaveStub gives KeptOp.of(RoutineOpTag.leaveStub)
-		load(dst, base, disp) gives KeptOp.of(RoutineOpTag.load, first: dst, second: base, signed: disp as FullRangeInt)
-		store(base, disp, src) gives KeptOp.of(RoutineOpTag.store, first: src, second: base, signed: disp as FullRangeInt)
+		load(dst, base, disp, holds) gives KeptOp.of(RoutineOpTag.load, first: dst, second: base, signed: disp as FullRangeInt, holds: holds)
+		store(base, disp, src, holds) gives KeptOp.of(RoutineOpTag.store, first: src, second: base, signed: disp as FullRangeInt, holds: holds)
 		storeNarrow(base, disp, src, width) gives KeptOp.of(RoutineOpTag.storeNarrow, first: src, second: base, count: ir.rawWidthBytes(width), signed: disp as FullRangeInt)
-		move(dst, src) gives KeptOp.of(RoutineOpTag.move, first: dst, second: src)
-		moveImm(dst, imm) gives KeptOp.of(RoutineOpTag.moveImm, first: dst, signed: imm)
-		zero(dst) gives KeptOp.of(RoutineOpTag.zero, first: dst)
-		addImm(dst, imm) gives KeptOp.of(RoutineOpTag.addImm, first: dst, signed: imm as FullRangeInt)
+		move(dst, src, holds) gives KeptOp.of(RoutineOpTag.move, first: dst, second: src, holds: holds)
+		moveImm(dst, imm, holds) gives KeptOp.of(RoutineOpTag.moveImm, first: dst, signed: imm, holds: holds)
+		zero(dst, holds) gives KeptOp.of(RoutineOpTag.zero, first: dst, holds: holds)
+		addImm(dst, imm, holds) gives KeptOp.of(RoutineOpTag.addImm, first: dst, signed: imm as FullRangeInt, holds: holds)
 		shrImm(dst, shift) gives KeptOp.of(RoutineOpTag.shrImm, first: dst, count: shift)
-		add(dst, src) gives KeptOp.of(RoutineOpTag.add, first: dst, second: src)
-		sub(dst, src) gives KeptOp.of(RoutineOpTag.sub, first: dst, second: src)
+		add(dst, src, holds, by) gives KeptOp.of(RoutineOpTag.add, first: dst, second: src, holds: holds, was: by)
+		sub(dst, src, holds) gives KeptOp.of(RoutineOpTag.sub, first: dst, second: src, holds: holds)
 		mul(dst, src) gives KeptOp.of(RoutineOpTag.mul, first: dst, second: src)
-		branchCompare(cond, left, right, label) gives KeptOp.of(RoutineOpTag.branchCompare, first: left, second: right, count: label as Count, other: cond.rawValue)
+		branchCompare(cond, left, right, label, holds) gives KeptOp.of(RoutineOpTag.branchCompare, first: left, second: right, count: label as Count, other: cond.rawValue, holds: holds)
 		branchCompareImm(cond, left, imm, label) gives KeptOp.of(RoutineOpTag.branchCompareImm, first: left, count: label as Count, other: cond.rawValue, signed: imm as FullRangeInt)
-		branchTest(cond, left, right, label) gives KeptOp.of(RoutineOpTag.branchTest, first: left, second: right, count: label as Count, other: cond.rawValue)
+		branchTest(cond, left, right, label, holds) gives KeptOp.of(RoutineOpTag.branchTest, first: left, second: right, count: label as Count, other: cond.rawValue, holds: holds)
 		jump(label) gives KeptOp.of(RoutineOpTag.jump, count: label as Count)
 		bind(label) gives KeptOp.of(RoutineOpTag.bind, count: label as Count)
 		callSymbol(symbol) gives KeptOp.of(RoutineOpTag.callSymbol, symbol: symbol)
 		jumpSymbol(symbol) gives KeptOp.of(RoutineOpTag.jumpSymbol, symbol: symbol)
 		tailSymbol(symbol) gives KeptOp.of(RoutineOpTag.tailSymbol, symbol: symbol)
-		callRegister(reg) gives KeptOp.of(RoutineOpTag.callRegister, first: reg)
+		callRegister(reg, callee) gives KeptOp.of(RoutineOpTag.callRegister, first: reg, other: callee.rawValue)
 		address(dst, symbol) gives KeptOp.of(RoutineOpTag.address, first: dst, symbol: symbol)
 		codeAddress(dst, symbol) gives KeptOp.of(RoutineOpTag.codeAddress, first: dst, symbol: symbol)
-		loadSymbol(dst, symbol) gives KeptOp.of(RoutineOpTag.loadSymbol, first: dst, symbol: symbol)
-		storeSymbol(symbol, src) gives KeptOp.of(RoutineOpTag.storeSymbol, first: src, symbol: symbol)
+		loadSymbol(dst, symbol, holds) gives KeptOp.of(RoutineOpTag.loadSymbol, first: dst, symbol: symbol, holds: holds)
+		storeSymbol(symbol, src, holds) gives KeptOp.of(RoutineOpTag.storeSymbol, first: src, symbol: symbol, holds: holds)
 		ret gives KeptOp.of(RoutineOpTag.ret)
 		trap gives KeptOp.of(RoutineOpTag.trap)
 		lockAdd(base, disp, src) gives KeptOp.of(RoutineOpTag.lockAdd, first: src, second: base, signed: disp as FullRangeInt)
@@ -747,17 +755,19 @@ function keptOpOf(op RoutineOp) returns KeptOp
 		openArgs(count) gives KeptOp.of(RoutineOpTag.openArgs, count: count)
 		passArg(slot, src) gives KeptOp.of(RoutineOpTag.passArg, first: src, count: slot)
 		closeArgs(count) gives KeptOp.of(RoutineOpTag.closeArgs, count: count)
-		loadArgWord(index, base, disp) gives KeptOp.of(RoutineOpTag.loadArgWord, second: base, count: index, signed: disp as FullRangeInt)
-		argFrom(index, from) gives KeptOp.of(RoutineOpTag.argFrom, count: index, other: from)
-		argOfRole(index, src) gives KeptOp.of(RoutineOpTag.argOfRole, first: src, count: index)
-		roleOfArg(dst, index) gives KeptOp.of(RoutineOpTag.roleOfArg, first: dst, count: index)
-		addImmArg(index, imm) gives KeptOp.of(RoutineOpTag.addImmArg, count: index, signed: imm as FullRangeInt)
+		loadArgWord(index, base, disp, holds) gives KeptOp.of(RoutineOpTag.loadArgWord, second: base, count: index, signed: disp as FullRangeInt, holds: holds)
+		argFrom(index, from, holds) gives KeptOp.of(RoutineOpTag.argFrom, count: index, other: from, holds: holds)
+		argOfRole(index, src, holds) gives KeptOp.of(RoutineOpTag.argOfRole, first: src, count: index, holds: holds)
+		roleOfArg(dst, index, holds) gives KeptOp.of(RoutineOpTag.roleOfArg, first: dst, count: index, holds: holds)
+		addImmArg(index, imm, holds) gives KeptOp.of(RoutineOpTag.addImmArg, count: index, signed: imm as FullRangeInt, holds: holds)
 		loadPlace(place, float, base, disp) gives KeptOp.of(RoutineOpTag.loadPlace, second: base, count: place, signed: disp as FullRangeInt, float: float)
 		vectorOfRole(place, src) gives KeptOp.of(RoutineOpTag.vectorOfRole, first: src, count: place)
 		resultFromFloat gives KeptOp.of(RoutineOpTag.resultFromFloat)
 		loadNarrow(dst, base, disp, width, signed) gives KeptOp.of(RoutineOpTag.loadNarrow, first: dst, second: base, count: ir.rawWidthBytes(width), other: 1 if signed else 0, signed: disp as FullRangeInt)
 		checkStack(bytes) gives KeptOp.of(RoutineOpTag.checkStack, count: bytes)
 		loadRelaxed(dst, base, disp) gives KeptOp.of(RoutineOpTag.loadRelaxed, first: dst, second: base, signed: disp as FullRangeInt)
+		recast(reg, was, holds) gives KeptOp.of(RoutineOpTag.recast, first: reg, holds: holds, was: was)
+		recastArg(index, was, holds) gives KeptOp.of(RoutineOpTag.recastArg, count: index, holds: holds, was: was)
 	end 'op'
 end 'keptOpOf'
 
@@ -767,30 +777,30 @@ function opOfKept(k KeptOp) returns RoutineOp
 		leaveFrame gives RoutineOp.leaveFrame
 		enterStub gives RoutineOp.enterStub
 		leaveStub gives RoutineOp.leaveStub
-		load gives RoutineOp.load(k.first, base: k.second, disp: k.disp())
-		store gives RoutineOp.store(k.second, disp: k.disp(), src: k.first)
+		load gives RoutineOp.load(k.first, base: k.second, disp: k.disp(), holds: k.holds)
+		store gives RoutineOp.store(k.second, disp: k.disp(), src: k.first, holds: k.holds)
 		storeNarrow gives RoutineOp.storeNarrow(k.second, disp: k.disp(), src: k.first, width: ir.rawWidthOfBytes(k.count))
-		move gives RoutineOp.move(k.first, src: k.second)
-		moveImm gives RoutineOp.moveImm(k.first, imm: k.signed)
-		zero gives RoutineOp.zero(k.first)
-		addImm gives RoutineOp.addImm(k.first, imm: k.disp())
+		move gives RoutineOp.move(k.first, src: k.second, holds: k.holds)
+		moveImm gives RoutineOp.moveImm(k.first, imm: k.signed, holds: k.holds)
+		zero gives RoutineOp.zero(k.first, holds: k.holds)
+		addImm gives RoutineOp.addImm(k.first, imm: k.disp(), holds: k.holds)
 		shrImm gives RoutineOp.shrImm(k.first, shift: k.count)
-		add gives RoutineOp.add(k.first, src: k.second)
-		sub gives RoutineOp.sub(k.first, src: k.second)
+		add gives RoutineOp.add(k.first, src: k.second, holds: k.holds, by: k.was)
+		sub gives RoutineOp.sub(k.first, src: k.second, holds: k.holds)
 		mul gives RoutineOp.mul(k.first, src: k.second)
-		branchCompare gives RoutineOp.branchCompare(k.cond(), left: k.first, right: k.second, label: k.label())
+		branchCompare gives RoutineOp.branchCompare(k.cond(), left: k.first, right: k.second, label: k.label(), holds: k.holds)
 		branchCompareImm gives RoutineOp.branchCompareImm(k.cond(), left: k.first, imm: k.disp(), label: k.label())
-		branchTest gives RoutineOp.branchTest(k.cond(), left: k.first, right: k.second, label: k.label())
+		branchTest gives RoutineOp.branchTest(k.cond(), left: k.first, right: k.second, label: k.label(), holds: k.holds)
 		jump gives RoutineOp.jump(k.label())
 		bind gives RoutineOp.bind(k.label())
 		callSymbol gives RoutineOp.callSymbol(k.symbol.clone())
 		jumpSymbol gives RoutineOp.jumpSymbol(k.symbol.clone())
 		tailSymbol gives RoutineOp.tailSymbol(k.symbol.clone())
-		callRegister gives RoutineOp.callRegister(k.first)
+		callRegister gives RoutineOp.callRegister(k.first, callee: k.callee())
 		address gives RoutineOp.address(k.first, symbol: k.symbol.clone())
 		codeAddress gives RoutineOp.codeAddress(k.first, symbol: k.symbol.clone())
-		loadSymbol gives RoutineOp.loadSymbol(k.first, symbol: k.symbol.clone())
-		storeSymbol gives RoutineOp.storeSymbol(k.symbol.clone(), src: k.first)
+		loadSymbol gives RoutineOp.loadSymbol(k.first, symbol: k.symbol.clone(), holds: k.holds)
+		storeSymbol gives RoutineOp.storeSymbol(k.symbol.clone(), src: k.first, holds: k.holds)
 		ret gives RoutineOp.ret
 		trap gives RoutineOp.trap
 		lockAdd gives RoutineOp.lockAdd(k.second, disp: k.disp(), src: k.first)
@@ -798,17 +808,19 @@ function opOfKept(k KeptOp) returns RoutineOp
 		openArgs gives RoutineOp.openArgs(k.count)
 		passArg gives RoutineOp.passArg(k.count, src: k.first)
 		closeArgs gives RoutineOp.closeArgs(k.count)
-		loadArgWord gives RoutineOp.loadArgWord(k.count, base: k.second, disp: k.disp())
-		argFrom gives RoutineOp.argFrom(k.count, from: k.other)
-		argOfRole gives RoutineOp.argOfRole(k.count, src: k.first)
-		roleOfArg gives RoutineOp.roleOfArg(k.first, index: k.count)
-		addImmArg gives RoutineOp.addImmArg(k.count, imm: k.disp())
+		loadArgWord gives RoutineOp.loadArgWord(k.count, base: k.second, disp: k.disp(), holds: k.holds)
+		argFrom gives RoutineOp.argFrom(k.count, from: k.other, holds: k.holds)
+		argOfRole gives RoutineOp.argOfRole(k.count, src: k.first, holds: k.holds)
+		roleOfArg gives RoutineOp.roleOfArg(k.first, index: k.count, holds: k.holds)
+		addImmArg gives RoutineOp.addImmArg(k.count, imm: k.disp(), holds: k.holds)
 		loadPlace gives RoutineOp.loadPlace(k.count, float: k.float, base: k.second, disp: k.disp())
 		vectorOfRole gives RoutineOp.vectorOfRole(k.count, src: k.first)
 		resultFromFloat gives RoutineOp.resultFromFloat
 		loadNarrow gives RoutineOp.loadNarrow(k.first, base: k.second, disp: k.disp(), width: ir.rawWidthOfBytes(k.count), signed: k.other != 0)
 		checkStack gives RoutineOp.checkStack(k.count)
 		loadRelaxed gives RoutineOp.loadRelaxed(k.first, base: k.second, disp: k.disp())
+		recast gives RoutineOp.recast(k.first, was: k.was, holds: k.holds)
+		recastArg gives RoutineOp.recastArg(k.count, was: k.was, holds: k.holds)
 	end 'tag'
 end 'opOfKept'
 
@@ -833,6 +845,8 @@ function writeOp(mutates w table.ByteWriter, op RoutineOp)
 	w.count(biasedOf(k.signed))
 	w.text(k.symbol)
 	w.flag(k.float)
+	w.count(k.holds.rawValue)
+	w.count(k.was.rawValue)
 end 'writeOp'
 
 function readStep(mutates r table.ByteReader) returns RoutineStep
@@ -843,7 +857,9 @@ function readStep(mutates r table.ByteReader) returns RoutineStep
 	let other = r.word()
 	let signed = signedOf(r.word())
 	let symbol = r.text()
-	let k = KeptOp.of(tag, first: first, second: second, count: count, other: other, signed: signed, symbol: symbol, float: r.flag())
+	let float = r.flag()
+	let holds = keptRepresentation(r)
+	let k = KeptOp.of(tag, first: first, second: second, count: count, other: other, signed: signed, symbol: symbol, float: float, holds: holds, was: keptRepresentation(r))
 	let at = r.word()
 	return RoutineStep.make(opOfKept(k), at: at, finish: r.word())
 end 'readStep'
@@ -851,6 +867,10 @@ end 'readStep'
 function keptRegister(mutates r table.ByteReader) returns RoutineReg
 	return try RoutineReg.fromRawValue(r.word()) otherwise panic("backend: a kept routine's register of no role")
 end 'keptRegister'
+
+function keptRepresentation(mutates r table.ByteReader) returns ir.Representation
+	return try ir.Representation.fromRawValue(r.word()) otherwise panic("backend: a kept routine's word that holds nothing known")
+end 'keptRepresentation'
 
 function biasedOf(n FullRangeInt) returns Count
 	if n >= 0 then return signedBias + (n as Count)
