@@ -1,0 +1,184 @@
+// A loop takes copies of all that it calls where they leave it only calls of the runtime that compute, and it is small with them:
+// the hash and the compare of a String key's lookup, and the compare of names beside mix. What a function calls beside a loop of its
+// own comes with it (the two calls of mix in probe), and a nest comes in once (pairs). A loop that would keep another call takes none of its calls: a second lookup of
+// one type of map, whose probe comes in once (twice), a function that is large (spread, and mix beside it) or one that
+// allocates (Label.labelled), and a loop that makes a String itself (rounds).
+// expect-ir: sumOf does not call (Map with (String, Count)).get using stdlib.core, stdlib.core
+// expect-ir: sumOf does not call (MapTable with (String, Count)).valueOf using stdlib.core, stdlib.core
+// expect-ir: countHeld does not call (Map with (String, bool)).contains using stdlib.core, stdlib.core
+// expect-ir: countHeld does not call (MapTable with (String, bool)).find using stdlib.core, stdlib.core
+// expect-ir: mixNamed does not call mix
+// expect-ir: probeNamed does not call probe
+// expect-ir: probeNamed does not call mix
+// expect-ir: twice calls (Map with (String, Count)).get using stdlib.core, stdlib.core
+// expect-ir: twice does not call (MapTable with (String, Count)).valueOf using stdlib.core, stdlib.core
+// expect-ir: pairsNamed does not call pairs
+// expect-ir: spreadNamed calls spread
+// expect-ir: spreadNamed calls mix
+// expect-ir: labelNamed calls Label.labelled
+// expect-ir: rounds calls mix
+//> 103 3
+//> 303055027 3188833923 4 177882955
+//> 6466060574 133 674
+
+typealias Word = bits(64)
+
+typealias Names = Array with String
+
+typealias Words = Array with Word
+
+typealias Counts = Map with String, Count
+
+typealias Held = Set with String
+
+type Label
+	let text as String
+	let weight as Word
+
+	static function labelled(text String, weight Word) returns Label
+		return Label{text: text.clone(), weight: weight}
+	end 'labelled'
+
+	static function none() returns Label
+		return Label{text: "none", weight: 0}
+	end 'none'
+end 'Label'
+
+function sumOf(counts Counts, names Names) returns Word
+	var sum = 0 as Word
+	for name in names 'each'
+		sum = sum + ((try counts.get(name) otherwise 100) as Word)
+	end 'each'
+	return sum
+end 'sumOf'
+
+function countHeld(held Held, names Names) returns Word
+	var count = 0 as Word
+	for name in names 'each'
+		if held.contains(name) then count = count + 1
+	end 'each'
+	return count
+end 'countHeld'
+
+function mix(a Word, b Word) returns Word
+	let x = (a xor (b shl 3)) and 0xFFFFFFFF
+	let y = (x + (a shr 5)) and 0xFFFFFFFF
+	let z = (y xor (x shl 7)) and 0xFFFFFFFF
+	let w = (z + (y shr 11) + (x and b)) and 0xFFFFFFFF
+	return (w xor (w shr 9) xor (z shl 2)) and 0xFFFFFFFF
+end 'mix'
+
+function probe(words Words, key Word) returns Word
+	var h = mix(key, b: 7)
+	for w in words 'each'
+		if w == h then return 1
+		h = h + 3
+	end 'each'
+	return mix(h, b: key)
+end 'probe'
+
+function probeNamed(words Words, names Names, wanted String) returns Word
+	var h = 1 as Word
+	for name in names 'each'
+		h = h + probe(words, key: h)
+		if name == wanted then h = h + 1
+	end 'each'
+	return h
+end 'probeNamed'
+
+function twice(counts Counts, names Names) returns Word
+	var sum = 0 as Word
+	for name in names 'each'
+		sum = sum + ((try counts.get(name) otherwise 100) as Word)
+		sum = sum + ((try counts.get(name) otherwise 7) as Word) * 3
+	end 'each'
+	return sum
+end 'twice'
+
+function pairs(words Words, key Word) returns Word
+	var h = key
+	for a in words 'a'
+		for b in words 'b'
+			for c in words 'c'
+				if a + b == c then h = h + c
+			end 'c'
+		end 'b'
+	end 'a'
+	return h
+end 'pairs'
+
+function pairsNamed(words Words, names Names, wanted String) returns Word
+	var h = 1 as Word
+	for name in names 'each'
+		h = pairs(words, key: h)
+		if name == wanted then h = h + 1
+	end 'each'
+	return h
+end 'pairsNamed'
+
+function spread(a Word, b Word) returns Word
+	let p = mix(a, b: b)
+	let q = mix(b, b: p)
+	let r = mix(p, b: q)
+	let s = mix(q, b: r)
+	let t = mix(r, b: s)
+	let u = mix(s, b: t)
+	return mix(t, b: u) xor mix(u, b: p)
+end 'spread'
+
+function mixNamed(names Names, wanted String) returns Word
+	var h = 1 as Word
+	for name in names 'each'
+		h = mix(h, b: 7)
+		if name == wanted then h = h + 1
+	end 'each'
+	return h
+end 'mixNamed'
+
+function spreadNamed(names Names, wanted String) returns Word
+	var h = 1 as Word
+	for name in names 'each'
+		h = spread(h, b: 7)
+		h = mix(h, b: 3)
+		if name == wanted then h = h + 1
+	end 'each'
+	return h
+end 'spreadNamed'
+
+function labelNamed(names Names, wanted String) returns Word
+	var h = 1 as Word
+	var last = Label.none()
+	for name in names 'each'
+		last = Label.labelled(name, weight: h)
+		if last.text == wanted then h = h + last.weight
+	end 'each'
+	return h + last.weight
+end 'labelNamed'
+
+function rounds(names Names, wanted String) returns Word
+	var h = 1 as Word
+	for i in 0 upto 3 'round'
+		h = mix(h, b: i as Word)
+		if wanted == "{i}" then h = h + 2
+		for name in names 'each'
+			if name == wanted then h = h + 1
+		end 'each'
+	end 'round'
+	return h
+end 'rounds'
+
+function main() returns ExitCode
+	let names = ["red", "green", "blue", "grey"] as Names
+	var counts = Counts.create()
+	var held = Held.create()
+	for (i, name) in names.enumerated() 'fill'
+		if i == 3 then break 'fill'
+		counts.upsert(name.clone(), value: i as Count)
+		held.insert(name.clone())
+	end 'fill'
+	print("{sumOf(counts, names: names)} {countHeld(held, names: names)}\n")
+	print("{mixNamed(names, wanted: "blue")} {spreadNamed(names, wanted: "blue")} {labelNamed(names, wanted: "blue")} {rounds(names, wanted: "blue")}\n")
+	let words = [1, 2, 3, 4, 5, 6, 7, 8] as Words
+	print("{probeNamed(words, names: names, wanted: "blue")} {twice(counts, names: names)} {pairsNamed(words, names: names, wanted: "blue")}\n")
+	return 0
+end 'main'

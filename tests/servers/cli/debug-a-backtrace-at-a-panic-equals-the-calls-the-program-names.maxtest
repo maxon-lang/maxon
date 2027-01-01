@@ -22,6 +22,9 @@ let FaultStopReason = "\"reason\":\"fault\""
 
 let InlinedCalleeProgram = "typealias Reading = int(i64.min to i64.max)\n\nfunction checked(value Reading) returns Reading\n\tif value < 0 then panic(\"negative reading \{value\}\")\n\treturn value\nend 'checked'\n\nfunction measured(value Reading) returns Reading\n\tprint(\"measuring\\n\")\n\treturn checked(value)\nend 'measured'\n\nfunction main() returns ExitCode\n\treturn 0 if measured(0 - 3) == 0 else 1\nend 'main'\n"
 
+// The loop of walked takes a copy of mixed, which is over a leaf's size and keeps its call of the runtime, the compare of two Strings.
+let CopiedBesideCompareProgram = "typealias Word = bits(64)\n\ntypealias Names = Array with String\n\nfunction mixed(a Word, name String, wanted String) returns Word\n\tlet x = (a xor (a shl 3)) and 0xFFFFFFFF\n\tlet y = (x + (a shr 5)) and 0xFFFFFFFF\n\tlet z = (y xor (x shl 7)) and 0xFFFFFFFF\n\tlet w = (z + (y shr 11) + (x and a)) and 0xFFFFFFFF\n\tif name == wanted then panic(\"met \{name\}\")\n\treturn (w xor (w shr 9) xor (z shl 2)) and 0xFFFFFFFF\nend 'mixed'\n\nfunction walked(names Names, wanted String) returns Word\n\tvar h = 1 as Word\n\tfor name in names 'each'\n\t\th = mixed(h, name: name, wanted: wanted)\n\tend 'each'\n\treturn h\nend 'walked'\n\nfunction main() returns ExitCode\n\treturn 0 if walked([\"red\", \"green\", \"blue\"], wanted: \"green\") == 0 else 1\nend 'main'\n"
+
 let GenericMethodProgram = "typealias Depth = int(0 to 1000)\n\ntype Holder uses Item\n\tvar held as Item\n\n\tstatic function of(consumes item Item) returns Self\n\t\treturn Self\{held: item\}\n\tend 'of'\n\n\tfunction explode(depth Depth)\n\t\tprint(\"exploding\\n\")\n\t\tif depth == 0 then panic(\"the holder exploded\")\n\tend 'explode'\nend 'Holder'\n\ntypealias DepthHolder = Holder with Depth\n\nfunction opened(holder DepthHolder)\n\tholder.explode(0)\n\tprint(\"opened\\n\")\nend 'opened'\n\nfunction main() returns ExitCode\n\topened(DepthHolder.of(3))\n\treturn 0\nend 'main'\n"
 
 // The read of address 0 is in a function of the runtime's that keeps no frame, which only the library's tier may call, so the
@@ -150,6 +153,15 @@ test 'at a panic in an inlined callee the debugger lists the calls the program n
 	try Expect.isTrue(said.contains(InlinedFrameMember), message: "no call of the program is inlined, which the case is to hold: {said}")
 	harness.discardStagedDir(harness.testScratchDir().join(caseDirName))
 end 'at a panic in an inlined callee the debugger lists the calls the program names'
+
+test 'at a panic in a body copied beside a call of the runtime the debugger lists the calls the program names'
+	if not (try harness.sessionsRun()) then return
+	let caseDirName = "cli-debug-a-backtrace-at-a-panic-in-a-body-copied-beside-a-compare"
+	let program = DebuggedProgram.of(harness.debuggeeIn(caseDirName, source: CopiedBesideCompareProgram), what: "the program whose panic is in a body copied beside a compare")
+	let said = try program.expectEqualBacktrace(panicBreak(CopiedBesideCompareProgram), functions: ["export::mixed", "export::walked", "export::main"])
+	try Expect.isTrue(said.contains(InlinedFrameMember), message: "no call of the program is inlined, which the case is to hold: {said}")
+	harness.discardStagedDir(harness.testScratchDir().join(caseDirName))
+end 'at a panic in a body copied beside a call of the runtime the debugger lists the calls the program names'
 
 test 'at a panic in a method of a generic type the debugger lists the calls the program names'
 	if not (try harness.sessionsRun()) then return

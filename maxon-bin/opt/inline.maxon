@@ -38,7 +38,8 @@
 //
 // Beyond the leaves, a body is a function of the same shape over a leaf's size or with calls of its own, of at most
 // maxBodyOps on its hot path (a call counted as callOps more), and a call of one is copied where the call makes it cheap:
-// where a loop holds it and the copies flatten the loop, so that it calls nothing (findPlanFacts); or where its constant
+// where a loop holds it and the copies flatten the loop, so that it calls nothing (findPlanFacts) or only entries of the runtime
+// that compute (findQuietLoops); or where its constant
 // arguments decide something in it and fold it within Go's inlining budget of siteOps (chooseBody, prunedCost); or where it
 // is thin, a wrapper, a dispatch or a reader that only passes its calls on (isThin). The copies that flatten a loop, and
 // those that leave a function with no loop calling nothing (chooseStraight), bring a body whose copied tree is a loop nest
@@ -109,6 +110,12 @@ let maxCopiedOps = 2000 as Count
 
 // maxLoopOps is the most the copies that flatten one loop add to it.
 let maxLoopOps = 1600 as Count
+
+// maxQuietOps is the most that the own blocks of a loop, those of no loop in it, hold with the copies that leave them no call but
+// those of the runtime that compute (findQuietLoops), and keptCallOps what each such call in the copies is charged.
+let maxQuietOps = 256 as Count
+
+let keptCallOps = 20 as Count
 
 // maxStraightOps is the most the copies into one function that has no loop add to it, over all the rounds.
 let maxStraightOps = 8000 as Count
@@ -880,6 +887,8 @@ type InlinePlan
 	var loopOf as Array with ir.Index
 	var flattens as Marks
 	var loopOps as Array with Count
+	// quietLoops is the loops that findQuietLoops has found nothing against.
+	var quietLoops as Marks
 	var constAt as Array with Count
 	var areaAt as Marks
 	// The scratch of prunedCost: what its walk knows of the registers of the callee (walked), and the blocks it reached and
@@ -902,6 +911,8 @@ type InlinePlan
 	var scratch as ir.RegList
 	// copiesCalls is whether a body the plan copies holds a call, which the next round may copy in turn.
 	var copiesCalls as bool
+	// quiet is whether copiedCost walks for a loop that may keep calls of the runtime which only compute (findQuietLoops).
+	var quiet as bool
 	// unboxesNext is whether a call's box would be made slots but for a call of a leaf that reads it, which the round copies,
 	// so the next round may copy the call (unboxesResult).
 	var unboxesNext as bool
@@ -956,7 +967,7 @@ type InlinePlan
 	var intoDecl as ast.FuncID
 
 	static function new() returns InlinePlan
-		return InlinePlan{looks: Looks.new(), copies: Marks.create(0), loopOf: Array.create(0), flattens: Marks.create(0), loopOps: Array.create(0), constAt: Array.create(0), areaAt: Marks.create(0), walked: KnownWords.new(), prunedCalls: false, decided: 0, forwardable: false, args: KnownWords.new(), seen: Marks.create(0), reached: Marks.create(0), work: Array.create(0), successors: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), copiesCalls: false, unboxesNext: false, readState: Array.create(0), readsFound: false, addrObj: Array.create(0), classState: Array.create(0), straight: false, calls: freeze(ModuleCalls.of(ir.IrFunctionList.create(0), slot: 0)), loopAnalyzed: Marks.create(0), loopCalled: Marks.create(0), reachDecided: Marks.create(0), reaches: Marks.create(0), loopWalkSteps: 0, loopBodies: ast.FuncIDList.create(0), loopRegions: Array.create(0), loopCopied: Marks.create(0), blockGraph: ir.Graph.new(), blockLoops: ir.GraphLoops.new(), blockDepths: Array.create(0), loopLevels: Array.create(0), inLoop: Marks.create(0), defOf: Array.create(0), counter: TripCounter.new(), treeKnown: KnownWords.new(), order: freeze(CopyOrder.none()), intoDecl: ast.noFunc}
+		return InlinePlan{looks: Looks.new(), copies: Marks.create(0), loopOf: Array.create(0), flattens: Marks.create(0), loopOps: Array.create(0), quietLoops: Marks.create(0), constAt: Array.create(0), areaAt: Marks.create(0), walked: KnownWords.new(), prunedCalls: false, decided: 0, forwardable: false, args: KnownWords.new(), seen: Marks.create(0), reached: Marks.create(0), work: Array.create(0), successors: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), copiesCalls: false, quiet: false, unboxesNext: false, readState: Array.create(0), readsFound: false, addrObj: Array.create(0), classState: Array.create(0), straight: false, calls: freeze(ModuleCalls.of(ir.IrFunctionList.create(0), slot: 0)), loopAnalyzed: Marks.create(0), loopCalled: Marks.create(0), reachDecided: Marks.create(0), reaches: Marks.create(0), loopWalkSteps: 0, loopBodies: ast.FuncIDList.create(0), loopRegions: Array.create(0), loopCopied: Marks.create(0), blockGraph: ir.Graph.new(), blockLoops: ir.GraphLoops.new(), blockDepths: Array.create(0), loopLevels: Array.create(0), inLoop: Marks.create(0), defOf: Array.create(0), counter: TripCounter.new(), treeKnown: KnownWords.new(), order: freeze(CopyOrder.none()), intoDecl: ast.noFunc}
 	end 'new'
 
 	// beside readies the plan for some functions of the module that other plans the copies of, with what other found of its loops.
@@ -1585,7 +1596,63 @@ function findPlanFacts(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns 
 			try o.plan.flattens.set(at, value: o.plan.loopOpAt(at) <= maxLoopOps) otherwise panic("InlinePlan.flattens: an index past the end")
 		end 'instrs'
 	end 'flatten'
+	if loops then findQuietLoops(o, f: f, own: own, ownFns: ownFns, named: named, depth: depth)
 end 'findPlanFacts'
+
+// findQuietLoops makes flattened too each loop of f that the copies leave no call but those of runtime entries that only compute
+// (ir.onlyComputes), and that holds at most maxQuietOps with them: a lookup of a String key hashes and compares, and its loop
+// is as worth the copies as that of a number key, but a loop that keeps another call, or that is long, gains little by one call less
+// and pays for translating the copies. What the loop's own blocks hold and what their calls add are counted together, so that the next
+// round, whose copies are then part of it, takes the loop again. It may not where the fold made a copy longer than it was counted (a
+// division by what is now a constant) or where the copies of all of f's loops reach maxCopiedOps: the calls left then stay.
+function findQuietLoops(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count)
+	// The loops flattened above are decided, and what was recorded in the others is of no copy.
+	o.plan.forgetRound()
+	o.plan.quietLoops.clear()
+	for l in 0 upto o.plan.flattens.count() 'loops'
+		o.plan.quietLoops.push(not o.plan.flattenAt(l))
+		table.setItemAt(o.plan.loopOps, at: l, value: 0)
+	end 'loops'
+	o.plan.quiet = true
+	for b in 0 upto f.blocks.count() 'blocks'
+		let l = o.plan.loopOfAt(b)
+		if l == ir.noLoop or isColdBlock(f, b: b) then continue 'blocks'
+		let at = l as Count
+		if not table.itemAt(o.plan.quietLoops, at: at) then continue 'blocks'
+		let ops = try quietOps(o.plan, f: f, b: b, region: l, own: own, ownFns: ownFns, named: named, depth: depth) otherwise maxLoopOps
+		let total = sum(o.plan.loopOpAt(at), b: ops)
+		table.setItemAt(o.plan.loopOps, at: at, value: total)
+		table.setItemAt(o.plan.quietLoops, at: at, value: total <= maxQuietOps)
+	end 'blocks'
+	o.plan.quiet = false
+	for l in 0 upto o.plan.flattens.count() 'taken'
+		if table.itemAt(o.plan.quietLoops, at: l) then table.setItemAt(o.plan.flattens, at: l, value: true)
+	end 'taken'
+end 'findQuietLoops'
+
+// quietOps is how many operations block b of f, in the loop region, holds with the copies of its calls, at most maxQuietOps, where
+// they leave it no call but those of the runtime that only compute. Such a call that the loop makes itself is no cost of the copies, so
+// it counts as one operation, where one in a copy is charged (keptCallOps).
+function quietOps(mutates plan InlinePlan, f ir.IrFunction, b Count, region ir.Index, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count) returns Count throws Miss
+	var ops = 1 as Count
+	for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+		let x = f.instrAt(k)
+		if not callsNoCode(x) 'copied'
+			let (cost, _) = try copiedCost(plan, x: x, f: f, callerBase: 0, current: f.decl, own: own, ownFns: ownFns, named: named, depth: depth, region: region)
+			ops = sum(ops, b: cost)
+			if ops > maxQuietOps then throw Miss.notFound
+			continue 'instrs'
+		end 'copied'
+		if not staysQuiet(x) then throw Miss.notFound
+		ops = sum(ops, b: instrOps(shapeOf(x), inCold: false))
+	end 'instrs'
+	return ops
+end 'quietOps'
+
+// staysQuiet is whether x, which calls no code of the program, may stand in a loop that findQuietLoops takes.
+function staysQuiet(x ir.Instr) returns bool
+	return not callsOut(x) and (not callsRuntime(x) or ir.onlyComputes(x))
+end 'staysQuiet'
 
 // loopOfBlock is the innermost loop that holds block b of the function o.facts was last found for, or ir.noLoop.
 function loopOfBlock(o Optimizer, b Count) returns ir.Index
@@ -1594,7 +1661,7 @@ end 'loopOfBlock'
 
 // copiedCost is what copying all of the call x of f, the function current is copied into, adds, and how deep the loops of
 // the copy nest (treeCost), where it is a call of a leaf or of a body whose calls are in turn copied within depth rounds of
-// copies and maxLoopOps, each body whose copied tree is a loop nest brought into region once (bringsLoopOnce). What the copy
+// copies and maxLoopOps (maxQuietOps where plan.quiet), each body whose copied tree is a loop nest brought into region once (bringsLoopOnce). What the copy
 // of f knows of its registers is plan.treeKnown's from callerBase on.
 function copiedCost(mutates plan InlinePlan, x ir.Instr, f ir.IrFunction, callerBase Count, current ast.FuncID, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count, region ir.Index) returns (Count, Count) throws Miss
 	let (kind, list, place) = findInlinee(x, f: f, own: own, named: named, looks: plan.looks)
@@ -1739,12 +1806,17 @@ function copiesEveryCall(mutates plan InlinePlan, g ir.IrFunction, knownBase Cou
 		if isColdBlock(g, b: b) then continue 'blocks'
 		for k in g.blocks.get(b).first upto g.blocks.get(b).endAt 'instrs'
 			if callsNoCode(g.instrAt(k)) 'noCall'
-				if callsRuntime(g.instrAt(k)) then return false
+				if plan.quiet 'quiet'
+					if not staysQuiet(g.instrAt(k)) then return false
+					if callsRuntime(g.instrAt(k)) then cost = sum(cost, b: keptCallOps)
+				end 'quiet' else if callsRuntime(g.instrAt(k)) 'runtime'
+					return false
+				end 'runtime'
 				continue 'instrs'
 			end 'noCall'
 			let (inner, innerDepth) = try copiedCost(plan, x: g.instrAt(k), f: g, callerBase: knownBase, current: current, own: own, ownFns: ownFns, named: named, depth: table.predecessor(depth), region: region) otherwise return false
 			cost = sum(cost, b: inner)
-			if cost > maxLoopOps then return false
+			if cost > (maxQuietOps if plan.quiet else maxLoopOps) then return false
 			let nested = sum(table.itemAt(plan.blockDepths, at: sum(base, b: b)), b: innerDepth)
 			if nested > loopDepth then loopDepth = nested
 		end 'instrs'

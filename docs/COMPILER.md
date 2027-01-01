@@ -6412,7 +6412,12 @@ what a later pass such as reference counting or an optimization changes.
   of the loop's values around it, are paid on every run of its loop, and the copies leave a nest that calls nothing. So a
   loop that calls a map's lookup twice has both lookups and their probes copied in, and so has a word loop that calls a
   row of multiplies and adds for the product and another for the reduction. Each round counts the calls the loop holds
-  then, so the nest that a round's copy of a helper brings is copied by the next, which finds it once. A call in a loop is also copied where its constant arguments decide something in the body (a comparison, a
+  then, so the nest that a round's copy of a helper brings is copied by the next, which finds it once. A loop is
+  flattened too where the copies leave its own blocks, those of no loop in it, no call but those of runtime entries that only compute
+  (`ir.onlyComputes`: no result that the caller owns, no lock, no wait) and it is small (`findQuietLoops`): what those blocks hold and what the copies add, `keptCallOps` (20) charged for
+  each such call in them, is at most `maxQuietOps` (256). So a loop that looks up a `Map` with `String` keys holds the probe and calls
+  only the hash and the compare. A loop that would keep another call, or that is long, gains little by one call less. A second
+  lookup of the same type of map would bring its nest twice, so a loop with two keeps both calls. A call in a loop is also copied where its constant arguments decide something in the body (a comparison, a
   guard, a branch or a switch on the parameter they are passed to), so they decide it on every iteration, measured by
   walking the body with the branches and switches that those constants decide taken (`prunedCost`), and the walk's hot
   path is at most `siteOps` (80, Go's budget) and a leaf's size or a quarter smaller than the body; the fold after the copy

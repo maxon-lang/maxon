@@ -4266,3 +4266,72 @@ longer (0.531 to 0.553 s, the median of 9); its time goes to the moves between t
 **Not reached.** Under one test before the loop, the function itself keeps its checks from four arrays on, and the reads behind them: a question of
 the ranges follows bounds through at most 8 nodes (`maxBelowSteps`), and with 64 none of those checks stays. The programs above gain there
 because the copy in `main` sees the counts.
+
+### Result — 2027-01-01, a loop that only hashes and compares strings takes copies of the functions it calls (#439)
+
+#439 says that a loop of another module keeps its calls since callers are looked up in the function's own module. For a lookup that is not the
+reason: an instance of `Map` is in the list of the module that uses it, and with number keys `get` and its probe were copied into the
+loop already. With `String` keys they stood, since a loop was flattened only where nothing in it calls, and the compare of two strings is a
+call of the runtime. Now a loop is flattened too where the copies leave it only calls of runtime entries that compute
+(`ir.onlyComputes`) and its own blocks hold at most 256 operations with them, 20 charged for each such call in the copies (`findQuietLoops`).
+
+x64-linux, a cloud machine of 4 cores, 7a0b6c42 against the change on it. 1,000,000 lookups of each row, the medians of 9 runs by turns under one
+hash seed, time against the base:
+
+| Row | 1,000 entries | 62,500 |
+|---|---:|---:|
+| `Set` with `String`, hit | 0.878 | 0.901 |
+| `Set` with `String`, miss | 0.788 | 0.852 |
+| `Map` with `String`, hit | 0.958 | 1.007 |
+| `Map` with `String`, miss | 0.902 | 0.939 |
+| two word mixers of a module beside a compare of strings | 1.058 | 1.084 |
+| number keys, the same code in both | 0.947 to 0.996 | 0.953 to 1.033 |
+
+The whole program executes 9.6% fewer instructions (14.10 to 12.74 thousand million, callgrind). The same sources of `maxon-bin` come to 25,400,184
+bytes by the base and 25,416,568 by the change (0.06% larger).
+
+The budgets, each compiler built from its own sources:
+
+| Budget | `maxon-bin`, bytes | `Map.get` | `Set.contains` |
+|---|---:|---|---|
+| before | 25,318,046 | a call | a call |
+| 192 | 25,358,954 | a call | copied |
+| 224 | 25,358,954 | copied | copied |
+| 256 | 25,363,050 | copied | copied |
+| 384 | 25,363,050 | copied | copied |
+
+`tools/gate` keeps its size in each.
+
+**What was tried and left: a rule for each call.** A call in an innermost loop was copied where its own tree was small (192 operations, 20 for each call
+that stays), whatever else the loop called. It gave the same rows, and made the compiler 2.0% larger and its build of itself 4.9% dearer by
+instructions (239.9 to 251.7 thousand million) and 3.6% by processor time on x64 Windows: nearly all of its copies went into loops that kept
+other calls, where the code must be translated and one call less gains next to nothing. It also left trees half copied as a rule, since each round
+judged what the last had left. A loop can still be left so, by both rules of flattening, where the copies of all the loops of one function reach
+`maxCopiedOps`: of 20 loops that each call a function of three mixers twice, 80 calls of the mixer stay where 40 calls stood. Without the charge and in every loop it was 7.3% larger.
+
+The 2,813 calls of `maxon-bin` that this rule copied, by the operations of the loop that holds the call without the copies:
+
+| Loop, at most | Calls | Operations copied |
+|---:|---:|---:|
+| 16 | 61 | 4,981 |
+| 24 | 422 | 31,916 |
+| 32 | 760 | 54,351 |
+| 48 | 1,339 | 95,951 |
+| 64 | 1,809 | 126,164 |
+| 96 | 2,239 | 154,642 |
+| 128 | 2,491 | 170,022 |
+| 256 | 2,753 | 186,738 |
+| any | 2,813 | 191,131 |
+
+The loops that look a `String` key up hold 16 and 20, so no size of loop parts them from what costs: that the copies leave no other call does.
+
+**How not to measure it.** Two compilers built from the changed sources, one by the old compiler and one by the new, showed 8% less processor time. Both do the
+work that the new rule brings, so the comparison leaves out its cost: the compiler without the change is the base.
+
+**A hit of a `Map` gains less than its instructions say.** The copied `get` ends in a join that tests its error word again, which each edge into it
+passes as a constant. With that one jump retargeted in the executable the row reads 0.932 and 0.934.
+
+**The mixers lose: 1.03 in two sessions, 1.06 and 1.08 in the third.** A loop with one rare branch on a serial chain loses a cycle or two by the select that
+the branch becomes, which the copies only bring to light: `h = h + 1` under a test that holds once in 1,000 passes, on a chain of 26 cycles.
+The branch put back in the executable reads 0.993, and the source copied by hand loses 1.035 before the change. Nothing in the IR says that the
+branch is predictable, so the select stays.
