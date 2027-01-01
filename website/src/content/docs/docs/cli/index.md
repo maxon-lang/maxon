@@ -2555,6 +2555,8 @@ then a line for each call, innermost first:
   a `match` expression, an argument or an element of a literal, has its own line.
 - **Inlined calls** have a line each: the innermost function at the place of the code, then each function that holds it at
   the place of its call.
+- **A function that C called** has a line `in <C calls export::Compare>` below it, by the name of the function's type and with no place,
+  as in the debugger's backtrace: it stands for the code of C, whose own calls are in the library's worker process.
 - **The runtime's functions and those the compiler makes** are hidden, and the standard library's show. What `maxon test`
   writes around the tests of a file is among the hidden ones and has no place, so the calls of a test end at the test. Where
   none of a thread's calls would show, all of them are written.

@@ -230,6 +230,18 @@ test 'each green thread that lists calls is named after every list'
 	requireInOrder(names, parts: ["green thread 0x", ", id 2:\n  in export::work at threads.maxon:4:16\n", "green thread 0x", " ns ago or less:\n", "  in export::main at threads.maxon:10:2\n"], what: "the names of two threads")
 end 'each green thread that lists calls is named after every list'
 
+// callingBackSource is a program that panics in a function that C calls, itself below another that C calls.
+let callingBackSource = "#if os(Windows)\n\tlet library = \"ucrtbase.dll\"\n#elseif os(macOS)\n\tlet library = \"/usr/lib/libSystem.B.dylib\"\n#else\n\tlet library = \"libc.so.6\"\n#endif\n\ntypealias CInts = Array with CInt\n\ntype Cell\n\texport let value as CInt\nend 'Cell'\n\ntypealias Compare = function(mutates Crt, Cell, Cell) returns CInt\n\nforeign type Crt has library library\n\tforeign function qsort(mutates values CInts, count CSize, width CSize, compare Compare)\n\tforeign function bsearch(key Cell, values CInts, count CSize, width CSize, compare Compare) returns ForeignPointer\nend 'Crt'\n\nfunction failing(mutates _ Crt, a Cell, b Cell) returns CInt\n\tpanic(\"failed at \{a.value\} \{b.value\}\")\nend 'failing'\n\nfunction searching(mutates lib Crt, a Cell, b Cell) returns CInt\n\tlet held = [7] as CInts\n\t_ = try lib.bsearch(b, values: held, count: 1, width: 4, compare: failing) otherwise panic(\"bsearch\")\n\treturn a.value\nend 'searching'\n\nfunction main() returns ExitCode\n\tvar lib = try Crt.open() otherwise panic(\"open\")\n\tvar values = [5, 3] as CInts\n\ttry lib.qsort(values, count: 2, width: 4, compare: searching) otherwise panic(\"qsort\")\n\tlib.close()\n\treturn 0\nend 'main'\n"
+
+test 'a panic in a function that C calls names the call of C, by the type of the function, for each that is below another'
+	let program = NamingProgram.ofSource("calling", source: callingBackSource)
+	let names = requireCallsNamed(program, stderr: program.stderr("a panic below C"), what: "a panic below C")
+	program.ended()
+	let called = "  in <C calls export::Compare>\n"
+	if names.split(called).count() != 3 then panic("trace names: a panic below two calls of C names another number of them: {names}")
+	requireInOrder(names, parts: ["  in export::failing at calling.maxon:", called.clone(), "  in export::Crt.bsearch at ", "  in export::searching at ", called.clone(), "  in export::Crt.qsort at ", "  in export::main at "], what: "the names of a panic below C")
+end 'a panic in a function that C calls names the call of C, by the type of the function, for each that is below another'
+
 // dumpedSource is a test of the runtime that asks for its own dump. The system gives the signal to any thread, so the freeze waits until
 // main's green thread has stopped, wherever it runs.
 let dumpedSource = "function main() returns ExitCode\n\tsleepMs(0)\n\ttestHoldsChange(schedulerOfThread(), clear: 0, add: testHoldFreeze)\n\tif not askDump(osProcessId()) then panic(\"no dump asked\")\n\twhile true 'dumped'\n\t\tfreezeWait()\n\tend 'dumped'\n\treturn 1\nend 'main'\n"
