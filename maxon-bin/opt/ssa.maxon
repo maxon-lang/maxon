@@ -9,9 +9,12 @@
 // zeroing, made explicit), a dropslot of it does nothing and goes, and a dropslot of any other value is a drop of that
 // value. A value that is empty only on some paths reaches a join as a 0 through the parameter, whose drop stays.
 //
-// The cost is linear in the function plus, for each promoted slot, the segments where it is live and its frontiers: one
-// analysis, a sweep that finds where each slot is read and written, the placement, one walk of the dominator tree and one
-// copy of the instructions. Every array is kept from one function to the next.
+// The cost is linear in the function plus, for each promoted slot, the lesser of two walks: back over the segments where it
+// is live, or out over its unpruned iterated frontier and the edges into that, which a sort turns into the live joins
+// (liveness). A slot that is long both ways is dear, as is one whose value a definition of the debug info takes, which
+// costs its whole frontier (staleJoins), so a function with many such slots is quadratic. The rest is one analysis, a sweep
+// that finds where each slot is read and written, one walk of the dominator tree and one copy of the instructions. Every
+// array is kept from one function to the next.
 
 // knownEmpty is what renaming holds for a slot that holds nothing on every path to the point it is at, and for one that
 // different values meet in and nothing reads (staleJoins), whose value there no register is.
@@ -19,6 +22,13 @@ let knownEmpty = ir.noReg
 
 // maxBlockPhiArgs caps total non-pinned edge arguments at a multi-phi join so high-fan-in ladders stay linear.
 let maxBlockPhiArgs = 64 as Count
+
+// firstWalkBudget is the edges that the walk over the segments where a slot is live takes before the walk over its frontier
+// has a turn: more than nearly every slot of an ordinary function needs, so that those pay for one walk.
+let firstWalkBudget = 64 as Count
+
+// wholeWalk is the budget of a walk that is to end.
+let wholeWalk = u64.max as Count
 
 export type Ssa
 	export var analysis as Analysis
@@ -50,6 +60,22 @@ export type Ssa
 	var placed as Array with Count
 	var queued as Array with Count
 	var work as Array with Count
+	// The walk over a slot's unpruned iterated frontier: the slot's stamp, or 0 before the function's first one, its
+	// worklist and the joins it has found.
+	var frontierStamp as Count
+	var frontierWork as Array with Count
+	var frontier as Array with Count
+	// By segment, stamped like those above and sized only in a function that walks a frontier: in the frontier, and a join
+	// of it found live. heldJoin[s] is the join whose value s has on entry, where heldMark[s] has the stamp.
+	var inFrontier as Array with Count
+	var spreadMark as Array with Count
+	var heldMark as Array with Count
+	var heldJoin as Array with Count
+	// findHeldJoins's keys in the dominator tree's preorder, and the writers and joins that dominate where its pass is.
+	var dominanceKeys as Array with Count
+	var enclosing as Array with Count
+	// The steps placement has taken, over every function, so that a test can hold it to near-linear growth.
+	export var placementWork as Count
 	// The parameters placed, paramBlock[k], paramSlot[k] and paramReg[k] for each, and their indexes grouped by block in the
 	// order placed.
 	var paramBlock as Array with Count
@@ -106,9 +132,8 @@ export type Ssa
 	var splitJoins as SplitJoins
 	// By slot, whether a definition of the debug info reads what the slot holds (findAsked), and for those the joins that
 	// different values of the slot meet at and that take no parameter for it, since nothing reads it from there (staleJoins):
-	// staleBlock[k] and staleSlot[k] for each, and their indexes grouped by block. joined stamps the joins of a slot.
+	// staleBlock[k] and staleSlot[k] for each, and their indexes grouped by block.
 	var asked as Array with bool
-	var joined as Array with Count
 	var staleBlock as Array with Count
 	var staleSlot as Array with Count
 	var staleByBlock as table.Csr
@@ -119,7 +144,7 @@ export type Ssa
 	var reads as ir.RegList
 
 	export static function new() returns Ssa
-		return Ssa{ownedInstr: Array.create(0), ownedBlock: Array.create(0), ownedSlot: Array.create(0), takesWords: false, takenWord: Array.create(0), lent: Array.create(0), analysis: Analysis.new(), promoted: 0, kept: 0, params: 0, dropsRemoved: 0, promotable: Array.create(0), pinned: Array.create(0), newSlot: Array.create(0), defMark: Array.create(0), useMark: Array.create(0), useFrom: Array.create(0), useTo: Array.create(0), defFrom: Array.create(0), defTo: Array.create(0), useSegs: table.Csr.new(), defSegs: table.Csr.new(), liveMark: Array.create(0), defHere: Array.create(0), placed: Array.create(0), queued: Array.create(0), work: Array.create(0), paramBlock: Array.create(0), paramSlot: Array.create(0), paramReg: ir.RegList.create(0), paramsByBlock: table.Csr.new(), cur: ir.RegList.create(0), undoSlot: Array.create(0), undoValue: ir.RegList.create(0), repl: ir.RegList.create(0), keep: Array.create(0), stack: Array.create(0), cursor: Array.create(0), heights: Array.create(0), zeros: ir.RegList.create(0), retargetFrom: ir.noBlock, retargetTo: ir.noBlock, extending: false, edgeStart: 0 as ir.Index, edgeCount: 0 as ir.Index, successors: ir.SuccessorVisitor.new(), order: Array.create(0), listed: Array.create(0), spans: ir.SpanList.create(0), blockParams: ir.RegList.create(0), names: ir.SlotNames.create(0), keptNames: ir.SlotNames.create(0), moves: ir.AnchorMoves.new(), definitions: ir.Definitions.new(), partSlots: Array.create(0), splitJoins: SplitJoins.new(), calls: ir.CallUses.new(), reads: ir.RegList.create(0), asked: Array.create(0), joined: Array.create(0), staleBlock: Array.create(0), staleSlot: Array.create(0), staleByBlock: table.Csr.new(), namesakes: Namesakes.new(), unassigned: Unassigned.new()}
+		return Ssa{ownedInstr: Array.create(0), ownedBlock: Array.create(0), ownedSlot: Array.create(0), takesWords: false, takenWord: Array.create(0), lent: Array.create(0), analysis: Analysis.new(), promoted: 0, kept: 0, params: 0, dropsRemoved: 0, promotable: Array.create(0), pinned: Array.create(0), newSlot: Array.create(0), defMark: Array.create(0), useMark: Array.create(0), useFrom: Array.create(0), useTo: Array.create(0), defFrom: Array.create(0), defTo: Array.create(0), useSegs: table.Csr.new(), defSegs: table.Csr.new(), liveMark: Array.create(0), defHere: Array.create(0), placed: Array.create(0), queued: Array.create(0), work: Array.create(0), frontierStamp: 0, frontierWork: Array.create(0), frontier: Array.create(0), inFrontier: Array.create(0), spreadMark: Array.create(0), heldMark: Array.create(0), heldJoin: Array.create(0), dominanceKeys: Array.create(0), enclosing: Array.create(0), placementWork: 0, paramBlock: Array.create(0), paramSlot: Array.create(0), paramReg: ir.RegList.create(0), paramsByBlock: table.Csr.new(), cur: ir.RegList.create(0), undoSlot: Array.create(0), undoValue: ir.RegList.create(0), repl: ir.RegList.create(0), keep: Array.create(0), stack: Array.create(0), cursor: Array.create(0), heights: Array.create(0), zeros: ir.RegList.create(0), retargetFrom: ir.noBlock, retargetTo: ir.noBlock, extending: false, edgeStart: 0 as ir.Index, edgeCount: 0 as ir.Index, successors: ir.SuccessorVisitor.new(), order: Array.create(0), listed: Array.create(0), spans: ir.SpanList.create(0), blockParams: ir.RegList.create(0), names: ir.SlotNames.create(0), keptNames: ir.SlotNames.create(0), moves: ir.AnchorMoves.new(), definitions: ir.Definitions.new(), partSlots: Array.create(0), splitJoins: SplitJoins.new(), calls: ir.CallUses.new(), reads: ir.RegList.create(0), asked: Array.create(0), staleBlock: Array.create(0), staleSlot: Array.create(0), staleByBlock: table.Csr.new(), namesakes: Namesakes.new(), unassigned: Unassigned.new()}
 	end 'new'
 
 	function keepPart(mutates self, slot Count)
@@ -423,7 +448,7 @@ export type Ssa
 		table.resetCounts(defHere, n: segs)
 		table.resetCounts(placed, n: segs)
 		table.resetCounts(queued, n: segs)
-		table.resetCounts(joined, n: segs)
+		frontierStamp = 0
 		staleBlock.clear()
 		staleSlot.clear()
 		paramBlock.clear()
@@ -523,16 +548,39 @@ export type Ssa
 		paramsByBlock.buildIndexes(paramBlock, nodes: f.blocks.count())
 	end 'compactPlaced'
 
-	// liveness marks the segments that the slot v is live on entry to: those that read it before writing it, and every
-	// segment that reaches one of them without writing it on the way.
+	// liveness marks the slot v live at every join of its unpruned iterated frontier where it is, which is all that frontiers
+	// and staleJoins read: the marks at other segments may be partial. A walk back over the segments where it is live and one
+	// out over the frontier take turns, at twice the budget each time, so that v costs about the lesser of the two.
 	function liveness(mutates self, v Count)
 		let stamp = table.successor(v)
 		work.clear()
 		defSegs.stampRow(v, stamps: defHere, mark: stamp)
 		useSegs.stampRow(v, stamps: liveMark, mark: stamp)
 		useSegs.pushRow(v, out: work)
-		while work.count() > 0 'walk'
+		var budget = firstWalkBudget
+		var walked = self.walkLive(stamp, walked: 0, budget: budget)
+		var closed = 0 as Count
+		while work.count() > 0 'turns'
+			if frontierStamp != stamp then self.startFrontier(v)
+			closed = self.walkFrontier(closed, budget: budget)
+			if frontierWork.count() == 0 'whole'
+				self.markLiveJoins(v)
+				break 'turns'
+			end 'whole'
+			budget = try budget * 2 otherwise panic("opt: a walk's budget past a count")
+			walked = self.walkLive(stamp, walked: walked, budget: budget)
+		end 'turns'
+		self.spend(walked)
+		self.spend(closed)
+	end 'liveness'
+
+	// walkLive goes on with the walk back over the segments where the slot of stamp is live until it ends or has taken budget
+	// edges in all, walked of them before, and gives how many it has taken.
+	function walkLive(mutates self, stamp Count, walked Count, budget Count) returns Count
+		var taken = walked
+		while work.count() > 0 and taken < budget 'walk'
 			let s = work.pop()
+			taken = try taken + analysis.flow.graph.pred.rowLength(s) otherwise panic("opt: a count past memory")
 			for e in analysis.flow.graph.pred.rowStart(s) upto analysis.flow.graph.pred.rowEnd(s) 'preds'
 				let q = analysis.flow.graph.pred.entryAt(e)
 				if analysis.flow.graph.reachedAt(q) and (try liveMark.get(q) otherwise panic("liveMark: index out of range")) != stamp and (try defHere.get(q) otherwise panic("defHere: index out of range")) != stamp 'through'
@@ -541,7 +589,131 @@ export type Ssa
 				end 'through'
 			end 'preds'
 		end 'walk'
-	end 'liveness'
+		return taken
+	end 'walkLive'
+
+	// startFrontier starts the walk over the unpruned iterated frontier of the segments that write the slot v.
+	function startFrontier(mutates self, v Count)
+		if frontierStamp == 0 'first'
+			let segs = analysis.flow.segCount()
+			table.resetCounts(inFrontier, n: segs)
+			table.resetCounts(spreadMark, n: segs)
+			table.resetCounts(heldMark, n: segs)
+			table.resetCounts(heldJoin, n: segs)
+		end 'first'
+		frontierStamp = table.successor(v)
+		frontier.clear()
+		frontierWork.clear()
+		defSegs.pushRow(v, out: frontierWork)
+	end 'startFrontier'
+
+	// walkFrontier goes on with that walk as walkLive does with its own, counting the frontiers' entries and the edges into
+	// the joins found, which markLiveJoins goes over.
+	function walkFrontier(mutates self, walked Count, budget Count) returns Count
+		var taken = walked
+		while frontierWork.count() > 0 and taken < budget 'walk'
+			let from = frontierWork.pop()
+			taken = try taken + analysis.front.rowLength(from) otherwise panic("opt: a count past memory")
+			for e in analysis.front.rowStart(from) upto analysis.front.rowEnd(from) 'front'
+				let join = analysis.front.entryAt(e)
+				if table.itemAt(inFrontier, at: join) == frontierStamp then continue 'front'
+				table.setItemAt(inFrontier, at: join, value: frontierStamp)
+				frontier.push(join)
+				frontierWork.push(join)
+				taken = try taken + analysis.flow.graph.pred.rowLength(join) otherwise panic("opt: a count past memory")
+			end 'front'
+		end 'walk'
+		return taken
+	end 'walkFrontier'
+
+	// markLiveJoins marks the live joins of the whole frontier of the slot v with no walk over segments. On entry a segment
+	// holds what the nearest segment that strictly dominates it, among the writers and the joins, left there: where that one
+	// is a join that writes nothing, the join's own value, so the join is live where the segment is. The segments that read v
+	// before writing it are live on entry, and so are the predecessors of a live join that write nothing.
+	function markLiveJoins(mutates self, v Count)
+		dominanceKeys.clear()
+		for e in useSegs.rowStart(v) upto useSegs.rowEnd(v) 'reads'
+			let u = useSegs.entryAt(e)
+			if analysis.flow.graph.reachedAt(u) and table.itemAt(inFrontier, at: u) != frontierStamp then self.addDominanceKey(u, member: false)
+		end 'reads'
+		for e in defSegs.rowStart(v) upto defSegs.rowEnd(v) 'writes'
+			let w = defSegs.entryAt(e)
+			if analysis.flow.graph.reachedAt(w) then self.addDominanceKey(w, member: true)
+		end 'writes'
+		for i in 0 upto frontier.count() 'joins'
+			let join = table.itemAt(frontier, at: i)
+			if table.itemAt(defHere, at: join) != frontierStamp then self.addDominanceKey(join, member: true)
+			for e in analysis.flow.graph.pred.rowStart(join) upto analysis.flow.graph.pred.rowEnd(join) 'preds'
+				let q = analysis.flow.graph.pred.entryAt(e)
+				if analysis.flow.graph.reachedAt(q) and table.itemAt(defHere, at: q) != frontierStamp and table.itemAt(inFrontier, at: q) != frontierStamp then self.addDominanceKey(q, member: false)
+			end 'preds'
+		end 'joins'
+		self.findHeldJoins()
+		self.spend(dominanceKeys.count())
+		work.clear()
+		for e in useSegs.rowStart(v) upto useSegs.rowEnd(v) 'entered'
+			self.markHeld(useSegs.entryAt(e))
+		end 'entered'
+		while work.count() > 0 'spread'
+			let join = work.pop()
+			for e in analysis.flow.graph.pred.rowStart(join) upto analysis.flow.graph.pred.rowEnd(join) 'preds'
+				let q = analysis.flow.graph.pred.entryAt(e)
+				if table.itemAt(defHere, at: q) != frontierStamp then self.markHeld(q)
+			end 'preds'
+		end 'spread'
+	end 'markLiveJoins'
+
+	// addDominanceKey adds the segment s to what findHeldJoins passes over, as a member, a writer or a join, or as one asked
+	// about. The one asked comes before the member at the same place, so that it asks of the strict dominators.
+	function addDominanceKey(mutates self, s Count, member bool)
+		var place = try analysis.flow.graph.treeInAt(s) * 2 otherwise panic("opt: a place past a count")
+		if member then place = table.successor(place)
+		dominanceKeys.push(table.pairKey(place, value: s))
+	end 'addDominanceKey'
+
+	// findHeldJoins passes over the keys in the dominator tree's preorder with the members that dominate where it is, the
+	// nearest last, and records for each segment asked whose nearest writes nothing that it holds that join's value.
+	function findHeldJoins(mutates self)
+		dominanceKeys.sort()
+		enclosing.clear()
+		for i in 0 upto dominanceKeys.count() 'keys'
+			let key = table.itemAt(dominanceKeys, at: i)
+			let s = table.pairValue(key)
+			while enclosing.count() > 0 'leave'
+				if analysis.flow.graph.treeEndAt(table.itemAt(enclosing, at: table.predecessor(enclosing.count()))) > analysis.flow.graph.treeInAt(s) then break 'leave'
+				_ = enclosing.pop()
+			end 'leave'
+			if table.pairFirst(key) mod 2 == 1 'member'
+				enclosing.push(s)
+				continue 'keys'
+			end 'member'
+			if enclosing.count() == 0 then continue 'keys'
+			let nearest = table.itemAt(enclosing, at: table.predecessor(enclosing.count()))
+			if table.itemAt(defHere, at: nearest) == frontierStamp then continue 'keys'
+			table.setItemAt(heldMark, at: s, value: frontierStamp)
+			table.setItemAt(heldJoin, at: s, value: nearest)
+		end 'keys'
+	end 'findHeldJoins'
+
+	// markHeld marks live the join whose value the segment s, which is live on entry, has there, if it has one.
+	function markHeld(mutates self, s Count)
+		if table.itemAt(inFrontier, at: s) == frontierStamp 'join'
+			self.markJoin(s)
+		end 'join' else if table.itemAt(heldMark, at: s) == frontierStamp 'held'
+			self.markJoin(table.itemAt(heldJoin, at: s))
+		end 'held'
+	end 'markHeld'
+
+	function markJoin(mutates self, join Count)
+		if table.itemAt(spreadMark, at: join) == frontierStamp then return
+		table.setItemAt(spreadMark, at: join, value: frontierStamp)
+		table.setItemAt(liveMark, at: join, value: frontierStamp)
+		work.push(join)
+	end 'markJoin'
+
+	function spend(mutates self, steps Count)
+		placementWork = try placementWork + steps otherwise panic("opt: a count past memory")
+	end 'spend'
 
 	// frontiers places the parameters of the slot v: a join in the dominance frontier of a segment that writes it, or of a
 	// join that got one, takes one where the slot is live.
@@ -552,6 +724,7 @@ export type Ssa
 		defSegs.pushRow(v, out: work)
 		while work.count() > 0 'walk'
 			let d = work.pop()
+			self.spend(analysis.front.rowLength(d))
 			for e in analysis.front.rowStart(d) upto analysis.front.rowEnd(d) 'front'
 				let join = analysis.front.entryAt(e)
 				if (try placed.get(join) otherwise panic("placed: index out of range")) == stamp or (try liveMark.get(join) otherwise panic("liveMark: index out of range")) != stamp then continue 'front'
@@ -570,20 +743,14 @@ export type Ssa
 	// placement passes over: the value renaming carries there is the one before the paths parted, which v no longer holds.
 	function staleJoins(mutates self, v Count)
 		let stamp = table.successor(v)
-		work.clear()
-		defSegs.pushRow(v, out: work)
-		while work.count() > 0 'walk'
-			let from = work.pop()
-			for e in analysis.front.rowStart(from) upto analysis.front.rowEnd(from) 'front'
-				let join = analysis.front.entryAt(e)
-				if table.itemAt(joined, at: join) == stamp then continue 'front'
-				table.setItemAt(joined, at: join, value: stamp)
-				work.push(join)
-				if table.itemAt(liveMark, at: join) == stamp then continue 'front'
-				staleBlock.push(analysis.flow.segBlockAt(join))
-				staleSlot.push(v)
-			end 'front'
-		end 'walk'
+		if frontierStamp != stamp then self.startFrontier(v)
+		self.spend(self.walkFrontier(0, budget: wholeWalk))
+		for i in 0 upto frontier.count() 'joins'
+			let join = table.itemAt(frontier, at: i)
+			if table.itemAt(liveMark, at: join) == stamp then continue 'joins'
+			staleBlock.push(analysis.flow.segBlockAt(join))
+			staleSlot.push(v)
+		end 'joins'
 	end 'staleJoins'
 
 	function newReg(mutates self, mutates f ir.IrFunction, form ir.RegForm) returns ir.Reg

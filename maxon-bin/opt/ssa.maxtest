@@ -1,0 +1,231 @@
+// ShapeSize bounds the arms or blocks of a test's function, so that their numbers need no check.
+typealias ShapeSize = int(0 to 10000)
+
+// paddingLength is more blocks than the walk over the segments where a slot is live takes before the walk over its frontier
+// has a turn, so a slot live across them is placed by the latter.
+let paddingLength = 500 as ShapeSize
+
+// padded ends from in a chain of paddingLength blocks that only jump on, and gives the last of them, which has no terminator.
+function padded(mutates b ir.BpFn, from ir.BlockID) returns ir.BlockID
+	var last = from
+	for _ in 0 upto paddingLength 'blocks'
+		let next = b.block()
+		b.b.terminate(last, t: ir.newJump(next))
+		last = next
+	end 'blocks'
+	return last
+end 'padded'
+
+function emitStore(mutates b ir.BpFn, blk ir.BlockID, slot Count, value ir.Word)
+	let stored = b.konst(blk, value: value)
+	b.b.emit(blk, i: ir.newStoreSlot(slot, src: stored, borrow: false))
+end 'emitStore'
+
+// storedEntry builds an entry block that loads the word the function branches on and stores 1 in a new slot, and gives the
+// block, the word, the slot and the register stored.
+function storedEntry(mutates b ir.BpFn) returns (ir.BlockID, ir.Reg, Count, ir.Reg)
+	let entry = b.block()
+	let cond = b.loadedParam(entry, param: 0)
+	(let slot, let stored) = emitStoredSlot(b, blk: entry, value: 1)
+	return (entry, cond, slot, stored)
+end 'storedEntry'
+
+// sideWrite ends from in a branch on cond to a block that stores value in slot and to the join that the block jumps to, and
+// gives the join.
+function sideWrite(mutates b ir.BpFn, from ir.BlockID, cond ir.Reg, slot Count, value ir.Word) returns ir.BlockID
+	let side = b.block()
+	let join = b.block()
+	b.b.terminate(from, t: ir.newBranch(cond, ifTrue: side, ifFalse: join))
+	emitStore(b, blk: side, slot: slot, value: value)
+	b.b.terminate(side, t: ir.newJump(join))
+	return join
+end 'sideWrite'
+
+// emitCopy reads the slot from and stores what it read in the slot to.
+function emitCopy(mutates b ir.BpFn, blk ir.BlockID, from Count, to Count)
+	let read = emitLoadedSlot(b, blk: blk, slot: from)
+	b.b.emit(blk, i: ir.newStoreSlot(to, src: read, borrow: false))
+end 'emitCopy'
+
+// storedDiamond is storedEntry followed by a sideWrite of 2, whose join it gives after what storedEntry gives of use.
+function storedDiamond(mutates b ir.BpFn) returns (ir.Reg, Count, ir.Reg, ir.BlockID)
+	(let entry, let cond, let slot, let stored) = storedEntry(b)
+	let join = sideWrite(b, from: entry, cond: cond, slot: slot, value: 2)
+	return (cond, slot, stored, join)
+end 'storedDiamond'
+
+// returnedPastPadding is the function that ends where from's padding does, in a return of what slot holds there.
+function returnedPastPadding(mutates b ir.BpFn, from ir.BlockID, slot Count) returns ir.IrFunction
+	let last = padded(b, from: from)
+	let result = emitLoadedSlot(b, blk: last, slot: slot)
+	return finishReturning(b, block: last, value: result)
+end 'returnedPastPadding'
+
+function constructed(mutates f ir.IrFunction) returns Ssa
+	var ssa = Ssa.new()
+	ssa.construct(f)
+	return ssa
+end 'constructed'
+
+function expectParams(f ir.IrFunction, block ir.BlockID, count Count, label String)
+	let got = f.blockAt(ir.blockIndex(block)).paramCount
+	if got != count then panic("{label}: {got} parameters, not {count}")
+end 'expectParams'
+
+// expectNoWalkOfThePadding holds the placement of ssa to less work than one walk over the padding.
+function expectNoWalkOfThePadding(ssa Ssa)
+	if ssa.placementWork >= paddingLength as Count then panic("{ssa.placementWork} steps of placement, as many as a walk over the padding")
+end 'expectNoWalkOfThePadding'
+
+// expectPlaced constructs f, which is padded, and holds first and second to their parameters.
+function expectPlaced(mutates f ir.IrFunction, first ir.BlockID, second ir.BlockID, secondCount Count)
+	let ssa = constructed(f)
+	expectParams(f, block: first, count: 1, label: "the first join")
+	expectParams(f, block: second, count: secondCount, label: "the second join")
+	expectNoWalkOfThePadding(ssa)
+end 'expectPlaced'
+
+// longLivedWork constructs a function of count variables, each written on one side of a diamond of its own and all read at
+// the end, so each is live across every later diamond, and gives the steps of the placement.
+function longLivedWork(count ShapeSize) returns Count
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	var current = b.block()
+	let cond = b.loadedParam(current, param: 0)
+	var slots = Array.create(0) as Array with Count
+	for _ in 0 upto count 'diamonds'
+		(let slot, _) = emitStoredSlot(b, blk: current, value: 1)
+		slots.push(slot)
+		current = sideWrite(b, from: current, cond: cond, slot: slot, value: 2)
+	end 'diamonds'
+	var total = b.konst(current, value: 0)
+	for slot in slots 'reads'
+		let read = emitLoadedSlot(b, blk: current, slot: slot)
+		total = b.bin(current, op: ir.BinOp.binXor, left: total, right: read, fail: ir.noBlock)
+	end 'reads'
+	var f = finishReturning(b, block: current, value: total)
+	let ssa = constructed(f)
+	if ssa.params != count as Count then panic("{ssa.params} parameters for {count} diamonds")
+	return ssa.placementWork
+end 'longLivedWork'
+
+// deepShortWork constructs a chain of count `else if` arms, each with a variable of its own that two paths write and that
+// dies in the arm, so each has an iterated frontier as long as the chain behind it, and gives the steps of the placement.
+function deepShortWork(count ShapeSize) returns Count
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	(let entry, let cond, let shared, _) = storedEntry(b)
+	var test = entry
+	var joins = Array.create(0) as Array with ir.BlockID
+	for _ in 0 upto count 'arms'
+		let arm = b.block()
+		let next = b.block()
+		b.b.terminate(test, t: ir.newBranch(cond, ifTrue: arm, ifFalse: next))
+		(let own, _) = emitStoredSlot(b, blk: arm, value: 1)
+		let inner = sideWrite(b, from: arm, cond: cond, slot: own, value: 2)
+		emitCopy(b, blk: inner, from: own, to: shared)
+		let join = b.block()
+		b.b.terminate(inner, t: ir.newJump(join))
+		if not joins.isEmpty() then b.b.terminate(join, t: ir.newJump(table.itemAt(joins, at: table.predecessor(joins.count()))))
+		joins.push(join)
+		test = next
+	end 'arms'
+	b.b.terminate(test, t: ir.newJump(table.itemAt(joins, at: table.predecessor(joins.count()))))
+	let first = table.itemAt(joins, at: 0)
+	let result = emitLoadedSlot(b, blk: first, slot: shared)
+	var f = finishReturning(b, block: first, value: result)
+	let ssa = constructed(f)
+	// One at each arm's inner join, and one for the shared variable at each join of the chain.
+	if ssa.params != count as Count * 2 then panic("{ssa.params} parameters for {count} arms")
+	return ssa.placementWork
+end 'deepShortWork'
+
+test 'placing many variables that live across many joins takes near-linear work'
+	let small = longLivedWork(500)
+	let large = longLivedWork(2000)
+	if large >= small * 8 then panic("four times the variables took {large} steps against {small}: more than near-linear growth")
+end 'placing many variables that live across many joins takes near-linear work'
+
+test 'placing many short-lived variables deep in a chain takes near-linear work'
+	let small = deepShortWork(500)
+	let large = deepShortWork(2000)
+	if large >= small * 8 then panic("four times the arms took {large} steps against {small}: more than near-linear growth")
+end 'placing many short-lived variables deep in a chain takes near-linear work'
+
+// The read after the loop is past the padding, and the join in the loop's body is live only through the loop's head.
+test 'a long-lived variable written in a loop gets its parameters through its frontier'
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	(let entry, let cond, let slot, _) = storedEntry(b)
+	let head = b.block()
+	let body = b.block()
+	let exit = b.block()
+	b.b.terminate(entry, t: ir.newJump(head))
+	b.b.terminate(head, t: ir.newBranch(cond, ifTrue: body, ifFalse: exit))
+	let latch = sideWrite(b, from: body, cond: cond, slot: slot, value: 2)
+	b.b.terminate(latch, t: ir.newJump(head))
+	var f = returnedPastPadding(b, from: exit, slot: slot)
+	expectPlaced(f, first: head, second: latch, secondCount: 1)
+end 'a long-lived variable written in a loop gets its parameters through its frontier'
+
+// The first join reads the variable and then writes it; the second writes it without reading it, so no value of it enters.
+test 'a join that reads and writes a variable gets a parameter, and one that only writes it gets none'
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	(let cond, let slot, _, let first) = storedDiamond(b)
+	emitCopy(b, blk: first, from: slot, to: slot)
+	let middle = padded(b, from: first)
+	let second = sideWrite(b, from: middle, cond: cond, slot: slot, value: 3)
+	emitStore(b, blk: second, slot: slot, value: 4)
+	var f = returnedPastPadding(b, from: second, slot: slot)
+	expectPlaced(f, first: first, second: second, secondCount: 0)
+end 'a join that reads and writes a variable gets a parameter, and one that only writes it gets none'
+
+test 'a variable read at an entry that a back edge goes to gets a parameter there'
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	let entry = b.block()
+	let body = b.block()
+	let exit = b.block()
+	let slot = b.b.f.newSlot(ir.IrKind.kindScalar)
+	let cond = b.loadedParam(entry, param: 0)
+	_ = emitLoadedSlot(b, blk: entry, slot: slot)
+	b.b.terminate(entry, t: ir.newBranch(cond, ifTrue: body, ifFalse: exit))
+	emitStore(b, blk: body, slot: slot, value: 1)
+	b.b.terminate(body, t: ir.newJump(entry))
+	var f = returnedPastPadding(b, from: exit, slot: slot)
+	let ssa = constructed(f)
+	// The split moves the entry to the end, behind a new entry that only jumps to it.
+	let moved = ir.blockOf(table.predecessor(f.blocks.count()))
+	expectParams(f, block: moved, count: 1, label: "the moved entry")
+	expectParams(f, block: ir.blockOf(0), count: 0, label: "the new entry")
+	expectNoWalkOfThePadding(ssa)
+end 'a variable read at an entry that a back edge goes to gets a parameter there'
+
+// addUnreached gives f a block that no edge enters, which holds x and jumps to target. A builder drops such a block, so it
+// is added to the function built.
+function addUnreached(mutates f ir.IrFunction, consumes x ir.Instr, target ir.BlockID)
+	let first = f.instrs.count()
+	f.instrs.push(x)
+	f.blocks.push(ir.Block.make(first, endAt: f.instrs.count(), params: 0, paramCount: 0, term: ir.newJump(target), origin: ir.originOfBlock(f.blocks.count())))
+end 'addUnreached'
+
+// Construction refuses a function with a block that the entry does not reach, so the placement is run alone.
+test 'a predecessor that the entry does not reach keeps no variable live'
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	(_, let slot, let stored, let join) = storedDiamond(b)
+	var f = returnedPastPadding(b, from: join, slot: slot)
+	let loaded = f.newReg(ir.IrKind.kindScalar)
+	addUnreached(f, x: ir.newLoadSlot(loaded, slot: slot), target: join)
+	addUnreached(f, x: ir.newStoreSlot(slot, src: stored, borrow: false), target: join)
+	var ssa = Ssa.new()
+	if not ssa.classify(f) then panic("the slot stays in the frame")
+	ssa.analysis.dominance(f)
+	ssa.collect(f)
+	ssa.findAsked(f)
+	if not ssa.place(f, swept: false) then panic("the slot is demoted")
+	if ssa.paramBlock.count() != 1 then panic("{ssa.paramBlock.count()} parameters, not one")
+	if table.itemAt(ssa.paramBlock, at: 0) != ir.blockIndex(join) then panic("the parameter is not at the join")
+	expectNoWalkOfThePadding(ssa)
+end 'a predecessor that the entry does not reach keeps no variable live'

@@ -6285,10 +6285,10 @@ what a later pass such as reference counting or an optimization changes.
   every value that it carries from one block to another, in numbered slots (`s0`), and makes no block parameters. For a
   native build, SSA construction (`opt.Ssa`) then promotes every slot that no `addr` names and that each instruction naming
   it loads, stores, moves or drops whole, of its own kind: pruned SSA, a parameter at each join of the iterated dominance
-  frontier of the slot's writes where the slot is live, then renaming along the dominator tree, linear in the function plus
-  the live range and frontiers of each slot, on arrays kept from one function to the next. A slot holds nothing until its
-  first store and after a `move` or a `dropslot`; a read of such a slot is a register that holds 0 (a `const 0` at the
-  entry), its `dropslot` is removed, and the `dropslot` of a slot that holds a value is a `drop` of that value, so a value
+  frontier of the slot's writes where the slot is live, then renaming along the dominator tree, linear in the function plus,
+  for each slot, the lesser of its live range and its iterated frontier, on arrays kept from one function to the next. A
+  slot holds nothing until its first store and after a `move` or a `dropslot`; a read of such a slot is a register that
+  holds 0 (a `const 0` at the entry), its `dropslot` is removed, and the `dropslot` of a slot that holds a value is a `drop` of that value, so a value
   that is empty only on some paths reaches its drop as a 0, which drops as nothing. An entry block that a back edge enters
   gets a new entry that jumps to it, since the entry takes no parameters. The slots that stay are numbered again from 0,
   so selection reserves and zeroes only those. On `maxon-bin`, 17,784 of 17,923 slots are promoted.
