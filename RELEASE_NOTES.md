@@ -135,6 +135,10 @@ release's version as its heading when the release is cut.
   `E3006`, where 0.8.0 took it. A type that does not cross to C keeps its member of the name.
   Fix: give the member another name.
 
+- `workerId` is a member that the compiler gives every foreign type, the id of its worker's process. A C function, a field or
+  a method of that name on a foreign type is `E3006`, where 0.8.0 took it.
+  Fix: give the member another name, a C function with `has symbol "workerId"`.
+
 #### Commands
 
 - `maxon fix` refuses a spec file, and a directory of them: the compiler's development program fixes them, and `maxon`
@@ -158,6 +162,9 @@ release's version as its heading when the release is cut.
 
 - `Rec.layoutInC` is C's layout of a record that crosses to C, for the target the program is compiled for: a
   `ForeignLayout` of its `size`, its `alignment` and the `offsets` of its fields.
+- `value.workerId()` of a foreign value is the id of the process in which its C code runs, for a debugger of C to attach to.
+- A green thread that waits for C is listed with the call that it waits in, `waits for a foreign call of Libc.qsort`, in the
+  dump of a program that hangs and by the `threads` of `maxon debug`.
 
 ## 0.8.0 — 2026-12-31
 

@@ -888,6 +888,7 @@ export enum Intrinsic
 	intrForeignClose
 	intrForeignDeadlineSet
 	intrForeignEnderOf
+	intrForeignProcessId
 	intrForeignEnderEnds
 	intrRawLoad8
 	intrRawLoad16
@@ -2135,6 +2136,7 @@ export function intrinsicEntryName(op Intrinsic) returns String throws Miss
 	if op == Intrinsic.intrForeignClose then return "ForeignClose"
 	if op == Intrinsic.intrForeignDeadlineSet then return "ForeignDeadlineSet"
 	if op == Intrinsic.intrForeignEnderOf then return "ForeignEnderOf"
+	if op == Intrinsic.intrForeignProcessId then return "ForeignProcessId"
 	if op == Intrinsic.intrForeignEnderEnds then return "ForeignEnderEnds"
 	throw Miss.notFound
 end 'intrinsicEntryName'
@@ -2408,6 +2410,7 @@ export function entryNamedMissingOn(name String, system TargetSystem) returns bo
 	if name == "ForeignPartOpen" then return system == TargetSystem.wasi
 	if name == "ForeignFunctions" then return system == TargetSystem.wasi
 	if name == "ForeignLookUp" then return system == TargetSystem.wasi
+	if name == "ForeignWaitNamed" then return system == TargetSystem.wasi
 	if name == "ForeignEnter" then return system == TargetSystem.wasi
 	if name == "ForeignLeave" then return system == TargetSystem.wasi
 	if name == "ForeignBegin" then return system == TargetSystem.wasi
@@ -2445,6 +2448,7 @@ export function entryNamedMissingOn(name String, system TargetSystem) returns bo
 	if name == "ForeignMemoryRead" then return system == TargetSystem.wasi
 	if name == "ForeignMemoryBytes" then return system == TargetSystem.wasi
 	if name == "ForeignEnderOf" then return system == TargetSystem.wasi
+	if name == "ForeignProcessId" then return system == TargetSystem.wasi
 	if name == "ForeignEnderEnds" then return system == TargetSystem.wasi
 	if name == "ForeignCallbackMet" then return system == TargetSystem.wasi
 	if name == "ForeignCallbackUnmet" then return system == TargetSystem.wasi
@@ -2925,6 +2929,7 @@ export function entryNamedSymbol(name String) returns String
 	if name == "ForeignPartOpen" then return "rt.foreign.partOpen"
 	if name == "ForeignFunctions" then return "rt.foreign.functions"
 	if name == "ForeignLookUp" then return "rt.foreign.lookUp"
+	if name == "ForeignWaitNamed" then return "rt.foreign.waitNamed"
 	if name == "ForeignEnter" then return "rt.foreign.enter"
 	if name == "ForeignLeave" then return "rt.foreign.leave"
 	if name == "ForeignBegin" then return "rt.foreign.begin"
@@ -2962,6 +2967,7 @@ export function entryNamedSymbol(name String) returns String
 	if name == "ForeignMemoryRead" then return "rt.foreign.memoryRead"
 	if name == "ForeignMemoryBytes" then return "rt.foreign.memoryBytes"
 	if name == "ForeignEnderOf" then return "rt.foreign.enderOf"
+	if name == "ForeignProcessId" then return "rt.foreign.processId"
 	if name == "ForeignEnderEnds" then return "rt.foreign.enderEnds"
 	if name == "ForeignCallbackMet" then return "rt.foreign.callbackMet"
 	if name == "ForeignCallbackUnmet" then return "rt.foreign.callbackUnmet"
@@ -3766,6 +3772,7 @@ export function intrinsicRequires(op Intrinsic) returns Precondition
 		intrForeignClose or
 		intrForeignDeadlineSet or
 		intrForeignEnderOf or
+		intrForeignProcessId or
 		intrForeignEnderEnds or
 		intrRawLoad8 or
 		intrRawLoad16 or
@@ -4625,6 +4632,7 @@ export function intrinsicCountEffect(op Intrinsic) returns CountEffect
 		intrForeignClose or
 		intrForeignDeadlineSet or
 		intrForeignEnderOf or
+		intrForeignProcessId or
 		intrForeignEnderEnds or
 		intrRawLoad8 or
 		intrRawLoad16 or
@@ -5503,6 +5511,7 @@ export function intrinsicMeasure(op Intrinsic) returns MeasureKind
 		intrForeignClose or
 		intrForeignDeadlineSet or
 		intrForeignEnderOf or
+		intrForeignProcessId or
 		intrForeignEnderEnds or
 		intrRawLoad8 or
 		intrRawLoad16 or
@@ -6332,6 +6341,7 @@ export function intrinsicWidth(op Intrinsic) returns Count
 		intrForeignClose or
 		intrForeignDeadlineSet or
 		intrForeignEnderOf or
+		intrForeignProcessId or
 		intrForeignEnderEnds or
 		intrRawLoad8 or
 		intrRawLoad16 or
@@ -7052,6 +7062,7 @@ export function intrinsicWaiting(op Intrinsic) returns Waiting
 		intrForeignMemoryBytes or
 		intrForeignDeadlineSet or
 		intrForeignEnderOf or
+		intrForeignProcessId or
 		intrForeignEnderEnds or
 		intrRawLoad8 or
 		intrRawLoad16 or
@@ -8083,6 +8094,7 @@ export function rawCallInstead(b Builtins, owner TypeID, name String) returns St
 		if name == "foreignClose" then return "the close of a 'foreign type'"
 		if name == "foreignDeadlineSet" then return "the setDeadline of a 'foreign type'"
 		if name == "foreignEnderOf" then return "the ender of a 'foreign type'"
+		if name == "foreignProcessId" then return "the workerId of a 'foreign type'"
 		if name == "foreignEnderEnds" then return "ForeignEnder.end()"
 		panic("'{name}' is no static function of __Builtins")
 	end 'rawBuiltins'
@@ -8257,6 +8269,7 @@ export enum ForeignWorkerMember
 	lastCall
 	deadlineSet
 	ender
+	processId
 
 	// libraryType is the type that declares the functions.
 	export static function libraryType() returns String
@@ -12156,7 +12169,10 @@ function declareBuiltinsMethodsPart12(mutates tt TypeSlot, reads TypeTable, muta
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrForeignEnderOf, name: "foreignEnderOf", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps671, listed: true)
 	var ps672 = ParamSpecList.create(0)
 	ps672.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
-	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrForeignEnderEnds, name: "foreignEnderEnds", isStatic: true, selfConv: Convention.convLet, ret: b.boolTy, params: ps672, listed: true)
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrForeignProcessId, name: "foreignProcessId", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps672, listed: true)
+	var ps673 = ParamSpecList.create(0)
+	ps673.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrForeignEnderEnds, name: "foreignEnderEnds", isStatic: true, selfConv: Convention.convLet, ret: b.boolTy, params: ps673, listed: true)
 end 'declareBuiltinsMethodsPart12'
 
 function declareDebugStreamMethods(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)

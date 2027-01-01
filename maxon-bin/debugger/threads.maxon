@@ -46,6 +46,7 @@ type GreenLayout
 	var switchRecord as Count
 	var id as Count
 	var hold as Count
+	var foreign as Count
 	var allNext as Count
 	var recordBytes as Count
 	var idle as Count
@@ -62,7 +63,7 @@ type GreenLayout
 	// read is the layout the sidecar describes, none for a sidecar that lacks a figure of the contract.
 	static function read(reader mxdbg.MxdbgReader) returns GreenLayout throws Miss
 		var lacks = false
-		let layout = GreenLayout{contextScheduler: figureOf(reader, name: mxdbg.ContextSchedulerOffsetFigureName, lacks: lacks), contextGreen: figureOf(reader, name: mxdbg.ContextGreenOffsetFigureName, lacks: lacks), switchSp: figureOf(reader, name: mxdbg.SwitchSpOffsetFigureName, lacks: lacks), switchRbp: figureOf(reader, name: mxdbg.SwitchRbpOffsetFigureName, lacks: lacks), holds: figureOf(reader, name: mxdbg.SchedHoldsOffsetFigureName, lacks: lacks), allGreens: figureOf(reader, name: mxdbg.SchedAllGreensOffsetFigureName, lacks: lacks), status: figureOf(reader, name: mxdbg.GreenStatusOffsetFigureName, lacks: lacks), stack: figureOf(reader, name: mxdbg.GreenStackOffsetFigureName, lacks: lacks), switchRecord: figureOf(reader, name: mxdbg.GreenSwitchOffsetFigureName, lacks: lacks), id: figureOf(reader, name: mxdbg.GreenIdOffsetFigureName, lacks: lacks), hold: figureOf(reader, name: mxdbg.GreenHoldOffsetFigureName, lacks: lacks), allNext: figureOf(reader, name: mxdbg.GreenAllNextOffsetFigureName, lacks: lacks), recordBytes: figureOf(reader, name: mxdbg.GreenBytesFigureName, lacks: lacks), idle: figureOf(reader, name: mxdbg.GreenIdleFigureName, lacks: lacks), runnable: figureOf(reader, name: mxdbg.GreenRunnableFigureName, lacks: lacks), running: figureOf(reader, name: mxdbg.GreenRunningFigureName, lacks: lacks), waiting: figureOf(reader, name: mxdbg.GreenWaitingFigureName, lacks: lacks), notified: figureOf(reader, name: mxdbg.GreenNotifiedFigureName, lacks: lacks), dead: figureOf(reader, name: mxdbg.GreenDeadFigureName, lacks: lacks), listed: figureOf(reader, name: mxdbg.GreenListedFigureName, lacks: lacks), held: figureOf(reader, name: mxdbg.GreenHeldFigureName, lacks: lacks), notHeld: figureOf(reader, name: mxdbg.GreenNotHeldFigureName, lacks: lacks), noId: figureOf(reader, name: mxdbg.NoGreenIdFigureName, lacks: lacks)}
+		let layout = GreenLayout{contextScheduler: figureOf(reader, name: mxdbg.ContextSchedulerOffsetFigureName, lacks: lacks), contextGreen: figureOf(reader, name: mxdbg.ContextGreenOffsetFigureName, lacks: lacks), switchSp: figureOf(reader, name: mxdbg.SwitchSpOffsetFigureName, lacks: lacks), switchRbp: figureOf(reader, name: mxdbg.SwitchRbpOffsetFigureName, lacks: lacks), holds: figureOf(reader, name: mxdbg.SchedHoldsOffsetFigureName, lacks: lacks), allGreens: figureOf(reader, name: mxdbg.SchedAllGreensOffsetFigureName, lacks: lacks), status: figureOf(reader, name: mxdbg.GreenStatusOffsetFigureName, lacks: lacks), stack: figureOf(reader, name: mxdbg.GreenStackOffsetFigureName, lacks: lacks), switchRecord: figureOf(reader, name: mxdbg.GreenSwitchOffsetFigureName, lacks: lacks), id: figureOf(reader, name: mxdbg.GreenIdOffsetFigureName, lacks: lacks), hold: figureOf(reader, name: mxdbg.GreenHoldOffsetFigureName, lacks: lacks), foreign: figureOf(reader, name: mxdbg.GreenForeignOffsetFigureName, lacks: lacks), allNext: figureOf(reader, name: mxdbg.GreenAllNextOffsetFigureName, lacks: lacks), recordBytes: figureOf(reader, name: mxdbg.GreenBytesFigureName, lacks: lacks), idle: figureOf(reader, name: mxdbg.GreenIdleFigureName, lacks: lacks), runnable: figureOf(reader, name: mxdbg.GreenRunnableFigureName, lacks: lacks), running: figureOf(reader, name: mxdbg.GreenRunningFigureName, lacks: lacks), waiting: figureOf(reader, name: mxdbg.GreenWaitingFigureName, lacks: lacks), notified: figureOf(reader, name: mxdbg.GreenNotifiedFigureName, lacks: lacks), dead: figureOf(reader, name: mxdbg.GreenDeadFigureName, lacks: lacks), listed: figureOf(reader, name: mxdbg.GreenListedFigureName, lacks: lacks), held: figureOf(reader, name: mxdbg.GreenHeldFigureName, lacks: lacks), notHeld: figureOf(reader, name: mxdbg.GreenNotHeldFigureName, lacks: lacks), noId: figureOf(reader, name: mxdbg.NoGreenIdFigureName, lacks: lacks)}
 		if lacks then throw Miss.notFound
 		return layout
 	end 'read'
@@ -116,7 +117,7 @@ type StackGuards
 end 'StackGuards'
 
 // GreenRecord is what a green thread's record holds of what the debugger reads: where it is, its id, status, hold and
-// stack, and the stack and frame pointers of its switch record. The status is without the bit that a list of a frozen world sets in it
+// stack, the address of the text of its wait for a foreign library, 0 for none, and the stack and frame pointers of its switch record. The status is without the bit that a list of a frozen world sets in it
 // (listed), as the runtime's greenStatus reads it.
 type GreenRecord
 	var address as Count
@@ -124,12 +125,13 @@ type GreenRecord
 	var status as Count
 	var hold as Count
 	var stack as Count
+	var foreign as Count
 	var sp as Count
 	var fp as Count
 
 	static function at(address Count, bytes ByteArray, layout GreenLayout) returns GreenRecord
 		let status = word(bytes, at: layout.status, width: wordBytes)
-		return GreenRecord{address: address, id: word(bytes, at: layout.id, width: wordBytes), status: minus(status, by: status and layout.listed), hold: word(bytes, at: layout.hold, width: wordBytes), stack: word(bytes, at: layout.stack, width: wordBytes), sp: word(bytes, at: plus(layout.switchRecord, by: layout.switchSp), width: wordBytes), fp: word(bytes, at: plus(layout.switchRecord, by: layout.switchRbp), width: wordBytes)}
+		return GreenRecord{address: address, id: word(bytes, at: layout.id, width: wordBytes), status: minus(status, by: status and layout.listed), hold: word(bytes, at: layout.hold, width: wordBytes), stack: word(bytes, at: layout.stack, width: wordBytes), foreign: word(bytes, at: layout.foreign, width: wordBytes), sp: word(bytes, at: plus(layout.switchRecord, by: layout.switchSp), width: wordBytes), fp: word(bytes, at: plus(layout.switchRecord, by: layout.switchRbp), width: wordBytes)}
 	end 'at'
 end 'GreenRecord'
 
@@ -349,6 +351,16 @@ function greenStand(engine DebugEngine with H, threads ProgramThreads, record Gr
 	return ThreadStand.make(place, system: false)
 end 'greenStand'
 
+// greenWait is the wait of a green thread in a call of a foreign library, as the program's datum says it. One whose call is over may wait for
+// a processor with the word still there, which its status tells.
+function greenWait(engine DebugEngine with H, layout GreenLayout, record GreenRecord) uses H returns GreenWait where H implements DebugHost
+	if record.foreign == 0 or record.status != layout.running then return GreenWait.noForeignCall
+	return match consumes stringText(engine.host, reader: engine.reader, held: HeldElements.none(), source: Source.memory(record.foreign), most: mostTextBytes) 'text'
+		text(text) gives GreenWait.foreignCall(String.from(text.bytes))
+		unread(_) gives GreenWait.noForeignCall
+	end 'text'
+end 'greenWait'
+
 // threadsView is `threads`'s answer: every OS thread, each live green thread up to mostListedGreens, newest last, and
 // whether more live.
 function threadsView(engine DebugEngine with H, threads ProgramThreads) uses H returns ThreadsView where H implements DebugHost
@@ -373,7 +385,7 @@ function threadsView(engine DebugEngine with H, threads ProgramThreads) uses H r
 			runner = OsMount.mounted(os)
 		end 'runner'
 		let status = runningStatus if runner.isMounted() else threads.layout.statusName(g.status)
-		view.green.push(GreenRow.make(g.id, status: status, held: g.hold == threads.layout.held, os: runner, stand: greenStand(engine, threads: threads, record: g)))
+		view.green.push(GreenRow.make(g.id, status: status, held: g.hold == threads.layout.held, os: runner, wait: greenWait(engine, layout: threads.layout, record: g), stand: greenStand(engine, threads: threads, record: g)))
 	end 'greens'
 	return view
 end 'threadsView'

@@ -66,6 +66,7 @@ function lowerForeignMember(p ast.Project, mutates ms ast.ModuleState, fn ast.Fu
 		close then lowerForeignClose(l, p: p, ms: ms, fn: fn)
 		lastError then lowerForeignAsking(l, p: p, ms: ms, fn: fn, asked: ast.ForeignWorkerMember.lastCall)
 		ender then lowerForeignAsking(l, p: p, ms: ms, fn: fn, asked: ast.ForeignWorkerMember.ender)
+		workerId then lowerForeignAsking(l, p: p, ms: ms, fn: fn, asked: ast.ForeignWorkerMember.processId)
 		missingFunctions then lowerForeignMissing(l, p: p, ms: ms, fn: fn)
 		setDeadline then lowerForeignSetDeadline(l, p: p, ms: ms, fn: fn)
 		allocate then lowerForeignRequest(l, p: p, ms: ms, fn: fn, call: ast.ForeignWorkerMember.allocate, target: RequestSubject.newBlock)
@@ -177,7 +178,7 @@ function lowerForeignMissing(mutates l Lowerer, p ast.Project, mutates ms ast.Mo
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
 	let worker = workerOfSelf(l, p: p, ms: ms, entry: entry)
 	// A function that C calls may ask, while the request of the call that C runs in still has its blocks: the look ups are of another.
-	enterForeign(l, worker: worker)
+	enterForeign(l, p: p, ms: ms, entry: entry, worker: worker)
 	let key = strReg(l, value: foreignTypeKey(p, ms: ms, t: entry.ownerTy))
 	let name = strReg(l, value: entry.name)
 	let names = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.missing, args: argsOf3(worker, b: key, c: name))
@@ -212,7 +213,7 @@ function lowerForeignRequest(mutates l Lowerer, p ast.Project, mutates ms ast.Mo
 		// A receiver comes before the parameters. What is consumed gets its owner here, so that it ends however the request does.
 		given.push(givenParam(l, p: p, ms: ms, index: table.successor(i as Count), conv: param.conv, t: param.ty))
 	end 'params'
-	enterForeign(l, worker: worker)
+	enterForeign(l, p: p, ms: ms, entry: entry, worker: worker)
 	var request = callOfHolds(l, p: p, ms: ms, entry: entry, worker: worker)
 	let t = entry.paramAt(0).ty
 	let first = try given.get(0) otherwise panic("ir: a member about memory with no argument")
@@ -286,8 +287,7 @@ function lowerForeignTaking(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 	let given = passedParam(l, p: p, ms: ms, index: 0, byAddress: false, t: param.ty)
 	let number = lentPart(l, p: p, ms: ms, record: given, t: param.ty, index: ast.pointerWorkerField)
 	let address = lentPart(l, p: p, ms: ms, record: given, t: param.ty, index: ast.pointerAddressField)
-	let owner = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: entry.ownerTy)).name.clone()
-	let cName = strReg(l, value: "{owner}.{entry.name}")
+	let cName = strReg(l, value: memberName(p, ms: ms, entry: entry))
 	var call = ForeignCall.make(noReg, cName: cName, from: ast.ForeignScope.of(p, module: entry.module, reads: l.targetReads()))
 	requirePointer(l, call: call, address: address, nullable: false)
 	let hasWorker = compareWith(l, op: CmpOp.cmpNe, a: number, value: 0 as Word, unsigned: true)
@@ -407,16 +407,24 @@ function crossesPointer(crossing ast.ForeignCrossing) returns bool
 end 'crossesPointer'
 
 // enterForeign has the call that is being lowered be the one which the entries of its worker are of, until the function is left on any
-// way: its record is on the function's own frame (runtime/foreign.maxon, foreignEnter).
-function enterForeign(mutates l Lowerer, worker Reg)
+// way: its record is on the function's own frame (runtime/foreign.maxon, foreignEnter). entry is the member that makes the call.
+function enterForeign(mutates l Lowerer, p ast.Project, ms ast.ModuleState, entry ast.FuncEntry, worker Reg)
 	let request = newAddress(l)
 	let area = l.b.frameArea(request, bytes: foreignRequestBytes)
 	emit(l, i: area)
 	emitCallRuntime(l, dst: noReg, symbol: Rt.rtForeignEnter, args: argsOf2(worker, b: request), routine: ast.noFunc)
+	let waits = datumReg(l, d: foreignWaitDatum(memberName(p, ms: ms, entry: entry)))
+	emitCallRuntime(l, dst: noReg, symbol: Rt.rtForeignWaitNamed, args: argsOf2(worker, b: waits), routine: ast.noFunc)
 	let slot = l.b.f.newSlot(IrKind.kindScalar)
 	emit(l, i: newStoreSlot(slot, src: worker, borrow: false))
 	l.scopeAt(table.predecessor(l.scopes.count())).drops.push(PendingDrop.ofForeignCall(slot))
 end 'enterForeign'
+
+// memberName is the name of a member with its type's, the one that is declared.
+function memberName(p ast.Project, ms ast.ModuleState, entry ast.FuncEntry) returns String
+	let owner = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: entry.ownerTy)).name.clone()
+	return "{owner}.{entry.name}"
+end 'memberName'
 
 // lowerForeignCall begins the request of a call, gives it each argument, makes the call, and gives its result and what C wrote for its
 // arguments. All that C gave is copied out of the shared memory once and checked before any of it is given (requireValue), so a call
@@ -426,7 +434,7 @@ function lowerForeignCall(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let from = ast.ForeignScope.of(p, module: entry.module, reads: l.targetReads())
 	let result = try ast.CallbackResult.value(ast.foreignResult(p, ms: ms, from: from, name: entry.name, t: entry.retTy)) otherwise ast.CallbackResult.voidResult
 	let worker = workerOfSelf(l, p: p, ms: ms, entry: entry)
-	enterForeign(l, worker: worker)
+	enterForeign(l, p: p, ms: ms, entry: entry, worker: worker)
 	let cName = strReg(l, value: entry.cSymbol())
 	var call = ForeignCall.make(worker, cName: cName, from: from)
 	var arguments = foreignArguments(l, p: p, ms: ms, from: call.from, entry: entry)

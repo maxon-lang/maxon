@@ -1,0 +1,87 @@
+// `value.workerId()` gives the id of the process in which the C code of the value runs, as C gives it there, which a C debugger takes. It
+// borrows the value, cannot fail and asks the worker nothing, so it gives the same id once the worker has ended.
+// with: foreigners
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+//> C gives the same id: true
+//> it is the program's own: false
+//> another value has the same: false
+//> an instance through an interface gives C's: true
+//> after the worker's end, the next call: ended
+//> and the id is the one it had: true
+
+#if os(Windows)
+	let libraries = ["kernel32.dll"]
+#elseif os(macOS)
+	let libraries = ["/usr/lib/libSystem.B.dylib"]
+#else
+	let libraries = ["libc.so.6"]
+#endif
+
+interface Worked
+	function workerId() returns Pid
+	function ownId(mutates self) returns Pid throws ForeignError
+end 'Worked'
+
+foreign type Asked has library libraries
+	#if os(Windows)
+		foreign function processId() returns CUint32 has symbol "GetCurrentProcessId"
+	#else
+		foreign function processId() returns CInt has symbol "getpid"
+	#endif
+end 'Asked'
+
+foreign type Labelled uses Label has library libraries
+	export var label as Label
+	#if os(Windows)
+		foreign function processId() returns CUint32 has symbol "GetCurrentProcessId"
+	#else
+		foreign function processId() returns CInt has symbol "getpid"
+	#endif
+end 'Labelled'
+
+extension Asked implements Worked
+	function ownId(mutates self) returns Pid throws ForeignError
+		let own = try self.processId()
+		return try own as Pid otherwise panic("C gave no id")
+	end 'ownId'
+end 'Asked'
+
+extension Labelled implements Worked
+	function ownId(mutates self) returns Pid throws ForeignError
+		let own = try self.processId()
+		return try own as Pid otherwise panic("C gave no id")
+	end 'ownId'
+end 'Labelled'
+
+function givesCs(mutates c T) uses T returns bool where T implements Worked
+	let own = try c.ownId() otherwise (e) 'failed'
+		panic("C's own id: {callText(e)}")
+	end 'failed'
+	return c.workerId() == own
+end 'givesCs'
+
+function main() returns ExitCode
+	var c = try Asked.open() otherwise panic("a worker did not start")
+	var other = try Asked.open() otherwise panic("a worker did not start")
+	var labelled = try Labelled.open("generic") otherwise panic("a worker did not start")
+	let id = c.workerId()
+	print("C gives the same id: {givesCs(c)}\n")
+	print("it is the program's own: {id == Process.id()}\n")
+	print("another value has the same: {other.workerId() == id}\n")
+	print("an instance through an interface gives C's: {givesCs(labelled)}\n")
+	c.ender().end()
+	var left = "answered"
+	while left == "answered" 'ending'
+		_ = try c.ownId() otherwise (e) 'failed'
+			left = callText(e)
+			break 'ending'
+		end 'failed'
+	end 'ending'
+	print("after the worker's end, the next call: {left}\n")
+	print("and the id is the one it had: {c.workerId() == id}\n")
+	c.close()
+	other.close()
+	labelled.close()
+	return 0
+end 'main'

@@ -140,6 +140,7 @@ The compiler supplies these members of every foreign type:
 | `value.setDeadline(deadline)` | sets the [time that each later call of C may take](#deadlines) |
 | `value.allocate(bytes)`, `freeBlock`, `writeBlock`, `readBlock` and `readMemory` | allocate, free and copy [memory that C keeps](#memory-that-c-keeps) |
 | `value.ender()` | gives a [`ForeignEnder`](#enders), by which any green thread ends the worker |
+| `value.workerId()` | gives the id of the worker's process, for a [debugger of C](#debugging-c) |
 
 The parameters of `open` are the type's fields, in order, and a field with a default may be left out. Only `open` makes a
 value: `Name{...}` and `Self{...}` are **E3936**. A field cannot hold a value that must be ended (**E3935**).
@@ -1623,6 +1624,33 @@ end 'main'
 - **A worker that the system holds in a call of its own**, as in a read of a drive that does not answer, goes when the system
   lets it, and the call that waits for it waits until then.
 
+## Debugging C
+
+The C code of a value runs in the worker's process, so a debugger of C attaches to that and not to the program.
+`value.workerId()` gives its id, a `Pid`:
+
+```maxon
+foreign type Crt has library "ucrtbase.dll"
+	foreign function abs(n CInt) returns CInt
+end 'Crt'
+
+function main() returns ExitCode
+	var crt = try Crt.open() otherwise panic("no worker")
+	print("attach a debugger of C to the process {crt.workerId()}\n")
+	_ = try crt.abs(-3) otherwise panic("the call failed")
+	crt.close()
+	return 0
+end 'main'
+```
+
+`workerId()` only borrows the value, cannot fail and asks the worker nothing. After the worker's end it gives the id that the
+process had, which the system may give to another process once the value is closed. A debugger that holds the worker stops the
+time of no call: a [deadline](#deadlines) that passes meanwhile ends the worker.
+
+A green thread that waits for C is listed with the call that it waits in, `waits for a foreign call of Libc.qsort`, the names
+of the type and of the member as the program declares them: in the [dump of a program that hangs](/docs/cli/#stack-traces),
+and by the `threads` of `maxon debug`.
+
 ## The Last Error of C
 
 `value.lastError()` gives a `ForeignLastError`: what C's `errno` was right after the last call that C returned from, as
@@ -2350,8 +2378,8 @@ end 'main'
 
 ## Names That Collide
 
-The compiler supplies `open`, `close`, `lastError`, `keep`, `release`, `serve`, `missingFunctions`, `setDeadline`, `ender`, `allocate`, `freeBlock`, `writeBlock`,
-`readBlock` and `readMemory`, so no member of a foreign type has one of these names (**E3006**). Nor has a member the
+The compiler supplies `open`, `close`, `lastError`, `keep`, `release`, `serve`, `missingFunctions`, `setDeadline`, `ender`, `workerId`, `allocate`, `freeBlock`,
+`writeBlock`, `readBlock` and `readMemory`, so no member of a foreign type has one of these names (**E3006**). Nor has a member the
 name of its type (**E2081**). A C function of such a name, and one whose name Maxon cannot write or keeps for itself, as a
 name that starts with `__`, is declared under a name of the program's own, with [`has symbol`](#declaring-a-foreign-type):
 

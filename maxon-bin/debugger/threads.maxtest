@@ -545,6 +545,41 @@ function parkHoldReason(words project.CountList, shown ShownThreads) returns Str
 	return changeHold(engine, id: 1, holding: true).reason.clone()
 end 'parkHoldReason'
 
+// Where the datum of a foreign wait's text stands in the cases of one, and its words: its bytes fill one.
+let foreignTextAt = 0x5800 as Count
+
+let foreignTextBytesAt = 0x5810 as Count
+
+let foreignText = "waits: C"
+
+let foreignTextWord = 0x43203A7374696177 as Count
+
+let foreignTextLengthWord = 0x40 as Count
+
+// foreignPhrase is what a listing says of the wait of the green thread at a status whose record names the datum of a foreign wait.
+function foreignPhrase(status Count) returns String
+	if ir.stringLengthOfWord(foreignTextLengthWord) != foreignText.byteLength() then panic("the word of the text is of another length")
+	var words = sceneWords(status, span: greenHigh)
+	placeWalkWord(words, address: plus(sceneGreen, by: contractLayout().foreign), value: foreignTextAt)
+	placeWalkWord(words, address: foreignTextAt, value: foreignTextBytesAt)
+	placeWalkWord(words, address: plus(foreignTextAt, by: wordBytes), value: foreignTextLengthWord)
+	placeWalkWord(words, address: foreignTextBytesAt, value: foreignTextWord)
+	let engine = sceneEngine(words, shown: [onScheduler(aThread)])
+	let view = threadsView(engine, threads: try programThreads(engine) otherwise panic("programThreads found nothing"))
+	let green = try view.green.get(0) otherwise panic("`threads` lists no green thread")
+	return green.wait.phrase()
+end 'foreignPhrase'
+
+test 'a green thread that runs is listed with the foreign wait that its record names, and one whose call is over is not'
+	let layout = contractLayout()
+	let running = foreignPhrase(layout.running)
+	if running != ", {foreignText}" then panic("the green thread in the call is listed with '{running}'")
+	for status in [layout.runnable, layout.waiting] 'over'
+		let said = foreignPhrase(status)
+		if said != "" then panic("a green thread of the status {status} is listed with '{said}'")
+	end 'over'
+end 'a green thread that runs is listed with the foreign wait that its record names, and one whose call is over is not'
+
 test 'a green thread that one thread names after it wrote the status of its park runs on none, and its calls come of its switch record'
 	var words = sceneWords(contractLayout().waiting, span: greenHigh)
 	namesGreen(words, context: aContext, onto: aOwnSwitch)

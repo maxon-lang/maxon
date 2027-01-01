@@ -33,7 +33,7 @@
 //       service 0x<address>: gate <gate>, tail idle | 0x<slot> of record 0x<address> | illegal 0x<word>
 //   calls off the scheduler's threads: N of N, waiting for a thread: N
 //   stack trace, build <id>
-//   green thread <green>, id N[, parked N ns ago or less]: <call>... | not started |
+//   green thread <green>, id N[, parked N ns ago or less | , waits for a foreign call of <type>.<member>]: <call>... | not started |
 //     running on another thread, in a call into the system, its stack unavailable |
 //     running on another thread, which did not stop in time, its stack unavailable |
 //     changing threads, its stack unavailable | in a signal's handler, its stack unavailable |
@@ -449,6 +449,12 @@ end 'greenStatus'
 		if greenStatus(__Raw.addressFromBits(g)) == greenWaiting 'parked'
 			at = dumpText(line, at: dumpWhen(line, at: dumpText(line, at: at, text: ", parked "), when: __Raw.loadWord(g, offset: greenParkedAtOffset), now: now), text: " or less")
 		end 'parked'
+		let waits = __Raw.loadAcquire(g, offset: greenForeignOffset)
+		// One whose call is over may wait for a processor with the word still there.
+		if waits != 0 and greenStatus(__Raw.addressFromBits(g)) == greenRunning 'foreign'
+			let words = __Raw.addressFromBits(__Raw.stringBytesAt(waits, offset: 0))
+			at = dumpBytes(line, at: dumpText(line, at: at, text: ", "), bytes: words, length: __Raw.stringLengthAt(waits, offset: 0))
+		end 'foreign'
 		return dumpText(line, at: at, text: ":")
 	end 'dumpGreenHead'
 
@@ -1005,11 +1011,14 @@ end 'dumpWhen'
 
 // dumpText puts a literal's bytes in a line at a place, and gives the place after them.
 function dumpText(line __Address, at Count, text String) returns Count
-	let length = __Raw.stringLength(text)
-	let past = dumpRoomTo(at, bytes: length)
-	if length != 0 then copyBytes(__Raw.stringBytesAddress(text), target: __Raw.displace(line, bytes: at), count: length)
-	return past
+	return dumpBytes(line, at: at, bytes: __Raw.stringBytesAddress(text), length: __Raw.stringLength(text))
 end 'dumpText'
+
+function dumpBytes(line __Address, at Count, bytes __Address, length Count) returns Count
+	let past = dumpRoomTo(at, bytes: length)
+	if length != 0 then copyBytes(bytes, target: __Raw.displace(line, bytes: at), count: length)
+	return past
+end 'dumpBytes'
 
 // dumpDecimal puts the decimal digits of a word, read as signed, in a line at a place, and gives the place after them.
 function dumpDecimal(line __Address, at Count, n Count) returns Count

@@ -1,0 +1,93 @@
+// A green thread that waits for C is in a call into the system and not parked, so the dump of a program that hangs says of it which call of
+// which foreign type it waits in, by the names that the program declares, and says it of no other green thread. A program with a deadline for
+// its calls waits by code of its own. The program runs itself as the one that hangs, which its run's deadline asks for its dump. Nothing
+// outside the program tells when C has begun, so a run whose dump came before that is made again with more time.
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+// deadline-ms: 120000
+//> the green thread in C says so: true
+//> green threads that do: 1
+
+#if os(Windows)
+	let libraries = ["kernel32.dll"]
+#elseif os(macOS)
+	let libraries = ["/usr/lib/libSystem.B.dylib"]
+#else
+	let libraries = ["libc.so.6"]
+#endif
+
+foreign type Hangs has library libraries
+	#if os(Windows)
+		foreign function rests(milliseconds CUint32) has symbol "Sleep"
+	#else
+		foreign function rests(seconds CUint32) returns CUint32 has symbol "sleep"
+	#endif
+end 'Hangs'
+
+typealias GreenThreads = int(0 to 1000)
+
+typealias Deadlines = Array with WaitDeadlineMs
+
+let hangs = "hangs"
+
+// Longer than the case may take, in the milliseconds of Windows and in seconds.
+let forGood = 600000 as CUint32
+
+let deadlines = [250, 1000, 4000, 16000, 60000] as Deadlines
+
+let dumpGraceMs = 10000 as WaitDeadlineMs
+
+let waits = ", waits for a foreign call of "
+
+let waitsInC = " running, id 2, waits for a foreign call of Hangs.rests: "
+
+function restedInC() returns bool
+	var c = try Hangs.open() otherwise panic("a worker did not start")
+	c.setDeadline(WaitDeadline.within(600000))
+	#if os(Windows)
+		try c.rests(forGood) otherwise panic("the call failed")
+	#else
+		_ = try c.rests(forGood) otherwise panic("the call failed")
+	#endif
+	c.close()
+	return true
+end 'restedInC'
+
+function hangingDump(deadline WaitDeadlineMs) returns String
+	let own = try Process.executablePath() otherwise panic("this program's path is unknown")
+	var config = Configuration.create(Executable.path(own), deadline: deadline)
+	config.arguments = [hangs]
+	config.dumpGrace = WaitDeadline.within(dumpGraceMs)
+	let ran = try config.run() otherwise (e) 'unrun'
+		return match e 'error'
+			timeout(_, _, stderr) gives stderr.clone()
+			default panic("the run that hangs: {e.displayReason()}")
+		end 'error'
+	end 'unrun'
+	panic("the run that hangs ended: {ran.status.description()}")
+end 'hangingDump'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 'child'
+		let rested = async restedInC()
+		_ = await rested
+		return 0
+	end 'child'
+	for deadline in deadlines 'attempts'
+		let dump = hangingDump(deadline)
+		if not dump.contains(waits) then continue 'attempts'
+		var said = 0 as GreenThreads
+		var inC = false
+		for line in dump.split("\n") 'lines'
+			if not line.startsWith("green thread ") or not line.contains(waits) then continue 'lines'
+			// The names of the calls, where the program has its sidecar, come under the same head again.
+			if line.endsWith(":") then continue 'lines'
+			said = try said + 1 otherwise panic("more lines than green threads")
+			if line.contains(waitsInC) then inC = true
+		end 'lines'
+		print("the green thread in C says so: {inC}\n")
+		print("green threads that do: {said}\n")
+		return 0
+	end 'attempts'
+	panic("no dump came while C ran")
+end 'main'

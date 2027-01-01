@@ -107,6 +107,28 @@ export union OsMount
 	end 'field'
 end 'OsMount'
 
+// GreenWait is the wait of a green thread that runs in a call of a foreign library, in the program's own words for it
+// (ir.foreignWaitDatum).
+export union GreenWait
+	noForeignCall
+	foreignCall(text String)
+
+	function field() returns String
+		return match self 'wait'
+			noForeignCall gives ""
+			foreignCall(text) gives ",\"waits\":{jsonrpc.quotedText(text)}"
+		end 'wait'
+	end 'field'
+
+	// phrase is the wait after what it is said of.
+	export function phrase() returns String
+		return match self 'wait'
+			noForeignCall gives ""
+			foreignCall(text) gives ", {text}"
+		end 'wait'
+	end 'phrase'
+end 'GreenWait'
+
 // RefusedAt is the instruction that the refusal of an address names the start of, where it names one.
 export union RefusedAt
 	noInstruction
@@ -251,16 +273,18 @@ export type OsThreadRow
 	end 'make'
 end 'OsThreadRow'
 
-// GreenRow is a green thread as `threads` lists it: its id, status, hold, the OS thread that runs it and where it stands.
+// GreenRow is a green thread as `threads` lists it: its id, status, hold, the OS thread that runs it, its wait
+// for a foreign library and where it stands.
 export type GreenRow
 	export var id as Count
 	export var status as String
 	export var held as bool
 	export var os as OsMount
+	export var wait as GreenWait
 	export var stand as ThreadStand
 
-	export static function make(id Count, consumes status String, held bool, consumes os OsMount, consumes stand ThreadStand) returns GreenRow
-		return GreenRow{id: id, status: status, held: held, os: os, stand: stand}
+	export static function make(id Count, consumes status String, held bool, consumes os OsMount, consumes wait GreenWait, consumes stand ThreadStand) returns GreenRow
+		return GreenRow{id: id, status: status, held: held, os: os, wait: wait, stand: stand}
 	end 'make'
 end 'GreenRow'
 
@@ -482,7 +506,7 @@ function threadsObject(view ThreadsView, sources SourceFiles) returns String
 	end 'os'
 	var green = StringArray.create(0)
 	for g in view.green 'green'
-		green.push("\{\"id\":{g.id},\"status\":{jsonrpc.quotedText(g.status)},\"held\":{g.held}{g.os.field("os")}{threadPlaceText(g.stand, sources: sources, rendering: Rendering.events)}\}")
+		green.push("\{\"id\":{g.id},\"status\":{jsonrpc.quotedText(g.status)},\"held\":{g.held}{g.os.field("os")}{g.wait.field()}{threadPlaceText(g.stand, sources: sources, rendering: Rendering.events)}\}")
 	end 'green'
 	return "\{\"event\":\"threads\",\"scheduler\":{view.scheduler},\"os\":{jsonArray(os)},\"green\":{jsonArray(green)},\"truncated\":{view.truncated}\}"
 end 'threadsObject'

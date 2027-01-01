@@ -8378,9 +8378,9 @@ use after free.
 ### Foreign types
 
 No source writes the members of a `foreign type`: `lowerForeignMember` (`maxon-bin/ir/foreign.maxon`) makes the code of `open`, of
-`close`, of `lastError`, of `serve`, of `missingFunctions`, of `setDeadline`, of `ender`, of the members about memory that C keeps and of each C function, and dispatches on
+`close`, of `lastError`, of `serve`, of `missingFunctions`, of `setDeadline`, of `ender`, of `workerId`, of the members about memory that C keeps and of each C function, and dispatches on
 `ast.ForeignMember`. The value is a record of the type's fields with one word more before them (`foreignWordsOffset`): the worker
-that `rt.foreign.open` gave. A C function names no type parameter, so it, `lastError`, `serve`, `missingFunctions`, `setDeadline`, `ender` and the members about
+that `rt.foreign.open` gave. A C function names no type parameter, so it, `lastError`, `serve`, `missingFunctions`, `setDeadline`, `ender`, `workerId` and the members about
 memory have none either: the declaring module lowers each once, every instance of a generic foreign type calls that one copy, and
 the link has at most one row for a C function in its table of them. `open` and `close` are lowered at each instance, whose fields
 they store and drop. The box of a `foreign pointer` holds two words and no field: the number of the worker that gave the pointer,
@@ -8649,6 +8649,15 @@ its end, and its answer goes nowhere. All of it is linked only where the live co
 `rt.foreign.enderOf`). The `ender` of a foreign value makes one, by `__ForeignWorker.ender`, which calls `rt.foreign.enderOf` and asks
 the worker nothing: the `ForeignEnder` that it gives holds the number alone, and its `end` calls `rt.foreign.enderEnds`. No record
 of C's holds one (`ForeignFaultKind.enderItself`).
+
+`workerId` gives the system's id of the worker's process, by `__ForeignWorker.processId`, which calls `rt.foreign.processId` and asks the
+worker nothing: the record of the run on Linux and macOS, and that of the worker's job on Windows, has the id from the start until the close.
+
+A green thread that waits for a reply is in a blocking call and not parked, so it has no reason of a park. The text that lists it, `waits
+for a foreign call of <type>.<member>`, is a constant of each member that makes requests (`ir.foreignWaitDatum`): the member's code gives its
+address to the record of its request (`rt.foreign.waitNamed`), and a wait that goes to the system puts it into the green thread's record
+(`greenForeignOffset`, `foreignWaitListed`) and clears it after. So a call makes no text, and one whose reply is there before the side
+sleeps writes one word. The dump and the debugger read the word of a running green thread and write the text as it is.
 
 The program has a **table** of 1,024 **slots** (`foreignSlots`) for each worker, made at the first binding, which is `tooLarge` where the system has no memory for it. A slot is a number that a stub of
 the program's image has, whose address in the worker is what C is given: the worker says at the start where its code lies. Binding a function value to a slot

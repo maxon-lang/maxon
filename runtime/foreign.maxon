@@ -35,7 +35,7 @@
 //
 // This file is the same on every system that calls C. What differs is in the files of the system (windows_foreign.maxon, and
 // posix_foreign.maxon with linux_foreign.maxon or macos_foreign.maxon), which define, besides what the whole runtime asks of a system:
-//   - in the program: foreignStarted, foreignWoken, foreignWakeAwaited, foreignWakeAwaitedUntil, foreignEndAwaited, foreignEndedByForce,
+//   - in the program: foreignStarted, foreignProcessId, foreignWoken, foreignWakeAwaited, foreignWakeAwaitedUntil, foreignEndAwaited, foreignEndedByForce,
 //     foreignEndCode, foreignEndingOf, foreignGivenBack, foreignReplyMalformed, and of an ender foreignKillKept, foreignKillSent,
 //     foreignKillBytes and foreignKillEnding;
 //   - in the worker: serveForeign, which starts the role and calls servedChecked and then serveRequests, requestAwaited, programWoken,
@@ -260,6 +260,11 @@
 		__Raw.storeWord(request, offset: foreignRequestStartOffset, value: start)
 		__Raw.storeWord(worker, offset: foreignRunning, value: request)
 	end 'foreignEnterPlain'
+
+	// foreignWaitNamed has a green thread that waits in the running request be listed with the text of a datum (foreignWaitListed).
+	function foreignWaitNamed(worker Count, text Count)
+		foreignRequestSet(worker, offset: foreignRequestWaitOffset, value: text)
+	end 'foreignWaitNamed'
 
 	// foreignLeavePlain ends what the last foreignEnter began, before the frame that has the record goes.
 	function foreignLeavePlain(worker Count)
@@ -594,10 +599,20 @@
 	function foreignAwaitedPlain(worker Count) returns ForeignWait
 		let view = wordAt(worker, offset: foreignView)
 		if not foreignSleeps(view, sleeper: foreignProgramSleepOffset, message: foreignReplyNumberOffset, number: foreignRequestWord(worker, offset: foreignRequestNumberOffset)) then return ForeignWait.replied
+		foreignWaitListed(foreignRequestWord(worker, offset: foreignRequestWaitOffset))
 		let wait = foreignWakeAwaited(worker)
+		foreignWaitListed(0)
 		if wait == ForeignWait.replied then foreignWakeTaken(view, sleeper: foreignProgramSleepOffset)
 		return wait
 	end 'foreignAwaitedPlain'
+
+	// foreignWaitListed has the running green thread be listed with the text of a datum, 0 for none, by the dump and a debugger: Go's waitreason
+	// (runtime2.go) of a g that a blocking call keeps from parking. The green thread has the word and not its thread, since it may come out of
+	// the call on another.
+	function foreignWaitListed(text Count)
+		let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
+		if g != noGreen then __Raw.storeRelease(g, offset: greenForeignOffset, value: text)
+	end 'foreignWaitListed'
 
 	// foreignAskedPlain makes a request and waits for its reply or the end of the worker, the reply first, so that a call which returned is
 	// answered though the library ended the process after it. The wait is Go's cgocall under entersyscall (runtime/cgocall.go): each
@@ -809,7 +824,9 @@
 			return foreignOwedWakeTaken(worker) if hadWake or foreignSleepEnded(view, sleeper: foreignProgramSleepOffset) else ForeignWait.replied
 		end 'there'
 		endHold(true, hold: testHoldForeignSleep)
+		foreignWaitListed(foreignRequestWord(worker, offset: foreignRequestWaitOffset))
 		let wait = foreignWakeAwaitedUntil(worker, deadline: deadline)
+		foreignWaitListed(0)
 		if wait == ForeignWait.replied then foreignWakeTaken(view, sleeper: foreignProgramSleepOffset)
 		if wait != ForeignWait.timedOut then return wait
 		return foreignTimeUp(worker, view: view, number: number)

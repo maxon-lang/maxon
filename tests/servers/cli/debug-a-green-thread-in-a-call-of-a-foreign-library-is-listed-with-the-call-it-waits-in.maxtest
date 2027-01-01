@@ -1,0 +1,72 @@
+let ForeignWaitCaseDirName = "cli-debug-a-green-thread-in-a-call-of-a-foreign-library"
+
+// The flags of a batch that takes its commands as they are typed, and has the program run for the stop timeout at each `run` and `continue`.
+let ForeignWaitFlags = ["--batch", "--commands=-", "--stop-timeout=0.25"]
+
+// ForeignWaitMostRounds is how many times the session pauses the program at the most, each a stop timeout after the last. The program has come
+// to its call by the first of them, unless it is slow to start its worker, and only one that never comes to it reaches the last.
+let ForeignWaitMostRounds = 240
+
+let ForeignWaitOfMain = "\"id\":1,\"status\":\"waiting\",\"held\":false,"
+
+let ForeignWaitOfCall = "\"waits\":\"waits for a foreign call of Hangs.rests\""
+
+let ForeignWaitField = "\"waits\":"
+
+#if os(Windows)
+	let ForeignWaitLibrary = "kernel32.dll"
+
+	let ForeignWaitFunction = "foreign function rests(milliseconds CUint32) has symbol \"Sleep\""
+
+	let ForeignWaitCall = "try c.rests(600000)"
+#else
+	#if os(macOS)
+		let ForeignWaitLibrary = "/usr/lib/libSystem.B.dylib"
+	#else
+		let ForeignWaitLibrary = "libc.so.6"
+	#endif
+
+	let ForeignWaitFunction = "foreign function rests(seconds CUint32) returns CUint32 has symbol \"sleep\""
+
+	let ForeignWaitCall = "_ = try c.rests(600000)"
+#endif
+
+// foreignWaitSource is a program whose main awaits a green thread that C holds for longer than the session.
+function foreignWaitSource() returns String
+	return ["foreign type Hangs has library \"{ForeignWaitLibrary}\"", "\t{ForeignWaitFunction}", "end 'Hangs'", "", "function restedInC() returns bool", "\tvar c = try Hangs.open() otherwise panic(\"no worker\")", "\t{ForeignWaitCall} otherwise panic(\"the call failed\")", "\tc.close()", "\treturn true", "end 'restedInC'", "", "function main() returns ExitCode", "\tlet rested = async restedInC()", "\t_ = await rested", "\treturn 0", "end 'main'", ""].joined(separator: "\n")
+end 'foreignWaitSource'
+
+function answerTo(mutates debugger harness.TypedDebugger, command String) returns String
+	debugger.send(command)
+	return debugger.answered().joined(separator: "\n")
+end 'answerTo'
+
+// threadsPaused pauses the program and gives the event that lists its threads.
+function threadsPaused(mutates debugger harness.TypedDebugger) returns String
+	_ = answerTo(debugger, command: "pause")
+	let answer = answerTo(debugger, command: "threads")
+	return (try eventLines(answer, start: ThreadsEventStart).last() otherwise panic("the session listed no threads: {answer}")).clone()
+end 'threadsPaused'
+
+test 'threads says of a green thread that C holds which call it waits in, and says it of no other'
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(ForeignWaitCaseDirName, source: foreignWaitSource())
+	let caseDir = harness.testScratchDir().join(ForeignWaitCaseDirName)
+	var arguments = [harness.DebugCommandName] as StringArray
+	arguments.append(ForeignWaitFlags)
+	arguments.push(executable.path.clone())
+	var debugger = harness.TypedDebugger.start(arguments)
+	_ = debugger.answered()
+	_ = answerTo(debugger, command: "run")
+	var last = threadsPaused(debugger)
+	for _ in 1 upto ForeignWaitMostRounds 'rounds'
+		if last.contains(ForeignWaitOfCall) then break 'rounds'
+		_ = answerTo(debugger, command: "continue")
+		last = threadsPaused(debugger)
+	end 'rounds'
+	_ = debugger.finish()
+	harness.discardStagedDir(caseDir)
+	try Expect.contains(last, needle: ForeignWaitOfCall, message: "the green thread in C has the call that it waits in")
+	try Expect.contains(last, needle: ForeignWaitOfMain, message: "main waits for the other green thread")
+	try Expect.equal(last.split(ForeignWaitField).count(), expected: 2, message: "one green thread waits for C: {last}")
+end 'threads says of a green thread that C holds which call it waits in, and says it of no other'
