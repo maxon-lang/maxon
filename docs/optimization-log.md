@@ -4418,3 +4418,65 @@ The same sources of `maxon-bin` come to 25,449,340 bytes by the base and 25,375,
 **The limit.** With debug info each parameter given a slot walks the function for where its value is still read. One loop of 2,000 pairs of tests of a
 flag took 10.0 s of processor time to build where the base takes 3.7, and 4,000 over 25, so a function of more than 1,000 blocks is threaded as
 before, in the base's time. A limit to the work of each round was worse, 79 s at 1,000 pairs: the pass took more rounds, each a few joins.
+
+### Result — 2027-01-01, a group of a buffer of groups is tested once in a `Map` lookup (#635)
+
+The accessors of `__GroupMemory` take a group and the index in it, and a group is tested by its last unit, so the ranges of values prove the
+places of the key and of the value from the test of the control word. `MapTable.valueOf` has one compare with the buffer's length where it had three. The accessors
+read that length ahead of their own tests, so that code motion still lifts it, and the buffer's pointer, out of the probe loop.
+
+The library's `Map`, keys found and keys not in it, x64 Windows (Ryzen 7 5800X), before the accessors (7a0b6c42) against e9dc14e9 with the
+rule of the next entry on it. Nanoseconds a lookup, 21 runs by turns on a machine with other load, each the best of 5 passes; "by turns" is the
+median of the differences within a turn. Instructions by single steps of the processor, at 62,500 entries over the first 300,000.
+
+| Lookup | Instructions before | now | Best ns before | now | | Median ns before | now | By turns |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| number, hit, 1,000 entries | 129.5 | 110.4 | 7.29 | 6.64 | -9.0% | 7.57 | 6.93 | -9.6% |
+| number, hit, 62,500 | 132.0 | 113.0 | 11.51 | 10.77 | -6.4% | 12.59 | 11.44 | -8.2% |
+| `String`, hit, 1,000 | 233.1 | 229.0 | 13.33 | 12.77 | -4.2% | 13.65 | 13.25 | -3.6% |
+| `String`, hit, 62,500 | 234.9 | 230.9 | 19.50 | 18.53 | -5.0% | 21.53 | 19.60 | -4.8% |
+| number, miss, 1,000 | 110.3 | 111.0 | 5.64 | 5.76 | +2.2% | 5.84 | 5.97 | +1.7% |
+| number, miss, 62,500 | 113.3 | 114.1 | 9.58 | 9.77 | +2.0% | 10.57 | 10.48 | +0.1% |
+| `String`, miss, 1,000 | 195.3 | 201.1 | 9.85 | 9.94 | +0.9% | 10.18 | 10.64 | +2.7% |
+| `String`, miss, 62,500 | 186.7 | 192.6 | 15.25 | 15.41 | +1.1% | 16.38 | 17.09 | +1.7% |
+
+A growing insert is 1 to 10% faster (best of at least 9 runs by turns, the accessors alone).
+
+**What a miss pays.** It tests no key, so it gains nothing, and it makes one more add for each group that it probes, 1.04 of them a lookup: the
+place of the group's last unit, 16 units past the first, which the test reads and the load of the control word does not. With `String` keys the
+loop also keeps the group's start in the frame. No pass takes the add out. The group changes each turn, so the sum is no invariant of the
+loop; it is another value than the first unit, so elimination has nothing to merge; and an add folds into the displacement of an access and never
+into a compare. The test would need none as `first < length - 16`, which is the same only where the length is at least 16, and nothing in the
+loop says that. A test of the first unit would need none either, but says nothing of the group's other units to an analysis that does not know
+that the buffer holds whole groups.
+
+### Result — 2027-01-01, a difference is bounded by what it is taken from where it is read, not only where it is made (#635)
+
+The range analysis bounded `n - c` by n where it could show, at the difference, that n is at least c. Loop-invariant code motion puts the
+difference above that test once a probe is copied into a loop that looks up, so the mask by it had no bound and the test of the keys
+stayed in the copy. `ValueRanges.latestOf`, by which the walk reads every register, now judges such a difference again where it is read past
+a fact about its operands, and so a mask, a quotient, a right shift, a remainder, a sum or a difference made of one, up to four deep. The
+judgement is a node of the register like any fact: it ends at the join of the test's ways. There is no second solve and no second walk.
+
+An open-addressing table in ordinary Maxon, `Array`s of keys and of values, the mask `keys.count() - 1`; x64 Windows (Ryzen 7 5800X), base
+711ba802. "Clause" is the table whose `find` requires as many values as keys. Instructions by single steps of the processor for one lookup;
+nanoseconds the median of 15 runs by turns, each the best of 5 passes.
+
+| Lookup | Instructions before | after | ns before | after |
+|---|---:|---:|---:|---:|
+| hit, 1,000 entries | 42.9 | 39.2 | 1.86 | 1.73 |
+| hit, 62,500 | 39.3 | 36.2 | 4.99 | 4.82 |
+| miss, 1,000 | 49.4 | 43.0 | 2.90 | 2.90 |
+| miss, 62,500 | 42.5 | 37.5 | 9.32 | 9.31 |
+| hit, 1,000, clause | 39.9 | 37.2 | 1.72 | 1.92 |
+| hit, 62,500, clause | 36.3 | 34.3 | 4.81 | 4.84 |
+| miss, 1,000, clause | 48.4 | 39.0 | 2.89 | 2.68 |
+| miss, 62,500, clause | 41.5 | 33.5 | 9.36 | 9.11 |
+
+The counts at 62,500 are over the first 300,000 instructions, some 7,000 to 9,000 lookups. The bounds tests in the loop that looks up go from
+2 to 1, and with the clause from 1 to 0. Time follows the instructions in part only: the hit at 1,000 entries with the clause is 0.2 ns
+slower with 2.7 instructions fewer, and why was not looked into.
+
+In the IR of `maxon-bin/` the rule finds next to nothing: 43,674 bounds tests before and 43,670 after, 202,000 and 201,992 branches. In 8
+builds by turns on a machine with other load, the phase `ranges` takes 61.8 goal units at best against 59.1, and a build 889 against 893; the
+medians of the whole build spread too far to say more.
