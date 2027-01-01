@@ -2577,6 +2577,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 15:06:24 | 21d29e07 | Three faults of the fuzzer's generators that turned the nightly standard lane red | 523854 | 8916 | 7911 | 6898 | 22719424 | 1506.4 | 1525.3 | eric-pc x64-windows | Lint +0.5% since 562b0364, Instructions +2.04% since b44d5d37 | 4499 | 128760 | 5.4 | 0.9 | 2.4 | 26527 | — | 248633584242 (index 89.245843, e9dc14e9) |
 | 2027-01-01 15:58:06 | 2580f745 | Four cases of main hold again where wasm32 has addresses of four bytes | 523854 | 8770 | 8146 | 6606 | 22719552 | 1522.8 | 1542.0 | eric-pc x64-windows | Lint +1.2% since 562b0364, Instructions +2.00% since b44d5d37 | 4501 | 128760 | 3.0 | 1.8 | 1.2 | 26730 | — | 246803879769 (index 89.207271, e9dc14e9) |
 | 2027-01-01 16:17:23 | 148eb76f | Random programs reach guardImplies, freeNamed and the debug slot of a part | 523854 | 10098 | 12299 | 7103 | 22719552 | 1497.0 | 1516.5 | eric-pc x64-windows | busy machine | 4651 | 128760 | 65.8 | 4.5 | 1.7 | 27066 | — | 247387586137 (index 88.664604, e9dc14e9) |
+| 2027-01-01 16:25:17 | bdc880df | The tests of the tar reader count the allocations that it makes now | 523854 | 9559 | 8669 | 6851 | 22719552 | 1528.7 | 1550.1 | eric-pc x64-windows | Peak MB +3.4% since 5ce30500, Lint +1.4% since 562b0364, Instructions +1.35% since b44d5d37 | 4529 | 128760 | 6.6 | 1.9 | 1.6 | 26780 | — | 249917358994 (index 88.646320, e9dc14e9) |
 
 ## Accepted rises
 
@@ -4356,6 +4357,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 15:06:24 | 21d29e07 | eric-pc x64-windows | 6 | 51347527 | 10910.6 | 18343 | 1302.4 | 1.995 | 2.32 | 1.86 | — | 36038343 | 1.999 |
 | 2027-01-01 15:58:06 | 2580f745 | eric-pc x64-windows | 6 | 51347527 | 10910.6 | 18406 | 1315.5 | 1.995 | 2.37 | 1.86 | — | 36038343 | 1.999 |
 | 2027-01-01 16:17:23 | 148eb76f | eric-pc x64-windows | 6 | 51347527 | 10910.6 | 20750 | 1305.0 | 1.995 | 3.82 | 2.00 | — | 36038343 | 1.999 |
+| 2027-01-01 16:25:17 | bdc880df | eric-pc x64-windows | 6 | 51347527 | 10910.6 | 18625 | 1306.2 | 1.995 | 2.52 | 1.87 | — | 36038343 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
