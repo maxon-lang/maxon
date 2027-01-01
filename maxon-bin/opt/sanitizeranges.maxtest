@@ -35,6 +35,72 @@ test 'no test of a range stands between the links of a chain of carries'
 	if tests == 0 then panic("claimed: no test of an out of the chain")
 end 'no test of a range stands between the links of a chain of carries'
 
+// FloatClaim is a shape of what the analysis claims of a register that holds a float, by its bits.
+enum FloatClaim
+	// oneValue is equal to a number, and anyOther is not 0.
+	oneValue
+	anyOther
+	// either is one of two numbers, which a block's parameter joins.
+	either
+	// atMost is equal to a word that nothing tells, and atLeast is the word that such a one is equal to.
+	atMost
+	atLeast
+end 'FloatClaim'
+
+// claimedFloat is a function that tells its float, of 32 bits where single says so, by the comparisons of a shape.
+function claimedFloat(shape FloatClaim, single bool) returns ir.IrFunction
+	var s = FitStart.start("float")
+	let x = s.b.f.newReg(ir.IrKind.kindScalar)
+	let twice = ir.FBinOp.fBinAdd
+	s.b.emit(s.entry, i: ir.newF32Bin(x, op: twice, left: s.index, right: s.index) if single else ir.newFBin(x, op: twice, left: s.index, right: s.index))
+	let number = fitsKonst(s.b, block: s.entry, value: 0 if shape == FloatClaim.anyOther else 1065353216)
+	let arm = s.b.newBlock()
+	let next = s.b.newBlock()
+	let exit = s.b.newBlock()
+	let (op, left, right) = match shape 'shape'
+		oneValue or
+		either gives (ir.CmpOp.cmpEq, x, number)
+		anyOther gives (ir.CmpOp.cmpNe, x, number)
+		atMost gives (ir.CmpOp.cmpEq, x, s.length)
+		atLeast gives (ir.CmpOp.cmpEq, s.length, x)
+	end 'shape'
+	let told = fitsCmp(s.b, block: s.entry, op: op, left: left, right: right)
+	var result = x
+	if shape != FloatClaim.either 'told'
+		s.b.terminate(s.entry, t: ir.newBranch(told, ifTrue: arm, ifFalse: exit))
+		s.b.terminate(next, t: ir.newRet(x))
+	end 'told' else 'joined'
+		let joined = s.b.blockParam(arm, kind: ir.IrKind.kindScalar)
+		let other = fitsKonst(s.b, block: next, value: 1073741824)
+		let again = fitsCmp(s.b, block: next, op: ir.CmpOp.cmpEq, left: x, right: other)
+		let first = s.b.branchWith(told, ifTrue: arm, trueArgs: ir.regs1(x), ifFalse: next, falseArgs: ir.RegList.create(0))
+		s.b.terminate(s.entry, t: first)
+		let second = s.b.branchWith(again, ifTrue: arm, trueArgs: ir.regs1(x), ifFalse: exit, falseArgs: ir.RegList.create(0))
+		s.b.terminate(next, t: second)
+		result = joined
+	end 'joined'
+	s.b.terminate(arm, t: ir.newRet(result))
+	returnFrom(s, block: exit)
+	return s.b.finish()
+end 'claimedFloat'
+
+test 'every shape of claim is tested of a float of either format, by its bits as a number'
+	var p = ir.irProject()
+	for single in [true, false] 'formats'
+		for shape in FloatClaim.allCases 'shapes'
+			var f = claimedFloat(shape, single: single)
+			ir.markOrigins(f)
+			let label = "{shape.name}, a float32 {single}"
+			ir.expectVerified(label, p: p, f: f, optimized: true)
+			var sanitizer = Sanitizer.new()
+			var ranges = ValueRanges.new()
+			var analysis = Analysis.new()
+			if not sanitizer.testClaims(f, p: p, ms: ast.ModuleState.ofProject(), ranges: ranges, analysis: analysis) then panic("{label}: nothing is tested")
+			ir.expectVerified("{label}, tested", p: p, f: f, optimized: true)
+		end 'shapes'
+	end 'formats'
+end 'every shape of claim is tested of a float of either format, by its bits as a number'
+
 // ClaimedSelect is a function of one block that chooses its index where it is below 8, and 7 where it is not, as the tests of
 // its ranges left it: whether a test reads the index, which a side of the select alone says something of, and whether one
 // reads what the select gives behind it.
