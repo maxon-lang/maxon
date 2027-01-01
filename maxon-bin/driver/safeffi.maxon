@@ -153,7 +153,7 @@ function printedUncovered(p ast.Project, declared ast.TypeIDList, plans Declarat
 	end 'entries'
 	let uncovered = uncoveredTypes(p, declared: declared, entries: options.foreignLibraries, target: options.target)
 	let findings = lookedUpOnHost(typesOnDisk(p, types: uncovered, plans: plans), named: named, target: options.target, coveringFile: coveringFile)
-	var check = LayoutCheck.of(options.target)
+	var check = LayoutCheck.of(options.target, headers: entryHeaderPlaces(declared, p: p, options: options))
 	var beside = TypeLayouts.create(0)
 	for entry in options.foreignLibraries 'covered'
 		if not entry.isFor(options.target) then continue 'covered'
@@ -168,6 +168,21 @@ function printedUncovered(p ast.Project, declared ast.TypeIDList, plans Declarat
 	layouts.beside = beside
 	return printedComparison(findings, headers: HeaderReport.notAsked(options.target.clone()), layouts: layouts, json: json)
 end 'printedUncovered'
+
+// entryHeaderPlaces are where the headers of the entries for the target that declare types of p define their records.
+function entryHeaderPlaces(declared ast.TypeIDList, p ast.Project, options Options) returns cheader.HeaderPlaces
+	var places = cheader.HeaderPlaces.none()
+	for entry in options.foreignLibraries 'entries'
+		if not entry.isFor(options.target) or entryTypes(p, declared: declared, typeName: entry.name, output: entry.output).isEmpty() then continue 'entries'
+		let line = try lineFor(entry, target: options.target) otherwise continue 'entries'
+		// A line whose output is refused has no declarations that are compared.
+		match try foreignReadingOf(line, headers: DiskHeaders.make()) otherwise continue 'entries' 'found'
+			read(reading) then places.add(reading.listing.declarations)
+			refused then break
+		end 'found'
+	end 'entries'
+	return places
+end 'entryHeaderPlaces'
 
 // typesOnDisk are types as the lookup takes them, each place moved to its line on disk.
 function typesOnDisk(p ast.Project, types ast.TypeIDList, plans DeclarationsPlans) returns DeclaredLibraryTypes
@@ -256,7 +271,7 @@ function checkedForeignFunctions(place ProgramPlace, subject String, named Strin
 	let checked = comparedDirectory(p, errors: errs, named: named, headers: headers, target: compiled.target, options: options, kept: KeptBare.unheld)
 	var layouts = LayoutReport.none()
 	match checked 'checked'
-		compared(findings, _) then layouts = programLayouts(p, findings: findings, options: compiled)
+		compared(findings, read) then layouts = programLayouts(p, findings: findings, options: compiled, headers: read.places)
 		uncompiled or
 		noForeignType then break
 	end 'checked'
@@ -264,8 +279,8 @@ function checkedForeignFunctions(place ProgramPlace, subject String, named Strin
 end 'checkedForeignFunctions'
 
 // programLayouts is the report on the records of the functions that findings are of, which are all that p declares for libraries.
-function programLayouts(p ast.Project, findings LibraryFindings, options Options) returns LayoutReport
-	var check = LayoutCheck.of(options.target)
+function programLayouts(p ast.Project, findings LibraryFindings, options Options, headers cheader.HeaderPlaces) returns LayoutReport
+	var check = LayoutCheck.of(options.target, headers: headers)
 	let types = check.answersFor(ComparedProgram.of(p, types: foreignLibraryTypes(p), defines: options.defines), findings: findings)
 	check.report.types = types
 	return check.report.clone()

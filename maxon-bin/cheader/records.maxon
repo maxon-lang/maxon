@@ -47,9 +47,11 @@ type CBody
 	var members as CMembers
 	var fault as CBlame
 	var packing as CPacking
+	// names are those of the members, the bit fields too, which are among no members.
+	var names as ast.StringList
 
 	static function start(consumes packing CPacking) returns CBody
-		return CBody{members: CMembers.create(0), fault: CBlame.clean, packing: packing}
+		return CBody{members: CMembers.create(0), fault: CBlame.clean, packing: packing, names: ast.StringList.create(0)}
 	end 'start'
 end 'CBody'
 
@@ -211,6 +213,7 @@ extension CParser
 		try self.checkScope(cursor)
 		if self.kind() == CTokenKind.colon 'bits'
 			blame(body.fault, why: "has a bit field, '{name}'", place: declarator.place)
+			body.names.push(name)
 			try self.skipWidth()
 			return
 		end 'bits'
@@ -224,6 +227,7 @@ extension CParser
 			blame(body.fault, why: "has a member '{name}' that {fault.why()}", place: fault.place())
 		end 'undecided'
 		body.members.push(member)
+		body.names.push(name.clone())
 	end 'readNamedMember'
 
 	// requireDecidedMember throws why a member of a type is not decided for its attributes.
@@ -335,6 +339,8 @@ extension CParser
 		keepBlame(body.fault, other: read.effects.fault)
 		keepBlame(body.fault, other: read.alone)
 		body.members.push(member)
+		let inner = try types.recordOf(read.typeId) otherwise panic("cheader: a member with no name that is no record")
+		body.names.append(types.recordAt(inner).memberNames.clone())
 	end 'readBareMember'
 
 	// layOut gives a record its members, its size and its alignment, or the reason why they are not known.
@@ -342,6 +348,7 @@ extension CParser
 		var held = types.recordAt(id).clone()
 		held.isDefined = true
 		held.place = place
+		held.memberNames = body.names.clone()
 		var depth = 0 as Count
 		for member in body.members 'depths'
 			depth = max(depth, self.depthOf(member.typeId))
@@ -549,6 +556,7 @@ function spreadFault(why CUndecided, shown String, place Place) returns CFault
 		declaration or
 		constant or
 		layouts or
-		elsewhere gives CFault.because("has {shown}, and {undecidedText(why)}", at: place)
+		elsewhere or
+		definitions gives CFault.because("has {shown}, and {undecidedText(why)}", at: place)
 	end 'kind'
 end 'spreadFault'

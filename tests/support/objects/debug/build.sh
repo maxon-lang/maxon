@@ -114,6 +114,27 @@ for cc in gcc clang; do
   ${CC%% *} $SO $LD -Wl,--build-id=sha1 -o $E/$cc-voids.so $E/$cc-void-proto.o $E/$cc-void-knr.o $E/$cc-void-cpp.o
   rm $E/$cc-void-proto.o $E/$cc-void-knr.o $E/$cc-void-cpp.o
 done
+# C++ of GCC's with no flag -g alone: a later -g over -g1, and -gdwarf-4, which ask for types
+GXX="g++ -O0 -ffreestanding -fno-exceptions -fdebug-prefix-map=$PWD=."
+$GXX -g1 -g -fPIC -DNAME=late -x c++ -c voids.c -o $E/gcc-void-late.o
+$GXX -gdwarf-4 -fPIC -DNAME=dwarf4 -x c++ -c voids.c -o $E/gcc-void-dwarf4.o
+g++ $SO -Wl,--build-id=sha1 -o $E/gcc-voids-cpp.so $E/gcc-void-late.o $E/gcc-void-dwarf4.o
+rm $E/gcc-void-late.o $E/gcc-void-dwarf4.o
+# a record of one header at the line of another header of the same name, and one with unnamed members, which one unit only
+# declares: the unit of the header that is read is built without -g
+for f in declares other; do gcc $C -fdebug-prefix-map=$PWD=. -g -fPIC -c samename/$f.c -o $E/samename-$f.o; done
+gcc $C -fPIC -c samename/built_plain.c -o $E/samename-plain.o
+gcc $SO -Wl,--build-id=sha1 -o $E/gcc-samename.so $E/samename-declares.o $E/samename-other.o $E/samename-plain.o
+rm $E/samename-declares.o $E/samename-other.o $E/samename-plain.o
+# types that one unit of C++ writes whole and another only names, some broken across units, beside a unit of C
+for cc in gcc clang; do
+  if [ $cc = gcc ]; then CC="gcc $C -fdebug-prefix-map=$PWD=."; CXX="g++ -O0 -ffreestanding -fno-exceptions -fdebug-prefix-map=$PWD=."; LD=""
+  else CC="$CLANG"; CXX="clang++ -Qunused-arguments -O0 -ffreestanding -fno-exceptions -ffile-compilation-dir=."; LD="-fuse-ld=lld"; fi
+  for f in odr_whole odr_named odr_broken; do $CXX -g -fPIC -c $f.cpp -o $E/$cc-$f.o; done
+  $CC -g -fPIC -c odr_c.c -o $E/$cc-odr_c.o
+  ${CC%% *} $SO $LD -Wl,--build-id=sha1 -o $E/$cc-odr.so $E/$cc-odr_whole.o $E/$cc-odr_named.o $E/$cc-odr_broken.o $E/$cc-odr_c.o
+  rm $E/$cc-odr_whole.o $E/$cc-odr_named.o $E/$cc-odr_broken.o $E/$cc-odr_c.o
+done
 
 # ---- forms that no reader models, beside a record that each does
 $GCC -g -fPIC -c vla.c -o $E/gcc-vla.o
@@ -203,6 +224,27 @@ clang -Qunused-arguments $C -ffile-compilation-dir=. --target=x86_64-pc-windows-
 llvm-lib /OUT:$W/opaque.lib $W/opaque_user.obj $W/opaque_definer.obj $W/opaque_other.obj
 $LINK /OUT:$W/opaque.dll /PDB:$W/opaque.pdb $W/opaque_user.obj $W/opaque_definer.obj $W/opaque_other.obj
 rm $W/opaque_user.obj $W/opaque_definer.obj $W/opaque_other.obj
+
+# the types of odr.h in CodeView, in objects and in a PDB
+for f in odr_whole odr_named odr_broken; do clang++ -Qunused-arguments -O0 -ffreestanding -fno-exceptions -ffile-compilation-dir=. --target=x86_64-pc-windows-msvc -gcodeview -g -mno-incremental-linker-compatible -c $f.cpp -o $W/$f.obj; done
+$WC -c odr_c.c -o $W/odr_c.obj
+llvm-lib /OUT:$W/odr.lib $W/odr_whole.obj $W/odr_named.obj $W/odr_broken.obj $W/odr_c.obj
+# the PDB holds the units of C++ alone, since it says of no type whether one of them or of C wrote it
+$LINK /OUT:$W/odr.dll /PDB:$W/odr.pdb $W/odr_whole.obj $W/odr_named.obj $W/odr_broken.obj
+rm $W/odr_whole.obj $W/odr_named.obj $W/odr_broken.obj $W/odr_c.obj
+
+# the same units in objects of CodeView, in which Clang writes the fields of an unnamed member as the record's own
+for f in declares other; do $WC -c samename/$f.c -o $W/samename-$f.obj; done
+llvm-lib /OUT:$W/samename.lib $W/samename-declares.obj $W/samename-other.obj
+rm $W/samename-declares.obj $W/samename-other.obj
+
+# records of headers.h, a header that gives no code: lld's modules list their .c file alone. msvc/x64/headers are of the same
+# sources, by cl and link with the switches that msvc/x64/log.txt has for shapes.c, and the link takes
+# /ALTERNATENAME:_fltused=use_header_pair besides, since headers_b.c uses a double and no library is linked.
+mkdir -p $W/headers
+for f in headers_a headers_b; do $WC -c $f.c -o $W/headers/$f.obj; done
+$LINK /ALTERNATENAME:_fltused=use_header_pair /OUT:$W/headers/headers.dll /PDB:$W/headers/headers.pdb $W/headers/headers_a.obj $W/headers/headers_b.obj
+rm $W/headers/headers_a.obj $W/headers/headers_b.obj
 
 # DWARF in COFF, as GCC and Clang write it for the GNU system on Windows: an object, and a DLL whose symbol table lld leaves out
 WG="$CLANG --target=x86_64-w64-windows-gnu -gdwarf-5 -mno-incremental-linker-compatible"

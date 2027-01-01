@@ -162,7 +162,7 @@ test 'a declaration is completed by a definition of its unit, and by none of ano
 	var types = debugTypesOn(CTarget.x64Linux, model: model)
 	expectPassed(types, name: "use_shared", gives: "struct shared *: 8/4, x@0 int (shapes.c:6), y@4 int (shapes.c:6)")
 	expectPassed(types, name: "use_twin", gives: "struct twin *: 8/4, a@0 int (shapes.c:8), b@4 char (shapes.c:8)")
-	expectPassed(types, name: "use_elsewhere", gives: "struct elsewhere *: ! the function's unit does not define struct elsewhere; struct elsewhere of another unit (other.c:12) may be another record")
+	expectPassed(types, name: "use_elsewhere", gives: "struct elsewhere *: ! the function's unit does not define struct elsewhere; struct elsewhere of another unit (other.c:12) may be another record; give its header with --header= to decide it")
 	expectPassed(types, name: "use_opaque", gives: "struct opaque *: ! the function's unit does not define struct opaque")
 	expectPassed(types, name: "use_twin union", gives: "union elsewhere *: ! the function's unit does not define union elsewhere")
 	let moded = passed(types, name: "use_moded")
@@ -183,12 +183,25 @@ test 'a declaration is completed by a definition of a unit that its unit imports
 end 'a declaration is completed by a definition of a unit that its unit imports'
 
 // readTypes are the types of the debug information of a fixture, as a comparison takes them.
-function readTypes(file String, platform ast.Target) returns CDebugTypes
+function readTypes(file String, platform ast.Target, headers HeaderPlaces = HeaderPlaces.none()) returns CDebugTypes
 	let debug = try objects.readDebugTypes(table.supportFile("objects/debug/{file}"), platform: platform) otherwise (fault) 'refused'
 		panic("{file} is not read: {fault.describe()}")
 	end 'refused'
-	return CDebugTypes.of(debug, cTarget: cTargetOf(platform))
+	return CDebugTypes.of(debug, cTarget: cTargetOf(platform), headers: headers)
 end 'readTypes'
+
+// placesOfHeaders are where headers of tests/support/objects/debug, each under the name that a run reads it by, define records.
+function placesOfHeaders(platform ast.Target, headers StringArray, fixtures StringArray) returns HeaderPlaces
+	var memory = MemoryFiles.new()
+	var named = ast.StringList.create(0)
+	for (at, name) in headers.enumerated() 'headers'
+		memory.held.insert(name.clone(), value: table.supportFile("objects/debug/{table.itemAt(fixtures, at: at as Count)}"))
+		named.push(name.clone())
+	end 'headers'
+	var places = HeaderPlaces.none()
+	places.add(readWithMacros(HeaderSettings.of(cTargetOf(platform)), headers: named, files: memory).declarations)
+	return places
+end 'placesOfHeaders'
 
 // notOwn is what is said of a record that the function's unit does not define and another unit does.
 function notOwn(record String) returns String
@@ -264,7 +277,7 @@ test 'a unit of CodeView has the one of several layouts that a file of its own h
 	expectPassed(types, name: "use_other_twin", gives: "struct twin *: 16/8, a@0 double (other.c:5), b@8 char (other.c:5)")
 	expectPassed(types, name: "use_holder", gives: "struct holder *: 16/8, in.a@0 long long (shapes.c:1), in.b@8 char (shapes.c:1)")
 	expectPassed(types, name: "use_other_holder", gives: "struct holder *: 16/8, in.a@0 double (other.c:5), in.b@8 char (other.c:5)")
-	expectPassed(types, name: "use_third_twin", gives: "struct twin *: ! the function's unit does not define struct twin; struct twin of another unit (shapes.c:1, other.c:5) may be another record")
+	expectPassed(types, name: "use_third_twin", gives: "struct twin *: ! the function's unit does not define struct twin; struct twin of another unit (shapes.c:1, other.c:5) may be another record; give its header with --header= to decide it")
 end 'a unit of CodeView has the one of several layouts that a file of its own holds'
 
 test 'fields of a struct that lie over each other are an unnamed union'
@@ -410,7 +423,7 @@ test 'the containers of one target give each function the same record'
 				// MSVC's linker keeps one record for two units that write it alike, and says one file that it was written in: the
 				// other unit's function cannot tell it from a record that it only declares.
 				if file == "msvc/x64/z7/shapes.pdb" and name == "use_shared_pair" 'attributed'
-					table.assertEqStr(passed(types, name: name), expected: "struct shared_pair *: ! the function's unit does not define struct shared_pair; struct shared_pair of another unit (C:\\fixtures\\shapes_other.c:13) may be another record", label: "{file}: {name}")
+					table.assertEqStr(passed(types, name: name), expected: "struct shared_pair *: ! the function's unit does not define struct shared_pair; struct shared_pair of another unit (C:\\fixtures\\shapes_other.c:13) may be another record; give its header with --header= to decide it", label: "{file}: {name}")
 					continue 'functions'
 				end 'attributed'
 				table.assertEqStr(text, expected: table.itemAt(first, at: i as Count), label: "{file}: {name}")
@@ -529,3 +542,49 @@ test 'a record whose compiler writes no alignment is not decided by value where 
 	let said = passed(stated, name: "use_aligned")
 	Expect.equal(said.startsWith("struct aligned_pair: 16/16") and not said.contains("! "), expected: true, message: said)
 end 'a record whose compiler writes no alignment is not decided by value where it may be aligned past its fields'
+
+// odr.h: odr_named.cpp names the types that odr_whole.cpp writes whole; odr_broken.cpp has a `two` and a `part` of other
+// layouts, and odr_c.c is a unit of C.
+test 'a declaration of C++ is completed by the one definition of its name in the units of C++'
+	for (file, platform) in [("elf-x64/gcc-odr.so", ast.Target.linuxX64()), ("elf-x64/clang-odr.so", ast.Target.linuxX64()), ("coff/odr.lib", ast.Target.windowsX64()), ("coff/odr.pdb", ast.Target.windowsX64())] 'files'
+		var types = readTypes(file, platform: platform)
+		for (name, answer) in [("use_pt", "struct pt *: 16/8, x@0 int ("), ("use_fwd", "struct fwd *: 16/8, a@0 long long ("), ("use_color", "enum color *"), ("use_two", "struct two *: ! the definitions of two have 2 layouts ("), ("use_holder", "struct holder *: ! the definitions of part have 2 layouts ("), ("use_hidden", "hidden *: ! the function's unit does not define struct "), ("use_only_c", "struct only_c *: ! the function's unit does not define struct only_c")] 'names'
+			let said = passed(types, name: name)
+			Expect.equal(said.contains(answer), expected: true, message: "{name} in {file}: {said}")
+		end 'names'
+	end 'files'
+end 'a declaration of C++ is completed by the one definition of its name in the units of C++'
+
+// headers.h defines records that headers_a.c passes and headers_b.c reads, and only declares `header_opaque`, which headers_b.c
+// has a record of by its own. cl lists headers.h in the files of both modules; lld's modules list their .c file alone.
+test 'a declaration without a definition of its own is completed by one that stands where a header that is read defines it'
+	let windows = ast.Target.windowsX64()
+	let unsaid = "; give its header with --header= to decide it"
+	for (file, isOwnByFiles) in [("msvc/x64/headers/headers.pdb", true), ("coff/headers/headers.pdb", false)] 'files'
+		var alone = readTypes(file, platform: windows)
+		var headed = readTypes(file, platform: windows, headers: placesOfHeaders(windows, headers: ["headers.h"], fixtures: ["headers.h"]))
+		for (name, answer) in [("use_header_pair", "16/8, x@0 int ("), ("read_header_pair", "16/8, x@0 int ("), ("use_header_unnamed", "16/8, tag@0 char ("), ("read_header_unnamed", "16/8, tag@0 char ("), ("use_header_alias", "24/8, s@0 short ("), ("read_header_alias", "24/8, s@0 short (")] 'names'
+			let own = passed(alone, name: name)
+			Expect.equal(own.contains(answer), expected: isOwnByFiles, message: "{name} in {file}: {own}")
+			if not isOwnByFiles then Expect.equal(own.endsWith(unsaid), expected: true, message: "{name} in {file}: {own}")
+			let read = passed(headed, name: name)
+			Expect.equal(read.contains(answer), expected: true, message: "{name} with its header in {file}: {read}")
+		end 'names'
+		let opaque = passed(alone, name: "use_header_opaque")
+		Expect.equal(opaque.contains("! the function's unit does not define struct header_opaque; ") and opaque.endsWith(unsaid), expected: true, message: "{file}: {opaque}")
+		let stillOpaque = passed(headed, name: "use_header_opaque")
+		Expect.equal(stillOpaque.contains("! the function's unit does not define struct header_opaque; ") and not stillOpaque.contains(unsaid), expected: true, message: "{file}: {stillOpaque}")
+	end 'files'
+end 'a declaration without a definition of its own is completed by one that stands where a header that is read defines it'
+
+// samename/pub/types.h and samename/x/types.h each define `struct node` on line 1, and the unit that includes the first has no
+// debug information. samename/nested.h has unnamed members and a bit field.
+test 'a header settles a record only where the definition has the names of its fields, in order'
+	for (file, platform) in [("elf-x64/gcc-samename.so", ast.Target.linuxX64()), ("coff/samename.lib", ast.Target.windowsX64())] 'files'
+		var types = readTypes(file, platform: platform, headers: placesOfHeaders(platform, headers: ["types.h", "nested.h"], fixtures: ["samename/pub/types.h", "samename/nested.h"]))
+		let other = passed(types, name: "use_v")
+		Expect.equal(other.contains("! the function's unit does not define struct node; struct node of another unit (") and other.endsWith(") may be another record"), expected: true, message: "{file}: {other}")
+		let same = passed(types, name: "use_nested")
+		Expect.equal(same.contains("head@0 int (") and not same.contains("does not define"), expected: true, message: "{file}: {same}")
+	end 'files'
+end 'a header settles a record only where the definition has the names of its fields, in order'

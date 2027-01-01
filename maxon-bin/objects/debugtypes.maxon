@@ -21,7 +21,7 @@ export typealias DebugUnitID = int(0 to u64.max)
 export typealias DebugUnitIDs = Array with DebugUnitID
 
 // The unit of a record or an enum that no unit holds, as of the type server that objects name.
-let debugNoUnit = 0xFFFFFFFFFFFFFFFF as DebugUnitID
+export let debugNoUnit = 0xFFFFFFFFFFFFFFFF as DebugUnitID
 
 export typealias DebugNameID = int(0 to u64.max)
 
@@ -262,6 +262,13 @@ end 'DebugFunction'
 
 typealias DebugFunctions = Array with DebugFunction
 
+// DebugLanguage is what a unit's compiler says its source is, where that matters to which record a name is.
+export enum DebugLanguage
+	other
+	c
+	cpp
+end 'DebugLanguage'
+
 // DebugUnit is what was compiled together: its source, the files that its code is of, and which of the files read together
 // holds it, as a member of an archive. Which definitions are its own is said by the units that hold them, where the format
 // says of each definition, as DWARF and an object's types do, and by the files that they are written in, where it does not,
@@ -275,9 +282,11 @@ export type DebugUnit
 	export var isBySources as bool
 	// omitsAlignment is whether its compiler writes no alignment that the source asks for.
 	export var omitsAlignment as bool
+	// language is that of its source: by C++'s one definition rule a name is one type in every unit of it.
+	export var language as DebugLanguage
 
 	static function make(name DebugNameID, member Count, consumes sources DebugFileIDs, isBySources bool = false) returns DebugUnit
-		return DebugUnit{name: name, member: member, sources: sources, imports: DebugUnitIDs.create(0), isBySources: isBySources, omitsAlignment: false}
+		return DebugUnit{name: name, member: member, sources: sources, imports: DebugUnitIDs.create(0), isBySources: isBySources, omitsAlignment: false, language: DebugLanguage.other}
 	end 'make'
 end 'DebugUnit'
 
@@ -326,20 +335,10 @@ type DebugNameIndex
 		return DebugNameIndex{rows: table.IntMap.new(), entries: table.Csr.new()}
 	end 'empty'
 
-	static function of(names Array with Count, listed Array with Count) returns DebugNameIndex
-		var rows = table.IntMap.new() as table.IntMap with Count
-		var sources = Array.create(0) as Array with Count
-		for name in names 'entries'
-			var row = rows.count()
-			if let found = try rows.find(name) 'met'
-				row = rows.valueAt(found)
-			end 'met' else 'new'
-				rows.insert(name, value: row)
-			end 'new'
-			sources.push(row)
-		end 'entries'
+	// of is the index whose rows give each name its row, and the entries the row of each of the listed.
+	static function of(consumes rows table.IntMap with Count, sources Array with Count, listed Array with Count, count Count) returns DebugNameIndex
 		var entries = table.Csr.new()
-		entries.build(sources, targets: listed, nodes: rows.count())
+		entries.build(sources, targets: listed, nodes: count)
 		return DebugNameIndex{rows: rows, entries: entries}
 	end 'of'
 
@@ -351,13 +350,18 @@ type DebugNameIndex
 	end 'named'
 end 'DebugNameIndex'
 
-// DebugNameEntries are the names and the entries that an index is made of.
+// DebugNameEntries are the names and the entries that an index is made of, and the names that go by one list of entries
+// together, which is held once.
 type DebugNameEntries
 	var names as Array with Count
 	var listed as Array with Count
+	var groups as Array with Count
+	var grouped as Array with Count
+	var sharers as Array with Count
+	var shares as Array with Count
 
 	static function none() returns Self
-		return Self{names: Array.create(0), listed: Array.create(0)}
+		return Self{names: Array.create(0), listed: Array.create(0), groups: Array.create(0), grouped: Array.create(0), sharers: Array.create(0), shares: Array.create(0)}
 	end 'none'
 
 	function add(mutates self, name DebugNameID, at Count)
@@ -365,10 +369,50 @@ type DebugNameEntries
 		listed.push(at)
 	end 'add'
 
+	// group adds an entry to a list that names share.
+	function group(mutates self, list Count, at Count)
+		groups.push(list)
+		grouped.push(at)
+	end 'group'
+
+	// share has a name, which has no entry of its own, go by a list.
+	function share(mutates self, name DebugNameID, list Count)
+		sharers.push(name as Count)
+		shares.push(list)
+	end 'share'
+
 	function indexed() returns DebugNameIndex
-		return DebugNameIndex.of(names, listed: listed)
+		var rows = table.IntMap.new() as table.IntMap with Count
+		var sources = Array.create(0) as Array with Count
+		var count = 0 as Count
+		for name in names 'entries'
+			sources.push(sharedRowOf(name, rows: rows, count: count))
+		end 'entries'
+		var targets = listed.clone()
+		var listRows = table.IntMap.new() as table.IntMap with Count
+		for (at, list) in groups.enumerated() 'grouped'
+			sources.push(sharedRowOf(list, rows: listRows, count: count))
+			targets.push(table.itemAt(grouped, at: at as Count))
+		end 'grouped'
+		for (at, name) in sharers.enumerated() 'sharers'
+			if let row = try listRows.copied(table.itemAt(shares, at: at as Count)) 'listed'
+				rows.insert(name, value: row)
+			end 'listed'
+		end 'sharers'
+		return DebugNameIndex.of(rows, sources: sources, listed: targets, count: count)
 	end 'indexed'
 end 'DebugNameEntries'
+
+// rowOf is the row of a key, which is the next one where the key has none.
+function sharedRowOf(key Count, mutates rows table.IntMap with Count, mutates count Count) returns Count
+	if let found = try rows.find(key) 'met'
+		return rows.valueAt(found)
+	end 'met'
+	let row = count
+	rows.insert(key, value: row)
+	count = table.successor(row)
+	return row
+end 'sharedRowOf'
 
 // appendedAt adds an item to a list and is its place.
 function appendedAt(mutates list Array with T, consumes item T) uses T returns Count
@@ -556,6 +600,24 @@ export type DebugTypes
 		(try units.get(id as Count) otherwise panic("objects: a unit past the last")).omitsAlignment = true
 	end 'noteOmittedAlignment'
 
+	function noteLanguage(mutates self, id DebugUnitID, language DebugLanguage)
+		(try units.get(id as Count) otherwise panic("objects: a unit past the last")).language = language
+	end 'noteLanguage'
+
+	// isAnySourcedC is whether a unit of C is among those whose definitions are told by their files.
+	export function isAnySourcedC() returns bool
+		for held in units 'units'
+			if held.language == DebugLanguage.c and held.isBySources then return true
+		end 'units'
+		return false
+	end 'isAnySourcedC'
+
+	// isCpp is whether a unit is of C++.
+	export function isCpp(id DebugUnitID) returns bool
+		if id == debugNoUnit then return false
+		return self.unitAt(id).language == DebugLanguage.cpp
+	end 'isCpp'
+
 	// omitsAlignment is whether the compiler of the unit that holds a record writes no alignment that the source asks for.
 	export function omitsAlignment(id DebugUnitID) returns bool
 		if id == debugNoUnit then return false
@@ -568,9 +630,32 @@ export type DebugTypes
 
 	// ownUnits are a unit and those that it takes the entries of, by itself or through one of them.
 	export function ownUnits(id DebugUnitID) returns table.IntMap with bool
-		var own = table.IntMap.new() as table.IntMap with bool
 		var next = DebugUnitIDs.create(0)
 		next.push(id)
+		return self.reachedUnits(next)
+	end 'ownUnits'
+
+	// cppUnits are the units of C++ and those that they take the entries of.
+	export function cppUnits() returns table.IntMap with bool
+		var next = DebugUnitIDs.create(0)
+		for (at, held) in units.enumerated() 'units'
+			if held.language == DebugLanguage.cpp then next.push(at as DebugUnitID)
+		end 'units'
+		return self.reachedUnits(next)
+	end 'cppUnits'
+
+	// filedCppSources are the files of the units of C++ whose definitions are told by their files.
+	export function filedCppSources() returns DebugFileIDs
+		var sources = DebugFileIDs.create(0)
+		for held in units 'units'
+			if held.language == DebugLanguage.cpp and held.isBySources then sources.append(held.sources.clone())
+		end 'units'
+		return sources
+	end 'filedCppSources'
+
+	function reachedUnits(consumes from DebugUnitIDs) returns table.IntMap with bool
+		var next = from
+		var own = table.IntMap.new() as table.IntMap with bool
 		while not next.isEmpty() 'units'
 			let at = next.pop()
 			if own.has(at as Count) then continue 'units'
@@ -578,7 +663,7 @@ export type DebugTypes
 			next.append(self.unitAt(at).imports.clone())
 		end 'units'
 		return own
-	end 'ownUnits'
+	end 'reachedUnits'
 
 	// stampUnit says of the records and the enums from a count of each on that a unit holds them.
 	function stampUnit(mutates self, firstRecord Count, firstEnum Count, unit DebugUnitID)
@@ -688,6 +773,31 @@ export type DebugTypes
 		let id = try names.find(name) otherwise return Array.create(0) as Array with Count
 		return functionsByName.named(id as DebugNameID)
 	end 'functionsNamed'
+
+	// memberNames are the names of a definition's members in order, those of a member with no name in its place, which DWARF
+	// nests and CodeView of Clang writes among the record's own.
+	export function memberNames(id DebugRecordID) returns StringArray
+		var members = StringArray.create(0)
+		var met = table.IntMap.new() as table.IntMap with bool
+		self.addMemberNames(id, members: members, met: met, depth: 0)
+		return members
+	end 'memberNames'
+
+	// addMemberNames adds each record once, so that one that holds itself ends.
+	function addMemberNames(id DebugRecordID, mutates members StringArray, mutates met table.IntMap with bool, depth Count)
+		if depth >= deepestDebugType or met.has(id as Count) then return
+		met.insert(id as Count, value: true)
+		let record = self.recordAt(id).clone()
+		for at in 0 upto record.fieldCount 'fields'
+			let field = self.fieldAt(target.sum(record.firstField, b: at)).clone()
+			if field.name != debugNoName 'named'
+				members.push(self.nameText(field.name))
+				continue 'fields'
+			end 'named'
+			let inner = try self.recordBehindQualifiers(field.typeId) otherwise continue 'fields'
+			self.addMemberNames(inner, members: members, met: met, depth: target.sum(depth, b: 1))
+		end 'fields'
+	end 'addMemberNames'
 
 	// recordsNamed are the definitions of records that a declaration of the name may be completed by.
 	export function recordsNamed(name DebugNameID) returns Array with Count

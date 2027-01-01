@@ -141,3 +141,44 @@ test 'safeffi check says what the debug information says of a type that an entry
 	try Expect.contains(json.stdout, needle: "\"layouts\":[\{\"library\":\"gcc-dw4.so\",\"file\":")
 	project.discard()
 end 'safeffi check says what the debug information says of a type that an entry covers, and no other command reads it'
+
+let HeaderPairPrototypes = "int use_header_pair(struct header_pair *r);\nlong long read_header_pair(struct header_pair *r);\n"
+
+// headersWithPrototypes is headers.h of tests/support/objects/debug with functions of headers_a.c and headers_b.c after its
+// lines, which stay where the PDB has them.
+function headersWithPrototypes(prototypes String) returns ByteArray
+	var text = checkedLibraryBytes("debug/headers.h")
+	text.appendString(prototypes)
+	return text
+end 'headersWithPrototypes'
+
+// lld's modules list their .c file alone, so a record that headers.h defines is no function's own, and the header that is read
+// settles it.
+test 'safeffi check takes a record that a PDB gives no function from the header that is read, and without one names the header'
+	let program = safeffiProgram(["type Pt", "\texport var x as CInt", "\texport var y as CInt64", "end 'Pt'", "", "foreign type Lib has library \"headers.dll\"", "\tforeign function use_header_pair(mutates r Pt) returns CInt", "\tforeign function read_header_pair(mutates r Pt) returns CInt64", "\tforeign function use_header_opaque(mutates r Pt) returns CInt", "end 'Lib'", ""])
+	let checking = SafeffiCase.staged("{ShapesCaseDirName}-headers", program: program, libraries: StringArray.create(0))
+	checking.stageBeside("headers.dll", content: checkedLibraryBytes("debug/coff/headers/headers.dll"))
+	checking.stageBeside("headers.pdb", content: checkedLibraryBytes("debug/coff/headers/headers.pdb"))
+	checking.stageWithin("headers.h", content: headersWithPrototypes("{HeaderPairPrototypes}int use_header_opaque(struct header_opaque *r);\n"))
+	let alone = checking.run([librarySpelledBeside("headers.dll")])
+	let unsaid = "; give its header with --header= to decide it"
+	try Expect.contains(alone.stdout, needle: "layouts: 3 not decided", message: "without the header:\n{alone.stdout}{alone.stderr}")
+	try Expect.contains(alone.stdout, needle: "may be another record{unsaid}", message: "the lines do not name the header:\n{alone.stdout}")
+	let headed = checking.run([librarySpelledBeside("headers.dll"), "--header=headers.h"])
+	try Expect.contains(headed.stdout, needle: "layouts: 2 agree; 1 not decided", message: "with the header:\n{headed.stdout}{headed.stderr}")
+	try Expect.isFalse(headed.stdout.contains(unsaid), message: "a run with the header asks for it:\n{headed.stdout}")
+	checking.discard()
+end 'safeffi check takes a record that a PDB gives no function from the header that is read, and without one names the header'
+
+test 'safeffi check takes a record that a PDB gives no function from the header of the entry of the project file'
+	let project = "export function app() returns ExitCode\n\tlet lib = ForeignLibrary.create(\"Lib\", header: \"headers.h\", library: \"headers.dll\", output: \"src/lib/lib.maxon\", target: \"x64-windows\")\n\tBuild.build(\"src\", output: \"app\", foreignLibraries: [lib])\n\treturn 0\nend 'app'\n"
+	let declarations = "type Pt\n\texport var x as CInt\n\texport var y as CInt64\nend 'Pt'\n\nforeign type Lib has library \"headers.dll\"\n\tforeign function use_header_pair(mutates r Pt) returns CInt\n\tforeign function read_header_pair(mutates r Pt) returns CInt64\nend 'Lib'\n"
+	let checking = SafeffiCase.stagedAlone("{ShapesCaseDirName}-entry", files: [harness.TreeFile.make("app.maxproj", content: project), harness.TreeFile.make("src/lib/lib.maxon", content: declarations), harness.TreeFile.make("src/main.maxon", content: "function main() returns ExitCode\n\treturn 0\nend 'main'\n")], libraries: StringArray.create(0))
+	checking.stageWithin("headers.h", content: headersWithPrototypes(HeaderPairPrototypes))
+	checking.stageWithin("headers.dll", content: checkedLibraryBytes("debug/coff/headers/headers.dll"))
+	checking.stageWithin("headers.pdb", content: checkedLibraryBytes("debug/coff/headers/headers.pdb"))
+	let ran = harness.spawnCompiler([SafeffiCommandWord, SafeffiVerb, X64WindowsFlag], staged: checking.treeCase.tree)
+	try Expect.isTrue(ran.status.exitedWith(0), message: "`maxon safeffi check` {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	try Expect.contains(ran.stdout, needle: "layouts: 2 agree", message: "the entry's header does not settle the record:\n{ran.stdout}{ran.stderr}")
+	checking.discard()
+end 'safeffi check takes a record that a PDB gives no function from the header of the entry of the project file'

@@ -120,11 +120,15 @@ let encodingAscii = 0x12 as Count
 // DW_LANG_Mips_Assembler, by which GNU's and LLVM's assemblers name what they assemble, and DWARF 6's DW_LANG_Assembly.
 let assemblerLanguages = [0x8001 as Count, 0x31]
 
-// What a producer's flags say of the level of GCC's debug information: at the first it writes no types, from the second on
-// it writes them. A producer that names Clang writes no definition of a function without its types.
-let typelessDebugFlags = ["-g1", "-ggdb1"]
+// DW_LANG_C_plus_plus and those of its standards' years: 03, 11, 14, 17, 20 and 23.
+let cppLanguages = [0x04 as Count, 0x19, 0x1A, 0x21, 0x2A, 0x2B, 0x3A]
 
-let typedDebugFlags = ["-g", "-g2", "-g3", "-ggdb", "-ggdb2", "-ggdb3"]
+// What a producer's flags say of the level of GCC's debug information, of which the last that names one counts: at the first
+// it writes no types, from the second on it writes them, and a flag of a format names that level at the least. A producer
+// that names Clang writes no definition of a function without its types.
+let typelessDebugFlags = ["-g0", "-g1", "-ggdb1"]
+
+let typedDebugFlags = ["-g", "-g2", "-g3", "-ggdb", "-ggdb2", "-ggdb3", "-gdwarf", "-gdwarf-2", "-gdwarf-3", "-gdwarf-4", "-gdwarf-5"]
 
 let clangProducerName = "clang"
 
@@ -640,7 +644,11 @@ type DwarfReader
 		types.noteDwarfVersion(header.version)
 		unit = types.addUnit(DebugUnit.make(name, member: member, sources: sources))
 		unitsByRoot.insert(target.sum(header.base, b: at), value: unit)
-		if values.has(DwarfAttribute.language) then isAssembled = assemblerLanguages.contains(try self.constantOr(DwarfAttribute.language, fallback: 0, at: at))
+		if values.has(DwarfAttribute.language) 'language'
+			let language = try self.constantOr(DwarfAttribute.language, fallback: 0, at: at)
+			isAssembled = assemblerLanguages.contains(language)
+			if cppLanguages.contains(language) then types.noteLanguage(unit, language: DebugLanguage.cpp)
+		end 'language'
 		let producer = try self.nameOf(sections, attribute: DwarfAttribute.producer, types: types)
 		statesTypes = producerStatesTypes(types.nameText(producer))
 		if producerOmitsAlignment(types.nameText(producer), version: header.version) then types.noteOmittedAlignment(unit)
@@ -1349,14 +1357,14 @@ function reachOf(supplement DwarfSections, base Count) returns DwarfReach throws
 	return DwarfReach.given(base, bytes: table.itemAt(supplement.infos, at: 0).count())
 end 'reachOf'
 
-// producerStatesTypes is whether a producer says that it states the types of what it compiled: one of Clang, or flags of
-// GCC's that ask for the second level of debug information or more, where its producer records them.
+// producerStatesTypes is whether a producer says that it states the types of what it compiled: one of Clang, or one of GCC's
+// whose last flag of a level asks for the second or more, where its producer records them.
 function producerStatesTypes(producer String) returns bool
 	if producer.contains(clangProducerName) then return true
 	var isTyped = false
 	for word in producer.split(" ") 'words'
-		if typelessDebugFlags.contains(word) then return false
-		isTyped = isTyped or typedDebugFlags.contains(word)
+		if typelessDebugFlags.contains(word) then isTyped = false
+		if typedDebugFlags.contains(word) then isTyped = true
 	end 'words'
 	return isTyped
 end 'producerStatesTypes'

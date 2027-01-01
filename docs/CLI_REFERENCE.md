@@ -1033,16 +1033,23 @@ through a function that C calls, is not compared, and neither is a record that i
 | agrees | the compiler laid the records out as the declaration has them |
 | differs | it did not; a line names the first difference of each record |
 | is not decided | the debug information does not settle it; a line says why |
-| is in no debug information | no unit with debug information defines the function and states its types, as where it was written in assembly, compiled without `-g` or compiled with GCC's `-g1` |
+| is in no debug information | no unit with debug information defines the function and states its types, as where it was written in assembly, compiled without `-g` or compiled with GCC's `-g1`, or is C++ of GCC's `-gno-record-gcc-switches` in a unit whose functions take and return nothing |
 
 **Which record is meant** is settled by the function: the unit that defines it says which type each parameter has, so a tag that two
 units give two layouts is the defining unit's. A record that this unit only declares is found by its tag among the definitions that are
 the unit's own: in DWARF those of the unit and of the units that it imports, in a CodeView object those of the object, and in a PDB those
-written in a file of the function's module, its headers among them. No other unit's is taken, whose record of that tag may be another.
-Where the unit has two layouts of it, or none, the function is not decided, and the line names the places:
+written in a file of the function's module, its headers among them. A unit of C++ with no definition of its own takes the one of its
+name in the other units of C++, which C++'s one-definition rule makes one type, where all of them have one layout; where they do not, the
+line says `the definitions of pt in libx.so have 2 layouts (a.cpp:3, b.cpp:9)`. A PDB says of no type what language wrote it, so its
+types are C++'s where no module is of C. Otherwise a record is taken by the headers that are read: the definition of its name that stands
+at the line where one of them defines it, in a file of that name, whatever its directory, and that has the names of the fields of the
+header's record, in order. Another header that has the same file name, line, tag and field names with another layout is taken for the one
+that was read. lld's PDB lists a module's source files alone, so a record of a header is decided there by the header. No other unit's is
+taken, whose record of that tag may be another. Where the unit has two layouts of it, or none of these gives one, the function is not
+decided, and the line names the places; with no header read it ends `; give its header with --header= to decide it`:
 
 ```text
-window.maxon:9:2: 'use_v' is not decided by the debug information of libq.so: parameter 1 'n' is mutates node here and struct node * there, and the unit of 'use_v' (q1.c:3) does not define struct node; struct node of another unit (q3.c:1) may be another record
+window.maxon:9:2: 'use_v' is not decided by the debug information of libq.so: parameter 1 'n' is mutates node here and struct node * there, and the unit of 'use_v' (q1.c:3) does not define struct node; struct node of another unit (q3.c:1) may be another record; give its header with --header= to decide it
 ```
 
 In a PDB of MSVC's linker, a record written out in several source files instead of a header is decided only for the functions of one of
@@ -1331,8 +1338,9 @@ a test, and the file's head and standard output name each one that has none, wit
 information where no size, alignment or offset shows it, as one with a float where the library has an integer of the same width,
 has no test, which would pass.
 
-A test is written only from a definition that is the function's own ([which record is meant](#comparing-with-debug-information)).
-A record that the unit of the function passing it only declares has none, whatever other units define by its tag, and is named as
+A test is written only from a definition that is decided as [the one that is meant](#comparing-with-debug-information): the
+function's own, C++'s one definition, or the header's.
+A record that none of these settles has none, whatever other units define by its tag, and is named as
 `not in a layout test: `node`: the unit of 'use_v' in libq.so does not define struct node`.
 
 A run says, for example:

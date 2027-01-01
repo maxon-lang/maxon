@@ -311,3 +311,18 @@ test 'a second safeffi generate --tests names the added records, whose tests onl
 	try Expect.equal(second, expected: first, message: "a second run wrote the file of tests again")
 	generating.discard()
 end 'a second safeffi generate --tests names the added records, whose tests only a new file is given'
+
+test 'safeffi generate --tests takes a record that a PDB gives no function from the header that it declares'
+	let generating = SafeffiCase.stagedAlone("{LayoutsCaseDirName}-headers", files: harness.TreeFileArray.create(0), libraries: StringArray.create(0))
+	var header = checkedLibraryBytes("debug/headers.h")
+	header.appendString("int use_header_pair(struct header_pair *r);\nlong long read_header_pair(struct header_pair *r);\n")
+	generating.stageWithin("headers.h", content: header)
+	generating.stageBeside("headers.dll", content: checkedLibraryBytes("debug/coff/headers/headers.dll"))
+	generating.stageBeside("headers.pdb", content: checkedLibraryBytes("debug/coff/headers/headers.pdb"))
+	let ran = generating.generate("headers.h", flags: [librarySpelledBeside("headers.dll"), "--type=Shapes", "--output=decls.maxon", "--tests"])
+	try Expect.isTrue(ran.status.exitedWith(0), message: "`maxon safeffi generate` {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	try Expect.contains(ran.stdout, needle: "a test of the layout of 1 record from the debug information of headers.dll (headers.pdb)", message: "the record has no test:\n{ran.stdout}")
+	let tests = harness.fileText(generating.treeCase.tree.join(LayoutsTestsName))
+	try Expect.contains(tests, needle: "// struct header_pair: from the debug information of headers.dll (headers.h:2)\n", message: "the test does not name the definition:\n{tests}")
+	generating.discard()
+end 'safeffi generate --tests takes a record that a PDB gives no function from the header that it declares'

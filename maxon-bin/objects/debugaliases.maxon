@@ -27,6 +27,8 @@ type ElfFunctionSymbols
 	// values are those of the names, and several the names that functions of different values have.
 	var values as table.StringMap with Count
 	var several as table.StringMap with bool
+	// spelled has each name of `all` with its value.
+	var spelled as table.StringMap with bool
 	// linked are the names that a linker allows one definition of, a version's suffix left off, so that one at two values has
 	// versions. They are chained by name as `all` is by value.
 	var linked as ElfFunctionSymbolList
@@ -34,7 +36,7 @@ type ElfFunctionSymbols
 	var namedBefore as Array with Count
 
 	static function none() returns Self
-		return Self{exported: ElfFunctionSymbolList.create(0), all: ElfFunctionSymbolList.create(0), lastOf: table.IntMap.new(), before: Array.create(0), values: table.StringMap.new(), several: table.StringMap.new(), linked: ElfFunctionSymbolList.create(0), lastNamed: table.StringMap.new(), namedBefore: Array.create(0)}
+		return Self{exported: ElfFunctionSymbolList.create(0), all: ElfFunctionSymbolList.create(0), lastOf: table.IntMap.new(), before: Array.create(0), values: table.StringMap.new(), several: table.StringMap.new(), spelled: table.StringMap.new(), linked: ElfFunctionSymbolList.create(0), lastNamed: table.StringMap.new(), namedBefore: Array.create(0)}
 	end 'none'
 
 	// of is those that library exports, and those of the file that holds its debug information. A library whose exported symbols are not
@@ -72,6 +74,7 @@ type ElfFunctionSymbols
 			values.insert(name.clone(), value: value)
 		end 'new'
 		before.push(try lastOf.copied(value) otherwise 0)
+		spelled.insert(spellingOf(name, value: value), value: true)
 		all.push(ElfFunctionSymbol.make(name, value: value))
 		lastOf.insert(value, value: all.count())
 	end 'add'
@@ -104,13 +107,7 @@ type ElfFunctionSymbols
 
 	// spells is whether the table has a symbol of exactly a name at a value.
 	function spells(name String, value Count) returns bool
-		var next = try lastOf.copied(value) otherwise 0
-		while next != 0 'chain'
-			let at = table.predecessor(next)
-			if table.itemAt(all, at: at).name == name then return true
-			next = table.itemAt(before, at: at)
-		end 'chain'
-		return false
+		return spelled.has(spellingOf(name, value: value))
 	end 'spells'
 
 	// namesAt are the names of the functions at a value, without those that a function elsewhere has too: which of the two a definition
@@ -128,63 +125,119 @@ type ElfFunctionSymbols
 	end 'namesAt'
 end 'ElfFunctionSymbols'
 
+function spellingOf(name String, value Count) returns String
+	return "{value} {name}"
+end 'spellingOf'
+
 // bareName is a symbol's name without the version that .symver writes after it.
 function bareName(name String) returns String
 	return (try name.split("@").get(0) otherwise panic("objects: a split with no part")).clone()
 end 'bareName'
 
+// ElfValueLists are the definitions of the functions at each value that was asked for, found once.
+type ElfValueLists
+	var places as table.IntMap with Count
+	var lists as ElfDefinitionLists
+
+	static function none() returns Self
+		return Self{places: table.IntMap.new(), lists: ElfDefinitionLists.create(0)}
+	end 'none'
+
+	// listOf is the number of the list of a value: the definitions of the names there, each once, in the order of the table.
+	function listOf(mutates self, types DebugTypes, symbols ElfFunctionSymbols, value Count) returns Count
+		if let known = try places.copied(value) 'known'
+			return known
+		end 'known'
+		var taken = Array.create(0) as Array with Count
+		var met = table.IntMap.new() as table.IntMap with bool
+		for name in symbols.namesAt(value) 'names'
+			for at in types.functionsNamed(name) 'definitions'
+				if met.has(at) then continue 'definitions'
+				met.insert(at, value: true)
+				taken.push(at)
+			end 'definitions'
+		end 'names'
+		taken.sort()
+		let place = lists.count()
+		lists.push(taken)
+		places.insert(value, value: place)
+		return place
+	end 'listOf'
+
+	function definitionsOf(list Count) returns borrowed ElfDefinitionList
+		return table.itemAt(lists, at: list)
+	end 'definitionsOf'
+
+	// hasAnother is whether a value has a definition that is none of a name's own.
+	function hasAnother(mutates self, types DebugTypes, symbols ElfFunctionSymbols, value Count, own table.IntMap with bool) returns bool
+		let list = self.listOf(types, symbols: symbols, value: value)
+		for at in self.definitionsOf(list) 'definitions'
+			if not own.has(at) then return true
+		end 'definitions'
+		return false
+	end 'hasAnother'
+end 'ElfValueLists'
+
+typealias ElfDefinitionList = Array with Count
+
+typealias ElfDefinitionLists = Array with ElfDefinitionList
+
 extension DebugTypes
 	// followAliases files under each name that the library exports the definitions of its function. One that no definition has has
-	// those whose own names stand at its value: several where the linker made functions of the same code one. One of several
-	// versions may have the definitions of another version: those at the default one's value take their place, and stand beside
-	// them where the name itself is written there too. Where none stand there, the name's own are the default one's only if each
-	// other version is a function of another name.
+	// those whose own names stand at its value: several where the linker made functions of the same code one, a list that the
+	// names of one value share. One of several versions may have the definitions of another version: those at the default one's
+	// value take their place, and stand beside them where the name itself is written there too. Where none stand there, the
+	// name's own are the default one's only if each other version is a function of another name.
 	function followAliases(mutates self, symbols ElfFunctionSymbols)
 		var entries = DebugNameEntries.none()
+		var values = ElfValueLists.none()
 		var unlisted = table.IntMap.new() as table.IntMap with bool
-		var isUnlisting = false
+		var isFiling = false
 		for exported in symbols.exported 'exported'
 			let own = self.functionsNamed(exported.name)
+			if own.isEmpty() 'unnamed'
+				let list = values.listOf(self, symbols: symbols, value: exported.value)
+				let definitions = values.definitionsOf(list).count()
+				if definitions == 0 then continue 'exported'
+				entries.share(self.nameId(exported.name), list: list)
+				isFiling = true
+				continue 'exported'
+			end 'unnamed'
 			let apart = symbols.valuesBesides(exported.name, value: exported.value)
-			if own.count() > 0 and apart.isEmpty() then continue 'exported'
-			var taken = self.definitionsAt(symbols, value: exported.value, besides: exported.name)
-			if own.count() > 0 'versions'
-				if taken.isEmpty() 'unnamed'
-					if self.isEachNamed(symbols, values: apart, besides: exported.name) then continue 'exported'
-				end 'unnamed' else if symbols.spells(exported.name, value: exported.value) 'both'
-					for at in own 'own'
-						taken.push(at)
-					end 'own'
-				end 'both'
-				for at in own 'unlisted'
-					unlisted.insert(at, value: true)
-				end 'unlisted'
-				isUnlisting = true
-			end 'versions'
-			taken.sort()
+			if apart.isEmpty() then continue 'exported'
+			var mine = table.IntMap.new() as table.IntMap with bool
+			for at in own 'own'
+				mine.insert(at, value: true)
+			end 'own'
+			var taken = Array.create(0) as Array with Count
+			let list = values.listOf(self, symbols: symbols, value: exported.value)
+			for at in values.definitionsOf(list) 'others'
+				if not mine.has(at) then taken.push(at)
+			end 'others'
+			if taken.isEmpty() 'none'
+				var isEachNamed = true
+				for value in apart 'versions'
+					isEachNamed = isEachNamed and values.hasAnother(self, symbols: symbols, value: value, own: mine)
+				end 'versions'
+				if isEachNamed then continue 'exported'
+			end 'none' else if symbols.spells(exported.name, value: exported.value) 'both'
+				taken.append(own.clone())
+				taken.sort()
+			end 'both'
+			for at in own 'unlisted'
+				unlisted.insert(at, value: true)
+			end 'unlisted'
 			for at in taken 'taken'
 				entries.add(self.nameId(exported.name), at: at)
 			end 'taken'
+			isFiling = true
 		end 'exported'
-		if isUnlisting or not entries.listed.isEmpty() then self.indexFunctions(entries, unlisted: unlisted)
-	end 'followAliases'
-
-	// definitionsAt are those of the functions that go by other names at a value.
-	function definitionsAt(symbols ElfFunctionSymbols, value Count, besides String) returns Array with Count
-		var taken = Array.create(0) as Array with Count
-		for name in symbols.namesAt(value) 'names'
-			if bareName(name) == besides then continue 'names'
-			for at in self.functionsNamed(name) 'definitions'
-				if not taken.contains(at) then taken.push(at)
+		if not isFiling then return
+		for (list, definitions) in values.lists.enumerated() 'lists'
+			for at in definitions 'definitions'
+				entries.group(list as Count, at: at)
 			end 'definitions'
-		end 'names'
-		return taken
-	end 'definitionsAt'
-
-	function isEachNamed(symbols ElfFunctionSymbols, values Array with Count, besides String) returns bool
-		for value in values 'values'
-			if self.definitionsAt(symbols, value: value, besides: besides).isEmpty() then return false
-		end 'values'
-		return true
-	end 'isEachNamed'
+		end 'lists'
+		self.indexFunctions(entries, unlisted: unlisted)
+	end 'followAliases'
 end 'DebugTypes'

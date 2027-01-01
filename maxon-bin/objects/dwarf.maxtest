@@ -312,12 +312,17 @@ test 'a function whose entry states no types is in no debug information, as at -
 	try Expect.equal(definedCount(assembled, name: "use_other_twin"), expected: 1)
 end 'a function whose entry states no types is in no debug information, as at -g1 of GCC and from an assembler'
 
+// expectNothing holds a function of voids.c to one definition, which takes and gives nothing.
+function expectNothing(types DebugTypes, name String) throws TestFailure
+	let said = try definitionText(types, name: name)
+	try Expect.equal(said.startsWith("() void at voids.c:"), expected: true, message: "{name}: {said}")
+end 'expectNothing'
+
 test 'a function of nothing states its types by a prototype, or else by a unit or a compiler that writes none without'
 	for cc in ["gcc", "clang"] 'compilers'
 		let types = try typesOf("elf-x64/{cc}-voids.so")
 		for kind in ["proto", "knr", "cpp"] 'kinds'
-			let said = try definitionText(types, name: "{cc}_{kind}")
-			try Expect.equal(said.startsWith("() void at voids.c:"), expected: true, message: "{cc}_{kind}: {said}")
+			try expectNothing(types, name: "{cc}_{kind}")
 		end 'kinds'
 	end 'compilers'
 end 'a function of nothing states its types by a prototype, or else by a unit or a compiler that writes none without'
@@ -405,3 +410,13 @@ test 'GCC before 7, and one held to DWARF before 5, write no alignment'
 	Expect.equal(producerOmitsAlignment("GNU C11 13.3.0", version: 4), expected: false)
 	Expect.equal(producerOmitsAlignment("Ubuntu clang version 18.1.3 (1ubuntu1)", version: 4), expected: false)
 end 'GCC before 7, and one held to DWARF before 5, write no alignment'
+
+test 'GCC takes the last of its flags that names a level, so -g over -g1 and -gdwarf-4 state types'
+	for (producer, isStated) in [("GNU C++17 13.3.0 -g1 -g", true), ("GNU C++17 13.3.0 -g -g1", false), ("GNU C++17 13.3.0 -g1 -gdwarf-4", true), ("GNU C++17 13.3.0 -gdwarf-4 -g1", false), ("GNU C++17 13.3.0 -gdwarf-4", true), ("GNU C++17 13.3.0", false)] 'producers'
+		try Expect.equal(producerStatesTypes(producer), expected: isStated, message: producer)
+	end 'producers'
+	let types = try typesOf("elf-x64/gcc-voids-cpp.so")
+	for name in ["late", "dwarf4"] 'units'
+		try expectNothing(types, name: name)
+	end 'units'
+end 'GCC takes the last of its flags that names a level, so -g over -g1 and -gdwarf-4 state types'

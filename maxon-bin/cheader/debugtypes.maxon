@@ -66,6 +66,8 @@ type UnitReach
 	var units as table.IntMap with bool
 	var files as table.IntMap with bool
 	var isBySources as bool
+	// holdsUnheld is whether a definition that no unit holds, as a type of a PDB is, is among those owned whatever its files.
+	var holdsUnheld as bool
 
 	static function of(debug objects.DebugTypes, unit objects.DebugUnitID) returns UnitReach
 		let held = debug.unitAt(unit)
@@ -74,12 +76,33 @@ type UnitReach
 		for file in held.sources 'sources'
 			files.insert(file as Count, value: true)
 		end 'sources'
-		return UnitReach{units: debug.ownUnits(unit), files: files, isBySources: isBySources}
+		return UnitReach{units: debug.ownUnits(unit), files: files, isBySources: isBySources, holdsUnheld: false}
 	end 'of'
+
+	// ofCpp is what the units of C++ own together. Where no unit whose definitions are told by their files is of C, a
+	// definition that no unit holds is of C++, whatever file it is written in.
+	static function ofCpp(debug objects.DebugTypes) returns UnitReach
+		let units = debug.cppUnits()
+		var files = table.IntMap.new() as table.IntMap with bool
+		for at in debug.filedCppSources() 'files'
+			files.insert(at as Count, value: true)
+		end 'files'
+		return UnitReach{units: units, files: files, isBySources: false, holdsUnheld: not debug.isAnySourcedC()}
+	end 'ofCpp'
 
 	// owns is whether a definition that a unit holds, written at a place and in the files alsoWritten, is the unit's own.
 	function owns(home objects.DebugUnitID, place objects.DebugPlace, alsoWritten objects.DebugFileIDs) returns bool
 		if not isBySources then return units.has(home as Count)
+		return self.isWrittenIn(place, alsoWritten: alsoWritten)
+	end 'owns'
+
+	// holds is owns of what several units own together, which a format may say by units for some and by files for others.
+	function holds(home objects.DebugUnitID, place objects.DebugPlace, alsoWritten objects.DebugFileIDs) returns bool
+		if holdsUnheld and home == objects.debugNoUnit then return true
+		return units.has(home as Count) or self.isWrittenIn(place, alsoWritten: alsoWritten)
+	end 'holds'
+
+	function isWrittenIn(place objects.DebugPlace, alsoWritten objects.DebugFileIDs) returns bool
 		for file in alsoWritten 'files'
 			if files.has(file as Count) then return true
 		end 'files'
@@ -87,7 +110,7 @@ type UnitReach
 			unplaced gives false
 			line(file, _) gives files.has(file as Count)
 		end 'place'
-	end 'owns'
+	end 'isWrittenIn'
 end 'UnitReach'
 
 typealias UnitReaches = Array with UnitReach
@@ -109,6 +132,77 @@ typealias ConvertedRecords = Array with ConvertedRecord
 
 // No call on a 64-bit target places a record differently for an alignment below this one, which its stack's slots give.
 let leastPassingAlignment = 16 as Count
+
+// CSharedName is what the units of C++ say of a record's name: its definitions in them, how many layouts those have, and the
+// records of a name that they hold by value.
+type CSharedName implements Cloneable
+	var subject as String
+	var definitions as Tallies
+	var layouts as Count
+	var held as Tallies
+
+	static function make(consumes subject String, consumes definitions Tallies, layouts Count, consumes held Tallies) returns CSharedName
+		return CSharedName{subject: subject, definitions: definitions, layouts: layouts, held: held}
+	end 'make'
+end 'CSharedName'
+
+typealias CSharedNames = Array with CSharedName
+
+// CShape is the number of the layout of a record that goes by no name in it, and the records of a name that it holds by value.
+type CShape implements Cloneable
+	var number as Count
+	var held as Tallies
+
+	static function make(number Count, consumes held Tallies) returns CShape
+		return CShape{number: number, held: held}
+	end 'make'
+end 'CShape'
+
+typealias CShapes = Array with CShape
+
+// What a name of CodeView has in it that an unnamed namespace holds, which no other unit's type of the name is.
+let unnamedNamespaceName = "`anonymous"
+
+// HeaderPlaces are where the headers that a run reads define their records and enums, by the kind, the name, the line and the
+// file's name without its directory, since the debug information of a library may be of another machine's paths. A record is
+// told by the names of its members too, since headers of one name may define another at the same line.
+export type HeaderPlaces implements Cloneable
+	var places as table.StringMap with bool
+	// isGiven is whether the run reads headers.
+	var isGiven as bool
+
+	export static function none() returns HeaderPlaces
+		return HeaderPlaces{places: table.StringMap.new(), isGiven: false}
+	end 'none'
+
+	// add takes the records and the enums that a reading of headers defines, under a tag or, where they have none, under the
+	// first typedef that names them.
+	export function add(mutates self, declarations HeaderDeclarations)
+		isGiven = true
+		for record in declarations.types.records 'records'
+			if record.isDefined then self.addDefinition("union" if record.isUnion else "struct", tag: record.tag, alias: record.alias, at: declarations.positionOf(record.place), members: record.memberNames.joined(separator: memberSeparator))
+		end 'records'
+		for held in declarations.types.enums 'enums'
+			if held.isDefined then self.addDefinition("enum", tag: held.tag, alias: held.alias, at: declarations.positionOf(held.place), members: "")
+		end 'enums'
+	end 'add'
+
+	function addDefinition(mutates self, kind String, tag String, alias String, at HeaderPosition, members String)
+		let name = alias.clone() if tag.isEmpty() else tag.clone()
+		if not name.isEmpty() then places.insert(headerPlaceKey(kind, name: name, file: at.file, line: at.line, members: members), value: true)
+	end 'addDefinition'
+
+	function holds(kind String, name String, file String, line Count, members String) returns bool
+		return places.has(headerPlaceKey(kind, name: name, file: file, line: line, members: members))
+	end 'holds'
+end 'HeaderPlaces'
+
+function headerPlaceKey(kind String, name String, file String, line Count, members String) returns String
+	return "{kind} {name} {line} {members} {fileNameOf(file)}"
+end 'headerPlaceKey'
+
+// Between the names of a record's members, which no name of C has.
+let memberSeparator = ","
 
 // DebugAlignments gathers the alignment that the members of a record give it, which is its own where each stands at a multiple of its
 // own.
@@ -149,9 +243,17 @@ export type CDebugTypes implements CPlacedTypes
 	var typeKeys as table.IntMap with Count
 	var passedKeys as table.IntMap with Count
 	var signatureKeys as table.IntMap with Count
+	// cppPlaces is the place in reaches of what the units of C++ own together, once it was asked for. sharedNames is what they say of each name that was,
+	// and shapes the layouts of the records without a name in those.
+	var cppPlaces as Tallies
+	var sharedPlaces as table.StringMap with Count
+	var sharedNames as CSharedNames
+	var shapePlaces as table.IntMap with Count
+	var shapes as CShapes
+	var headers as HeaderPlaces
 
-	export static function of(consumes debug objects.DebugTypes, cTarget CTarget) returns CDebugTypes
-		return CDebugTypes{debug: debug, types: CTypes.new(cTarget), positions: HeaderPositions.create(0), fills: RecordFills.create(0), unit: 0, typeIds: table.IntMap.new(), recordIds: table.IntMap.new(), reaches: UnitReaches.create(0), reachPlaces: table.IntMap.new(), converted: ConvertedRecords.create(0), lastNamed: table.IntMap.new(), alikePairs: table.StringMap.new(), layouts: table.IntMap.new(), layoutKeys: table.StringMap.new(), textNumbers: table.StringMap.new(), typeKeys: table.IntMap.new(), passedKeys: table.IntMap.new(), signatureKeys: table.IntMap.new()}
+	export static function of(consumes debug objects.DebugTypes, cTarget CTarget, headers HeaderPlaces = HeaderPlaces.none()) returns CDebugTypes
+		return CDebugTypes{headers: headers.clone(), debug: debug, types: CTypes.new(cTarget), positions: HeaderPositions.create(0), fills: RecordFills.create(0), unit: 0, typeIds: table.IntMap.new(), recordIds: table.IntMap.new(), reaches: UnitReaches.create(0), reachPlaces: table.IntMap.new(), converted: ConvertedRecords.create(0), lastNamed: table.IntMap.new(), alikePairs: table.StringMap.new(), layouts: table.IntMap.new(), layoutKeys: table.StringMap.new(), textNumbers: table.StringMap.new(), typeKeys: table.IntMap.new(), passedKeys: table.IntMap.new(), signatureKeys: table.IntMap.new(), cppPlaces: Tallies.create(0), sharedPlaces: table.StringMap.new(), sharedNames: CSharedNames.create(0), shapePlaces: table.IntMap.new(), shapes: CShapes.create(0)}
 	end 'of'
 
 	export function ctypes() returns borrowed CTypes
@@ -357,7 +459,7 @@ extension CDebugTypes
 
 	// completedBytes are the size of a record, that of its completion where it is a declaration.
 	function completedBytes(mutates self, id objects.DebugRecordID) returns Count throws Miss
-		let first = try self.ownRecords(id, asker: unit).get(0) otherwise throw Miss.notFound
+		let first = try self.completingRecords(id, asker: unit).get(0) otherwise throw Miss.notFound
 		return debug.recordAt(first as objects.DebugRecordID).bytes
 	end 'completedBytes'
 
@@ -426,10 +528,22 @@ extension CDebugTypes
 		let name = alias if held.name == objects.debugNoName else held.name
 		var definition = id
 		if not held.isDefinition 'declaration'
-			let listed = self.ownRecords(id, asker: unit)
-			let first = try listed.get(0) otherwise return self.elsewhereRecord(held, alias: alias)
-			if self.layoutsOf(listed) > 1 then return self.severalRecord(held, listed: listed)
-			definition = first as objects.DebugRecordID
+			var listed = self.ownRecords(id, asker: unit)
+			if listed.isEmpty() 'shared'
+				listed = self.sharedRecords(held, asker: unit)
+				if not listed.isEmpty() 'cpp'
+					if let broken = try self.brokenName(id) 'broken'
+						return self.brokenRecord(held, broken: broken)
+					end 'broken'
+				end 'cpp' else 'header'
+					listed = self.headerRecords(held)
+					if listed.isEmpty() then return self.elsewhereRecord(held, alias: alias)
+					if self.layoutsOf(listed) > 1 then return self.severalRecord(held, listed: listed)
+				end 'header'
+			end 'shared' else if self.layoutsOf(listed) > 1 'several'
+				return self.severalRecord(held, listed: listed)
+			end 'several'
+			definition = listed.get(0) as objects.DebugRecordID
 		end 'declaration'
 		if let known = try recordIds.copied(definition as Count) 'known'
 			return known
@@ -479,6 +593,17 @@ extension CDebugTypes
 		return self.unlaidRecord(record, decision: decision)
 	end 'elsewhereRecord'
 
+	// brokenRecord is a declaration of a record of C++ whose definitions, or those of a record that it holds, do not agree.
+	function brokenRecord(mutates self, held objects.DebugRecord, broken CSharedName) returns CRecordId
+		let record = self.namedRecord(held, alias: objects.debugNoName)
+		let decision = self.disagreeing(broken.subject, count: broken.layouts, places: self.recordPlaces(broken.definitions))
+		return self.unlaidRecord(record, decision: decision)
+	end 'brokenRecord'
+
+	function disagreeing(mutates self, subject String, count Count, places StringArray) returns CDecision
+		return CDecision.undecided(self.note(CUndecidedKind.definitions, subject: subject, why: "{count} layouts{inBrackets(places)}", place: unknownPlace))
+	end 'disagreeing'
+
 	function recordPlaces(listed Tallies) returns StringArray
 		return self.placesOf(listed, placeOf: function(at Count) gives debug.recordAt(at as objects.DebugRecordID).place.clone())
 	end 'recordPlaces'
@@ -492,7 +617,8 @@ extension CDebugTypes
 	end 'unlaidRecord'
 
 	function definedElsewhere(mutates self, subject String, count Count, places StringArray) returns CDecision
-		let others = "" if count == 0 else "; {subject} of another unit{inBrackets(places)} may be another record"
+		var others = "" if count == 0 else "; {subject} of another unit{inBrackets(places)} may be another record"
+		if count > 0 and not headers.isGiven then others = "{others}; give its header with --header= to decide it"
 		return CDecision.undecided(self.note(CUndecidedKind.elsewhere, subject: subject, why: others, place: unknownPlace))
 	end 'definedElsewhere'
 
@@ -532,6 +658,195 @@ extension CDebugTypes
 		return own
 	end 'ownRecords'
 
+	// completingRecords are the records that a declaration may be of as a unit completes it: its own, and where it has none, that
+	// of C++'s one definition.
+	function completingRecords(mutates self, id objects.DebugRecordID, asker objects.DebugUnitID) returns Tallies
+		let own = self.ownRecords(id, asker: asker)
+		if not own.isEmpty() then return own
+		let held = debug.recordAt(id).clone()
+		let shared = self.sharedRecords(held, asker: asker)
+		if shared.isEmpty() then return self.headerRecords(held)
+		if let _ = try self.brokenName(id) 'broken'
+			return own
+		end 'broken'
+		return [shared.get(0)]
+	end 'completingRecords'
+
+	// headerRecords are the definitions of any unit that a declaration could name which stand where a header that is read defines
+	// the name.
+	function headerRecords(held objects.DebugRecord) returns Tallies
+		var listed = Tallies.create(0)
+		if held.name == objects.debugNoName or held.isLocal then return listed
+		let name = debug.nameText(held.name)
+		for at in debug.recordsNamed(held.name) 'definitions'
+			let definition = debug.recordAt(at as objects.DebugRecordID)
+			if definition.isUnion == held.isUnion and self.isInHeader("union" if held.isUnion else "struct", name: name, place: definition.place, members: debug.memberNames(at as objects.DebugRecordID).joined(separator: memberSeparator)) then listed.push(at)
+		end 'definitions'
+		return listed
+	end 'headerRecords'
+
+	function headerEnums(name objects.DebugNameID) returns Tallies
+		var listed = Tallies.create(0)
+		if name == objects.debugNoName then return listed
+		let text = debug.nameText(name)
+		for at in debug.enumsNamed(name) 'definitions'
+			if self.isInHeader("enum", name: text, place: debug.enumAt(at as objects.DebugEnumID).place, members: "") then listed.push(at)
+		end 'definitions'
+		return listed
+	end 'headerEnums'
+
+	function isInHeader(kind String, name String, place objects.DebugPlace, members String) returns bool
+		return match place 'place'
+			unplaced gives false
+			line(file, line) gives headers.holds(kind, name: name, file: debug.fileText(file), line: line, members: members)
+		end 'place'
+	end 'isInHeader'
+
+	// sharedRecords are the definitions in the units of C++ that a declaration in one of them names: none where its unit is not of
+	// C++, or the name is not that of one type in every unit.
+	function sharedRecords(mutates self, held objects.DebugRecord, asker objects.DebugUnitID) returns Tallies
+		if not debug.isCpp(asker) or not self.isOfEveryUnit(held.name) then return Tallies.create(0)
+		return self.cppRecords(held)
+	end 'sharedRecords'
+
+	function cppRecords(mutates self, held objects.DebugRecord) returns Tallies
+		let reach = self.cppReach()
+		var shared = Tallies.create(0)
+		for at in self.recordsAlikeNamed(held) 'definitions'
+			let definition = debug.recordAt(at as objects.DebugRecordID)
+			if table.itemAt(reaches, at: reach).holds(definition.unit, place: definition.place, alsoWritten: definition.alsoWritten) then shared.push(at)
+		end 'definitions'
+		return shared
+	end 'cppRecords'
+
+	function sharedEnums(mutates self, name objects.DebugNameID, asker objects.DebugUnitID) returns Tallies
+		var shared = Tallies.create(0)
+		if not debug.isCpp(asker) or not self.isOfEveryUnit(name) then return shared
+		let reach = self.cppReach()
+		for at in debug.enumsNamed(name) 'definitions'
+			let definition = debug.enumAt(at as objects.DebugEnumID)
+			if table.itemAt(reaches, at: reach).holds(definition.unit, place: definition.place, alsoWritten: definition.alsoWritten) then shared.push(at)
+		end 'definitions'
+		return shared
+	end 'sharedEnums'
+
+	// cppReach is the place in reaches of what the units of C++ own together.
+	function cppReach(mutates self) returns Count
+		if cppPlaces.isEmpty() 'first'
+			cppPlaces.push(reaches.count())
+			reaches.push(UnitReach.ofCpp(debug))
+		end 'first'
+		return table.itemAt(cppPlaces, at: 0)
+	end 'cppReach'
+
+	function isOfEveryUnit(name objects.DebugNameID) returns bool
+		return name != objects.debugNoName and not debug.nameText(name).contains(unnamedNamespaceName)
+	end 'isOfEveryUnit'
+
+	// brokenName is the first name, the declared one or that of a record held by value in it, whose definitions in the units of
+	// C++ have more layouts than one.
+	function brokenName(mutates self, declared objects.DebugRecordID) returns CSharedName throws Miss
+		var queue = [declared as Count]
+		var met = table.StringMap.new() as table.StringMap with bool
+		var at = 0 as Count
+		while at < queue.count() 'names'
+			let record = debug.recordAt(table.itemAt(queue, at: at) as objects.DebugRecordID).clone()
+			at = table.successor(at)
+			let key = "{record.name} {record.isUnion}"
+			if met.has(key) then continue 'names'
+			met.insert(key, value: true)
+			let name = self.sharedName(record)
+			if name.layouts > 1 then return name
+			queue.append(name.held.clone())
+		end 'names'
+		throw Miss.notFound
+	end 'brokenName'
+
+	function sharedName(mutates self, record objects.DebugRecord) returns CSharedName
+		let key = "{record.name} {record.isUnion}"
+		if let known = try sharedPlaces.copied(key) 'known'
+			return table.itemAt(sharedNames, at: known).clone()
+		end 'known'
+		let definitions = self.cppRecords(record)
+		var numbers = Tallies.create(0)
+		var held = Tallies.create(0)
+		for at in definitions 'definitions'
+			var under = Tallies.create(0)
+			let number = self.keyNumber(self.shapeKey(at as objects.DebugRecordID, held: under, depth: 0))
+			if numbers.contains(number) then continue 'definitions'
+			numbers.push(number)
+			held.append(under)
+		end 'definitions'
+		let made = CSharedName.make(debug.nameText(record.name), definitions: definitions, layouts: numbers.count(), held: held)
+		sharedPlaces.insert(key, value: sharedNames.count())
+		sharedNames.push(made.clone())
+		return made
+	end 'sharedName'
+
+	// shapeKey says the layout of a definition as every unit of C++ says it: a record of a name that it holds by value goes by the
+	// name and is added to held, whether the unit writes it whole or declares it.
+	function shapeKey(mutates self, id objects.DebugRecordID, mutates held Tallies, depth Count) returns String
+		let record = debug.recordAt(id).clone()
+		var parts = StringArray.create(0)
+		parts.push("{record.isUnion} {record.bytes}")
+		for at in 0 upto record.fieldCount 'fields'
+			let field = debug.fieldAt(target.sum(record.firstField, b: at)).clone()
+			parts.push("{field.name}@{fieldPlaceKey(field.at)}:{self.typeShape(field.typeId, held: held, depth: depth)}")
+		end 'fields'
+		return parts.joined(separator: " ")
+	end 'shapeKey'
+
+	function typeShape(mutates self, id objects.DebugTypeID, mutates held Tallies, depth Count) returns String
+		if depth >= objects.deepestDebugType then return "deep"
+		let below = target.sum(depth, b: 1)
+		let form = debug.typeAt(id).clone()
+		return match form 'form'
+			void gives "v"
+			base(encoding, bytes, _) gives "b{encoding.ordinal}/{bytes}"
+			pointer(_, bytes) gives "p{bytes}"
+			array(element, extent) gives "[{extentKey(extent)}]{self.typeShape(element, held: held, depth: below)}"
+			record(record) gives self.recordShape(record, held: held, depth: below)
+			enumeration(enumeration) gives self.enumShape(enumeration)
+			typedef(typedef) gives self.typeShape(debug.typedefAt(typedef).to, held: held, depth: below)
+			qualified(_, to) gives self.typeShape(to, held: held, depth: below)
+			function gives "f"
+			other(what) gives "o{what}"
+		end 'form'
+	end 'typeShape'
+
+	// recordShape is a record held by value: its name, or where it has none of every unit's, the number of its own layout, which is
+	// worked out once, so that one that holds itself ends.
+	function recordShape(mutates self, id objects.DebugRecordID, mutates held Tallies, depth Count) returns String
+		let record = debug.recordAt(id)
+		let name = record.name
+		if not record.isLocal and self.isOfEveryUnit(name) 'named'
+			if not held.contains(id as Count) then held.push(id as Count)
+			return "r{record.isUnion} {name}"
+		end 'named'
+		var place = shapes.count()
+		if let known = try shapePlaces.copied(id as Count) 'known'
+			place = known
+		end 'known' else 'new'
+			shapePlaces.insert(id as Count, value: place)
+			let cycle = self.keyNumber("cycle")
+			shapes.push(CShape.make(cycle, held: Tallies.create(0)))
+			var under = Tallies.create(0)
+			let number = self.keyNumber(self.shapeKey(id, held: under, depth: depth))
+			table.setItemAt(shapes, at: place, value: CShape.make(number, held: under))
+		end 'new'
+		let shape = table.itemAt(shapes, at: place).clone()
+		for inner in shape.held 'held'
+			if not held.contains(inner) then held.push(inner)
+		end 'held'
+		return "u{shape.number}"
+	end 'recordShape'
+
+	function enumShape(id objects.DebugEnumID) returns String
+		let held = debug.enumAt(id).clone()
+		if not held.isLocal and self.isOfEveryUnit(held.name) then return "e{held.name}/{held.bytes}"
+		return enumKey(held)
+	end 'enumShape'
+
 	// ownEnums are the definitions of the name of an enum that are a unit's own.
 	function ownEnums(mutates self, name objects.DebugNameID, asker objects.DebugUnitID) returns Tallies
 		let reach = self.reachOf(asker)
@@ -557,7 +872,11 @@ extension CDebugTypes
 		var made = CEnum.named(debug.nameText(held.name), place: self.placed(held.place, fallback: unknownPlace))
 		if held.name == objects.debugNoName then made.alias = debug.nameText(alias)
 		if not held.isDefinition 'declaration'
-			let listed = self.ownEnums(held.name, asker: unit)
+			var listed = self.ownEnums(held.name, asker: unit)
+			let isShared = listed.isEmpty()
+			if isShared then listed = self.sharedEnums(held.name, asker: unit)
+			let isByHeader = listed.isEmpty()
+			if isByHeader then listed = self.headerEnums(held.name)
 			var distinct = StringArray.create(0)
 			for at in listed 'definitions'
 				held = debug.enumAt(at as objects.DebugEnumID).clone()
@@ -569,7 +888,7 @@ extension CDebugTypes
 				made.undecided = self.definedElsewhere(taggedText("enum", tag: made.tag, alias: made.alias), count: others.count(), places: places)
 			end 'elsewhere' else if distinct.count() > 1 'several'
 				let places = self.placesOf(listed, placeOf: function(at Count) gives debug.enumAt(at as objects.DebugEnumID).place.clone())
-				made.undecided = self.severalLayouts("enum {made.tag}", count: distinct.count(), places: places)
+				made.undecided = self.disagreeing(made.tag, count: distinct.count(), places: places) if isShared and not isByHeader else self.severalLayouts("enum {made.tag}", count: distinct.count(), places: places)
 			end 'several'
 		end 'declaration'
 		made.isDefined = held.isDefinition
@@ -653,7 +972,7 @@ extension CDebugTypes
 	end 'shallowKey'
 
 	function completedKey(mutates self, id objects.DebugRecordID, asker objects.DebugUnitID, mutates under objects.DebugTypeIDs) returns String
-		let listed = self.ownRecords(id, asker: asker)
+		let listed = self.completingRecords(id, asker: asker)
 		if listed.count() > 0 and self.layoutsOf(listed) == 1 then return self.definitionKey(table.itemAt(listed, at: 0) as objects.DebugRecordID, under: under)
 		let held = debug.recordAt(id)
 		return "d{held.name} {held.isUnion}"
@@ -662,7 +981,9 @@ extension CDebugTypes
 	function completedEnumKey(mutates self, id objects.DebugEnumID, asker objects.DebugUnitID) returns String
 		let held = debug.enumAt(id).clone()
 		if held.isDefinition then return "{held.name} {enumKey(held)}"
-		let listed = self.ownEnums(held.name, asker: asker)
+		var listed = self.ownEnums(held.name, asker: asker)
+		if listed.isEmpty() then listed = self.sharedEnums(held.name, asker: asker)
+		if listed.isEmpty() then listed = self.headerEnums(held.name)
 		if listed.isEmpty() then return "d{held.name}"
 		return "{held.name} {enumKey(debug.enumAt(table.itemAt(listed, at: 0) as objects.DebugEnumID))}"
 	end 'completedEnumKey'
@@ -938,7 +1259,7 @@ extension CDebugTypes
 		end 'record'
 		let why = try types.undecidedOf(member.typeId) otherwise return member
 		let kind = types.undecidedAt(why).kind
-		if kind == CUndecidedKind.layouts or kind == CUndecidedKind.elsewhere then throw UnlaidOut.known(why)
+		if kind == CUndecidedKind.layouts or kind == CUndecidedKind.elsewhere or kind == CUndecidedKind.definitions then throw UnlaidOut.known(why)
 		return member
 	end 'memberOf'
 
