@@ -1,0 +1,27 @@
+// The service table holds a fixed number of records, and a retired one is never used again (runtime/servicetable.maxon), so
+// it takes from that number. With one batch left to carve, every record of it is retired, and the next start is a fatal
+// error that names the table.
+// with: runtime/recordgrace
+// expect-exit: 2
+// expect-stderr: fatal error: the service table has no record left for another service
+//> the last batch was taken and retired: true
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testHoldNoPreempt)
+	let capacity = svcSegments * svcSegmentRecords
+	__Raw.storeWordAt(serviceTable(), offset: svcTableCarvedOffset, value: capacity - serviceBatch)
+	for _ in 0 upto serviceBatch 'retire'
+		let record = __Raw.addressFromBits(tableTake())
+		let index = handleOf(__Raw.addressBits(record)) and serviceIndexMask
+		__Raw.storeWordAt(record, offset: serviceHandleOffset, value: __Raw.wrappingAdd(index, right: lastServiceGeneration))
+		startRecord(__Raw.addressBits(record))
+		serviceOwnEnded(record)
+		tableRelease(record)
+	end 'retire'
+	let full = __Raw.loadWordAt(serviceTable(), offset: svcTableCarvedOffset) == capacity
+	print("the last batch was taken and retired: {full and __Raw.loadAddress(serviceTable(), offset: svcTableRetiredOffset) != __Raw.nullAddress()}\n")
+	_ = tableTake()
+	panic("a service was given a record past the table's capacity")
+end 'main'
+
+// unsupported-targets: wasm32-wasi
