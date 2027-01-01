@@ -2,6 +2,8 @@ let LackingRuntimeCaseDirName = "cli-a-compiler-whose-runtime-lacks-a-declaratio
 
 let MismatchCode = "E1914"
 
+let EntryPreconditionCode = "E3978"
+
 // The first file of these declares functions and the constant that the compiler asks for; the second, only names that the
 // runtime's own source uses.
 let AskedForRuntimeFile = "aes.maxon"
@@ -11,6 +13,13 @@ let OwnNamesRuntimeFile = "mutex.maxon"
 let ConstantRuntimeFile = "aes.maxon"
 
 let WasmRuntimeFile = "wasi.maxon"
+
+// A function of the runtime that the compiler calls for an entry, and a precondition written on it.
+let EntryRuntimeFile = "textops.maxon"
+
+let EntryFunctionHead = "function stringIsAscii(text String) returns bool"
+
+let EntryPrecondition = "requires text.byteLength() > 4"
 
 // A function of the runtime that its own source alone uses, and the file that uses it.
 let MisspeltRuntimeFile = "growth.maxon"
@@ -124,3 +133,16 @@ test 'a runtime without a function that the compiler takes by its name is refuse
 	try expectMismatch(renamed, line: [harness.BuildCommandName, ".", "--target=wasm32-wasi"], exitCode: 1, lacked: "function 'cabiRealloc', which the compiler takes by its name", alone: true)
 	install.discard()
 end 'a runtime without a function that the compiler takes by its name is refused naming the function'
+
+test 'a runtime whose function for an entry states a precondition is refused, as the compiler proves none there'
+	let install = installedWithRuntime()
+	let path = runtimeOf(install).join(EntryRuntimeFile)
+	let text = harness.fileText(path)
+	if not text.contains(EntryFunctionHead) then panic("the gate could not run — the runtime's {EntryRuntimeFile} declares no {EntryFunctionHead}")
+	harness.writeStagedFile(path, content: text.replace(EntryFunctionHead, with: "{EntryFunctionHead} {EntryPrecondition}"))
+	let edited = holdingAsItIs(install)
+	let ran = edited.run([harness.BuildCommandName, "."])
+	try Expect.equal(ran.status.description(), expected: "exited with 1", message: "the build {ran.status.description()}. It wrote to stderr: {ran.stderr}")
+	try Expect.isTrue(ran.stderr.startsWith("error {EntryPreconditionCode}: ") and ran.stderr.contains("'stringIsAscii' has a precondition"), message: "the build did not refuse the precondition: {ran.stderr}")
+	install.discard()
+end 'a runtime whose function for an entry states a precondition is refused, as the compiler proves none there'

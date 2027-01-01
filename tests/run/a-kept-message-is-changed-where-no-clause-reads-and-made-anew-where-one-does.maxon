@@ -1,0 +1,59 @@
+// unsupported-targets: wasm32-wasi
+// A kept message is changed in place where no clause reads the payload, and made anew from its payloads where one does.
+typealias Nums = Array with Count
+
+interface Picker
+	function pick(xs Nums, i ElementIndex, note String) requires i < xs.count()
+end 'Picker'
+
+service Board implements Picker has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function pick(xs Nums, i ElementIndex, note String)
+		print("{note}: {xs.get(i)} of {xs.count()}\n")
+	end 'pick'
+end 'Board'
+
+service Child has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Child'
+
+function picking(consumes xs Nums, i ElementIndex, consumes note String) returns Board.Message
+	if i >= xs.count() then panic("past the end")
+	return Board.Message.pick(xs, i: i, note: note)
+end 'picking'
+
+function moved(consumes message Board.Message, to ElementIndex) returns Board.Message
+	return match consumes message 'parts'
+		pick(xs, _, note) gives picking(xs, i: to, note: note)
+	end 'parts'
+end 'moved'
+
+function postedOnce(consumes message Board.Message)
+	let board = spawn Board.create()
+	let child = spawn Child.create()
+	let ended = child.stopped()
+	child.notifyStopped(board.post(message))
+	child.stop()
+	await ended
+	board.stop()
+end 'postedOnce'
+
+function main() returns ExitCode
+	var renamed = picking([10, 20, 30], i: 1, note: "first")
+	match renamed 'note'
+		pick(_, _, mutates note) then note = "renamed in place"
+	end 'note'
+	postedOnce(renamed)
+	var anew = picking([10, 20, 30], i: 1, note: "made anew")
+	anew = moved(anew, to: 2)
+	postedOnce(anew)
+	return 0
+end 'main'
+
+//> renamed in place: 20 of 3
+//> made anew: 30 of 3

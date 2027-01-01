@@ -30,6 +30,12 @@ release's version as its heading when the release is cut.
   Fix: a program that needs work to wait for a blocking call says so with an `await` or a message, not by holding the
   processor through the call.
 
+- A `match` on a message of a service, a value of `Service.Message`, does not bind `mutates` a payload that a `requires`
+  clause of the message names, or one that a key parameter ties to a table: it is `E3978`. 0.8.0 accepted the change, and
+  the message, whose body trusts what was proved where the message was made, then read past the end of an array or a table.
+  Fix: bind the payload without `mutates`, and make a new case from its parts: `match consumes` the message, test the
+  condition, and write `Service.Message.kind(...)` again.
+
 #### Collections
 
 - An `Array` or `ByteArray` that grows takes all the room of the memory block it is given, so `capacity()` answers

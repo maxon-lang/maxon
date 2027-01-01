@@ -648,6 +648,8 @@ end 'main'
   back what it held.
 - Each write takes effect as it is made, so what an arm wrote stays when a `throw`, a `break` or a `return` leaves it.
 - The arms of a `match consumes` own their payloads, and the marker is refused there.
+- A payload of a service's message that a [precondition](/docs/language/functions/#preconditions) of the message reads is not bound `mutates`
+  (**E3978**).
 - In a `mutates self` method, a change of a payload of `self` reaches the caller's value however the union is held, also
   where the method is called through an interface value. A union held as one value rather than in a box, such as one with
   a single payload case beside one without, is replaced by such a change, so a `self` of one that is passed by value is

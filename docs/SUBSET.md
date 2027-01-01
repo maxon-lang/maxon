@@ -808,8 +808,15 @@ names "this case of the message 'k'"
 (`tests/errors/a-send-or-a-case-of-a-message-union-that-does-not-prove-a-message-s-inherited-requires-line-is-refused.maxon`,
 `tests/run/a-message-s-inherited-requires-lines-are-proved-at-each-send-and-at-each-case-of-its-message-union.maxon`). A
 message states no clauses of its own (`E3978`): test the condition in the message and throw, or state it on a method the
-message calls. A function with preconditions is not a function value (`E3978`), since nothing would prove them there
-(`tests/run/a-function-s-requires-lines-are-proven-at-each-call-and-known-in-its-body.maxon`). A `requires` inside a
+message calls. What a case proved holds until the message is delivered, so a match on a kept message binds no payload
+`mutates` that a comparison of the message's precondition reads, a clause's or a key's tie, the parameter itself, a field of it
+or its count (`E3978`,
+`tests/errors/a-payload-that-a-message-s-clause-reads-is-not-bound-mutates.maxon`): the message is taken apart and made anew, where
+the precondition is proved again. A payload that none reads is changed in place
+(`tests/run/a-kept-message-is-changed-where-no-clause-reads-and-made-anew-where-one-does.maxon`).
+A function with preconditions is not a function value (`E3978`), since nothing would prove them there
+(`tests/run/a-function-s-requires-lines-are-proven-at-each-call-and-known-in-its-body.maxon`), and in the runtime it is none
+whose code's address is taken and none that the compiler calls for an entry (docs/COMPILER.md, "The raw layer"). A `requires` inside a
 body is a syntax error, but for a `while`'s invariant.
 
 A count a test narrowed is what a call that reads it gives: after `if buffer.count() < 16 then return`, `buffer.count() - 16`

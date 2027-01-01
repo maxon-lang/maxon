@@ -1,0 +1,38 @@
+// unsupported-targets: wasm32-wasi
+// expect-error: E3978
+// A closure that is lent the message binds its payloads as any function does.
+typealias Nums = Array with Count
+
+interface Picker
+	function pick(xs Nums, i ElementIndex) requires i < xs.count()
+end 'Picker'
+
+service Board implements Picker has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function pick(xs Nums, i ElementIndex)
+		print("{xs.get(i)}\n")
+	end 'pick'
+end 'Board'
+
+function made() returns Board.Message
+	let xs = Nums from [10, 20, 30]
+	if xs.count() <= 1 then panic("short")
+	return Board.Message.pick(xs, i: 1)
+end 'made'
+
+typealias Change = function(mutates Board.Message) returns ElementIndex
+
+function apply(mutates message Board.Message, change Change)
+	_ = change(message)
+end 'apply'
+
+function main() returns ExitCode
+	var message = made()
+	apply(message, change: function(mutates kept Board.Message) gives match kept 'kept'
+		pick(_, mutates i) gives exchange(i, value: 5)
+	end 'kept')
+	return 0
+end 'main'

@@ -10,23 +10,94 @@ function preconditionsOf(p ast.Project, ms ast.ModuleState, info ast.CallInfo) r
 	return ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: f)
 end 'preconditionsOf'
 
-// An indirect call cannot prove the preconditions of the function it invokes.
-function refusesPreconditionValue(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, fid ast.FuncID, name String, mutates errs diag.ErrorList) returns bool
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).preconditions.count() == 0 then return false
-	failAt(c, p: p, ms: ms, node: e, code: diag.errRequiresUse, msg: "'{name}' states a precondition with 'requires', which every call of it proves, so it is not a function value, whose calls prove nothing: pass a closure that tests the condition and calls it", errs: errs)
-	return true
-end 'refusesPreconditionValue'
+// statesPrecondition is whether the function f has a precondition, a clause or a tie of a key parameter, which its body takes
+// as proved: every way into a function that proves nothing asks it. An instance has its generic function's.
+function statesPrecondition(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: f)).preconditions.count() > 0
+end 'statesPrecondition'
 
-// suppliedTerm is the first comparison of the precondition of the call info that names its receiver, for a call whose site
-// supplies the receiver itself, which no source names and so no guard can prove. It reads the lowered precondition alone,
-// before any range analysis.
-function suppliedTerm(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns ast.RequireTerm throws ast.Miss
-	let owner = try preconditionsOf(p, ms: ms, info: info)
+// UnprovenEntry is a way into a function whose calls prove nothing.
+export union UnprovenEntry
+	functionValue
+	codeAddress
+	// runtimeEntry is the entry of the runtime that the compiler calls the function for.
+	runtimeEntry(entry String)
+
+	function message(name String) returns String
+		let proved = "'{name}' has a precondition, a 'requires' clause or a tie of a key to its table, which every written call of it proves"
+		return match self 'entry'
+			functionValue gives "{proved}, so it is not a function value, whose calls prove nothing: pass a closure that tests the condition and calls it"
+			codeAddress gives "{proved}, so the address of its code is not taken, since a call through it proves nothing: name a function that tests the condition and calls it"
+			runtimeEntry(entry) gives "{proved}, and the compiler calls it for {entry}, which proves nothing: test the condition in the body, or declare a function of this name that tests it and calls the one that has it"
+		end 'entry'
+	end 'message'
+end 'UnprovenEntry'
+
+// unprovenEntryRefusal is why the function f, called name there, may not be entered by entry, which proves none of its
+// precondition. It misses a function that has none.
+export function unprovenEntryRefusal(p ast.Project, ms ast.ModuleState, f ast.FuncID, name String, entry UnprovenEntry) returns String throws ast.Miss
+	if not statesPrecondition(p, ms: ms, f: f) then throw ast.Miss.notFound
+	return entry.message(name)
+end 'unprovenEntryRefusal'
+
+// refusesUnprovenEntry refuses entry, at node, into the function f, called name there, where f has a precondition.
+function refusesUnprovenEntry(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, f ast.FuncID, name String, entry UnprovenEntry, mutates errs diag.ErrorList) returns bool
+	let refusal = try unprovenEntryRefusal(p, ms: ms, f: f, name: name, entry: entry) otherwise return false
+	failAt(c, p: p, ms: ms, node: node, code: diag.errRequiresUse, msg: refusal, errs: errs)
+	return true
+end 'refusesUnprovenEntry'
+
+// TermPlace is what a call gives that a comparison of a precondition may read: the receiver, or the argument of a parameter.
+union TermPlace
+	receiver
+	param(at Count)
+
+	function isReadBy(side ast.RequireSide) returns bool
+		return match self 'place'
+			receiver gives side.root == ast.RequireRoot.requireReceiver
+			param(at) gives side.root == ast.RequireRoot.requireParam and side.param == at
+		end 'place'
+	end 'isReadBy'
+end 'TermPlace'
+
+// termReading is the first comparison of the precondition of the function owner that reads place, a field of it or its count.
+// It reads the lowered precondition alone, before any range analysis.
+function termReading(p ast.Project, ms ast.ModuleState, owner ast.FuncID, place TermPlace) returns ast.RequireTerm throws ast.Miss
 	for term in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).preconditions 'terms'
-		if term.x.root == ast.RequireRoot.requireReceiver or term.y.root == ast.RequireRoot.requireReceiver then return term.clone()
+		if place.isReadBy(term.x) or place.isReadBy(term.y) then return term.clone()
 	end 'terms'
 	throw ast.Miss.notFound
+end 'termReading'
+
+// suppliedTerm is the first comparison of the precondition of the call info that names its receiver, for a call whose site
+// supplies the receiver itself, which no source names and so no guard can prove.
+function suppliedTerm(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns ast.RequireTerm throws ast.Miss
+	return try termReading(p, ms: ms, owner: try preconditionsOf(p, ms: ms, info: info), place: TermPlace.receiver)
 end 'suppliedTerm'
+
+// provenTerm is the first comparison that the case at caseIndex of the union u proved of its payload at index where it was
+// made, which the handler of the message takes as proved whenever the message is delivered. It misses a payload that no comparison
+// reads, and any case of a union that is no service's message union.
+function provenTerm(p ast.Project, ms ast.ModuleState, u ast.TypeID, caseIndex Count, index Count) returns ast.RequireTerm throws ast.Miss
+	let message = try ast.messageOfCase(p, ms: ms, u: u, caseIndex: caseIndex)
+	return try termReading(p, ms: ms, owner: ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: message), place: TermPlace.param(index))
+end 'provenTerm'
+
+// refusesProvenPayload refuses the 'mutates' of binding, which would lend the payload at index of the case at caseIndex of the
+// union u to be changed, where the message's precondition reads it.
+function refusesProvenPayload(c Checker, p ast.Project, ms ast.ModuleState, binding ast.NodeID, u ast.TypeID, caseIndex Count, index Count, mutates errs diag.ErrorList) returns bool
+	let term = try provenTerm(p, ms: ms, u: u, caseIndex: caseIndex, index: index) otherwise return false
+	let message = try ast.messageOfCase(p, ms: ms, u: u, caseIndex: caseIndex) otherwise panic("check: a payload that a message's precondition reads is of no message")
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: message)
+	let payload = entry.paramAt(index).name.clone()
+	var proved = "the clause 'requires {term.lineText}' of '{entry.name}' reads the payload '{payload}'"
+	if term.inferred 'tie'
+		let other = term.y.param if term.x.param == index else term.x.param
+		proved = "the payloads '{payload}' and '{entry.paramAt(other).name}' of '{entry.name}' are tied, a table to its keys or its side table, '{term.text}'"
+	end 'tie'
+	failAt(c, p: p, ms: ms, node: binding, code: diag.errRequiresUse, msg: "{proved}, which was proved where the message was made and which '{entry.name}' does not test, so the payload is not changed in place: bind the payloads without 'mutates', take them out with 'match consumes' where they are to change, and make the message anew from them, where it is proved again", errs: errs)
+	return true
+end 'refusesProvenPayload'
 
 // CallSite is the code that makes a call, which the error of a precondition the call does not prove names, with the place to
 // prove it. siteBuilt is a call the library makes to build a value written with no call syntax: a range, a map literal, a

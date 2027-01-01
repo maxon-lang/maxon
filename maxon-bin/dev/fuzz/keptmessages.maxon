@@ -1,0 +1,200 @@
+// The door of the ownership lane for a message that is changed between its making and its post: its handler reads an array by an index
+// that a clause ties to the array's count and a table by a key of it, and tests neither. A change of a payload that the clause or the
+// tie reads is refused; one of a payload that nothing reads, and a message made anew from the payloads of another, run clean. The cells
+// are taken in turn by the seeds, one by each.
+
+// KeptPayload is the payload that a case changes, its value the name that the message gives it.
+enum KeptPayload
+	index = "at"
+	list = "xs"
+	key = "key"
+	rows = "rows"
+	free = "free"
+
+	function isRead() returns bool
+		return self != KeptPayload.free
+	end 'isRead'
+
+	// replacement is the payload's type, and the value that a change puts in its place, past the end of what the handler reads or too
+	// short for it.
+	function replacement() returns PayloadReplacement
+		return match self 'payload'
+			index gives PayloadReplacement.make("ElementIndex", value: "7")
+			list gives PayloadReplacement.make("Tags", value: "[1] {kwAs} Tags")
+			key gives PayloadReplacement.make("NodeKey", value: "7 {kwAs} NodeKey")
+			rows gives PayloadReplacement.make("Nodes", value: "Nodes.create()")
+			free gives PayloadReplacement.make("Tag", value: "{changedFree}")
+		end 'payload'
+	end 'replacement'
+end 'KeptPayload'
+
+// PayloadReplacement is the type of a payload and a value of it that a change puts there.
+type PayloadReplacement
+	export let typeName as String
+	export let value as String
+
+	static function make(consumes typeName String, consumes value String) returns Self
+		return Self{typeName: typeName, value: value}
+	end 'make'
+end 'PayloadReplacement'
+
+// KeptChange is how the arm of a match changes the payload that it is lent.
+enum KeptChange
+	assigned = "assigned in the arm"
+	exchanged = "exchanged in the arm"
+	passedOn = "passed on to a function that assigns it"
+end 'KeptChange'
+
+// KeptHolder is where the message lies while it is kept.
+enum KeptHolder
+	variable = "in a variable"
+	element = "in an array's element"
+	parameter = "in a parameter of a function"
+end 'KeptHolder'
+
+// KeptCell is a cell of the door: a payload changed in place, or the message made anew.
+union KeptCell
+	changed(payload KeptPayload, change KeptChange, holder KeptHolder)
+	anew(holder KeptHolder)
+
+	function text() returns String
+		return match self 'cell'
+			changed(payload, change, holder) gives "the payload '{payload.rawValue}' of a kept message {change.rawValue}, {holder.rawValue}"
+			anew(holder) gives "a kept message made anew from its payloads, {holder.rawValue}"
+		end 'cell'
+	end 'text'
+end 'KeptCell'
+
+typealias KeptCells = Array with KeptCell
+
+function keptCells() returns KeptCells
+	var out = KeptCells.create(0)
+	for holder in KeptHolder.allCases 'holders'
+		for payload in KeptPayload.allCases 'payloads'
+			for change in KeptChange.allCases 'changes'
+				out.push(KeptCell.changed(payload, change: change, holder: holder))
+			end 'changes'
+		end 'payloads'
+		out.push(KeptCell.anew(holder))
+	end 'holders'
+	return out
+end 'keptCells'
+
+function keptCellInTurn(turn Count) returns KeptCell
+	let cells = keptCells()
+	return table.itemAt(cells, at: placeInTurn(turn, count: cells.count())).clone()
+end 'keptCellInTurn'
+
+// keptMessageCase keeps a message, changes it as the cell says and posts it. Calmed, a cell that is refused makes the message anew,
+// which is the fix its code names.
+function keptMessageCase(cell KeptCell, helper String, calm bool) returns CaseText
+	return match cell 'cell'
+		changed(payload, change, holder) gives remadeMessageCase(holder, helper: helper, facts: cell.text(), refused: true) if calm and payload.isRead() else changedMessageCase(payload, change: change, holder: holder, helper: helper, facts: cell.text())
+		anew(holder) gives remadeMessageCase(holder, helper: helper, facts: cell.text(), refused: false)
+	end 'cell'
+end 'keptMessageCase'
+
+// KeptValues are what the handler prints of a message: the element at its index, and its free payload.
+type KeptValues
+	var element as Count
+	var free as Count
+
+	static function make(element Count, free Count) returns KeptValues
+		return KeptValues{element: element, free: free}
+	end 'make'
+end 'KeptValues'
+
+// madeElement is the element at the index that a message is made with, firstElement the one that a message made anew reads, and madeFree
+// and changedFree the free payload before and after a change.
+let madeElement = 13 as Count
+
+let firstElement = 11 as Count
+
+let madeFree = 3 as Count
+
+let changedFree = 5 as Count
+
+// changedMessageCase changes the payload in place.
+function changedMessageCase(payload KeptPayload, change KeptChange, holder KeptHolder, helper String, consumes facts String) returns CaseText
+	let puts = "{helper}Puts"
+	let put = payload.replacement()
+	var helpers = keptReadingService(helper)
+	if change == KeptChange.passedOn then helpers.push(method(signature(puts, receiver: "", parameters: "{kwMutates} place {put.typeName}", result: ""), name: puts, body: ["place = {put.value}"]))
+	let name = payload.rawValue
+	let action = match change 'how'
+		assigned gives "{name} = {put.value}"
+		exchanged gives "_ = exchange({name}, value: {put.value})"
+		passedOn gives "{puts}({name})"
+	end 'how'
+	let subject = "all.get(0)" if holder == KeptHolder.element else "kept"
+	let lines = labelled("{kwMatch} {subject}", label: "kept", body: ["read({keptBindings(payload)}) {kwThen} {action}"])
+	return postedMessageCase(holder, helper: helper, services: helpers, change: lines, reads: KeptValues.make(madeElement, free: madeFree if payload.isRead() else changedFree), facts: facts, refused: payload.isRead())
+end 'changedMessageCase'
+
+// remadeMessageCase takes the kept message apart and makes another of its payloads, with the first index, which proves the clause and the
+// tie again. The function that makes it takes the key as a number, since a key beside a table is a tie that its caller would prove.
+function remadeMessageCase(holder KeptHolder, helper String, consumes facts String, refused bool) returns CaseText
+	let message = "{helper}Reader.Message"
+	let again = "{helper}Again"
+	let anew = "{helper}Anew"
+	let number = "{helper}Number"
+	var helpers = keptReadingService(helper)
+	helpers.push(["{kwTypealias} {number} = int(0 to i64.max)"])
+	let proves = ["{kwIf} xs.count() == 0 {kwThen} {panicking("empty")}", "{kwLet} key = {tried("rows.check(at {kwAs} NodeKey)", fallback: panicking("unknown"))}", "{kwReturn} {message}.read(xs, at: 0, rows: rows, key: key, free: free)"]
+	helpers.push(method(signature(again, receiver: "", parameters: "{kwConsumes} xs Tags, {kwConsumes} rows Nodes, at {number}, free Tag", result: message), name: again, body: proves))
+	let taken = labelled("{kwReturn} {kwMatch} {kwConsumes} given", label: "kept", body: ["read(xs, _, rows, key, free) {kwGives} {again}(xs, rows: rows, at: key {kwAs} {number}, free: free)"])
+	helpers.push(method(signature(anew, receiver: "", parameters: "{kwConsumes} given {message}", result: message), name: anew, body: taken))
+	var lines = ["kept = {anew}(kept)"]
+	if holder == KeptHolder.element then lines = ["{kwLet} taken = all.pop()", "all.push({anew}(taken))"]
+	return postedMessageCase(holder, helper: helper, services: helpers, change: lines, reads: KeptValues.make(firstElement, free: madeFree), facts: facts, refused: refused)
+end 'remadeMessageCase'
+
+// postedMessageCase makes a message, runs the lines of change where the holder keeps it and posts it to a service that prints what it reads.
+function postedMessageCase(holder KeptHolder, helper String, consumes services Blocks, consumes change StringList, reads KeptValues, consumes facts String, refused bool) returns CaseText
+	let message = "{helper}Reader.Message"
+	var helpers = services
+	var lines = change
+	if holder == KeptHolder.parameter 'parameter'
+		let changes = "{helper}Changes"
+		helpers.push(method(signature(changes, receiver: "", parameters: "{kwConsumes} given {message}", result: message), name: changes, body: joined(joined(["{kwVar} kept = given"], after: lines), after: ["{kwReturn} kept"])))
+		lines = ["kept = {changes}(kept)"]
+	end 'parameter'
+	let maker = "{helper}Made"
+	helpers.push(method(signature(maker, receiver: "", parameters: "", result: message), name: maker, body: ["{kwLet} xs = [{firstElement}, 12, {madeElement}, 14] {kwAs} Tags", "{kwIf} xs.count() <= 2 {kwThen} {panicking("short")}", "{kwVar} rows = Nodes.create()", "{kwLet} key = rows.push(9)", "{kwReturn} {message}.read(xs, at: 2, rows: rows, key: key, free: {madeFree})"]))
+	var body = ["{kwLet} reader = {kwSpawn} {helper}Reader.create()", "{kwLet} ending = {kwSpawn} {helper}Ending.create()"]
+	let element = holder == KeptHolder.element
+	body.push("{kwVar} all = [{maker}()]" if element else "{kwVar} kept = {maker}()")
+	if element then body.push("{kwIf} all.count() == 0 {kwThen} {panicking("none")}")
+	body.append(lines)
+	let posted = "all.pop()" if element else "kept"
+	body.append(["{kwLet} posted = reader.post({posted})", "{kwLet} done = reader.stopped()"])
+	body.append(heldToLine("{reads.element} 9 {reads.free}", shown: ["ending.notifyStopped(posted)", "ending.stop()", "{kwAwait} done", "reader.stop()"]))
+	return hookCase(body, helpers: helpers, facts: facts, verdict: HookVerdict.breaking(diag.errRequiresUse, shown: provenKinds()) if refused else HookVerdict.legal())
+end 'postedMessageCase'
+
+// keptBindings are the bindings of a pattern that is lent the payload alone.
+function keptBindings(payload KeptPayload) returns String
+	var names = StringList.create(0)
+	for each in [KeptPayload.list, KeptPayload.index, KeptPayload.rows, KeptPayload.key, KeptPayload.free] 'payloads'
+		names.push("{kwMutates} {each.rawValue}" if each == payload else "_")
+	end 'payloads'
+	return names.joined(separator: ", ")
+end 'keptBindings'
+
+// keptReadingService is the service whose message reads what its precondition proves and then asks for the service's stop, with the
+// interface that states the precondition, and a service whose end posts the message.
+function keptReadingService(helper String) returns Blocks
+	let reader = "{helper}Reader"
+	let reads = "{helper}Reads"
+	let ending = "{helper}Ending"
+	let parameters = "xs Tags, at ElementIndex, rows Nodes, key NodeKey, free Tag"
+	let head = signature("read", receiver: "", parameters: parameters, result: "")
+	let creates = method("{kwStatic} {kwFunction} create() {kwReturns} Self", name: "create", body: ["{kwReturn} Self{braced("")}"])
+	let shown = "{braced("xs.get(at)")} {braced("rows.get(key)")} {braced("free")}"
+	let handler = method("{kwExport} {head}", name: "read", body: ["{printCall}{quoted("{shown}\\n")}{printClose}", "{kwSelf}.handle.requestStop()"])
+	var out = Blocks.create(0)
+	out.push(typeDeclaration("{kwInterface} {reads}", name: reads, fields: ["{head} {kwRequires} at < xs.count()"], methods: Blocks.create(0)))
+	out.push(typeDeclaration("{kwService} {reader} {kwImplements} {reads} {drainClause}", name: reader, fields: StringList.create(0), methods: [creates.clone(), handler]))
+	out.push(typeDeclaration("{kwService} {ending} {drainClause}", name: ending, fields: StringList.create(0), methods: [creates]))
+	return out
+end 'keptReadingService'

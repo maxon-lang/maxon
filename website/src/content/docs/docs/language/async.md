@@ -656,6 +656,58 @@ total=7
   [stop policy](#a-stop-policy-of-your-own) takes the messages as values of it. A generic service's is
   `Box.Message with Small`, or `SmallBox.Message` through a typealias of an instance, from any module. The one service
   without it declares a member `Message` of its own and has no message that names a policy.
+- **A kept message is changed in place only where its preconditions do not look.** A message that a program keeps before it
+  posts it may be matched, and a payload bound `mutates`, but for one that a clause or a key's tie of the message reads
+  (**E3978**): the handler tests neither, since the case proved both where it was made. Such a message is taken apart and
+  made anew. Where a key is tied to a table, the function that makes the message takes the key as a plain number, casts it
+  back and asks the table for it with `check`:
+
+  ```maxon
+  typealias Nums = Array with Count
+
+  interface Picker
+  	function pick(xs Nums, at ElementIndex, note String) requires at < xs.count()
+  end 'Picker'
+
+  service Board implements Picker has stopPolicy Drain
+  	static function create() returns Self
+  		return Self{}
+  	end 'create'
+
+  	export function pick(xs Nums, at ElementIndex, note String)
+  		print("{note}: {xs.get(at)}\n")
+  		self.handle.requestStop()
+  	end 'pick'
+  end 'Board'
+
+  function picking(consumes xs Nums, at ElementIndex, consumes note String) returns Board.Message
+  	if at >= xs.count() then panic("past the end")
+  	return Board.Message.pick(xs, at: at, note: note)
+  end 'picking'
+
+  function moved(consumes message Board.Message, to ElementIndex) returns Board.Message
+  	return match consumes message 'parts'
+  		pick(xs, _, note) gives picking(xs, at: to, note: note)
+  	end 'parts'
+  end 'moved'
+
+  function main() returns ExitCode
+  	let board = spawn Board.create()
+  	let xs = Nums from [10, 20, 30]
+  	if xs.count() == 0 then panic("empty")
+  	var message = Board.Message.pick(xs, at: 0, note: "first")
+  	match message 'note'
+  		pick(_, _, mutates note) then note = "moved" // no clause reads 'note'
+  	end 'note'
+  	message = moved(message, to: 2)
+  	let done = board.stopped()
+  	let timer = Timer.notifyAfter(0, message: board.post(message))
+  	await done // moved: 30
+  	timer.cancel()
+  	board.stop()
+  	return 0
+  end 'main'
+  ```
 - **The rules of a service are checked at its declaration**, in its own module, whether or not anything spawns it.
 - **The compiler declares the types `T.handle` and `T.owner` for every service `T`.** A `static let`, `static function`
   or nested `typealias` named `handle` or `owner` in the service or an extension of it is a duplicate declaration

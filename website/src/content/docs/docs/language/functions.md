@@ -251,6 +251,10 @@ end 'main'
 - A key parameter beside one [table](/docs/stdlib/collections/#table) of its key type requires `k < t.count()` with no clause
   written, which every call proves.
 - A function with preconditions is not a function value, and a message of a service states none of its own (**E3978**).
+- What a case of a service's message union proved of its payloads holds until the message is delivered: a payload that a
+  clause of the message names, itself, a field of it or its `count()`, and a payload that a key parameter ties to a table,
+  is not bound `mutates` (**E3978**). Bind the payloads without `mutates` and make the message anew from them, where the
+  clause is proved again ([a kept message](/docs/language/async/#services--spawn)). A payload that no clause and no tie names is changed in place.
 
 ## One Declaration per Name
 

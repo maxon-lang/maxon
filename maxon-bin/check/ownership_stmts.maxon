@@ -1642,7 +1642,8 @@ end 'failLentReadOnly'
 function failPlainBinding(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, site diag.U32, walk LentWalk)
 	let name = o.c.typing.localAt(path.rootLocal() as Count).name.clone()
 	let fix = matchMutatesFix(o, p: p, ms: ms, path: path, change: ChangeKind.inPlace, site: walk.at(site))
-	refuseReturn(o, p: p, walk: walk, site: site, code: walk.code, msg: "'{walk.fnName}' lends a place to be changed, and '{name}' is bound without 'mutates', which only reads the payload; write 'mutates {name}' in the pattern to lend what lies in it", fix: fix)
+	let advice = "the message's precondition reads that payload, so it is not changed in place: declare 'returns T' to give a value" if bindsProven(o, p: p, ms: ms, l: path.rootLocal()) else "write 'mutates {name}' in the pattern to lend what lies in it"
+	refuseReturn(o, p: p, walk: walk, site: site, code: walk.code, msg: "'{walk.fnName}' lends a place to be changed, and '{name}' is bound without 'mutates', which only reads the payload; {advice}", fix: fix)
 end 'failPlainBinding'
 
 // lentTupleOwn checks the tuple that a function returning a borrowed place returns, which is lent element by element: each
@@ -2370,13 +2371,14 @@ end 'lendSubject'
 // matchMutatesFix writes 'mutates' before the binding that declares the local at the root of path, a change of which is
 // refused at site, where the binding is of a match that borrows its subject and its arm could take the marker (takesMutates);
 // and is nothing otherwise, or where the marker would not make the change legal: one that drops a payload that cannot be
-// dropped, or one of a binding that something else has (markedStaysHeld).
+// dropped, one of a binding that something else has (markedStaysHeld), or one of a payload that a precondition reads (bindsProven).
 function matchMutatesFix(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, change ChangeKind, site diag.U32) returns diag.Fix
 	let root = o.c.typing.localAt(path.rootLocal() as Count).clone()
 	let binding = root.definedAt
 	if ms.tree().kindOf(binding) != ast.NodeKind.patternBinding or ast.patternBindingIsMutates(ms.tree(), id: binding) then return diag.Fix.none()
 	if rebindsVariable(change, path: path) and droppableLack(o, p: p, ms: ms, t: root.ty).missing then return diag.Fix.none()
 	if crossesLetField(p, ms: ms, steps: path.steps) then return diag.Fix.none()
+	if bindsProven(o, p: p, ms: ms, l: path.rootLocal()) then return diag.Fix.none()
 	var i = o.borrowingMatches.count()
 	while i > 0 'matches'
 		i = i - 1
@@ -2387,6 +2389,24 @@ function matchMutatesFix(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	end 'matches'
 	return diag.Fix.none()
 end 'matchMutatesFix'
+
+// bindsProven is whether the local l is the binding, in a match that borrows its subject, of a payload of a message that the
+// message's precondition reads, which no 'mutates' may mark (refusesProvenPayload).
+function bindsProven(o Ownership, p ast.Project, ms ast.ModuleState, l ast.LocalID) returns bool
+	for entry in o.borrowingMatches 'matches'
+		let arm = try armBinding(o, ms: ms, core: entry.core, l: l) otherwise continue 'matches'
+		let subject = ast.nodeType(o.c.typing, node: ast.matchCoreSubject(ms.tree(), id: entry.core))
+		for pattern in ast.casePatterns(ms.tree(), arm: arm) 'patterns'
+			let bound = ownPattern(o, node: pattern)
+			for i in 0 upto bound.bindings.count() 'bindings'
+				if not bound.bindings.binds(i) or bound.bindings.get(i) != l then continue 'bindings'
+				_ = try provenTerm(p, ms: ms, u: subject, caseIndex: bound.caseIdx, index: i) otherwise return false
+				return true
+			end 'bindings'
+		end 'patterns'
+	end 'matches'
+	return false
+end 'bindsProven'
 
 // takesMutates is whether the arm of the match of entry could bind a payload with 'mutates': its subject is a place the
 // function may change (requireLendsSubject), nothing held around the match or lent to a coroutine there stands in the way, no

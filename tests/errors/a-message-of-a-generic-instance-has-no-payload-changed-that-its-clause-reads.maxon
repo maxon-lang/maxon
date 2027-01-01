@@ -1,0 +1,47 @@
+// unsupported-targets: wasm32-wasi
+// expect-error: E3978
+// A generic function that is lent a message of an instance binds it no other way than a plain one.
+typealias Nums = Array with Count
+
+interface Picker
+	function pick(xs Nums, i ElementIndex) requires i < xs.count()
+end 'Picker'
+
+service Board implements Picker has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function pick(xs Nums, i ElementIndex)
+		print("{xs.get(i)}\n")
+	end 'pick'
+end 'Board'
+
+function made() returns Board.Message
+	let xs = Nums from [10, 20, 30]
+	if xs.count() <= 1 then panic("short")
+	return Board.Message.pick(xs, i: 1)
+end 'made'
+
+type Kept uses T
+	var held as Board.Message
+	var beside as T
+
+	static function make(consumes held Board.Message, consumes beside T) returns Self
+		return Self{held: held, beside: beside}
+	end 'make'
+
+	function spoil(mutates self)
+		match self.held 'kept'
+			pick(_, mutates i) then i = 5
+		end 'kept'
+	end 'spoil'
+end 'Kept'
+
+typealias KeptText = Kept with String
+
+function main() returns ExitCode
+	var kept = KeptText.make(made(), beside: "text")
+	kept.spoil()
+	return 0
+end 'main'
