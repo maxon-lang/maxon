@@ -309,6 +309,10 @@ unset or empty, and keeps its build cache in maxon's cache root as macOS has it 
 `cross-digests`, `fresh-clone`, `cross-built-compiler`, `cross-built-lanes` and `verdict`. On `main` a push replaces only the
 waiting run. A run already testing the code finishes. On any other branch a newer push replaces the older run.
 
+`.github/workflows/window-trial.yml` is a trial, outside `ci/main-verdict`: it builds `examples/window` for every native target and runs
+`window check` on each, every night, on demand, on a push to `main` or `trial/window` that changes the example, the
+foreign parts of the library or runtime, or the workflow, and a newer run of a branch replaces the older one.
+
 **Release branches pause main's lanes** to leave the macOS runners to the release. On a push to `main` or a dispatch on
 `main` with `resume=true`, the job `lanes` runs `bin/ci pause <owner/repo>` before making the matrices. It asks GitHub for
 refs under `refs/heads/release/`. If the query fails or the answer is malformed, the job warns and CI proceeds. If any

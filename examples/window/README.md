@@ -20,7 +20,7 @@ Run these from the directory that holds `examples/`. A key makes the picture mov
 | System | Needs | Run so far |
 |---|---|---|
 | Windows | Windows 10, version 1703, or later | on x64, Windows 11 |
-| Linux | `libX11.so.6` and an X server with 24-bit colour, which `DISPLAY` names. A Wayland desktop has one in Xwayland | on x64, Ubuntu 22.04 under WSL, whose X server is Xwayland. On arm64 only against a small stand-in for an X server |
+| Linux | `libX11.so.6` and an X server with 24-bit colour, which `DISPLAY` names. A Wayland desktop has one in Xwayland | on x64, Ubuntu 22.04 under WSL, whose X server is Xwayland. On arm64, Ubuntu with the X server Xvfb, which shows its screen to nobody |
 | macOS | the library of `window.m`, made by `clang` | on arm64 |
 
 Not tried yet: on Windows the key, and a second screen of another scale; on Linux and macOS a look at the picture by a person.

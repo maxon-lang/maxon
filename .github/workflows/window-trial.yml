@@ -1,0 +1,154 @@
+# A trial of `examples/window`: one job builds it for every native target with this commit's compiler, and one job on each
+# runs `window check`, which opens a window, draws, reads its events back and closes it. It is judged by its exit code alone.
+# It has a run of its own, so it gives main no verdict and opens no issue.
+name: window-trial
+
+on:
+  push:
+    branches: [main, "trial/window"]
+    paths:
+      - "examples/window/**"
+      - "stdlib/foreign/**"
+      - "runtime/foreign/**"
+      - "runtime/foreign*.maxon"
+      - "runtime/*_foreign*.maxon"
+      - ".github/workflows/window-trial.yml"
+  schedule:
+    - cron: "47 4 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  window-programs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      targets: ${{ steps.targets.outputs.targets }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/seed-tool
+        with:
+          source: tools/ci
+      - name: Read the native targets from the table
+        id: targets
+        run: |
+          targets="$(bin/ci targets json --columns target,runner native)"
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+      - name: Build the compiler through C1
+        run: ./tools/gate.sh build
+      - name: Build the window example for every native target
+        run: |
+          set -euo pipefail
+          for target in $(bin/ci targets list target native); do
+            suffix="$(bin/ci targets list executable "target=$target")"
+            [ "$suffix" != - ] || suffix=
+            mkdir -p "window-programs/$target"
+            maxon-bin/.maxon/maxon build examples/window --target="$target" --output="window-programs/$target/window$suffix"
+          done
+          # The AppKit library's source, which its run job compiles with no checkout.
+          cp examples/window/window.m window-programs/
+      - uses: actions/upload-artifact@v6
+        with:
+          name: window-programs
+          path: window-programs
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  window:
+    name: window (${{ matrix.target }})
+    needs: [window-programs]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.window-programs.outputs.targets) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: window-programs
+          path: window-programs
+      - name: Install what the image lacks of an X server and libX11
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          missing=()
+          command -v Xvfb > /dev/null || missing+=(xvfb)
+          command -v xauth > /dev/null || missing+=(xauth)
+          ldconfig -p | grep 'libX11\.so\.6' > /dev/null || missing+=(libx11-6)
+          if [ "${#missing[@]}" -eq 0 ]; then
+            echo "the image has them all: nothing installed"
+            exit 0
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "${missing[@]}"
+          echo "installed: ${missing[*]}"
+          apt-cache policy "${missing[@]}"
+      - name: Build the AppKit library beside the program
+        if: runner.os == 'macOS'
+        timeout-minutes: 2
+        env:
+          TARGET: ${{ matrix.target }}
+        run: clang -dynamiclib -fobjc-arc -O2 -framework AppKit -framework QuartzCore window-programs/window.m -o "window-programs/$TARGET/libwindow.dylib"
+      - name: window check
+        timeout-minutes: 1
+        shell: bash
+        env:
+          PROGRAM: window-programs/${{ matrix.target }}/window${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: |
+          mkdir -p window-out
+          # An artifact keeps no file mode.
+          chmod +x "$PROGRAM"
+          set -- "$PROGRAM" check
+          # The program takes a screen of 24 bits alone.
+          [ "$RUNNER_OS" != Linux ] || set -- xvfb-run -a -s '-screen 0 1280x1024x24' "$@"
+          # The step's shell has pipefail, so the pipe ends as the program does.
+          "$@" 2>&1 | tee window-out/output.txt
+      - name: Keep the output of a failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: window-check-${{ matrix.target }}
+          path: window-out
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
+
+  verdict:
+    if: always()
+    needs: [window-programs, window]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            tools/ci/
+            .github/actions/seed-tool/
+            tools/scripts/fetch-seed.sh
+            tools/scripts/lib/
+            tools/scripts/seed-tag
+            tools/scripts/targets/targets.tsv
+            tools/gate/seed-build-flags
+            .github/workflows/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: ./.github/actions/seed-tool
+        with:
+          source: tools/ci
+      - name: Verdict
+        id: verdict
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bin/ci verdict report "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
