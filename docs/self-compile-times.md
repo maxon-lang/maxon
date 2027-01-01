@@ -2495,6 +2495,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 01:14:52 | 9a6f79d9 | A run over a module's functions is split where two processors are idle, and asks again | 499642 | 8471 | 7636 | 6533 | 22312192 | 1508.8 | 1545.5 | eric-pc x64-windows | Peak MB +1.1% since 6b006e4d, Lint +2.2% | 4251 | 127850 | 1.5 | 2.1 | 0.2 | 27821 | — | 236195390543 (index 89.663352, 6b006e4d) |
 | 2027-01-01 01:17:15 | 2e2e70e7 | No function of maxon-bin or tools stands in for one the library has | 499429 | 8649 | 7676 | 6505 | 22309696 | 1505.3 | 1540.9 | eric-pc x64-windows | Peak MB +0.9% since 6b006e4d, Lint +1.1% since 9a6f79d9 | 4232 | 127850 | 2.1 | 2.6 | 0.6 | 27515 | — | 234714985178 (index 89.816785, 6b006e4d) |
 | 2027-01-01 01:25:43 | 43c85937 | The block that no branch reads from has its row among the reserved values | 499429 | 8585 | 7640 | 6491 | 22309696 | 1507.3 | 1545.4 | eric-pc x64-windows | Peak MB +1.0% since 6b006e4d, Lint +1.8% since 9a6f79d9, Instructions +0.58% | 4231 | 127850 | 0.8 | 1.6 | 0.5 | 27696 | — | 236341308093 (index 90.034406, 6b006e4d) |
+| 2027-01-01 01:35:53 | 9ed08292 | A plain read says whether its place holds as long as its value is used (#1253) | 499696 | 8755 | 7767 | 6544 | 22321792 | 1512.4 | 1545.5 | eric-pc x64-windows | Peak MB +1.3% since 6b006e4d, Instructions +1.07% since 43c85937 | 4277 | 127850 | 1.1 | 1.6 | 0.1 | 27419 | — | 238542536325 (index 90.480660, 6b006e4d) |
 
 ## Accepted rises
 
@@ -2544,6 +2545,7 @@ its row by hand.
 | 2027-01-01 00:50:39 | 6b006e4d | eric-pc x64-windows | C2, Cached, Lint | a gain that 2 quiet rows in turn show |
 | 2027-01-01 01:14:52 | 9a6f79d9 | eric-pc x64-windows | Lint | About 1.2% since b839d932, whose first row this is, beside a library and a compiler that grew |
 | 2027-01-01 01:17:15 | 2e2e70e7 | eric-pc x64-windows | C2 | a gain that 2 quiet rows in turn show |
+| 2027-01-01 01:35:53 | 9ed08292 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 
 ## Controls
 
@@ -4185,6 +4187,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 01:14:52 | 9a6f79d9 | eric-pc x64-windows | 6 | 50805654 | 9178.4 | 64640 | 1012.9 | 1.994 | 6.17 | 4.47 | — | 31412680 | 2.001 |
 | 2027-01-01 01:17:15 | 2e2e70e7 | eric-pc x64-windows | 6 | 50805654 | 9178.4 | 63750 | 1010.9 | 1.994 | 5.84 | 4.35 | — | 31412680 | 2.001 |
 | 2027-01-01 01:25:43 | 43c85937 | eric-pc x64-windows | 6 | 50805654 | 9178.4 | 64156 | 1010.5 | 1.994 | 5.56 | 4.25 | — | 31412680 | 2.001 |
+| 2027-01-01 01:35:53 | 9ed08292 | eric-pc x64-windows | 6 | 50812797 | 9191.7 | 64500 | 1014.7 | 1.994 | 5.99 | 4.41 | — | 31412680 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
