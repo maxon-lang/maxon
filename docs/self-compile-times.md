@@ -2525,8 +2525,9 @@ its row by hand.
 | 2026-12-31 20:04:07 | d2dfe7bc | eric-pc x64-windows | C2 | a gain that 2 quiet rows in turn show |
 | 2026-12-31 20:34:25 | c2de5e55 | eric-pc x64-windows | Peak MB | a gain that 2 quiet rows in turn show |
 | 2026-12-31 21:24:08 | fc2406f3 | eric-pc x64-windows | Instructions | a gain that 2 quiet rows in turn show |
+| 2026-12-31 22:28:24 | a7af4157 | eric-pc x64-windows | Peak MB | The default build, with debug info, peaks 190 MB lower since 2a7f3b45, which this row is the first to hold; without debug info it peaks 25 MB higher |
 | 2026-12-31 22:48:41 | 50712b08 | eric-pc x64-windows | Cached | a gain that 2 quiet rows in turn show |
-| 2026-12-31 22:52:25 | 66e0e439 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
+| 2026-12-31 22:52:25 | 66e0e439 | eric-pc x64-windows | Peak MB, Lint | Lint: a gain that 2 quiet rows in turn show; Peak MB: the self build takes 4.5% fewer instructions since this commit, and peaks 15 MB higher without debug info |
 | 2026-12-31 23:02:17 | 70e74ae6 | eric-pc x64-windows | Instructions | a gain that 2 quiet rows in turn show |
 | 2026-12-31 23:27:09 | 0867f890 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 | 2026-12-31 23:34:16 | 5b7650c5 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
