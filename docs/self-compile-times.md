@@ -2522,6 +2522,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 05:05:42 | afc811be | What a message's precondition proved is not changed before its post | 506564 | 8886 | 7738 | 6652 | 22144064 | 1436.8 | 1455.4 | eric-pc x64-windows | Cached +7.4% since 7acbd9ab, Lint +0.7% | 4598 | 127957 | 3.9 | 1.2 | 2.5 | 27577 | — | 234367444796 (index 87.536604, fc936279) |
 | 2027-01-01 05:15:35 | 110c996b | A call writes its result into the place it is for | 507581 | 8843 | 7793 | 6513 | 22131776 | 1447.9 | 1466.6 | eric-pc x64-windows | Cached +6.4% since 7acbd9ab, Lint +1.5% | 4565 | 127957 | 1.6 | 2.2 | 1.4 | 27835 | — | 234998223271 (index 88.014421, fc936279) |
 | 2027-01-01 05:20:04 | e5c43cad | CI tries the window example on the four native targets in a workflow of its own (#995) | 507581 | 8723 | 7741 | 6526 | 22131776 | 1440.2 | 1459.2 | eric-pc x64-windows | Cached +7.1% since 7acbd9ab | 4595 | 127957 | 5.3 | 1.5 | 1.3 | 27399 | — | 238375041231 (index 87.195421, fc936279) |
+| 2027-01-01 05:29:14 | c89566b8 | The coverage program of the four line states reads its false condition from the command line | 507586 | 8862 | 7933 | 6494 | 22131904 | 1443.5 | 1466.8 | eric-pc x64-windows | Cached +7.1% since 7acbd9ab | 4593 | 127957 | 2.0 | 1.3 | 1.1 | 27324 | — | 236480002092 (index 87.655850, fc936279) |
 
 ## Accepted rises
 
@@ -2575,6 +2576,7 @@ its row by hand.
 | 2027-01-01 02:45:12 | b75a3053 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 | 2027-01-01 04:35:20 | 7acbd9ab | eric-pc x64-windows | Instructions | a gain that 2 quiet rows in turn show |
 | 2027-01-01 04:46:36 | 3a9635a6 | eric-pc x64-windows | Peak MB | a gain that 2 quiet rows in turn show |
+| 2027-01-01 05:29:14 | c89566b8 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 
 ## Controls
 
@@ -4243,6 +4245,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 05:05:42 | afc811be | eric-pc x64-windows | 6 | 37677985 | 8960.4 | 61593 | 1128.1 | 1.996 | 5.68 | 4.29 | — | 24845620 | 2.001 |
 | 2027-01-01 05:15:35 | 110c996b | eric-pc x64-windows | 6 | 37748757 | 8966.2 | 61984 | 1130.3 | 1.996 | 5.90 | 4.32 | — | 24845620 | 2.001 |
 | 2027-01-01 05:20:04 | e5c43cad | eric-pc x64-windows | 6 | 37748757 | 8966.2 | 61546 | 1130.0 | 1.996 | 5.84 | 4.33 | — | 24845620 | 2.001 |
+| 2027-01-01 05:29:14 | c89566b8 | eric-pc x64-windows | 6 | 37748757 | 8966.2 | 62375 | 1130.6 | 1.996 | 5.94 | 4.37 | — | 24845620 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
