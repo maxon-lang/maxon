@@ -349,7 +349,8 @@ type Ranges
 	export var storesReached as ast.NodeBoolMap
 	// sureStarts are the async calls that the walk last judged to fail nowhere, which it does before it reaches the await of one.
 	export var sureStarts as ast.NodeBoolMap
-	// steps and the expressions constantRuns looked at are this walk's part of ast.Typing.rangeSteps.
+	// steps, the nodes of field facts made and visited and the expressions constantRuns looked at are this walk's part of
+	// ast.Typing.rangeSteps.
 	export var steps as Count
 	// constantRuns answers ast.constantRuns, which the walk asks at each level of a nest.
 	export var constantRuns as ast.ConstantRuns
@@ -386,7 +387,7 @@ type Ranges
 
 	// handBack gives c back what lentBy took, with what the walks found, and gives those findings.
 	function handBack(consumes self, mutates c Checker) returns Findings
-		let spent = try self.steps + self.states.steps + self.constantRuns.looked otherwise panic("ranges: more steps than a count holds")
+		let spent = try self.steps + self.states.steps + self.states.facts.touched + self.constantRuns.looked otherwise panic("ranges: more steps than a count holds")
 		let findings = self.restored(c)
 		c.typing.rangeSteps = try c.typing.rangeSteps + spent otherwise panic("ranges: more steps than a count holds")
 		findings.record(c.typing)
@@ -905,7 +906,7 @@ end 'rangeBlock'
 function rangeWrite(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, s Span, t ast.TypeID)
 	rangeTouch(r, place: place)
 	let st = r.st
-	r.states.listAt(st).drop(Gone.overlapping(place.clone()))
+	r.states.drop(st, gone: Gone.overlapping(place.clone()))
 	if place.takesSomeElement() then return
 	if ast.isIntegerFor(ms.types, reads: p.types, t: t, use: ast.SelfUse.comparison) 'int'
 		r.states.refine(st, p: place, v: s.clamp(heldSpan(ms.types, reads: p.types, t: t)))
@@ -920,7 +921,7 @@ function rangeAffect(mutates r Ranges, place Place, effect ast.CountEffect)
 	rangeTouch(r, place: place)
 	if effect == ast.CountEffect.countKeep or effect == ast.CountEffect.countGrow or effect == ast.CountEffect.countGrowOne then rangeNoteGrown(r, table: place)
 	let st = r.st
-	r.states.listAt(st).affectCollection(place, effect: effect)
+	r.states.affectCollection(st, holder: place, effect: effect)
 end 'rangeAffect'
 
 // rangeNoteGrown notes that the write rangeTouch has just noted only grows the table at the place table.
@@ -1382,7 +1383,7 @@ function rangeAssignOffset(mutates r Ranges, p ast.Project, ms ast.ModuleState, 
 	if o.at.same(place) 'moved'
 		rangeTouch(r, place: place)
 		let st = r.st
-		r.states.listAt(st).shiftPlace(place, by: o.by)
+		r.states.shiftPlace(st, p: place, by: o.by)
 		r.states.refine(st, p: place, v: v.clamp(heldSpan(ms.types, reads: p.types, t: t)))
 		return
 	end 'moved'

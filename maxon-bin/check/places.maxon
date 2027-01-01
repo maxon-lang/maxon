@@ -291,7 +291,8 @@ type RangeState
 	// them is its alone, which it changes in place.
 	export var chunkFloor as Count
 	export var nodeFloor as Count
-	export var fields as PlaceSpanList
+	// fields is the root of the tree of what is known of the places that are not locals, in its States' FactTree.
+	export var fields as Count
 	export var compared as Comparisons
 	export var past as Count
 	// typed is the root of the spans that the locals' types say.
@@ -302,7 +303,7 @@ type RangeState
 	export var kept as bool
 
 	static function make(root Count, slots Count, chunkFloor Count, nodeFloor Count, past Count, typed Count, kept bool) returns RangeState
-		return RangeState{root: root, slots: slots, chunkFloor: chunkFloor, nodeFloor: nodeFloor, fields: PlaceSpanList.create(0), compared: Comparisons.none(), past: past, typed: typed, ended: false, kept: kept}
+		return RangeState{root: root, slots: slots, chunkFloor: chunkFloor, nodeFloor: nodeFloor, fields: noFacts, compared: Comparisons.none(), past: past, typed: typed, ended: false, kept: kept}
 	end 'make'
 
 	// passNone makes the state one past a point that no path passes.
@@ -310,31 +311,6 @@ type RangeState
 		past = table.successor(past)
 		ended = false
 	end 'passNone'
-
-	// fieldSpan is what is known of an integer place that is not a local, beyond its type.
-	function fieldSpan(p Place) returns Span throws ast.Miss
-		if p.isLocal() then panic("ranges: a local's span is in the trie of its States")
-		let i = try findFact(fields, p: p)
-		return factAt(fields, i: i).span.clone()
-	end 'fieldSpan'
-
-	// hasFieldSpan is whether fieldSpan knows anything of the place.
-	function hasFieldSpan(p Place) returns bool
-		if p.isLocal() then panic("ranges: a local's span is in the trie of its States")
-		return hasFact(fields, p: p)
-	end 'hasFieldSpan'
-
-	// refineField records what is known of an integer place that is not a local.
-	function refineField(mutates self, p Place, v Span)
-		if p.isLocal() then panic("ranges: a local's span is in the trie of its States")
-		putFact(fields, p: p, v: v)
-	end 'refineField'
-
-	// forgetField takes out what is known of an integer place that is not a local, beyond its type.
-	function forgetField(mutates self, p Place)
-		let at = try findFact(fields, p: p) otherwise return
-		removeFact(fields, i: at)
-	end 'forgetField'
 
 	// relate records that hi - lo >= gap.
 	function relate(mutates self, hi Place, lo Place, gap ast.I128)
@@ -347,110 +323,6 @@ type RangeState
 		if not m.changes(low) then self.relate(m, lo: low, gap: ast.I128.zero())
 		if not m.changes(high) then self.relate(high, lo: m, gap: ast.I128.one())
 	end 'relateMidpoint'
-
-	// shiftPlace moves what is known of how p compares with other places by exactly by, as 'p = p + by' does where the sum is
-	// exact; what names a place inside p or holding it goes. The caller gives p its new span.
-	function shiftPlace(mutates self, p Place, by ast.I128)
-		self.drop(Gone.apart(p.clone()))
-		compared.shift(p, by: by)
-	end 'shiftPlace'
-
-	// drop forgets the fields and the comparisons of each place that gone says is gone. A local's own span stays: whoever changed
-	// it sets the new one.
-	function drop(mutates self, gone Gone)
-		dropFacts(fields, gone: gone)
-		compared.drop(gone)
-	end 'drop'
-
-	// affect applies what a call that changes nothing else the state follows inside the collection at holder does to its
-	// count: a fact on the count that the effect cannot falsify stays, moved by an exact amount, and the others go, as does
-	// every fact on a place inside the collection that is not its count.
-	function affect(mutates self, holder Place, effect ast.CountEffect)
-		match effect 'effect'
-			countKeep then self.drop(Gone.besides(holder.clone()))
-			countGrow then self.widenCount(holder, grows: true)
-			countShrink then self.widenCount(holder, grows: false)
-			countGrowOne then self.shiftCount(holder, by: ast.I128.one())
-			countShrinkOne then self.shiftCount(holder, by: ast.I128.one().neg())
-			countChange then self.drop(Gone.overlapping(holder.clone()))
-		end 'effect'
-	end 'affect'
-
-	// affectCollection is affect on a collection, whose count lies from 0 to ast.maxElementCount where nothing bounds it: a step
-	// up from there leaves the count at least 1, which a pop, a first or a last after a push needs.
-	function affectCollection(mutates self, holder Place, effect ast.CountEffect)
-		if effect == ast.CountEffect.countGrowOne 'grows'
-			let measure = placeCount(holder)
-			if not self.hasFieldSpan(measure) 'unbounded'
-				self.refineField(measure, v: Span.make(ast.I128.zero(), hi: ast.I128.fromCount(ast.maxElementCount)))
-			end 'unbounded'
-		end 'grows'
-		self.affect(holder, effect: effect)
-	end 'affectCollection'
-
-	// widenCount is a count that grows, or shrinks, by an amount not known: what lies on the side it moves away from stays, and its
-	// bound on that side (Comparisons.loosen).
-	function widenCount(mutates self, holder Place, grows bool)
-		self.drop(Gone.besides(holder.clone()))
-		let measure = placeCount(holder)
-		if let i = try findFact(fields, p: measure) 'count'
-			var moved = Span.make(ast.I128.zero(), hi: factAt(fields, i: i).span.hi.clone())
-			if grows then moved = Span.make(factAt(fields, i: i).span.lo.clone(), hi: ast.I128.fromCount(ast.maxElementCount))
-			setFactSpan(fields, i: i, v: moved)
-		end 'count'
-		compared.loosen(measure, rises: grows)
-	end 'widenCount'
-
-	// keepFactsThrough is keepThrough (States) on the fields and the comparisons of the state.
-	function keepFactsThrough(mutates self, scans LoopScans, loop Count, mutable ByteArray)
-		var i = 0 as Count
-		while i < fields.count() 'fields'
-			let moves = scans.effectOn(loop, q: factAt(fields, i: i).at, mutable: mutable)
-			if moves == ast.CountEffect.countChange 'goes'
-				removeFact(fields, i: i)
-				continue 'fields'
-			end 'goes'
-			if moves == ast.CountEffect.countGrow 'grows'
-				setFactSpan(fields, i: i, v: Span.make(factAt(fields, i: i).span.lo.clone(), hi: ast.I128.fromCount(ast.maxElementCount)))
-			end 'grows' else if moves == ast.CountEffect.countShrink 'shrinks'
-				setFactSpan(fields, i: i, v: Span.make(ast.I128.zero(), hi: factAt(fields, i: i).span.hi.clone()))
-			end 'shrinks'
-			i = table.successor(i)
-		end 'fields'
-		compared.keepThrough(scans, loop: loop, mutable: mutable)
-	end 'keepFactsThrough'
-
-	// keepTables is a place that a call changes but for the tables in it, which it may only grow: a fact that has a table's
-	// count on the side it grows from stays, as its lowest does, and every other fact on the place goes.
-	function keepTables(mutates self, holder Place, tables PlaceList)
-		for table in tables 'tables'
-			self.widenCount(table, grows: true)
-		end 'tables'
-		self.drop(Gone.sparing(holder.clone(), tables: tables.clone()))
-	end 'keepTables'
-
-	// shiftCount is a count that moves by exactly delta: every fact on it moves with it.
-	function shiftCount(mutates self, holder Place, by ast.I128)
-		self.drop(Gone.besides(holder.clone()))
-		let measure = placeCount(holder)
-		var never = false
-		if let i = try findFact(fields, p: measure) 'count'
-			let lo = ast.maxI128(factAt(fields, i: i).span.lo.add(by), b: ast.I128.zero())
-			let hi = ast.minI128(factAt(fields, i: i).span.hi.add(by), b: ast.I128.fromCount(ast.maxElementCount))
-			never = lo.gt(hi)
-			setFactSpan(fields, i: i, v: Span.make(lo, hi: hi))
-		end 'count'
-		if never 'never'
-			self.passNone()
-			self.drop(Gone.overlapping(measure))
-			return
-		end 'never'
-		compared.shift(measure, by: by)
-	end 'shiftCount'
-
-	function fieldAt(at Count) returns borrowed PlaceSpan
-		return factAt(fields, i: at)
-	end 'fieldAt'
 end 'RangeState'
 
 // PlaceEffect is what the body of a loop may do to a place: the count effect of a call on the collection at the place,
@@ -742,21 +614,25 @@ type ArenaMark
 	export var states as Count
 	export var chunks as Count
 	export var nodes as Count
+	export var facts as Count
+	export var factNodes as Count
 
-	static function at(states Count, chunks Count, nodes Count) returns ArenaMark
-		return ArenaMark{states: states, chunks: chunks, nodes: nodes}
+	static function at(states Count, chunks Count, nodes Count, facts Count, factNodes Count) returns ArenaMark
+		return ArenaMark{states: states, chunks: chunks, nodes: nodes, facts: facts, factNodes: factNodes}
 	end 'at'
 end 'ArenaMark'
 
 typealias ArenaMarks = Array with ArenaMark
 
-// States makes the states of the functions being analysed, and holds the spans of their locals in one SpanTrie. Every state
+// States makes the states of the functions being analysed, and holds the spans of their locals in one SpanTrie and the
+// facts of their fields in one FactTree. Every state
 // of a function is dropped when the function has been walked, and a function nested in one, the body of a behaviour, drops
 // its states before the one around it does, so the arenas are stacks that release cuts back to a mark. A state from before
 // the newest mark is not changed until that mark is released: what it made would be cut with the mark.
 type States
 	export var list as RangeStateList
 	export var trie as SpanTrie
+	export var facts as FactTree
 	export var marks as ArenaMarks
 	// forks is how many states were made, whose groups each have ids of their own (Comparisons.fork).
 	var forks as Count
@@ -770,12 +646,12 @@ type States
 		let root = trie.fresh(0 as Count)
 		var list = RangeStateList.create(0)
 		list.push(RangeState.make(root, slots: 0 as Count, chunkFloor: 0 as Count, nodeFloor: 0 as Count, past: ast.maxElementCount, typed: root, kept: true))
-		return States{list: list, trie: trie, marks: ArenaMarks.create(0), forks: 0 as Count, tabling: ast.GapTabling.asCheaper, steps: 0 as Count}
+		return States{list: list, trie: trie, facts: FactTree.new(), marks: ArenaMarks.create(0), forks: 0 as Count, tabling: ast.GapTabling.asCheaper, steps: 0 as Count}
 	end 'new'
 
 	// mark is where the arena is, which release goes back to.
 	function mark(mutates self) returns Count
-		marks.push(ArenaMark.at(list.count(), chunks: trie.chunks.count(), nodes: trie.nodes.count()))
+		marks.push(ArenaMark.at(list.count(), chunks: trie.chunks.count(), nodes: trie.nodes.count(), facts: facts.facts.count(), factNodes: facts.nodes.count()))
 		trie.chunkMark = trie.chunks.count()
 		trie.nodeMark = trie.nodes.count()
 		return list.count()
@@ -789,6 +665,7 @@ type States
 			steps = try steps + made.compared.steps otherwise panic("ranges: more steps than a count holds")
 		end 'pop'
 		trie.cut(top.chunks, nodeCount: top.nodes)
+		facts.cut(top.facts, nodeCount: top.factNodes)
 		trie.chunkMark = 0 as Count
 		trie.nodeMark = 0 as Count
 		if marks.count() == 0 then return
@@ -850,7 +727,8 @@ type States
 	function forget(mutates self, s Count, p Place, compares bool)
 		if not compares and self.listAt(s).compared.isKnown(p) then (try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.forget([p.clone()])
 		if not p.isLocal() 'field'
-			(try list.get(s) otherwise panic("ranges: a state past the arena's")).forgetField(p)
+			let fields = facts.removed(self.listAt(s).fields, p: p)
+			self.setFields(s, root: fields)
 			return
 		end 'field'
 		let typed = trie.spanAt(self.listAt(s).typed, n: self.listAt(s).slots, slot: p.root).clone()
@@ -868,7 +746,8 @@ type States
 	// be in it by the relations: the queries of a state that is not the one being changed.
 	function knownAt(s Count, place Place) returns Span throws ast.Miss
 		if place.isLocal() then return self.spanAt(s, slot: place.root).clone()
-		return try self.listAt(s).fieldSpan(place)
+		let node = try facts.find(self.listAt(s).fields, p: place)
+		return facts.spanOf(node).clone()
 	end 'knownAt'
 
 	function leastAt(s Count, hi Place, lo Place) returns ast.I128 throws ast.Miss
@@ -905,8 +784,98 @@ type States
 			self.setSpan(s, slot: p.root, v: v)
 			return
 		end 'local'
-		(try list.get(s) otherwise panic("ranges: a state past the arena's")).refineField(p, v: v)
+		let fields = facts.put(self.listAt(s).fields, p: p, v: v)
+		self.setFields(s, root: fields)
 	end 'refine'
+
+	// setFields gives the state s the tree of field facts at root.
+	function setFields(mutates self, s Count, root Count)
+		if self.listAt(s).fields == root then return
+		if self.beforeMark(s) then panic("ranges: a state from before the newest mark changes")
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).fields = root
+	end 'setFields'
+
+	// drop forgets in the state s the fields and the comparisons of each place that gone says is gone. A local's own span stays:
+	// whoever changed it sets the new one.
+	function drop(mutates self, s Count, gone Gone)
+		let fields = facts.dropped(self.listAt(s).fields, gone: gone)
+		self.setFields(s, root: fields)
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.drop(gone)
+	end 'drop'
+
+	// shiftPlace moves what is known of how p compares with other places by exactly by, as 'p = p + by' does where the sum is
+	// exact; what names a place inside p or holding it goes. The caller gives p its new span.
+	function shiftPlace(mutates self, s Count, p Place, by ast.I128)
+		self.drop(s, gone: Gone.apart(p.clone()))
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.shift(p, by: by)
+	end 'shiftPlace'
+
+	// affect applies what a call that changes nothing else the state follows inside the collection at holder does to its
+	// count: a fact on the count that the effect cannot falsify stays, moved by an exact amount, and the others go, as does
+	// every fact on a place inside the collection that is not its count.
+	function affect(mutates self, s Count, holder Place, effect ast.CountEffect)
+		match effect 'effect'
+			countKeep then self.drop(s, gone: Gone.besides(holder.clone()))
+			countGrow then self.widenCount(s, holder: holder, grows: true)
+			countShrink then self.widenCount(s, holder: holder, grows: false)
+			countGrowOne then self.shiftCount(s, holder: holder, by: ast.I128.one())
+			countShrinkOne then self.shiftCount(s, holder: holder, by: ast.I128.one().neg())
+			countChange then self.drop(s, gone: Gone.overlapping(holder.clone()))
+		end 'effect'
+	end 'affect'
+
+	// affectCollection is affect on a collection, whose count lies from 0 to ast.maxElementCount where nothing bounds it: a step
+	// up from there leaves the count at least 1, which a pop, a first or a last after a push needs.
+	function affectCollection(mutates self, s Count, holder Place, effect ast.CountEffect)
+		if effect == ast.CountEffect.countGrowOne 'grows'
+			let measure = placeCount(holder)
+			if not facts.holds(self.listAt(s).fields, p: measure) 'unbounded'
+				self.refine(s, p: measure, v: Span.make(ast.I128.zero(), hi: ast.I128.fromCount(ast.maxElementCount)))
+			end 'unbounded'
+		end 'grows'
+		self.affect(s, holder: holder, effect: effect)
+	end 'affectCollection'
+
+	// widenCount is a count that grows, or shrinks, by an amount not known: what lies on the side it moves away from stays, and its
+	// bound on that side (Comparisons.loosen).
+	function widenCount(mutates self, s Count, holder Place, grows bool)
+		self.drop(s, gone: Gone.besides(holder.clone()))
+		let measure = placeCount(holder)
+		if let node = try facts.find(self.listAt(s).fields, p: measure) 'count'
+			var moved = Span.make(ast.I128.zero(), hi: facts.spanOf(node).hi.clone())
+			if grows then moved = Span.make(facts.spanOf(node).lo.clone(), hi: ast.I128.fromCount(ast.maxElementCount))
+			self.refine(s, p: measure, v: moved)
+		end 'count'
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.loosen(measure, rises: grows)
+	end 'widenCount'
+
+	// keepTables is a place that a call changes but for the tables in it, which it may only grow: a fact that has a table's
+	// count on the side it grows from stays, as its lowest does, and every other fact on the place goes.
+	function keepTables(mutates self, s Count, holder Place, tables PlaceList)
+		for table in tables 'tables'
+			self.widenCount(s, holder: table, grows: true)
+		end 'tables'
+		self.drop(s, gone: Gone.sparing(holder.clone(), tables: tables.clone()))
+	end 'keepTables'
+
+	// shiftCount is a count that moves by exactly delta: every fact on it moves with it.
+	function shiftCount(mutates self, s Count, holder Place, by ast.I128)
+		self.drop(s, gone: Gone.besides(holder.clone()))
+		let measure = placeCount(holder)
+		var never = false
+		if let node = try facts.find(self.listAt(s).fields, p: measure) 'count'
+			let lo = ast.maxI128(facts.spanOf(node).lo.add(by), b: ast.I128.zero())
+			let hi = ast.minI128(facts.spanOf(node).hi.add(by), b: ast.I128.fromCount(ast.maxElementCount))
+			never = lo.gt(hi)
+			self.refine(s, p: measure, v: Span.make(lo, hi: hi))
+		end 'count'
+		if never 'never'
+			(try list.get(s) otherwise panic("ranges: a state past the arena's")).passNone()
+			self.drop(s, gone: Gone.overlapping(measure))
+			return
+		end 'never'
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.shift(measure, by: by)
+	end 'shiftCount'
 
 	// narrow refines p to v in the state s, where a v that holds no value means that no path passes, and p is forgotten. Where no path
 	// reaches s, so does one that no value holds of by how p compares: what a branch knows must not contradict its own test, while a live
@@ -956,7 +925,9 @@ type States
 				if (try mutable.get(slot) otherwise panic("mutable: index out of range")) != 0 then self.setSpan(s, slot: slot, v: try wide.get(slot) otherwise panic("wide: index out of range"))
 			end 'slots'
 		end 'assignable'
-		(try list.get(s) otherwise panic("ranges: a state past the arena's")).keepFactsThrough(scans, loop: loop, mutable: mutable)
+		let fields = facts.keptThrough(self.listAt(s).fields, scans: scans, loop: loop, mutable: mutable)
+		self.setFields(s, root: fields)
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.keepThrough(scans, loop: loop, mutable: mutable)
 	end 'keepThrough'
 
 	// knownSpan is what the state s knows of a place that a relation names, for bounding another through it: a local's span
@@ -1108,7 +1079,7 @@ type States
 		let ended = self.listAt(a).ended and self.listAt(b).ended
 		var made = RangeState.make(root, slots: slots, chunkFloor: chunkFloor, nodeFloor: nodeFloor, past: past, typed: typed, kept: false)
 		made.ended = ended
-		joinFacts(made.fields, a: self.listAt(a).fields, b: self.listAt(b).fields)
+		made.fields = facts.joined(self.listAt(a).fields, b: self.listAt(b).fields)
 		list.push(made)
 		let number = self.newFork()
 		let compared = Comparisons.joined(self.listAt(a).compared, b: self.listAt(b).compared, number: number, tabling: tabling)

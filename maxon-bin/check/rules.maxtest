@@ -96,7 +96,9 @@ function copiedState(mutates into States, from States, at Count) returns Count
 			into.setSpan(s, slot: slot, v: from.spanAt(at, slot: slot))
 		end 'each'
 	end 'spans'
-	into.listAt(s).fields = from.listAt(at).fields.clone()
+	for fact in fieldFactsOf(from, s: at) 'fields'
+		into.refine(s, p: fact.at, v: fact.span)
+	end 'fields'
 	into.listAt(s).compared = from.listAt(at).compared.clone()
 	into.listAt(s).past = from.listAt(at).past
 	return s
@@ -274,8 +276,8 @@ function holdsIn(st States, v Ints) returns bool
 	if not st.spanAt(theState, slot: 0).has(ast.I128.fromCount(try v.get(0) otherwise panic("v: index out of range"))) or not st.spanAt(theState, slot: quantityPlace(second).root).has(ast.I128.fromCount(try v.get(second) otherwise panic("v: index out of range"))) 'local'
 		return false
 	end 'local'
-	for i in 0 upto st.listAt(theState).fields.count() 'fields'
-		if not st.listAt(theState).fieldAt(i).span.has(ast.I128.fromCount(try v.get(quantityOf(st.listAt(theState).fieldAt(i).at)) otherwise panic("v: index out of range"))) then return false
+	for fact in fieldFactsOf(st, s: theState) 'fields'
+		if not fact.span.has(ast.I128.fromCount(try v.get(quantityOf(fact.at)) otherwise panic("v: index out of range"))) then return false
 	end 'fields'
 	for known in knownGaps(st) 'gaps'
 		let hi = ast.I128.fromCount(try v.get(quantityOf(known.hi)) otherwise panic("v: index out of range"))
@@ -300,8 +302,8 @@ end 'spanText'
 function stateText(st States) returns String
 	if st.listAt(theState).past > 0 then return "dead"
 	var text = "a in {spanText(st.spanAt(theState, slot: 0))}, n in {spanText(st.spanAt(theState, slot: quantityPlace(second).root))}"
-	for i in 0 upto st.listAt(theState).fields.count() 'fields'
-		text = "{text}, {quantityText(st.listAt(theState).fieldAt(i).at)} in {spanText(st.listAt(theState).fieldAt(i).span)}"
+	for fact in fieldFactsOf(st, s: theState) 'fields'
+		text = "{text}, {quantityText(fact.at)} in {spanText(fact.span)}"
 	end 'fields'
 	for known in knownGaps(st) 'gaps'
 		text = "{text}, {quantityText(known.hi)} - {quantityText(known.lo)} >= {known.gap.toString()}"
@@ -616,7 +618,7 @@ function applied(st States, op Op) returns States
 		shifted(x, dx, cmp, y, dy, wraps) then guardBoth(out, x: x, dx: dx, op: cmp, y: y, dy: dy, wraps: wraps)
 		empty(q, truth) then guardSide(out, x: quantityPlace(q), dx: zero, op: emptyComparison(truth), y: SidePlace.constant, dy: zero, exact: true, other: exact(0 as Count))
 		effect(h, e) then affectHolder(out, holder: h, effect: e)
-		write(h) then out.listAt(theState).drop(Gone.overlapping(holderPlace(h)))
+		write(h) then out.drop(theState, gone: Gone.overlapping(holderPlace(h)))
 		assign(t, k) then assignLocal(out, target: t, v: exact(k))
 		assignAny(t) then assignLocal(out, target: t, v: countSpan())
 		bind(t, source, k) then bindShifted(out, target: t, source: source, k: k)
@@ -647,10 +649,10 @@ end 'accessOn'
 // follows; a holder that is no collection takes the rule alone.
 function affectHolder(mutates st States, holder Count, effect ast.CountEffect)
 	if isCollection(holder) 'collection'
-		st.listAt(theState).affectCollection(holderPlace(holder), effect: effect)
+		st.affectCollection(theState, holder: holderPlace(holder), effect: effect)
 		return
 	end 'collection'
-	st.listAt(theState).affect(holderPlace(holder), effect: effect)
+	st.affect(theState, holder: holderPlace(holder), effect: effect)
 end 'affectHolder'
 
 // isCollection is whether a holder is the storage of a count of the universe.
@@ -708,7 +710,7 @@ end 'guardAgainst'
 // assignLocal writes the local quantity target, as the walk's rangeWrite does.
 function assignLocal(mutates st States, target Count, v Span)
 	let place = quantityPlace(target)
-	st.listAt(theState).drop(Gone.overlapping(place.clone()))
+	st.drop(theState, gone: Gone.overlapping(place.clone()))
 	st.refine(theState, p: place, v: v)
 end 'assignLocal'
 
@@ -723,11 +725,11 @@ function bindShifted(mutates st States, target Count, source Count, k FullRangeI
 	if k != 0 then v = shiftedSpan(st.tightened(theState, p: ps, cur: v), by: by)
 	let within = v.clamp(countSpan())
 	if pt.same(ps) 'moved'
-		st.listAt(theState).shiftPlace(pt, by: by)
+		st.shiftPlace(theState, p: pt, by: by)
 		st.refine(theState, p: pt, v: within)
 		return
 	end 'moved'
-	st.listAt(theState).drop(Gone.overlapping(pt.clone()))
+	st.drop(theState, gone: Gone.overlapping(pt.clone()))
 	st.refine(theState, p: pt, v: within)
 	if not ps.overlaps(pt) then st.listAt(theState).compared.equate(pt, w: ps, by: by)
 end 'bindShifted'
@@ -1031,8 +1033,8 @@ type Bounds
 		for q in 0 upto quantities 'locals'
 			if isLocalQuantity(q) then out.addSpan(q, s: st.spanAt(theState, slot: quantityPlace(q).root))
 		end 'locals'
-		for i in 0 upto st.listAt(theState).fields.count() 'fields'
-			out.addSpan(quantityIn(st.listAt(theState).fieldAt(i).at, places: places), s: st.listAt(theState).fieldAt(i).span)
+		for fact in fieldFactsOf(st, s: theState) 'fields'
+			out.addSpan(quantityIn(fact.at, places: places), s: fact.span)
 		end 'fields'
 		for known in knownGaps(st) 'gaps'
 			out.addGap(quantityIn(known.hi, places: places), lo: quantityIn(known.lo, places: places), gap: known.gap)

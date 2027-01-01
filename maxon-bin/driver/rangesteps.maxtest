@@ -245,22 +245,30 @@ function comparesSource(shape CompareShape, locals LocalCount) returns String
 	return "{out}\treturn v0\nend 'compares'\n"
 end 'comparesSource'
 
-// compareSteps is how many nodes and relations the range analysis looked at in the shape's function, for each rung.
-function compareSteps(shape CompareShape) returns ShapeSteps
-	var files = nestHost()
-	for count in comparedLocals 'write'
-		addNest(files, name: "locals{count}", source: comparesSource(shape, locals: count))
-	end 'write'
+// moduleSteps is how many nodes and relations the range analysis looked at in each of the modules of names, which the program of
+// files holds and which compile clean.
+function moduleSteps(files project.SourceFiles, names StringArray) returns ShapeSteps
 	var errs = diag.ErrorList.create(0)
 	let p = compiledOnCheckout(files, errs: errs)
 	for e in errs 'errors'
 		panic("rangesteps: unexpected error {e.format()}")
 	end 'errors'
 	var steps = ShapeSteps.create(0)
-	for count in comparedLocals 'read'
-		steps.push(p.typingAt(modulePlace(p, path: "locals{count}")).rangeSteps)
+	for name in names 'read'
+		steps.push(p.typingAt(modulePlace(p, path: name)).rangeSteps)
 	end 'read'
 	return steps
+end 'moduleSteps'
+
+// compareSteps is the steps of the shape's function, for each rung.
+function compareSteps(shape CompareShape) returns ShapeSteps
+	var files = nestHost()
+	var names = StringArray.create(0)
+	for count in comparedLocals 'write'
+		names.push("locals{count}")
+		addNest(files, name: "locals{count}", source: comparesSource(shape, locals: count))
+	end 'write'
+	return moduleSteps(files, names: names)
 end 'compareSteps'
 
 test 'the range analysis finds what comparisons give in steps that grow no faster than the square of the locals compared'
@@ -278,3 +286,90 @@ test 'the range analysis finds what comparisons give in steps that grow no faste
 	end 'shapes'
 	if steep != "" then panic("rangesteps: the comparisons of a function take more steps than the square of its locals:{steep}")
 end 'the range analysis finds what comparisons give in steps that grow no faster than the square of the locals compared'
+
+// NarrowShape is where the ifs of a function stand that each narrow another field of one record.
+enum NarrowShape
+	sequence
+	nested
+	inLoop
+	// bothArms has the other arm narrow the same field the other way, so that the two sides of each join make facts of their own.
+	bothArms
+end 'NarrowShape'
+
+typealias NarrowCount = int(1 to 100000)
+
+typealias NarrowCounts = Array with NarrowCount
+
+// narrowedFields are the rungs of the ladder of a shape. Nested ifs are each indented a level further, so that their source grows as
+// the square of their count, and their ladder is lower.
+function narrowedFields(shape NarrowShape) returns NarrowCounts
+	return match shape 'shape'
+		sequence or
+		inLoop or
+		bothArms gives [1000, 2000, 4000, 8000] as NarrowCounts
+		nested gives [250, 500, 1000, 2000] as NarrowCounts
+	end 'shape'
+end 'narrowedFields'
+
+// narrowingSource is a function of count ifs, as the shape places them.
+function narrowingSource(shape NarrowShape, fields NarrowCount) returns String
+	let count = fields as Count
+	var out = "export typealias Small = int(0 to 1000000)\n\nexport type Rec\n"
+	for i in 0 upto count 'fields'
+		out = "{out}\texport var f{i} as Small\n"
+	end 'fields'
+	out = "{out}end 'Rec'\n\nexport function narrowed(r Rec) returns Small\n\tvar acc = 0 as Small\n"
+	var tabs = "\t"
+	if shape == NarrowShape.inLoop 'openLoop'
+		out = "{out}\tfor lap in 0 upto 3 'laps'\n\t\tacc = lap\n"
+		tabs = "\t\t"
+	end 'openLoop'
+	var open = StringArray.create(0)
+	for i in 0 upto count 'ifs'
+		out = "{out}{tabs}if r.f{i} > {i} 'c{i}'\n{tabs}\tacc = {i}\n"
+		if shape == NarrowShape.nested 'deeper'
+			open.push("{tabs}end 'c{i}'\n")
+			tabs = "{tabs}\t"
+			continue
+		end 'deeper'
+		out = "{out}{tabs}end 'c{i}'"
+		if shape == NarrowShape.bothArms then out = "{out} else 'e{i}'\n{tabs}\tacc = 0\n{tabs}end 'e{i}'"
+		out = "{out}\n"
+	end 'ifs'
+	while not open.isEmpty() 'closes'
+		let close = open.pop()
+		out = "{out}{close}"
+	end 'closes'
+	if shape == NarrowShape.inLoop then out = "{out}\tend 'laps'\n"
+	out = "{out}\treturn acc\nend 'narrowed'\n"
+	return out
+end 'narrowingSource'
+
+// narrowSteps is the steps of the shape's function, for each rung.
+function narrowSteps(shape NarrowShape) returns ShapeSteps
+	var files = nestHost()
+	var names = StringArray.create(0)
+	for count in narrowedFields(shape) 'write'
+		names.push("fields{count}")
+		addNest(files, name: "fields{count}", source: narrowingSource(shape, fields: count))
+	end 'write'
+	return moduleSteps(files, names: names)
+end 'narrowSteps'
+
+test 'the range analysis takes the ifs that each narrow a field of their own in steps near linear in their count'
+	var steep = ""
+	for shape in NarrowShape.allCases 'shapes'
+		let steps = narrowSteps(shape)
+		var before = noSteps
+		for (i, rung) in narrowedFields(shape).enumerated() 'rungs'
+			let fields = rung as Count
+			let now = try steps.get(i) otherwise panic("rangesteps: no count {i}")
+			// Fewer than one a field is a walk the count does not see. Twice the fields take a little over twice the steps, as each
+			// write copies a path whose length grows with the logarithm of the facts, where a walk of all the facts at each if takes
+			// four times as many.
+			if now < fields or (before != noSteps and now > before * 3) then steep = "{steep}\n{shape}: {now} steps for {fields} fields, after {before} for half as many"
+			before = now
+		end 'rungs'
+	end 'shapes'
+	if steep != "" then panic("rangesteps: narrowing a field in each of many ifs takes more than near linear steps:{steep}")
+end 'the range analysis takes the ifs that each narrow a field of their own in steps near linear in their count'

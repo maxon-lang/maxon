@@ -1,0 +1,364 @@
+// A FactTree is checked against the model of it: a list of facts sorted by place, which is changed and joined one fact at a
+// time. Random changes, removals, drops, loop tops and joins of trees that share their nodes must leave each tree with the
+// model's facts, every tree made before as it was, and two trees of the same places in the same shape.
+
+// FactDraws is a seeded linear congruential sequence.
+type FactDraws
+	var state as Word64
+
+	static function seeded(seed Word64) returns FactDraws
+		return FactDraws{state: seed}
+	end 'seeded'
+
+	function below(mutates self, n Count) returns Count
+		state = state * 6364136223846793005 + 1442695040888963407
+		return try ((state shr 33) as Count) mod n otherwise panic("facttree: nothing to draw from")
+	end 'below'
+end 'FactDraws'
+
+// FactUniverse is how many locals and fields the places of a run are drawn from.
+type FactUniverse
+	var roots as Count
+	var numbers as Count
+	var steps as Count
+
+	static function make(roots Count, numbers Count, steps Count) returns FactUniverse
+		return FactUniverse{roots: roots, numbers: numbers, steps: steps}
+	end 'make'
+end 'FactUniverse'
+
+function drawnStep(mutates d FactDraws) returns PlaceStep
+	let kind = d.below(4)
+	if kind == 0 then return PlaceStep.element
+	if kind == 1 then return PlaceStep.someElement
+	return PlaceStep.field
+end 'drawnStep'
+
+// drawnPlace is any place of the universe, a local itself among them.
+function drawnPlace(mutates d FactDraws, u FactUniverse) returns Place
+	var p = Place.local(d.below(u.roots))
+	for _ in 0 upto d.below(3) 'steps'
+		p = try placeStep(p, step: drawnStep(d), number: d.below(u.numbers)) otherwise panic("facttree: a step past the depth")
+	end 'steps'
+	return placeCount(p) if d.below(5) == 0 else p
+end 'drawnPlace'
+
+// drawnFactPlace is a place whose facts a tree holds: any but a local itself.
+function drawnFactPlace(mutates d FactDraws, u FactUniverse) returns Place
+	let p = drawnPlace(d, u: u)
+	return placeCount(p) if p.isLocal() else p
+end 'drawnFactPlace'
+
+// drawnSpan is a span around 0, above it or below it, that may exclude 0 where its bounds do not.
+function drawnSpan(mutates d FactDraws) returns Span
+	let lo = ast.I128.fromCount(d.below(9)).sub(ast.I128.fromCount(4 as Count))
+	var span = Span.make(lo.clone(), hi: lo.add(ast.I128.fromCount(d.below(4))))
+	span.nonZero = d.below(4) == 0
+	return span
+end 'drawnSpan'
+
+function drawnTables(mutates d FactDraws, u FactUniverse) returns PlaceList
+	var tables = PlaceList.create(0)
+	for _ in 0 upto d.below(3) 'tables'
+		var table = drawnPlace(d, u: u)
+		table.counted = false
+		tables.push(table)
+	end 'tables'
+	return tables
+end 'drawnTables'
+
+function drawnGone(mutates d FactDraws, u FactUniverse) returns Gone
+	var p = drawnPlace(d, u: u)
+	let kind = d.below(5)
+	if kind == 0 then return Gone.overlapping(p)
+	if kind == 1 then return Gone.within(p, held: FactsHeld.make(d.below(2) == 0, counts: d.below(2) == 0))
+	if kind == 2 'besides'
+		p.counted = false
+		return Gone.besides(p)
+	end 'besides'
+	if kind == 3 then return Gone.apart(p)
+	return Gone.sparing(p, tables: drawnTables(d, u: u))
+end 'drawnGone'
+
+// drawnScans is the scan of one loop whose body has a few effects.
+function drawnScans(mutates d FactDraws, u FactUniverse) returns LoopScans
+	var scans = LoopScans.new()
+	_ = scans.enter(1 as ast.NodeID)
+	for _ in 0 upto table.successor(d.below(3)) 'effects'
+		let kind = d.below(8)
+		let place = drawnPlace(d, u: u)
+		if kind == 0 'opaque'
+			scans.opaque()
+		end 'opaque' else if kind == 1 'keeping'
+			scans.changeKeeping(place, tables: drawnTables(d, u: u))
+		end 'keeping' else if kind == 2 'shrinks'
+			scans.change(place, effect: ast.CountEffect.countShrinkOne)
+		end 'shrinks' else if kind < 5 'grows'
+			scans.change(place, effect: ast.CountEffect.countGrow)
+		end 'grows' else 'changes'
+			scans.change(place, effect: ast.CountEffect.countChange)
+		end 'changes'
+	end 'effects'
+	scans.leave()
+	return scans
+end 'drawnScans'
+
+// modelAt is how many facts of the model come before the place p, and modelHolds whether the next is p's.
+function modelAt(facts PlaceSpanList, p Place) returns Count
+	var at = 0 as Count
+	while at < facts.count() and factOrder(table.itemAt(facts, at: at).at, b: p) == Ordering.lessThan 'before'
+		at = table.successor(at)
+	end 'before'
+	return at
+end 'modelAt'
+
+function modelHolds(facts PlaceSpanList, at Count, p Place) returns bool
+	return at < facts.count() and table.itemAt(facts, at: at).at.same(p)
+end 'modelHolds'
+
+function modelPut(facts PlaceSpanList, p Place, v Span) returns PlaceSpanList
+	var out = facts.clone()
+	let at = modelAt(out, p: p)
+	if modelHolds(out, at: at, p: p) then _ = try out.remove(at) otherwise panic("facttree: no fact to replace")
+	out.insert(at, value: PlaceSpan.make(p.clone(), span: v.clone()))
+	return out
+end 'modelPut'
+
+function modelRemoved(facts PlaceSpanList, p Place) returns PlaceSpanList
+	var out = facts.clone()
+	let at = modelAt(out, p: p)
+	if modelHolds(out, at: at, p: p) then _ = try out.remove(at) otherwise panic("facttree: no fact to remove")
+	return out
+end 'modelRemoved'
+
+function modelDropped(facts PlaceSpanList, gone Gone) returns PlaceSpanList
+	var out = PlaceSpanList.create(0)
+	for fact in facts 'facts'
+		if not gone.isGone(fact.at) then out.push(fact.clone())
+	end 'facts'
+	return out
+end 'modelDropped'
+
+function modelKept(facts PlaceSpanList, scans LoopScans, mutable ByteArray) returns PlaceSpanList
+	var out = PlaceSpanList.create(0)
+	for fact in facts 'facts'
+		let moves = scans.effectOn(0 as Count, q: fact.at, mutable: mutable)
+		if moves == ast.CountEffect.countChange then continue 'facts'
+		var kept = fact.clone()
+		if moves == ast.CountEffect.countGrow 'grows'
+			kept.span = Span.make(fact.span.lo.clone(), hi: ast.I128.fromCount(ast.maxElementCount))
+		end 'grows' else if moves == ast.CountEffect.countShrink 'shrinks'
+			kept.span = Span.make(ast.I128.zero(), hi: fact.span.hi.clone())
+		end 'shrinks'
+		out.push(kept)
+	end 'facts'
+	return out
+end 'modelKept'
+
+function modelJoined(a PlaceSpanList, b PlaceSpanList) returns PlaceSpanList
+	var out = PlaceSpanList.create(0)
+	for fact in a 'facts'
+		let at = modelAt(b, p: fact.at)
+		if modelHolds(b, at: at, p: fact.at) then out.push(PlaceSpan.make(fact.at.clone(), span: fact.span.unionWith(table.itemAt(b, at: at).span)))
+	end 'facts'
+	return out
+end 'modelJoined'
+
+function factsIn(tree FactTree, node Count, mutates out PlaceSpanList)
+	if node == noFacts then return
+	factsIn(tree, node: tree.leftOf(node), out: out)
+	out.push(PlaceSpan.make(tree.placeOf(node).clone(), span: tree.spanOf(node).clone()))
+	factsIn(tree, node: tree.rightOf(node), out: out)
+end 'factsIn'
+
+// fieldFactsOf are the facts of the fields that the state s knows, in the order of their places.
+function fieldFactsOf(st States, s Count) returns PlaceSpanList
+	var out = PlaceSpanList.create(0)
+	factsIn(st.facts, node: st.listAt(s).fields, out: out)
+	return out
+end 'fieldFactsOf'
+
+// assertHolds holds the tree at root to the model: the same places in order, each with the same values.
+function assertHolds(tree FactTree, root Count, model PlaceSpanList, what String)
+	var held = PlaceSpanList.create(0)
+	factsIn(tree, node: root, out: held)
+	if held.count() != model.count() then panic("facttree: {what} holds {held.count()} facts, its model {model.count()}")
+	for (i, fact) in model.enumerated() 'facts'
+		let got = table.itemAt(held, at: i as Count)
+		if not got.at.same(fact.at) then panic("facttree: {what} holds another place than its model as fact {i}")
+		if not got.span.lo.eq(fact.span.lo) or not got.span.hi.eq(fact.span.hi) or got.span.excludesZero() != fact.span.excludesZero() then panic("facttree: {what} knows {spanText(got.span)} of fact {i}, its model {spanText(fact.span)}")
+		let node = try tree.find(root, p: fact.at) otherwise panic("facttree: {what} does not find fact {i}")
+		if not tree.placeOf(node).same(fact.at) then panic("facttree: {what} finds another place than fact {i}")
+	end 'facts'
+end 'assertHolds'
+
+function sameTreeShape(a FactTree, x Count, b FactTree, y Count) returns bool
+	if x == noFacts or y == noFacts then return x == y
+	if not a.placeOf(x).same(b.placeOf(y)) or not a.spanOf(x).same(b.spanOf(y)) then return false
+	return sameTreeShape(a, x: a.leftOf(x), b: b, y: b.leftOf(y)) and sameTreeShape(a, x: a.rightOf(x), b: b, y: b.rightOf(y))
+end 'sameTreeShape'
+
+// assertShape holds the tree at root to the shape that its facts make when written in another order.
+function assertShape(mutates d FactDraws, tree FactTree, root Count, model PlaceSpanList, what String)
+	var other = FactTree.new()
+	var again = noFacts
+	var left = model.clone()
+	while not left.isEmpty() 'writes'
+		let at = d.below(left.count())
+		let fact = try left.remove(at) otherwise panic("facttree: no fact to write")
+		again = other.put(again, p: fact.at, v: fact.span)
+	end 'writes'
+	if not sameTreeShape(tree, x: root, b: other, y: again) then panic("facttree: {what} has another shape than its facts written in another order")
+end 'assertShape'
+
+// Version is a tree made by a run and its model.
+type Version
+	var root as Count
+	var model as PlaceSpanList
+
+	static function make(root Count, consumes model PlaceSpanList) returns Version
+		return Version{root: root, model: model}
+	end 'make'
+end 'Version'
+
+typealias Versions = Array with Version
+
+typealias VersionPlaces = Array with Count
+
+// lineCount is how many trees a run grows side by side, each made from one of them: a change stays in its line or forks it
+// into another, and the joins are of lines that share what they had before the fork.
+let lineCount = 4 as Count
+
+// drawnOrHeld is a drawn place or, once in heldIn where the model holds any, one of its places.
+function drawnOrHeld(mutates d FactDraws, u FactUniverse, model PlaceSpanList, heldIn Count) returns Place
+	var p = drawnFactPlace(d, u: u)
+	if not model.isEmpty() and d.below(heldIn) == 0 then p = table.itemAt(model, at: d.below(model.count())).at.clone()
+	return p
+end 'drawnOrHeld'
+
+// checkedRun gives the most facts that a join of the run kept.
+function checkedRun(seed Word64, u FactUniverse) returns Count
+	var d = FactDraws.seeded(seed)
+	var tree = FactTree.new()
+	var versions = Versions.create(0)
+	versions.push(Version.make(noFacts, model: PlaceSpanList.create(0)))
+	var mutable = ByteArray.create(0)
+	for _ in 0 upto u.roots 'roots'
+		mutable.push(1 if d.below(2) == 0 else 0)
+	end 'roots'
+	var joinedMost = 0 as Count
+	var lines = VersionPlaces.create(0)
+	for _ in 0 upto lineCount 'lines'
+		lines.push(0 as Count)
+	end 'lines'
+	for step in 0 upto u.steps 'ops'
+		let line = d.below(lineCount)
+		var into = d.below(lineCount) if d.below(8) == 0 else line
+		let from = table.itemAt(lines, at: line)
+		let root = table.itemAt(versions, at: from).root
+		let model = table.itemAt(versions, at: from).model.clone()
+		let what = "step {step} of seed {seed}"
+		// Most steps write, so that the trees grow large between the drops that cut them down.
+		let kind = d.below(40)
+		var made = noFacts
+		var expected = PlaceSpanList.create(0)
+		if kind < 31 'put'
+			// A quarter of the writes are of a place that is held, which is where a span alone changes.
+			let p = drawnOrHeld(d, u: u, model: model, heldIn: 4 as Count)
+			let v = drawnSpan(d)
+			made = tree.put(root, p: p, v: v)
+			expected = modelPut(model, p: p, v: v)
+		end 'put' else if kind < 34 'remove'
+			let p = drawnOrHeld(d, u: u, model: model, heldIn: 2 as Count)
+			made = tree.removed(root, p: p)
+			expected = modelRemoved(model, p: p)
+		end 'remove' else if kind == 34 'drop'
+			let gone = drawnGone(d, u: u)
+			made = tree.dropped(root, gone: gone)
+			expected = modelDropped(model, gone: gone)
+		end 'drop' else if kind == 35 'loop'
+			let scans = drawnScans(d, u: u)
+			made = tree.keptThrough(root, scans: scans, loop: 0 as Count, mutable: mutable)
+			expected = modelKept(model, scans: scans, mutable: mutable)
+		end 'loop' else 'join'
+			var beside = table.itemAt(lines, at: d.below(lineCount))
+			if d.below(4) == 0 then beside = d.below(versions.count())
+			// A join keeps less than either side, so most are checked alone and grow no line.
+			if d.below(4) != 0 then into = lineCount
+			made = tree.joined(root, b: table.itemAt(versions, at: beside).root)
+			expected = modelJoined(model, b: table.itemAt(versions, at: beside).model)
+			if expected.count() > joinedMost then joinedMost = expected.count()
+		end 'join'
+		assertHolds(tree, root: made, model: expected, what: what)
+		assertShape(d, tree: tree, root: made, model: expected, what: what)
+		if tree.joined(made, b: made) != made then panic("facttree: {what} is another tree joined with itself")
+		if into < lineCount then table.setItemAt(lines, at: into, value: versions.count())
+		versions.push(Version.make(made, model: expected))
+	end 'ops'
+	for (i, version) in versions.enumerated() 'kept'
+		assertHolds(tree, root: version.root, model: version.model, what: "version {i} of seed {seed}, at the end,")
+	end 'kept'
+	return joinedMost
+end 'checkedRun'
+
+// mostKept is the most facts that a join kept in the runs of the seeds from first up to past.
+function mostKept(first Word64, past Word64, u FactUniverse) returns Count
+	var most = 0 as Count
+	for seed in first upto past 'seeds'
+		let kept = checkedRun(seed, u: u)
+		if kept > most then most = kept
+	end 'seeds'
+	return most
+end 'mostKept'
+
+test 'a fact tree holds what a sorted list of facts holds, through changes and joins of trees that share nodes'
+	let few = mostKept(1 as Word64, past: 40 as Word64, u: FactUniverse.make(3 as Count, numbers: 2 as Count, steps: 300 as Count))
+	let many = mostKept(100 as Word64, past: 106 as Word64, u: FactUniverse.make(40 as Count, numbers: 40 as Count, steps: 1200 as Count))
+	// A run whose joins keep few facts would test little.
+	if few < 20 or many < 50 then panic("facttree: the joins of the runs keep {few} and {many} facts at most")
+end 'a fact tree holds what a sorted list of facts holds, through changes and joins of trees that share nodes'
+
+function fieldOfLocal(field Count) returns Place
+	return try placeField(Place.local(0 as Count), field: field) otherwise panic("facttree: no field of a local")
+end 'fieldOfLocal'
+
+function fieldSpanIn(states States, s Count, field Count) returns Span
+	return try states.knownAt(s, place: fieldOfLocal(field)) otherwise panic("facttree: no fact of field {field}")
+end 'fieldSpanIn'
+
+function between(lo Count, hi Count) returns Span
+	return Span.make(ast.I128.fromCount(lo), hi: ast.I128.fromCount(hi))
+end 'between'
+
+// A fact narrowed in the inner of two branches and joined out of both is held by nodes made there, which nothing writes over:
+// not the branch after it, and not a walk that is released, which drops only what it made.
+test 'a fact joined out of two branches outlasts the walks and the branches after it'
+	var states = States.new()
+	let whole = states.mark()
+	let base = states.state(1 as Count)
+	states.listAt(base).kept = true
+	let thenSide = states.copyOf(base)
+	let elseSide = states.copyOf(base)
+	states.refine(thenSide, p: fieldOfLocal(0 as Count), v: between(1, hi: 5 as Count))
+	states.refine(elseSide, p: fieldOfLocal(0 as Count), v: between(7, hi: 9 as Count))
+	let joined = states.joined(thenSide, b: elseSide)
+	states.listAt(joined).kept = true
+	for pass in 0 upto 2 'walks'
+		let m = states.mark()
+		let probe = states.copyOf(joined)
+		for field in 0 upto 50 'writes'
+			states.refine(probe, p: fieldOfLocal(field as Count), v: between(pass as Count, hi: 100 as Count))
+		end 'writes'
+		states.release(m)
+		let third = states.copyOf(joined)
+		for field in 1 upto 50 'after'
+			states.refine(third, p: fieldOfLocal(field as Count), v: between(2, hi: 3 as Count))
+		end 'after'
+		if not fieldSpanIn(states, s: third, field: 0 as Count).same(fieldSpanIn(states, s: joined, field: 0 as Count)) then panic("facttree: writes of other fields changed the fact of one")
+	end 'walks'
+	var unioned = between(1, hi: 9 as Count)
+	unioned.canonicalise()
+	if not fieldSpanIn(states, s: joined, field: 0 as Count).same(unioned) then panic("facttree: the fact joined out of two branches is {spanText(fieldSpanIn(states, s: joined, field: 0 as Count))}")
+	if fieldFactsOf(states, s: joined).count() != 1 then panic("facttree: a walk that was released left facts in a state before its mark")
+	states.release(whole)
+end 'a fact joined out of two branches outlasts the walks and the branches after it'
