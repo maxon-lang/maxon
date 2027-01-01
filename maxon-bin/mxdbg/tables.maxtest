@@ -79,6 +79,13 @@ test 'a local whose constant words are past the table is refused'
 	requirePatchedRefused(w, inLocals: false, at: MxdbgOffConstCount, value: 0, want: "local 0 names a constant word past the constant table")
 end 'a local whose constant words are past the table is refused'
 
+test 'a union case whose word reaches past the constant data is refused'
+	var w = writerOfMain()
+	w.addType("Maybe", kind: MxdbgTypeKindUnionWord, size: 8, align: 8, elementTypeId: MxdbgNoElementType, flags: MxdbgTypeFlagCaseWords)
+	w.addField("none", offset: u64.max, typeId: 0)
+	requirePatchedRefused(w, inLocals: false, at: MxdbgOffConstCount, value: 1, want: "field 0 names a constant word past the constant table")
+end 'a union case whose word reaches past the constant data is refused'
+
 // requirePatchedRefused holds the reader to refusing, for want, the sidecar w builds once the dword at the offset from the
 // start of its local table (inLocals), or of the file, is value.
 function requirePatchedRefused(mutates w MxdbgWriter, inLocals bool, at Count, value MxdbgIndex, want String)
@@ -109,8 +116,10 @@ test 'a location kind the format does not have is refused, naming the version'
 end 'a location kind the format does not have is refused, naming the version'
 
 test 'a sidecar of another version of the format is refused'
-	var w = addressWriter()
-	requirePatchedRefused(w, inLocals: false, at: MxdbgOffVersion, value: 17, want: "it is version 17 of the format, and this compiler reads version {MxdbgFormatVersion}")
+	for version in [17, 25] 'versions'
+		var w = addressWriter()
+		requirePatchedRefused(w, inLocals: false, at: MxdbgOffVersion, value: version as MxdbgIndex, want: "it is version {version} of the format, and this compiler reads version {MxdbgFormatVersion}")
+	end 'versions'
 end 'a sidecar of another version of the format is refused'
 
 function expectReason(reason String, want String)
@@ -123,8 +132,7 @@ end 'the figure of a word with only its sign bit set is the lowest figure'
 
 test 'split piece local records round-trip from the writer to the reader'
 	var w = writerOfMain()
-	let first = w.addConstantWord(mxdbgHalfFigure(0x123456789ABCDEF0, high: false))
-	_ = w.addConstantWord(mxdbgHalfFigure(0x123456789ABCDEF0, high: true))
+	let first = w.addWideConstant(0x123456789ABCDEF0)
 	w.addLocal("whole", locKind: MxdbgLocKind.register, locValue: 0, typeId: 0, scopeStart: 0, scopeEnd: 16, flags: MxdbgLocalFlagIndirect, site: MxdbgNoInlineSite)
 	w.addLocal("split", locKind: MxdbgLocKind.register, locValue: 1, typeId: 0, scopeStart: 0, scopeEnd: 16, flags: 0, site: MxdbgNoInlineSite, pieceOffset: 0)
 	w.addLocal("split", locKind: MxdbgLocKind.stackSlot, locValue: -16, typeId: 0, scopeStart: 0, scopeEnd: 16, flags: 0, site: MxdbgNoInlineSite, pieceOffset: 8)
@@ -197,8 +205,7 @@ end 'a union held as a tagged word has the kind 13 and is a union to a dump'
 // word of the constant data.
 function heldWriter() returns MxdbgWriter
 	var w = writerOfMain()
-	let at = w.addConstantWord(mxdbgHalfFigure(0x123456789, high: false))
-	_ = w.addConstantWord(mxdbgHalfFigure(0x123456789, high: true))
+	let at = w.addWideConstant(0x123456789)
 	w.addHeld(0, codeEnd: 8, baseKind: MxdbgLocKind.register, baseValue: 3, offset: 8, elementKind: MxdbgLocKind.stackSlot, elementValue: -16, elementFlags: 0)
 	w.addHeld(4, codeEnd: 16, baseKind: MxdbgLocKind.stackSlot, baseValue: -24, offset: 16, elementKind: MxdbgLocKind.constant, elementValue: try at as MxdbgRecordFigure otherwise panic("a figure past 32 bits"), elementFlags: MxdbgLocalFlagConstantWords)
 	return w

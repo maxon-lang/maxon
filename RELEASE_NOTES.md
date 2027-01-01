@@ -87,8 +87,8 @@ release's version as its heading when the release is cut.
   or `value(n int(0 to 1000)) / sum(n int(0 to u64.max))`. None of these is in a box where it is held, so making one
   allocates nothing; 0.8.0 put each in a box for every value with a number, but a union of one case that carries a
   number and at most one that carries nothing. A record of a union of 16 bytes and a `bool` is 24, where it was 16. A
-  thrown one of 16 bytes is in a box while it is thrown, as is one of a single case whose number fills 8 bytes, such as
-  a `float` or an `int(0 to u64.max)`. A record or a tuple takes its parts at their natural alignment, in the order of
+  thrown one of 16 bytes is in a box while it is thrown, as is one whose number and empty cases together use every
+  64-bit pattern. A record or a tuple takes its parts at their natural alignment, in the order of
   their declaration, padding counted. 0.8.0 gave 8 for every integer alias, enum and union, and 8 for each field of a
   record and each element of a tuple. Values take those bytes in memory too: an array of 50,000 numbers of 16 bits takes
   100,024 bytes where it took 400,024, one of 50,000 records of a byte, a 32-bit number, a `bool` and a 16-bit number
@@ -102,6 +102,10 @@ release's version as its heading when the release is cut.
   as before, and what a program reads and writes with the library's calls has the same bytes: neither needs a change.
   A program that counts on a `sizeof` of 8 for a union of 16 bytes, or on the size of a record or an array that holds
   one, takes the size from `sizeof`.
+- An 8-byte integer beside empty cases takes 8 bytes if its range leaves a pattern for each empty case, and 16
+  otherwise. With one empty case, `int(-3000000000 to 3000000000)` takes 8 bytes. Both `int(i64.min to i64.max)`
+  and `int(0 to u64.max)` take 16 with that case. In 0.8.0 `sizeof` gave 8 for all three unions.
+  Fix: use `sizeof` on the union or the record that contains it to compute sizes. Use explicit widths for stored data.
 - An entry of a map literal passed where an interface is wanted has the typealias that the interface is given there, also where
   the interface takes the arguments of the map in another order, as `Valued with (Value, Key)`: another typealias is `E3005`.
   0.8.0 accepted it.

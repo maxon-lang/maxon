@@ -133,20 +133,26 @@ export type Place
 		moved = movedAs(bytes, signed: layout.signed)
 	end 'laid'
 
-	// admitSpares lets the place hold the words from least to most too, the patterns of the empty cases.
+	// A run descending past the first word splits there. Its lower part joins the payload, leaving both intervals
+	// ordered as the place reads them.
 	function admitSpares(mutates self, least Word, most Word)
-		if low > leastWordValue and most == low - 1 'below'
-			low = least
-			spare = least
-			spareMost = least
-			return
+		let first = 0 as Word if unsigned else minWord
+		let last = -1 as Word if unsigned else maxWord
+		var endWord = most
+		if low != first and wrapAdd(bitsOfWord(most), b: 1) == bitsOfWord(low) 'below'
+			if evalCmp(CmpOp.cmpLe, a: least, b: most, unsigned: unsigned) 'ordered'
+				self.bounded(least, most: high)
+				return
+			end 'ordered'
+			self.bounded(first, most: high)
+			endWord = last
 		end 'below'
-		if high < greatestWordValue and least == high + 1 'past'
-			high = most
+		if high != last and bitsOfWord(least) == wrapAdd(bitsOfWord(high), b: 1) 'past'
+			high = endWord
 			return
 		end 'past'
 		spare = least
-		spareMost = most
+		spareMost = endWord
 	end 'admitSpares'
 
 	// admits is whether a scalar place may hold the word n.
@@ -154,7 +160,7 @@ export type Place
 		return match kind 'kind'
 			placeNumber or
 			placeBool or
-			placeCase gives self.inBounds(n) or (n >= spare and n <= spareMost)
+			placeCase gives self.inBounds(n) or boundsHold(n, low: spare, high: spareMost, unsigned: unsigned)
 			placeFloat or
 			placeOpaque or
 			placeLent gives true
@@ -218,18 +224,15 @@ export type Place
 		if kind != other.kind or not self.movesAlike(other) then return false
 		if not images.isEmpty() or not other.images.isEmpty() then return self.imagesWithin(other)
 		if not self.isBounded() then return true
-		if not other.admitsRun(spare, most: spareMost) then return false
-		if unsigned == other.unsigned then return other.bounds(low) and other.bounds(high)
 		// Of an unsigned range and a signed one, only the unsigned reaches past a signed word.
-		return other.unsigned and low >= 0 and other.bounds(low) and other.bounds(high)
+		if unsigned != other.unsigned and not (other.unsigned and low >= 0) then return false
+		return other.admitsRun(low, most: high) and other.admitsRun(spare, most: spareMost)
 	end 'liesWithin'
 
-	// admitsRun is whether the place may hold each of the words from least to most.
+	// The intervals are either identical at the lower bound or separated by a gap.
 	function admitsRun(least Word, most Word) returns bool
-		for n in least to most 'words'
-			if not self.admits(n) then return false
-		end 'words'
-		return true
+		if self.bounds(least) then return self.bounds(most)
+		return boundsHold(least, low: spare, high: spareMost, unsigned: unsigned) and boundsHold(most, low: spare, high: spareMost, unsigned: unsigned)
 	end 'admitsRun'
 
 	// valueText is what the place holds, for a report.
@@ -253,19 +256,18 @@ export type Place
 	end 'imagesText'
 
 	function boundsText() returns String
-		if unsigned then return "{kind.text()} from {bitsOfWord(low)} to {bitsOfWord(high)}"
-		let bounds = "{kind.text()} from {low} to {high}"
+		let bounds = "{kind.text()} from {self.wordText(low)} to {self.wordText(high)}"
 		return bounds if self.inBounds(spare) and self.inBounds(spareMost) else "{bounds} or {self.sparesText()}"
 	end 'boundsText'
 
 	function sparesText() returns String
-		return "{spare}" if spare == spareMost else "{spare} to {spareMost}"
+		return self.wordText(spare) if spare == spareMost else "{self.wordText(spare)} to {self.wordText(spareMost)}"
 	end 'sparesText'
+
+	function wordText(n Word) returns String
+		return "{bitsOfWord(n)}" if unsigned else "{n}"
+	end 'wordText'
 end 'Place'
-
-let leastWordValue = -9223372036854775808 as Word
-
-let greatestWordValue = 9223372036854775807 as Word
 
 export typealias PlaceList = Array with Place
 

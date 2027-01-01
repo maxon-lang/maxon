@@ -12,12 +12,13 @@ export enum ValueForm
 end 'ValueForm'
 
 // Niche is the spare bit pattern of a value's form that no value of the type has, which a layout may give a meaning of its
-// own: the 0 of a managed word, a ranged integer's word below its least value, an enum's word past its last case, a bool's
+// own: the 0 of a managed word, a ranged integer's word outside its bounds, an enum's word past its last case, a bool's
 // word past true, a float32's word of all ones, and the String words of a first word of 0 and a second word of stringNiche.
 export enum Niche
 	nicheNone
 	nicheNull
 	nicheBelow
+	nicheAbove
 	nicheEnum
 	nicheBool
 	nicheHigh
@@ -373,20 +374,6 @@ export function hasNativeDrop(tt TypeSlot, reads TypeTable, t TypeID) returns bo
 	return typeEntry(tt, reads: reads, t: origin).hasDecl and libraryNativeDrop(typeEntry(tt, reads: reads, t: origin).name.clone())
 end 'hasNativeDrop'
 
-// scalarNiche is the niche of a scalar of the type: the pattern that stands for the other case of a union held as it. An
-// integer's bounds are those over every system, so that a union has one form on every target. A number of at most
-// unboxedBytes has one, in its bytes or beside its case's index (CaseImage), as a float32 does; a wider integer only as
-// wordsBelow says, and a float none.
-function scalarNiche(tt TypeSlot, reads TypeTable, t TypeID) returns Niche
-	let kind = typeKind(tt, reads: reads, t: t)
-	if kind == TypeKind.primBool then return Niche.nicheBool
-	if kind == TypeKind.enumTy then return Niche.nicheEnum
-	if kind == TypeKind.float32Range then return Niche.nicheHigh
-	if kind != TypeKind.intRange then return Niche.nicheNone
-	if fitsUnboxed(tt, reads: reads, t: t) or wordsBelow(portableBounds(tt, reads: reads, t: t)) > 0 then return Niche.nicheBelow
-	return Niche.nicheNone
-end 'scalarNiche'
-
 // portableBounds are the bounds of an integer over every system.
 function portableBounds(tt TypeSlot, reads TypeTable, t TypeID) returns IntBounds
 	return IntBounds.make(typeEntry(tt, reads: reads, t: t).someTargetMin.clone(), hi: typeEntry(tt, reads: reads, t: t).someTargetMax.clone())
@@ -444,38 +431,16 @@ function fitsUnboxed(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	return storageHolds(unboxedBytes, signed: bounds.lo.isNeg(), bounds: bounds)
 end 'fitsUnboxed'
 
-// leastImmediate and greatestImmediate bound the words that stand below a wider integer's values.
-let leastImmediate = -2147483648 as FullRangeInt
-
-let greatestImmediate = 2147483647 as FullRangeInt
-
-// wordsBelow is how many spare words below its least value an integer of a word has that a union may stand its empty cases
-// for, which run on below 0 as a word wraps. A thrown union is its word counted from below its least value (ir.errorBias),
-// which wraps a value to 0, "no failure", only for a range that spans nearly a whole word: a greatest value of at most
-// i64.max keeps clear of that. The debug info says an empty case's word in an offset of 32 bits (backend markerOffset),
-// which bounds the last spare word and the least value.
-function wordsBelow(bounds IntBounds) returns Count
-	let least = I128.fromInt(leastImmediate)
-	if bounds.hi.gt(I128.i64Max()) or bounds.lo.lt(least) or bounds.lo.gt(I128.fromInt(greatestImmediate)) then return 0
-	return bounds.lo.sub(least).lo
-end 'wordsBelow'
-
 // numberLayout is the layout of the bytes of a number of the type t by its bounds over every system, the same on every
 // target.
 function numberLayout(tt TypeSlot, reads TypeTable, t TypeID) returns StorageLayout
 	return narrowScalar(tt, reads: reads, t: t, target: Target.linuxX64(), purpose: LayoutPurpose.proposedLanguage)
 end 'numberLayout'
 
-// spareCount is how many spare patterns the bytes of a number of the type t have (SparePatterns), the same on every target.
-function spareCount(tt TypeSlot, reads TypeTable, t TypeID) returns Count
-	return numberLayout(tt, reads: reads, t: t).spareCount
-end 'spareCount'
-
-// leavesNoWord is whether the number of the type t takes the bytes of a word and has no spare pattern in them, so that a
-// register holds no word that is sure to be none of its values.
-export function leavesNoWord(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+// A thrown union needs a word for success even after its empty cases have taken their patterns.
+export function leavesNoWord(tt TypeSlot, reads TypeTable, t TypeID, empties Count) returns bool
 	let layout = numberLayout(tt, reads: reads, t: t)
-	return layout.bytes == wordBytes and layout.spareCount == 0
+	return layout.bytes == wordBytes and layout.spareCount == empties
 end 'leavesNoWord'
 
 // CaseShapes is what one walk of the cases of a union finds of their payloads: whether some case carries more than one
@@ -610,7 +575,7 @@ end 'emptyOrdinal'
 function heldAsNumberPair(tt TypeSlot, reads TypeTable, shapes CaseShapes) returns bool
 	if not shapes.numbers or shapes.wide == noType then return false
 	if shapes.carriers > 1 then return true
-	return spareCount(tt, reads: reads, t: shapes.wide) < shapes.empties
+	return numberLayout(tt, reads: reads, t: shapes.wide).spareCount < shapes.empties
 end 'heldAsNumberPair'
 
 // unionForm is how a value of the union t is held. A case that carries more than one value makes it a box at once. A union
@@ -643,6 +608,7 @@ export function unionForm(tt TypeSlot, reads TypeTable, t TypeID, within TypeID 
 		nicheString gives UnionForm.unionString
 		nicheNone gives UnionForm.unionBoxed
 		nicheBelow or
+		nicheAbove or
 		nicheEnum or
 		nicheBool or
 		nicheHigh gives panic("ast: a union of one number is held as its number")

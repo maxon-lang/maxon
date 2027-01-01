@@ -4504,3 +4504,20 @@ A union of many cases is asked about once for each of them, by a match, a consta
 finds is kept for each union, so that lowering each of the three grows with the count of cases and not with its square; a generic union
 held in a record that binds its type parameters is still walked at each access. A constant array of 4,000 cases with numbers took about
 3 s to compile by 1a23d782 and takes 0.2 s now.
+
+### Result — 2027-01-01, an optional ranged integer in one word (#1258)
+
+An array of a million optional integers from −3,000,000,000 to 3,000,000,000, one in eight empty, takes 8 MB of elements
+against 16 MB at `4d1ffd61`. On x64 Windows (i7-8700), the median total time fell by 61% for blocks in cache and 62%
+for whole arrays. The empty case needs a comparison with −3,000,000,001, which takes a register on x64.
+
+| Median µs per million elements | Fill | Sum | Indexed copy | Reverse | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| In cache, two words | 1976 | 1036 | 2740 | 1177 | 6934 |
+| In cache, one word | 874 | 799 | 582 | 439 | 2698 |
+| Cold, two words | 2188 | 1181 | 2892 | 1487 | 7794 |
+| Cold, one word | 796 | 826 | 744 | 544 | 2931 |
+
+The runs alternated the two executables for 11 pairs. Each total is the median of the sums within individual runs.
+The in-cache run primed two mirrored blocks of 250 elements at a time. The cold run swept 48 MiB before each operation
+on the whole array. Timing excluded the cache preparation and the checks of the sum, original and reversed elements.

@@ -98,15 +98,15 @@ function boundsOf(bytes Count, signed bool) returns (ast.I128, ast.I128)
 end 'boundsOf'
 
 // documentedSpares is whether the bytes of the scalar t have count patterns in a row that are no value of it: below a
-// range's least value, or past its greatest where the least is the least its bytes hold. A float32 has none in its own
-// bytes, and a number of a word and a value that is no number have as many as a union held as one asks for.
+// range's least value, or past its greatest where the least is the least its bytes hold. A word wraps, so all patterns
+// outside its range are available. A float32 has none in its own bytes.
 function documentedSpares(ms ast.ModuleState, p ast.Project, t ast.TypeID, count Count) returns bool
 	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
 	if kind == ast.TypeKind.float32Range then return false
 	if kind != ast.TypeKind.intRange then return true
 	let entry = ast.typeEntry(ms.types, reads: p.types, t: t)
 	let (bytes, _) = documentedScalar(ms, p: p, t: t)
-	if bytes == documentedWord then return true
+	if bytes == documentedWord then return ast.I128.u64Max().sub(entry.maxVal.sub(entry.minVal)).ge(ast.I128.fromCount(count))
 	let (least, greatest) = boundsOf(bytes, signed: ast.I128.zero().gt(entry.minVal))
 	let patterns = greatest.sub(entry.maxVal) if entry.minVal.eq(least) else entry.minVal.sub(least)
 	return patterns.ge(ast.I128.fromCount(count))
@@ -219,7 +219,8 @@ function bareCases(ms ast.ModuleState, p ast.Project, t ast.TypeID) returns ast.
 end 'bareCases'
 
 // documentedMarker is the word that a register holds for the empty case of the union t, held as its payload, which no value of the payload is:
-// the one below a range's least, past a type's last case or past true, all ones for a float32, and 0 for an address. In the narrow layout it
+// the one below a range's least or above its greatest for a range from i64.min, past a type's last case or past true,
+// all ones for a float32, and 0 for an address. In the narrow layout it
 // is the index of the case where the bytes of the payload have no pattern to spare, and the greatest number they hold where a range's least
 // is the least they hold.
 function documentedMarker(ms ast.ModuleState, p ast.Project, t ast.TypeID) returns Word
@@ -238,11 +239,12 @@ function documentedMarker(ms ast.ModuleState, p ast.Project, t ast.TypeID) retur
 			if entry.minVal.eq(least) then return greatest.toSigned() as Word
 		end 'fewer'
 	end 'narrow'
-	return entry.minVal.sub(ast.I128.one()).toSigned() as Word
+	if entry.minVal.eq(ast.I128.i64Min()) then return wordOf(entry.maxVal.add(ast.I128.one()))
+	return wordOf(entry.minVal.sub(ast.I128.one()))
 end 'documentedMarker'
 
 // expectSpare holds the words that stand for the cases without a payload of a union held as its payload, where each is one word: the
-// first is documentedMarker, and each next one the word past it for a bool or an enum, and below it otherwise.
+// first is documentedMarker, and each next one continues in the same direction away from the values.
 function expectSpare(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, name String)
 	if not ast.heldAsPayload(ms.types, reads: p.types, t: t) or ast.heldAsString(ms.types, reads: p.types, t: t) then return
 	let empties = ast.emptyCaseCount(ms.types, reads: p.types, t: t)
@@ -262,13 +264,13 @@ function expectSpare(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, na
 	end 'indexed'
 	let payload = ast.carriedPayload(ms.types, reads: p.types, t: t)
 	let kind = ast.typeKind(ms.types, reads: p.types, t: payload)
-	let upward = kind == ast.TypeKind.primBool or kind == ast.TypeKind.enumTy
+	let upward = kind == ast.TypeKind.primBool or kind == ast.TypeKind.enumTy or (kind == ast.TypeKind.intRange and ast.typeEntry(ms.types, reads: p.types, t: payload).minVal.eq(ast.I128.i64Min()))
 	var next = want
 	for i in 0 upto empties 'empties'
 		let caseIndex = ast.emptyCaseAt(ms.types, reads: p.types, t: t, ordinal: i)
 		let marker = emptyWord(p, tt: ms.types, t: t, caseIndex: caseIndex)
 		if marker != next then panic("{name}: the empty word of case {caseIndex} is {marker}, not the {next} documented")
-		next = (try next + 1 otherwise panic("a word past a word")) if upward else try next - 1 otherwise panic("a word past a word")
+		next = wordOfBits(wrapAdd(bitsOfWord(next), b: 1 if upward else allBits))
 	end 'empties'
 end 'expectSpare'
 
@@ -568,6 +570,19 @@ test 'the emitted layout of a value held each way is the documented one'
 	expectRepresentatives(ast.LayoutPurpose.proposed, want: narrowLayouts())
 	expectRepresentatives(ast.LayoutPurpose.current, want: wholeLayouts())
 end 'the emitted layout of a value held each way is the documented one'
+
+test 'a word of empty cases runs up from the greatest value or down through the sign bit'
+	var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.linuxX64())
+	var ms = ast.lendProject(p)
+	let above = rangeOf(ms, p: p, low: -9223372036854775808, high: 9223372036854775804)
+	let around = rangeOf(ms, p: p, low: -9223372036854775807, high: 9223372036854775805)
+	for (i, payload) in [above, around].enumerated() 'payloads'
+		let t = unionHolding(ms, name: "Wide{i}", payloads: ast.TypeIDList from [ast.noType, payload, ast.noType, ast.noType])
+		if ast.unionForm(ms.types, reads: p.types, t: t) != ast.UnionForm.unionNiche then panic("a word with room for three empty cases")
+		expectDocumented(ms, p: p, t: t)
+	end 'payloads'
+	ast.giveBack(p, ms: ms)
+end 'a word of empty cases runs up from the greatest value or down through the sign bit'
 
 test 'the emitted layout of random records and unions is the documented one'
 	var seed = 1 as Count

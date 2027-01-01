@@ -258,8 +258,9 @@ function plainPlace(low Word, high Word) returns Place
 end 'plainPlace'
 
 // sparedPlace is plainPlace whose union has empty cases, held as the words from least to most.
-function sparedPlace(low Word, high Word, least Word, most Word) returns Place
+function sparedPlace(low Word, high Word, least Word, most Word, unsigned bool = false) returns Place
 	var place = plainPlace(low, high: high)
+	place.unsigned = unsigned
 	place.admitSpares(least, most: most)
 	return place
 end 'sparedPlace'
@@ -288,6 +289,22 @@ test 'a place lies within another only where the other admits its whole run of s
 	if spared.liesWithin(sparedPlace(0, high: 1000, least: 65534, most: 65535)) then panic("a place lies within one that refuses the first of its spares")
 	if spared.liesWithin(sparedPlace(0, high: 1000, least: 65533, most: 65534)) then panic("a place lies within one that refuses the last of its spares")
 end 'a place lies within another only where the other admits its whole run of spare words'
+
+test 'an integer place admits a run across the first word without losing the payload or admitting a gap'
+	let signed = sparedPlace(minWord + 1, high: maxWord - 3, least: maxWord - 1, most: minWord)
+	let unsigned = sparedPlace(1, high: -4, least: -2, most: 0, unsigned: true)
+	for (place, first, last, gap) in [(signed.clone(), minWord, maxWord, maxWord - 2), (unsigned.clone(), 0 as Word, -1 as Word, -3 as Word)] 'places'
+		if not place.admits(first) or not place.admits(last) or not place.admits(1) then panic("{place.valueText()} lost a word")
+		if place.admits(gap) then panic("{place.valueText()} admitted {gap}")
+		if not place.liesWithin(place) then panic("{place.valueText()} does not cover its own intervals")
+	end 'places'
+	let full = sparedPlace(0, high: -2, least: -1, most: -1, unsigned: true)
+	if not unsigned.liesWithin(full) or full.liesWithin(unsigned) then panic("a full word and a word with a gap")
+	let high = sparedPlace(minWord, high: -1, least: maxWord - 1, most: maxWord, unsigned: true)
+	if not high.admits(maxWord) or high.admits(maxWord - 2) then panic("the word before the sign bit")
+	let above = sparedPlace(minWord, high: maxWord - 1, least: maxWord, most: maxWord)
+	if not signed.liesWithin(above) or above.liesWithin(signed) then panic("a full signed word and a word with a gap")
+end 'an integer place admits a run across the first word without losing the payload or admitting a gap'
 
 // numbersUnion is a union of numbers of 4 bytes at most, which an element keeps as its case index and its payload: a case of
 // first, one of a signed byte, one of a signed pair of bytes, one of a float32 and one that carries nothing.

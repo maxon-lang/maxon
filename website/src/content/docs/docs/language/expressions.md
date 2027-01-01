@@ -289,8 +289,9 @@ Both take a **type** and produce a compile-time `Count`.
     enum of as many cases takes. A union of numbers held in no box takes the number's bytes, twice the bytes of the
     widest of its case's number and its numbers, or `16`: beside a case without a payload, a payload of `int(0 to 254)`
     makes a union of `1` byte, one of `int(0 to u8.max)` a union of `2`, one of `int(i32.min to 0)` a union of `4`, and
-    one of `int(i32.min to i32.max)` or of a `float32` a union of `8`; two cases that each carry a byte make `2`; and a
-    union of a `float`, or of an `int(0 to u64.max)` beside any other number, is `16`. Any other union is `8`.
+    one of `int(i32.min to i32.max)`, `float32` or an 8-byte integer with an unused pattern a union of `8`.
+    A `float` or a full-range 8-byte integer beside an empty case makes `16`. Two cases that each carry a byte
+    make `2`. Any other union is `8`.
   - anything else, such as a `String`, an array or a function value, is `8`, whatever it takes in memory (an array
     element that is a `String` takes 16).
 - Inside a generic body, `sizeof` of any of its type parameters is the size of that parameter's argument: in

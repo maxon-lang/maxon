@@ -1388,7 +1388,7 @@ end 'main'
 ```
 
 <!-- test: sizeof-of-a-union-of-an-integer-at-each-border-of-what-it-holds-itself -->
-A union of an integer and an empty case is no box where the integer's bounds, over every system, fit in 4 bytes: it is the integer, in its bytes, where they have a pattern to spare, and the case index and the integer, in twice as many, where they have none. An integer of 8 bytes is held itself where its lower bound is from -2147483647 to 2147483647 and its upper bound at most `i64.max`; a union of any other range is the integer and then the case's index, 16 bytes at a multiple of 8. The second number of each is a record of such a union and a `bool`.
+A union of an integer and an empty case takes the integer's bytes if its range over every system leaves a pattern for the empty case. Otherwise it takes twice as many bytes. An integer of at most 4 bytes follows the case index, and an integer of 8 bytes precedes it. The second number of each pair is the size of a record of that union and a `bool`.
 ```maxon
 typealias FromLeast = int(i32.min to i32.max)
 
@@ -1560,7 +1560,7 @@ end 'main'
 8 12 4 8 4 8
 4 8 8 12 4 8
 4 8 4 8 8 16
-16 24 16 24 16 24
+8 16 8 16 16 24
 8 12
 ```
 

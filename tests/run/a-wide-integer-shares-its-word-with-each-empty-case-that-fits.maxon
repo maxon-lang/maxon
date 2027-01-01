@@ -1,0 +1,109 @@
+// The second sample and the empty word agree in their low 32 bits. The empty words of Reading cross the signed boundary.
+//> 8 8 8 8 16 16
+//> samples low 1294967295 absent 3000000000
+//> depths missing -9223372036854775808 3000000000
+//> tickets last missing 0 9223372036854775808
+//> readings 0:off 1:-9223372036854775807 2:paused 1:9223372036854775805 3:lost
+typealias Level = int(-3000000000 to 3000000000)
+
+typealias Depth = int(i64.min to 3000000000)
+
+typealias Ticket = int(0 to 18446744073709551614)
+
+typealias Signal = int(-9223372036854775807 to 9223372036854775805)
+
+typealias Signed = int(i64.min to i64.max)
+
+typealias Count = int(0 to u64.max)
+
+union Sample
+	level(n Level)
+	absent
+end 'Sample'
+
+union Sounding
+	missing
+	depth(n Depth)
+end 'Sounding'
+
+union Entry
+	ticket(n Ticket)
+	missing
+end 'Entry'
+
+union Reading
+	off
+	signal(n Signal)
+	paused
+	lost
+end 'Reading'
+
+union Balance
+	amount(n Signed)
+	absent
+end 'Balance'
+
+union Total
+	count(n Count)
+	absent
+end 'Total'
+
+typealias Entries = Map with Count, Entry
+
+let samples = [Sample.level(-3000000000), Sample.level(1294967295), Sample.absent, Sample.level(3000000000)]
+
+let depths = [Sounding.missing, Sounding.depth(i64.min), Sounding.depth(3000000000)]
+
+let readings = [Reading.off, Reading.signal(-9223372036854775807), Reading.paused, Reading.signal(9223372036854775805), Reading.lost]
+
+function showSample(s Sample) returns String
+	return match s 'sample'
+		level(n) gives "low" if n <= -3000000000 else "{n}"
+		absent gives "absent"
+	end 'sample'
+end 'showSample'
+
+function showTicket(e Entry) returns String
+	return match e 'entry'
+		ticket(n) gives "last" if n >= 18446744073709551614 else "{n}"
+		missing gives "missing"
+	end 'entry'
+end 'showTicket'
+
+function main() returns ExitCode
+	print("{sizeof(Sample)} {sizeof(Sounding)} {sizeof(Entry)} {sizeof(Reading)} {sizeof(Balance)} {sizeof(Total)}\n")
+	print("samples")
+	let row = samples.clone()
+	for s in row 'levels'
+		print(" {showSample(s)}")
+	end 'levels'
+	print("\ndepths")
+	for d in depths 'soundings'
+		match d 'sounding'
+			depth(n) then print(" {n}")
+			missing then print(" missing")
+		end 'sounding'
+	end 'soundings'
+	print("\ntickets")
+	var entries = Entries.create()
+	entries.upsert(0, value: Entry.ticket(18446744073709551614))
+	entries.upsert(1, value: Entry.missing)
+	entries.upsert(2, value: Entry.ticket(0))
+	entries.upsert(3, value: Entry.ticket(9223372036854775808))
+	for key in 0 to 3 'keys'
+		let entry = try entries.get(key) otherwise panic("missing key")
+		print(" {showTicket(entry)}")
+	end 'keys'
+	print("\nreadings")
+	for r in readings 'signals'
+		print(" {r.ordinal}:")
+		match r 'reading'
+			signal(n) then print("{n}")
+			off then print("off")
+			paused then print("paused")
+			lost then print("lost")
+		end 'reading'
+	end 'signals'
+	print("\n")
+	return 0
+end 'main'

@@ -110,10 +110,7 @@ export type StorageLayout
 	// stands for its empty case. What a union may use is unionForm's to say.
 	export let niche as Niche
 	let nicheWord as FullRangeInt
-	// spareCount and valuesAbove are the count of the spare patterns that run on from nicheWord, and which side of them the
-	// values lie (SparePatterns).
 	export let spareCount as Count
-	let valuesAbove as bool
 	// indexBytes is the bytes of the case index, the first of a union that keeps one beside its payload, and 0 otherwise.
 	export let indexBytes as Count
 	// view and first are where the places of the parts lie (LayoutView), and parts says which type's contents they are parts of.
@@ -122,12 +119,12 @@ export type StorageLayout
 	let parts as LayoutParts
 
 	static function scalar(kind StorageKind, signed bool, bytes Count, spare Spare) returns StorageLayout
-		return StorageLayout{kind: kind, signed: signed, bytes: bytes, alignment: scalarAlignment(bytes), pointers: HeldPointers.none, wholeWords: bytes mod wordBytes == 0, niche: spare.niche, nicheWord: spare.word, spareCount: spare.count, valuesAbove: spare.valuesAbove, indexBytes: 0, view: 0, first: 0, parts: LayoutParts.ofNone}
+		return StorageLayout{kind: kind, signed: signed, bytes: bytes, alignment: scalarAlignment(bytes), pointers: HeldPointers.none, wholeWords: bytes mod wordBytes == 0, niche: spare.niche, nicheWord: spare.word, spareCount: spare.count, indexBytes: 0, view: 0, first: 0, parts: LayoutParts.ofNone}
 	end 'scalar'
 
 	// held is the layout of a value that is no scalar, and of its parts where parts names their type.
 	static function held(kind StorageKind, room Room, niche Niche = Niche.nicheNone, indexBytes Count = 0, consumes parts LayoutParts = LayoutParts.ofNone, view Count = 0, first Count = 0) returns StorageLayout
-		return StorageLayout{kind: kind, signed: false, bytes: room.bytes, alignment: room.alignment, pointers: room.pointers, wholeWords: room.wholeWords, niche: niche, nicheWord: 0, spareCount: 0, valuesAbove: false, indexBytes: indexBytes, view: view, first: first, parts: parts}
+		return StorageLayout{kind: kind, signed: false, bytes: room.bytes, alignment: room.alignment, pointers: room.pointers, wholeWords: room.wholeWords, niche: niche, nicheWord: 0, spareCount: 0, indexBytes: indexBytes, view: view, first: first, parts: parts}
 	end 'held'
 
 	// spareWord is the word that a read of the spare pattern gives, extended as any value of the type is.
@@ -138,7 +135,7 @@ export type StorageLayout
 	// spares are the first count spare patterns of a scalar, which has at least as many.
 	export function spares(count Count) returns SparePatterns
 		if count > spareCount then panic("ast: {count} spare patterns of a value that has {spareCount}")
-		return SparePatterns.make(nicheWord, upward: niche == Niche.nicheEnum or niche == Niche.nicheBool, count: count, valuesAbove: valuesAbove)
+		return SparePatterns.make(nicheWord, upward: niche == Niche.nicheAbove or niche == Niche.nicheEnum or niche == Niche.nicheBool, count: count)
 	end 'spares'
 
 	// indexMask is the bits of the word of a union that keeps its case index that the index takes.
@@ -220,25 +217,25 @@ function lowBits(count Count) returns Count
 	return try ((1 as Count) shl count) - 1 otherwise panic("ast: a part of a word as wide as one")
 end 'lowBits'
 
-// SparePatterns are count words in a row that no value of a type is and that its bytes hold: word(0), which a read of the
-// spare pattern gives, and the ones that run on from it away from the values. Read as signed words, the values lie all above
-// the run where valuesAbove says so, and all below it otherwise.
+typealias SpareBits = bits(64)
+
+// A run of empty cases may wrap past the sign bit. Its least and greatest are the ends in cyclic order.
 export type SparePatterns
 	let from as FullRangeInt
 	// upward is whether each pattern is the word above the one before it, and below it otherwise.
 	export let upward as bool
 	export let count as Count
-	export let valuesAbove as bool
 
-	static function make(from FullRangeInt, upward bool, count Count, valuesAbove bool) returns SparePatterns
-		return SparePatterns{from: from, upward: upward, count: count, valuesAbove: valuesAbove}
+	static function make(from FullRangeInt, upward bool, count Count) returns SparePatterns
+		return SparePatterns{from: from, upward: upward, count: count}
 	end 'make'
 
 	export function word(at Count) returns FullRangeInt
 		if at >= count then panic("ast: a spare pattern past the last")
-		let by = try at as FullRangeInt otherwise panic("ast: a spare pattern past a word")
-		if upward then return try from + by otherwise panic("ast: a spare pattern past a word")
-		return try from - by otherwise panic("ast: a spare pattern past a word")
+		let start = from as SpareBits
+		let by = at as SpareBits
+		let pattern = start + by if upward else start - by
+		return pattern as FullRangeInt
 	end 'word'
 
 	export function least() returns FullRangeInt
@@ -250,16 +247,13 @@ export type SparePatterns
 	end 'greatest'
 end 'SparePatterns'
 
-// Spare is a spare pattern: its niche, and the word that a read of it gives where it is a scalar's or an address's. count
-// and valuesAbove are those of the scalar's patterns that start at it (SparePatterns), and 0 where they are not asked for.
 type Spare
 	let niche as Niche
 	let word as FullRangeInt
 	let count as Count
-	let valuesAbove as bool
 
-	static function make(niche Niche, word FullRangeInt, count Count = 0, valuesAbove bool = false) returns Spare
-		return Spare{niche: niche, word: word, count: count, valuesAbove: valuesAbove}
+	static function make(niche Niche, word FullRangeInt, count Count = 0) returns Spare
+		return Spare{niche: niche, word: word, count: count}
 	end 'make'
 
 	static function none() returns Spare
@@ -270,6 +264,7 @@ type Spare
 		return match niche 'niche'
 			nicheNull or
 			nicheBelow or
+			nicheAbove or
 			nicheEnum or
 			nicheBool or
 			nicheHigh gives word
@@ -658,6 +653,25 @@ export function emptyPatterns(p Project, tt TypeSlot, t TypeID) returns SparePat
 	return layout.spares(emptyCaseCount(tt, reads: p.types, t: t))
 end 'emptyPatterns'
 
+// An unwrapped throw needs a word for success. Narrow numbers can use a word outside their storage,
+// and every image of a payload beside its case index has a nonnegative word.
+export function unusedWord(p Project, tt TypeSlot, t TypeID) returns FullRangeInt
+	let layout = try patternedWord(p, tt: tt, t: t) otherwise return -1
+	let empties = emptyCaseCount(tt, reads: p.types, t: t)
+	var least = 0 as FullRangeInt
+	if layout.kind == StorageKind.integer or layout.kind == StorageKind.pattern 'integer'
+		if layout.bytes == wordBytes then return layout.spares(layout.spareCount).word(empties)
+		let payload = carriedPayload(tt, reads: p.types, t: t)
+		let low = typeEntry(tt, reads: p.types, t: payload).minVal.toSigned()
+		if low < least then least = low
+	end 'integer'
+	if empties > 0 'spared'
+		let lowest = layout.spares(empties).least()
+		if lowest < least then least = lowest
+	end 'spared'
+	return try least - 1 otherwise panic("ast: no free word below a narrow number")
+end 'unusedWord'
+
 // indexedWord is the layout of a word of the union t that keeps its case's index beside the payload, in the code that p is
 // compiled to. It throws for every other type.
 export function indexedWord(p Project, tt TypeSlot, t TypeID) returns StorageLayout throws Miss
@@ -889,7 +903,6 @@ function currentScalar(tt TypeSlot, reads TypeTable, t TypeID, bytes Count, targ
 	var ty = t
 	if isNicheUnion(tt, reads: reads, t: t, within: within) 'union'
 		let carried = carriedPayload(tt, reads: reads, t: t, within: within)
-		// A whole word has spare patterns past the values of any payload but a float32, which has one.
 		if carried == noType or wholeSpare(tt, reads: reads, t: carried).count < emptyCaseCount(tt, reads: reads, t: t) then return currentCased(tt, reads: reads, t: t)
 		ty = carried
 	end 'union'
@@ -911,23 +924,18 @@ function currentCased(tt TypeSlot, reads TypeTable, t TypeID) returns StorageLay
 	return StorageLayout.held(StorageKind.cases, room: Room.make(wordBytes, alignment: wordBytes / 2, pointers: HeldPointers.none), indexBytes: index.bytes)
 end 'currentCased'
 
-// wordSpares is more spare patterns than a union has empty cases, as a whole word has past the values of a bool, of an enum
-// and of every number of four bytes at most but a float32. A union of a wider number is held as it only where the number's
-// own bytes have a pattern for each empty case (unionForm).
+// A whole word has more spare patterns past a bool or enum than a union has empty cases.
 let wordSpares = 2147483647 as Count
 
-// wholeSpare is the spare pattern of a scalar held in a word (scalarNiche).
 function wholeSpare(tt TypeSlot, reads TypeTable, t TypeID) returns Spare
-	let niche = scalarNiche(tt, reads: reads, t: t)
-	return match niche 'niche'
-		nicheBelow gives Spare.make(niche, word: typeEntry(tt, reads: reads, t: t).minVal.sub(I128.one()).toSigned(), count: wordSpares, valuesAbove: true)
-		nicheEnum gives ordinalSpare(typeEntry(tt, reads: reads, t: t).cases.count(), count: wordSpares)
-		nicheBool gives Spare.make(niche, word: boolSpareWord, count: wordSpares)
-		nicheHigh gives Spare.make(niche, word: highSpareWord, count: 1, valuesAbove: true)
-		nicheNone gives Spare.none()
-		nicheNull or
-		nicheString gives panic("ast: the niche of a scalar is never an address's or a String's")
-	end 'niche'
+	let kind = typeKind(tt, reads: reads, t: t)
+	if kind == TypeKind.primBool then return Spare.make(Niche.nicheBool, word: boolSpareWord, count: wordSpares)
+	if kind == TypeKind.enumTy 'ordinal'
+		return ordinalSpare(typeEntry(tt, reads: reads, t: t).cases.count(), count: wordSpares)
+	end 'ordinal'
+	if kind == TypeKind.float32Range then return Spare.make(Niche.nicheHigh, word: highSpareWord, count: 1)
+	if kind == TypeKind.intRange then return integerWords(portableBounds(tt, reads: reads, t: t))
+	return Spare.none()
 end 'wholeSpare'
 
 // ordinalSpare is the spare patterns past the last of cases cases, count of them.
@@ -1064,7 +1072,7 @@ function boundedStorage(kind StorageKind, bounds IntBounds) returns StorageLayou
 		bytes = bytes * 2
 	end 'wider'
 	if not storageHolds(bytes, signed: signed, bounds: bounds) then panic("ast: no word holds both {bounds.lo.toString()} and {bounds.hi.toString()}")
-	return StorageLayout.scalar(kind, signed: signed, bytes: bytes, spare: spareBelow(bounds, bytes: bytes, stored: storageBounds(bytes, signed: signed)))
+	return StorageLayout.scalar(kind, signed: signed, bytes: bytes, spare: integerWords(bounds) if bytes == wordBytes else spareBelow(bounds, stored: storageBounds(bytes, signed: signed)))
 end 'boundedStorage'
 
 function storageHolds(bytes Count, signed bool, bounds IntBounds) returns bool
@@ -1091,17 +1099,24 @@ export function scalarHolds(bytes Count, signed bool, value FullRangeInt) return
 	return value >= low and value < high
 end 'scalarHolds'
 
-// spareBelow is the patterns below the least of bounds, where the storage stored, of bytes bytes, has more than they take:
-// of a least value that is the storage's own, from its greatest down, which the pattern below wraps to. Of a word's storage
-// they are those that wordsBelow counts, which run on below 0.
-function spareBelow(bounds IntBounds, bytes Count, stored IntBounds) returns Spare
+// Every unused word belongs to the same cyclic run. For an unsigned range starting at zero,
+// the predecessor is the word of all ones, also the immediate -1.
+function integerWords(bounds IntBounds) returns Spare
+	let count = u64MaxCount - bounds.hi.sub(bounds.lo).lo
+	if count == 0 then return Spare.none()
+	if bounds.lo.eq(I128.i64Min()) 'above'
+		return Spare.make(Niche.nicheAbove, word: bounds.hi.add(I128.one()).toSigned(), count: count)
+	end 'above'
+	return Spare.make(Niche.nicheBelow, word: u64BitsToSigned(bounds.lo.sub(I128.one()).lo), count: count)
+end 'integerWords'
+
+// A narrow load extends its stored bits, so the run stops at the edge of its storage.
+function spareBelow(bounds IntBounds, stored IntBounds) returns Spare
 	if bounds.same(stored) then return Spare.none()
 	let least = bounds.lo.eq(stored.lo)
 	let value = stored.hi.clone() if least else bounds.lo.sub(I128.one())
-	let word = value.toSigned() if value.fitsI64() else u64BitsToSigned(value.lo)
-	var count = wordsBelow(bounds)
-	if bytes < wordBytes then count = stored.hi.sub(bounds.hi).lo if least else bounds.lo.sub(stored.lo).lo
-	return Spare.make(Niche.nicheBelow, word: word, count: count, valuesAbove: I128.fromInt(word).lt(bounds.lo))
+	let count = stored.hi.sub(bounds.hi).lo if least else bounds.lo.sub(stored.lo).lo
+	return Spare.make(Niche.nicheBelow, word: value.toSigned(), count: count)
 end 'spareBelow'
 
 // wordsFrom is how many words from first on the unsigned storage stored holds.

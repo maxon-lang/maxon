@@ -11,24 +11,24 @@ category: ownership
 
 A union with a payload is stored without a heap box of its own where one of these holds:
 
-- it has two cases, one carrying a value and one carrying nothing, and the value is held with the empty case
-  beside it or in a pattern of its bits that no value has. A record, an array or another box address has 0; a
-  `String` or a `Character` has a pattern of its two words. An enum, a `bool` and an integer of at most 4 bytes
-  take the value's bytes where those have a pattern to spare, and the case's index and the value where they have
-  none, as every `float32` does. An integer of 8 bytes is held so where its lower bound is from -2147483647 to
-  2147483647 and its upper bound at most `i64.max`;
-- its cases each carry at most one number (an integer, `bits`, a `bool`, an enum or a float), at least one of them
-  carries one, and one is wider than 4 bytes: two words, the payload and then the case's index, whatever its count
-  of cases. One carrying case beside empty ones whose integer has spare values below its least for each of them
-  keeps the form above or the box;
-- otherwise, it has at most seven cases, each carrying no payload or exactly one value that is the address of
+- It has two cases, one carrying a value and one carrying nothing, and a pattern of the value's bits stands for
+  the empty case. A record, an array or another box address has 0. A `String` or a `Character` has a pattern of
+  its two words.
+- Its cases each carry at most one number (an integer, `bits`, a `bool`, an enum or a float), and at least one
+  carries one. If just one case carries a number and its bytes have a spare pattern for each empty case, the union
+  takes that number's bytes. An 8-byte integer can use every pattern outside its range, counting down from one below
+  its least value with wraparound, or up from one above its greatest value if the least is `i64.min`. With too few
+  patterns or several payload cases, the union keeps the case index beside the payload. The index comes first if
+  each number fits in 4 bytes.
+  With a wider number the union takes two words, first the payload and then the index.
+- It has at most seven cases, each carrying no payload or exactly one value that is the address of
   a box (a record, an array, a map, a function value, an interface value, a frozen value, a service handle or a
-  promise): one machine word holding the payload's address and, in its low three bits, the case's key, its
+  promise). One machine word holds the payload's address and, in its low three bits, the case's key, its
   declaration position counted from one. A case with no payload is the key alone.
 
 Making such a union allocates nothing but the payload; dropping one releases the payload it holds. A union with
 no payload at all is a bare tag. Any other union keeps the heap box: one with a case of two payloads, one with
-eight or more cases that is not held as two words, one with a payload that is a number, a `bool`, an enum, a
+eight or more cases with a nonnumeric payload, one with a payload that is a number, a `bool`, an enum, a
 `String`, a `Character`, another union or a reply where the union is none of the forms above, and the compiler's
 own request and reply unions. The forms behave alike: the same ownership, the same `match`, the same diagnostics.
 
@@ -7317,7 +7317,7 @@ off, left, zero, none, only 1, missing, never
 ```
 
 <!-- test: a-thrown-union-of-one-number-and-empty-cases-allocates-nothing -->
-A thrown union of this kind is its word counted from below the least that it may be, so throwing it, catching it and throwing it again allocate nothing. A union whose one number fills 8 bytes leaves no word to say that nothing failed, and is a box while it is thrown.
+Where the union leaves a word unused, a throw counts from that word so that 0 means success. Throwing, catching and throwing again allocate nothing. If the number and the empty cases together use every word, a throw uses a box. An empty case shares a box in the executable.
 ```maxon
 // native-only: heapCounts
 typealias Level = int(0 to 1000)

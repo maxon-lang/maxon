@@ -955,7 +955,8 @@
   record whose fields take 8 bytes each. It differs for a narrower range, a `bits(n)` narrower than 64 or an enum, each of
   which maxon counts at 8, and for the records and tuples that hold one; and where maxon's value is its inline layout: a
   `String` is 8 here and 56 bytes there, an array 8 and not maxon's 48-byte record, and an inline packed record (all `let`
-  fields fitting 64 bits) the sum of its padded fields rather than one word. `sizeof(byte)` has no meaning, since there is no
+  fields fitting 64 bits) the sum of its padded fields rather than one word. An 8-byte integer beside empty cases takes
+  8 bytes when the range leaves a pattern for every empty case and 16 otherwise. `sizeof(byte)` has no meaning, since there is no
   `byte` type.
 - Tuples (see "Tuples" in SUBSET.md): a tuple is owned by one variable like a `type`'s record and not shared by reference counting, so
   assigning it moves it and `.clone()` copies it. A tuple whose every element is a value with nothing to drop (an integer, a

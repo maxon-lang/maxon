@@ -178,7 +178,7 @@ function thrownCase(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	if errDrop != ast.noType 'owned'
 		let value = unwrappedError(l, p: p, ms: ms, err: err, errDrop: errDrop)
 		let tag = unionTag(l, p: p, ms: ms, t: thrown, v: value)
-		emitDropReg(l, p: p, ms: ms, src: value, ty: thrown)
+		dropValue(l, p: p, ms: ms, v: value, t: thrown)
 		return tag
 	end 'owned'
 	let value = binConst(l, op: BinOp.binSub, a: err, value: bias, unsigned: true)
@@ -248,10 +248,7 @@ function numberTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.T
 	let empties = ast.emptyCaseCount(ms.types, reads: p.types, t: t)
 	if empties == 0 then return konst(l, value: 0 as Word)
 	if empties == 1 then return markerTag(l, p: p, ms: ms, t: t, word: v, marker: emptyWord(p, tt: ms.types, t: t, caseIndex: ast.emptyCaseAt(ms.types, reads: p.types, t: t, ordinal: 0)))
-	let patterns = severalPatterns(p, tt: ms.types, t: t)
-	let first = konst(l, value: patterns.word(0) as Word)
-	let past = wrappingBin(l, op: BinOp.binSub, a: v if patterns.upward else first, b: first if patterns.upward else v, unsigned: true)
-	let isEmpty = compareWith(l, op: CmpOp.cmpLt, a: past, value: try empties as Word otherwise panic("ir: a count of cases past a word"), unsigned: true)
+	let (isEmpty, past) = testPatterns(l, p: p, tt: ms.types, t: t, v: v, op: CmpOp.cmpLt)
 	let carrier = ast.carrierCase(ms.types, reads: p.types, t: t)
 	let emptyIndex = emptyCaseIndex(l, ordinal: past, carrier: carrier, empties: empties)
 	let carrierIndex = konst(l, value: try carrier as Word otherwise panic("ir: a case index is out of range"))
@@ -260,11 +257,14 @@ function numberTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.T
 	return tag
 end 'numberTag'
 
-// severalPatterns are the spare patterns of a union t held as its payload's number that has two or more cases without a
-// payload, which its bytes have a pattern for each of.
-function severalPatterns(p ast.Project, tt ast.TypeSlot, t ast.TypeID) returns ast.SparePatterns
-	return try ast.emptyPatterns(p, tt: tt, t: t) otherwise panic("ir: a union of two empty cases whose payload has no spare pattern")
-end 'severalPatterns'
+// Empty words can straddle the sign bit. Only their unsigned distance from the first is ordered by case.
+function testPatterns(mutates l Lowerer, p ast.Project, tt ast.TypeSlot, t ast.TypeID, v Reg, op CmpOp) returns (Reg, Reg)
+	let patterns = try ast.emptyPatterns(p, tt: tt, t: t) otherwise panic("ir: a union of two empty cases whose payload has no spare pattern")
+	let first = konst(l, value: patterns.word(0) as Word)
+	let past = wrappingBin(l, op: BinOp.binSub, a: v if patterns.upward else first, b: first if patterns.upward else v, unsigned: true)
+	let count = try patterns.count as Word otherwise panic("ir: a count of cases past a word")
+	return (compareWith(l, op: op, a: past, value: count, unsigned: true), past)
+end 'testPatterns'
 
 // indexIn is the case index of word, which keeps it below its payload in the bits mask.
 function indexIn(mutates l Lowerer, word Reg, mask Count) returns Reg
@@ -311,10 +311,7 @@ function comparesWord(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) return
 	end 'form'
 end 'comparesWord'
 
-// carrierTest is 1 where v, a value of the union t held as a number or as its payload's managed word, is its case caseIndex,
-// which carries a payload, and 0 where it is not. Where the union has one such case: it always is with no other case, the word
-// is not the one of the only other case, and of more, which have no index beside the payload, the values lie all on one side
-// of their spare patterns.
+// A single empty case takes one comparison even when its payload shares a word with a case index.
 function carrierTest(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg, caseIndex Count) returns Reg
 	let isSole = ast.carriedPayload(ms.types, reads: p.types, t: t) != ast.noType
 	let empties = ast.emptyCaseCount(ms.types, reads: p.types, t: t)
@@ -324,9 +321,8 @@ function carrierTest(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast
 		let index = indexIn(l, word: v, mask: image.indexMask())
 		return compareWith(l, op: CmpOp.cmpEq, a: index, value: try caseIndex as Word otherwise panic("ir: a case index is out of range"), unsigned: false)
 	end 'indexed'
-	let patterns = severalPatterns(p, tt: ms.types, t: t)
-	if patterns.valuesAbove then return compareWith(l, op: CmpOp.cmpGt, a: v, value: patterns.greatest() as Word, unsigned: false)
-	return compareWith(l, op: CmpOp.cmpLt, a: v, value: patterns.least() as Word, unsigned: false)
+	let (carries, _) = testPatterns(l, p: p, tt: ms.types, t: t, v: v, op: CmpOp.cmpGe)
+	return carries
 end 'carrierTest'
 
 // dropPending drops the values in flight from index from to index to, newest first.
@@ -489,7 +485,13 @@ end 'isEmptyCase'
 function wrappedError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, t ast.TypeID, written WrittenCase, at ast.NodeID) returns Reg
 	if not errorWrapped(ms.types, reads: p.types, t: t) then return value
 	if ast.emptyCaseCount(ms.types, reads: p.types, t: t) == 0 or not ast.isCopyable(ms.types, reads: p.types, copyable: p.builtins.copyableTy, t: t) then return errorBox(l, p: p, ms: ms, value: value, t: t)
-	if ast.unionForm(ms.types, reads: p.types, t: t) == ast.UnionForm.unionPair then return wrappedPair(l, p: p, ms: ms, value: value, t: t, written: written, at: at)
+	let form = ast.unionForm(ms.types, reads: p.types, t: t)
+	if form == ast.UnionForm.unionPair or form == ast.UnionForm.unionNiche 'number'
+		return match written 'case'
+			written(caseIndex) gives writtenNumber(l, p: p, ms: ms, value: value, t: t, caseIndex: caseIndex, at: at)
+			unwritten gives unwrittenNumber(l, p: p, ms: ms, value: value, t: t, at: at)
+		end 'case'
+	end 'number'
 	let paths = branchOnEmpty(l, p: p, ms: ms, t: t, v: value)
 	let datum = datumReg(l, d: emptyErrorDatum(p, tt: ms.types, t: t))
 	let constant = copiedError(l, p: p, ms: ms, box: datum, t: t)
@@ -509,45 +511,39 @@ function constantOrNewBox(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	return fetch(l, slot: boxes)
 end 'constantOrNewBox'
 
-// wrappedPair is wrappedError of a union held as a number and its case's word, one case of which carries nothing: the box
-// that the throw's written case says, or that only the value says.
-function wrappedPair(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, t ast.TypeID, written WrittenCase, at ast.NodeID) returns Reg
-	return match written 'case'
-		written(caseIndex) gives writtenPair(l, p: p, ms: ms, value: value, t: t, caseIndex: caseIndex, at: at)
-		unwritten gives unwrittenPair(l, p: p, ms: ms, value: value, t: t, at: at)
-	end 'case'
-end 'wrappedPair'
-
-// writtenPair is wrappedPair of the case that the throw writes out: the case's box of the table (emptyErrorDatum) where it
-// carries nothing, and a new box where it carries a number, with no test of which case the value is.
-function writtenPair(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, t ast.TypeID, caseIndex Count, at ast.NodeID) returns Reg
+function writtenNumber(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, t ast.TypeID, caseIndex Count, at ast.NodeID) returns Reg
 	if payloadsOf(ms.types, reads: p.types, owner: t, caseIndex: caseIndex) > 0 then return errorBox(l, p: p, ms: ms, value: value, t: t)
 	let index = konst(l, value: try caseIndex as Word otherwise panic("ir: a case index is out of range"))
 	let entry = errorEntry(l, p: p, ms: ms, t: t, index: index, at: at)
 	return replacedByStatic(l, p: p, ms: ms, value: value, box: entry, t: t)
-end 'writtenPair'
+end 'writtenNumber'
 
-// unwrittenPair is wrappedPair of a case that only the value says: the error is the box that the table (emptyErrorDatum)
-// has at the value's tag where that box holds a case's word, as one of a case without a payload does, and a new box where it
-// holds 0.
-function unwrittenPair(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, t ast.TypeID, at ast.NodeID) returns Reg
-	let tag = pairTag(l, v: value)
+function unwrittenNumber(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, t ast.TypeID, at ast.NodeID) returns Reg
+	let tag = unionTag(l, p: p, ms: ms, t: t, v: value)
 	let entry = errorEntry(l, p: p, ms: ms, t: t, index: tag, at: at)
-	let tuple = errorBoxType(ms, p: p, t: t)
-	let place = fieldOf(l, p: p, ms: ms, owner: tuple, index: 0)
-	let held = readField(l, obj: entry, offset: recordFieldOffset(p, tt: ms.types, owner: tuple, index: 0), kind: kindOfType(p, ms: ms, t: t), place: place)
-	let word = pairWordOf(l, v: held)
-	let carries = compareWith(l, op: CmpOp.cmpEq, a: word, value: 0 as Word, unsigned: false)
+	let carries = tableCarries(l, p: p, ms: ms, t: t, tag: tag, entry: entry)
 	let made = l.b.newBlock()
 	let constant = l.b.newBlock()
 	let join = l.b.newBlock()
 	branch(l, cond: carries, ifTrue: made, ifFalse: constant, next: constant)
 	let taken = replacedByStatic(l, p: p, ms: ms, value: value, box: entry, t: t)
 	return constantOrNewBox(l, p: p, ms: ms, constant: taken, made: made, join: join, value: value, t: t)
-end 'unwrittenPair'
+end 'unwrittenNumber'
 
-// errorEntry is the box of the data of the case at index of a thrown error of the union t held as a number and its case's
-// word, lent by the union's table (emptyErrorDatum), which the function builds once however many throws of t it makes.
+// A pair's table reserves a zero case word for carriers. A scalar can use every word, but has only one carrier.
+function tableCarries(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, tag Reg, entry Reg) returns Reg
+	if ast.unionForm(ms.types, reads: p.types, t: t) == ast.UnionForm.unionNiche 'scalar'
+		let carrier = try ast.carrierCase(ms.types, reads: p.types, t: t) as Word otherwise panic("ir: a case index is out of range")
+		return compareWith(l, op: CmpOp.cmpEq, a: tag, value: carrier, unsigned: false)
+	end 'scalar'
+	let tuple = errorBoxType(ms, p: p, t: t)
+	let place = fieldOf(l, p: p, ms: ms, owner: tuple, index: 0)
+	let held = readField(l, obj: entry, offset: recordFieldOffset(p, tt: ms.types, owner: tuple, index: 0), kind: kindOfType(p, ms: ms, t: t), place: place)
+	let word = pairWordOf(l, v: held)
+	return compareWith(l, op: CmpOp.cmpEq, a: word, value: 0 as Word, unsigned: false)
+end 'tableCarries'
+
+// The function builds the table once however many throws of t it makes.
 function errorEntry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, index Reg, at ast.NodeID) returns Reg
 	var item as Count
 	if let slot = try l.errorTables.find(t as Count) 'built'
@@ -574,7 +570,7 @@ end 'copiedError'
 
 // replacedByStatic is the box of the data that holds the words of value, of the union t, which the throw ends.
 function replacedByStatic(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, box Reg, t ast.TypeID) returns Reg
-	emitDropReg(l, p: p, ms: ms, src: value, ty: t)
+	dropValue(l, p: p, ms: ms, v: value, t: t)
 	return copiedError(l, p: p, ms: ms, box: box, t: t)
 end 'replacedByStatic'
 

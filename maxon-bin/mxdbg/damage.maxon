@@ -104,10 +104,26 @@ function registerRefusal(what String, i Count, figure MxdbgIndex, bounds DamageB
 	throw MxdbgFlaw.broken("{what} {i} names register {number}, which {bounds.triple} does not have")
 end 'registerRefusal'
 
+function optionalSiteRefusal(r MxdbgReader, records MxdbgTable, i Count, field Count, what String) throws MxdbgFlaw
+	let site = r.word(records, i: i, field: field)
+	try mxdbgOptionalIndexRefusal(what, i: i, index: site, count: r.sites.count, past: "names a site past the table")
+end 'optionalSiteRefusal'
+
 function typesDamage(r MxdbgReader) throws MxdbgFlaw
 	for i in 0 upto r.types.count 'types'
-		if r.windowOf(r.types, i: i, firstField: MxdbgTypeFieldFirst, countField: MxdbgTypeFieldCount).stop > r.fields.count then throw MxdbgFlaw.broken("type {i}'s fields reach past the field table")
+		let fields = r.windowOf(r.types, i: i, firstField: MxdbgTypeFieldFirst, countField: MxdbgTypeFieldCount)
+		if fields.stop > r.fields.count then throw MxdbgFlaw.broken("type {i}'s fields reach past the field table")
 		try mxdbgOptionalIndexRefusal("type", i: i, index: r.word(r.types, i: i, field: MxdbgTypeElementTypeId), count: r.types.count, past: "names an element type past the type table")
+		let flags = r.word(r.types, i: i, field: MxdbgTypeFlags)
+		if (flags and MxdbgTypeFlagCaseWords) != 0 'caseWords'
+			try caseWordsRefusal(i, kind: r.word(r.types, i: i, field: MxdbgTypeKindWord), size: r.word(r.types, i: i, field: MxdbgTypeSize), flags: flags)
+			let bytes = try r.consts.count * MxdbgConstEntrySize otherwise panic("mxdbg: constant words past memory")
+			for k in fields.first upto fields.stop 'cases'
+				let offset = r.word(r.fields, i: k, field: MxdbgFieldOffset)
+				if offset as Count mod MxdbgConstEntrySize != 0 then throw MxdbgFlaw.broken("field {k} names an unaligned case word")
+				try constantWordRefusal("field", i: k, offset: offset, bytes: bytes)
+			end 'cases'
+		end 'caseWords'
 	end 'types'
 end 'typesDamage'
 
@@ -228,7 +244,7 @@ function localDamage(r MxdbgReader, i Count, f Count, codeStart MxdbgIndex, code
 		let cases = r.word(r.types, i: r.word(r.locals, i: i, field: MxdbgLocalTypeId) as Count, field: MxdbgTypeFieldCount) as Count
 		if mxdbgPayloadCaseOf(flags as MxdbgIndex) >= cases then throw MxdbgFlaw.broken("local {i} has the payload of a case past those of its type")
 	end 'payload'
-	try mxdbgOptionalIndexRefusal("local", i: i, index: r.word(r.locals, i: i, field: MxdbgLocalSite), count: r.sites.count, past: "names a site past the table")
+	try optionalSiteRefusal(r, records: r.locals, i: i, field: MxdbgLocalSite, what: "local")
 	try mxdbgLocalScopeRefusal(i, start: r.word(r.locals, i: i, field: MxdbgLocalScopeStart), stop: r.word(r.locals, i: i, field: MxdbgLocalScopeEnd), codeStart: codeStart, codeEnd: codeEnd, f: f)
 	if locKind == MxdbgLocKind.register then try registerRefusal("local", i: i, figure: value, bounds: bounds)
 	if locKind == MxdbgLocKind.remade then try remadeDamage(r, i: i, offset: value as Count, bounds: bounds)
@@ -267,7 +283,7 @@ end 'heldDamage'
 function placesDamage(r MxdbgReader) throws MxdbgFlaw
 	for i in 0 upto r.places.count 'places'
 		try mxdbgIndexRefusal("statement place", i: i, index: r.word(r.places, i: i, field: MxdbgPlaceFileId), count: r.files.count, past: "names a file past the file table")
-		try mxdbgOptionalIndexRefusal("statement place", i: i, index: r.word(r.places, i: i, field: MxdbgPlaceSite), count: r.sites.count, past: "names a site past the table")
+		try optionalSiteRefusal(r, records: r.places, i: i, field: MxdbgPlaceSite, what: "statement place")
 		let flags = r.word(r.places, i: i, field: MxdbgPlaceFlags)
 		if not mxdbgNamesPlaceWhen(flags) then throw MxdbgFlaw.broken("statement place {i} has flags {flags}, which this compiler does not read")
 		if r.windowOf(r.places, i: i, firstField: MxdbgPlaceUnsettledFirst, countField: MxdbgPlaceUnsettledCount).stop > r.unsettled.count then throw MxdbgFlaw.broken("statement place {i} has unsettled locals past their table")
@@ -278,7 +294,7 @@ end 'placesDamage'
 
 function unsettledDamage(r MxdbgReader) throws MxdbgFlaw
 	for i in 0 upto r.unsettled.count 'unsettled'
-		try mxdbgOptionalIndexRefusal("unsettled local", i: i, index: r.word(r.unsettled, i: i, field: MxdbgUnsettledSite), count: r.sites.count, past: "names a site past the table")
+		try optionalSiteRefusal(r, records: r.unsettled, i: i, field: MxdbgUnsettledSite, what: "unsettled local")
 	end 'unsettled'
 end 'unsettledDamage'
 

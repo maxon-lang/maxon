@@ -758,9 +758,14 @@ are declared. So `value(n Level) / missing / unknown` over `int(0 to 1000)` take
 `unknown` 65534; the empty cases of a union over a `bool` are 2 and 3, over an enum of three cases 3 and 4, and over
 `int(-5 to 5)` -6 and -7, and one over `int(i32.min to 0)` takes 4 bytes. An `int(1 to 255)` has one pattern, 0; an
 `int(0 to u8.max)`, an `int(0 to u32.max)`, an `ExitCode` and a `float32` have none (only the whole range of `float32`
-fills its bytes: one of a narrower range has patterns outside it, NaN among them, and no union uses them). An integer of 8
-bytes has its patterns below its least value, which run on below 0, where its upper bound is at most `i64.max`, its lower
-bound at most 2147483647 and the last pattern used at least -2147483648; a `float` and a `bits(64)` have none.
+fills its bytes: one of a narrower range has patterns outside it, NaN among them, and no union uses them). A `float` and a
+`bits(64)` have none.
+
+An integer of 8 bytes can use every pattern outside its range. The empty cases count down from one below the lower
+bound, wrapping from 0 to `u64.max` for an unsigned range and from `i64.min` to `i64.max` for a signed one. If the
+lower bound is `i64.min`, they count up from one above the upper bound instead. So `value(n Level) / missing` over
+`int(-3000000000 to 3000000000)` takes 8 bytes, with -3000000001 for `missing`. The same union over
+`int(i64.min to i64.max)` or `int(0 to u64.max)` takes 16 bytes because every pattern is a value.
 
 **The case and its number.** The number of the case takes 1 byte for up to 256 cases, 2 for up to 65536 and 4 above. So two
 cases that each carry a byte take 2 bytes, a `u16` beside an `i8` 4, a `float32` beside an `int(0 to u32.max)` 8, and a
@@ -773,10 +778,10 @@ take 16 bytes and no box.
 A union of two cases, one that carries a value and one that carries nothing, holds the value itself, with no box, where the
 value is a record, an array, a `String`, among others.
 
-This holds wherever the value is: a variable, a parameter, a result, an element, a field, a tuple, a capture, a
-message or a `Map` value. A thrown one of two words is in a box while it is thrown, one shared value of the program's data
-for a case with no payload. Any other thrown union of numbers is thrown with no allocation, but for a union of one case
-whose number fills 8 bytes (a `float`, a `bits(64)`, an `int(0 to u64.max)`), which is in a box while it is thrown.
+This holds for variables, parameters, results, elements, fields, tuples, captures, messages and `Map` values.
+A thrown union of numbers needs a box if it takes two words or leaves no word to signal success. The latter includes
+a single case carrying a `float`, a `bits(64)` or an `int(0 to u64.max)`, and a union whose empty cases use every
+spare pattern of an 8-byte integer. A case with no payload uses a shared box in the program's data.
 
 Otherwise, a union of at most seven cases, each with no payload
 or exactly one heap value (a record, an array, a map, a function value, an interface value, a frozen value, a

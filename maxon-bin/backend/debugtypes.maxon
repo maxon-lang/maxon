@@ -169,7 +169,8 @@ export type UnitDebugTypes
 			if entry.hasElement then element = idOf(ids, at: entry.element)
 			w.addType(entry.name, kind: entry.kind, size: mxdbg.mxdbgWord(entry.size), align: mxdbg.mxdbgWord(entry.align), elementTypeId: element, flags: entry.flag)
 			for f in entry.fieldFirst upto self.fieldEnd(at) 'fields'
-				w.addField(self.fieldAt(f).name, offset: mxdbg.mxdbgWord(self.fieldAt(f).offset), typeId: idOf(ids, at: self.fieldAt(f).ref))
+				let field = self.fieldAt(f)
+				w.addField(field.name, offset: field.offset, typeId: idOf(ids, at: field.ref))
 			end 'fields'
 		end 'types'
 		return ids
@@ -412,7 +413,9 @@ type DebugTypes
 		if let layout = try ast.indexedWord(p, tt: ms.types, t: t) 'indexed'
 			flag = mxdbg.MxdbgTypeFlagIndexed
 			align = layout.payloadStart()
-		end 'indexed'
+		end 'indexed' else if kind == mxdbg.MxdbgTypeKindUnionWord and taken == wordSize and ast.unionForm(ms.types, reads: p.types, t: t) == ast.UnionForm.unionNiche 'caseWords'
+			flag = flag or mxdbg.MxdbgTypeFlagCaseWords
+		end 'caseWords'
 		var payloads = project.CountList.create(0)
 		var several = project.CountList.create(0)
 		for c in 0 upto cases 'cases'
@@ -599,10 +602,6 @@ function unionKind(form ast.UnionForm) returns mxdbg.MxdbgIndex
 	end 'form'
 end 'unionKind'
 
-// offsetBytes is the bytes of a field's offset, and wordOffsetModulus its modulus, which the word that stands for a case is
-// truncated to.
-let offsetBytes = 4 as Count
-
 let wordOffsetModulus = 4294967296 as ir.Word
 
 // caseWord is the offset the debug info gives the case caseIndex of t: its case index, except in a union held as its
@@ -624,17 +623,10 @@ function caseWord(p ast.Project, ms ast.ModuleState, t ast.TypeID, kind mxdbg.Mx
 	end 'form'
 end 'caseWord'
 
-// markerOffset is the offset the debug info gives the word that stands for an empty case of a union that takes bytes: its low
-// 32 bits. A debugger reads it back as a read of the union's bytes extends them, signed or not, and as a signed 32 bits where
-// the union takes a word (debugger caseWord).
+// A narrow union's marker is extended from the union's own bytes by the reader.
 function markerOffset(marker ir.Word, bytes Count, signed bool) returns Count
-	var read = bytes
-	var isSigned = signed
-	if bytes >= ast.wordBytes 'word'
-		read = offsetBytes
-		isSigned = true
-	end 'word'
-	if not ast.scalarHolds(read, signed: isSigned, value: marker as FullRangeInt) 'unread'
+	if bytes == wordSize then return ir.bitsOfWord(marker)
+	if not ast.scalarHolds(bytes, signed: signed, value: marker as FullRangeInt) 'unread'
 		panic("backend: the word {marker} of an empty case is not one that a debugger reads back from an offset")
 	end 'unread'
 	if marker < 0 then return try (marker + wordOffsetModulus) as Count otherwise panic("backend: a niche past an offset")

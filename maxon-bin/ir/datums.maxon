@@ -776,18 +776,15 @@ function datumTaggedValue(mutates b DatumBuild, p ast.Project, mutates ms ast.Mo
 	return DatumValue.whole(DatumWord.taggedBoxOf(boxIndex(held), key: key))
 end 'datumTaggedValue'
 
-// emptyCaseWord is the value of the case caseIndex, which carries nothing, of the union t held as its payload's address or
-// String words, or as a number and its case's word: the null form's 0, the String niche or the pair of the number 0, each
-// as the part that says what it holds.
 function emptyCaseWord(p ast.Project, tt ast.TypeSlot, t ast.TypeID, caseIndex Count) returns DatumWord
 	return match ast.unionForm(tt, reads: p.types, t: t) 'form'
 		unionNull gives DatumWord.make(DatumPart.nullNiche, value: emptyWord(p, tt: tt, t: t, caseIndex: caseIndex))
+		unionNiche gives DatumWord.make(DatumPart.scalar, value: emptyWord(p, tt: tt, t: t, caseIndex: caseIndex))
 		unionString gives DatumWord.make(DatumPart.stringNiche, value: 0 as Word)
 		unionPair gives DatumWord.pairOf(0 as Word, caseIndex: caseIndex)
 		unionBoxed or
 		unionCases or
-		unionNiche or
-		unionTagged gives panic("ir: a union not held as its payload's address, String words or pair has no empty word")
+		unionTagged gives panic("ir: an empty word of a union not held as a payload or a pair")
 	end 'form'
 end 'emptyCaseWord'
 
@@ -810,41 +807,39 @@ function caseBoxDatum(caseIndex Count, bytes Count) returns Datum
 	return oneWordDatum("case {caseIndex}", word: DatumWord.make(DatumPart.scalar, value: wordAt(caseIndex)), bytes: bytes)
 end 'caseBoxDatum'
 
-// emptyErrorDatum is the boxes of the data that a thrown error of the union t, held in a box of its own (errorWrapped), is
-// in where it is a case without a payload, each the box of the one-element tuple errorBoxType makes. A union held as its
-// payload's address or String words has one such case and one box. Of one held as a number and its case's word the datum is
-// a table, an array of the addresses of one box for each case, by the case's index: the box of a case without a payload
-// holds it (emptyCaseWord), and that of a case with one, which no error is ever in, a word of 0 where a case's word is. The
-// boxes lie in one run of the data, so one range test says whether a box is one of them. The first two name no type, so the
-// executable holds one of each word; a table is one per union.
+// The boxes lie in one run of the data, so one range test says whether a box is one of them. A null or String niche
+// needs only one box shared across types. Numeric errors can have several empty cases, each with its own box.
 export function emptyErrorDatum(p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID) returns Datum
+	if ast.emptyCaseCount(tt, reads: p.types, t: t) == 0 then panic("ir: a thrown error with no case without a payload has no box of the data")
 	let form = ast.unionForm(tt, reads: p.types, t: t)
 	// A tuple of one takes what its element does.
 	let bytes = ast.emittedStride(p, tt: tt, t: t, holding: ast.formKind(tt, reads: p.types, t: t))
 	let symbol = match form 'form'
 		unionNull gives "error null"
 		unionString gives "error niche"
-		unionPair gives "error pairs {ast.typeLinkNameIn(p, tt: tt, reads: p.types, t: t)}"
+		unionPair or
+		unionNiche gives "error numbers {ast.typeLinkNameIn(p, tt: tt, reads: p.types, t: t)}"
 		unionBoxed or
 		unionCases or
-		unionNiche or
 		unionTagged gives panic("ir: an error of no box of its own has no box of the data")
 	end 'form'
-	if form == ast.UnionForm.unionPair then return errorTableDatum(p, tt: tt, t: t, symbol: symbol, bytes: bytes)
-	if ast.emptyCaseCount(tt, reads: p.types, t: t) == 0 then panic("ir: a thrown error with no case without a payload has no box of the data")
+	if form == ast.UnionForm.unionPair or form == ast.UnionForm.unionNiche 'table'
+		let part = DatumPart.pair if form == ast.UnionForm.unionPair else DatumPart.scalar
+		return errorTableDatum(p, tt: tt, t: t, symbol: symbol, bytes: bytes, part: part)
+	end 'table'
 	var word = emptyCaseWord(p, tt: tt, t: t, caseIndex: ast.emptyCaseAt(tt, reads: p.types, t: t, ordinal: 0))
 	word.bytes = bytes
 	return oneWordDatum(symbol, word: word, bytes: bytes)
 end 'emptyErrorDatum'
 
-// errorTableDatum is emptyErrorDatum of a union held as a number and its case's word, whose boxes take bytes bytes each.
-function errorTableDatum(p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID, consumes symbol String, bytes Count) returns Datum
+// A carrier's box is never thrown. Its zero case word distinguishes it from a pair's empty cases (tableCarries).
+function errorTableDatum(p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID, consumes symbol String, bytes Count, part DatumPart) returns Datum
 	var d = Datum.make(symbol)
 	let table = reserveBox(d)
 	var entries = DatumWordList.create(0)
 	let cases = casesOf(tt, reads: p.types, owner: t)
 	for c in 0 upto cases 'cases'
-		var word = DatumWord.make(DatumPart.pair, value: 0 as Word)
+		var word = DatumWord.make(part, value: 0 as Word)
 		if payloadsOf(tt, reads: p.types, owner: t, caseIndex: c) == 0 then word = emptyCaseWord(p, tt: tt, t: t, caseIndex: c)
 		word.bytes = bytes
 		var entry = DatumWord.make(DatumPart.box, value: wordAt(d.boxes.count()))

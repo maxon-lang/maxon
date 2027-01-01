@@ -263,13 +263,12 @@ export type MxdbgWriter
 	end 'addType'
 
 	// addField adds a field of the type added last, addLocal's twin.
-	export function addField(mutates self, name String, offset MxdbgIndex, typeId MxdbgIndex)
-		if types.typeNames.count() == 0 'noTypeYet'
-			panic("MxdbgWriter.addField: a field record was added before any type; a field grows the window of the type it belongs to")
-		end 'noTypeYet'
+	export function addField(mutates self, name String, offset Count, typeId MxdbgIndex)
+		let flags = try types.typeFlags.last() otherwise panic("MxdbgWriter.addField: a field record was added before any type")
+		let placed = self.addWideConstant(offset) if (flags and MxdbgTypeFlagCaseWords) != 0 else mxdbgWord(offset)
 		let fieldName = self.intern(name)
 		types.fieldNames.push(fieldName)
-		types.fieldOffsets.push(offset)
+		types.fieldOffsets.push(placed)
 		types.fieldTypes.push(typeId)
 	end 'addField'
 
@@ -318,6 +317,12 @@ export type MxdbgWriter
 		constWords.push(word)
 		return mxdbgWord(at)
 	end 'addConstantWord'
+
+	export function addWideConstant(mutates self, value Count) returns MxdbgIndex
+		let first = self.addConstantWord(mxdbgHalfFigure(value, high: false))
+		_ = self.addConstantWord(mxdbgHalfFigure(value, high: true))
+		return first
+	end 'addWideConstant'
 
 	// addConstantData adds data, a whole number of constant words, after those there are.
 	export function addConstantData(mutates self, data ByteArray)
@@ -598,6 +603,7 @@ export type MxdbgWriter
 	function requireTypes() throws MxdbgFlaw
 		for i in 0 upto types.typeNames.count() 'types'
 			try mxdbgOptionalIndexRefusal("type", i: i, index: types.typeElementAt(i), count: types.typeNames.count(), past: "names an element type past the type table")
+			try caseWordsRefusal(i, kind: table.itemAt(types.typeKinds, at: i), size: table.itemAt(types.typeSizes, at: i), flags: table.itemAt(types.typeFlags, at: i))
 		end 'types'
 		for i in 0 upto types.fieldNames.count() 'fields'
 			try mxdbgIndexRefusal("field", i: i, index: types.fieldTypeAt(i), count: types.typeNames.count(), past: "names a type past the type table")

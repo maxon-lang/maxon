@@ -5527,8 +5527,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   offsets, `union` with a field per case at its case index typed by its payload, `array` with its element type; a case that
   holds several values is typed by an `inPlaceStruct` named `<values>`, of that union and case alone, its fields the values
   under their names at their offsets from the first), a union held as a word
-  that word (`unionWord`, its cases without a payload at the word that stands for each: the case index, or the niche; one that is the image of
-  a case index and a payload says so by a flag, and a reader takes the payload from as many bytes up as its type has), a union
+  that word (`unionWord`, each empty case identified by its index or its spare pattern, the full 64-bit word in
+  the constant data at the case's field offset in bytes where `MxdbgTypeFlagCaseWords` is set, the index below
+  the payload where `MxdbgTypeFlagIndexed` is set), a union
   held as its payload's String words those words (`unionString`, this compiler's, its cases at their case indexes, which a reader
   tells apart by the String niche), a union held as a pair those two words (`unionPair`, this compiler's, each case at the
   word that says it, which a reader compares with the second word, the number being the first, read as its case's type),
@@ -5555,7 +5556,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   is the variable's address, which `byAddress` (this compiler's) says. `payload` (this compiler's) says of a union that its location has
   the payload of the case that carries one, as a call has it, from which the debugger makes the word (`carryingWord`). `parameter` (this compiler's) marks each record of a
   parameter of the function, and none of a body inlined into it: what a closure captured is no parameter of its body.
-- **The sidecar** has maxon's layout (`maxon-bin/mxdbg/format.maxon`, its figures the `sidecar` rows of `abi.tsv`), format version 25: a 184-byte header (the target, the
+- **The sidecar** uses version 26 of maxon's layout (`maxon-bin/mxdbg/format.maxon`, its figures the `sidecar` rows of `abi.tsv`). It holds a 184-byte header (the target, the
   build id, the root as an absolute path whatever its spelling on the command line, the image base, the compiler), the files (each named by `mxdbg.MxdbgSourcePlaces.recordedName` and read back by its
   `sourcePath`, one pair over `mxdbg.rootDirectory`: a file of a tier of the library by the tier's directory and its path below it,
   `runtime/<file>`, `stdlib/<path>` or `scriptlib/<path>` as maxon names them, read from that tier of the compiler that reads the
@@ -7585,17 +7586,15 @@ bounds over every system, so that a union has one shape on every target, except 
 which reads the bytes of the target. The walk of a union's cases that answers them is kept with its form
 (`ast.rememberUnion`), so that a question about one case of a union of many costs no walk of the others.
 
-**N.** With no other case the union is the bare number. Otherwise each case without a payload is a spare pattern of the
-number's bytes: the words that no value of it is, from its niche on, away from its values (`ast.SparePatterns`: a `Count`'s
--1 and no other, an `int(0 to 1000)`'s 65535 down to 1001, an `int(-5 to 5)`'s -6 down to -128, an enum's words from its
-case count, a bool's from 2, and of an integer of 8 bytes the words below its least value down to -2147483648, which run on
-below 0). The j-th case without a payload, in the order of declaration, is the j-th of them (`ast.emptyPatterns`). An integer
-of 8 bytes has such words only where its least value is from -2147483647 to 2147483647 and its greatest at most `i64.max`
-(`wordsBelow` in `ast/holding.maxon`): a failure hands on the union's word plus `ir.errorBias`, which wraps one to 0, "no
-failure", only for a range that spans nearly a whole word, and the debug info says an empty case's word in an offset of 32
-bits (`markerOffset`). A float32 and a float have no spare pattern. For two or more cases without a payload the patterns are
-those of the number's bytes by its bounds over every system, so that the words are the same on every target; `ExitCode`,
-whose bytes differ, has none.
+**N.** With no other case the union is the bare number. The empty cases take spare patterns of the number's bytes
+in declaration order (`ast.emptyPatterns`). The patterns of an `int(0 to 1000)` run from 65535 down to 1001, those
+of an `int(-5 to 5)` from -6 down to -128, an enum's up from its case count and a bool's up from 2.
+
+For an 8-byte integer, `integerWords` in `ast/storage.maxon` counts the unused words as `u64.max - (hi - lo)`.
+The run starts at `lo - 1` and descends, wrapping at 64 bits. If `lo` is `i64.min`, it starts at `hi + 1` and ascends.
+For example, a range from `i64.min + 1` to `i64.max - 2` has three spare words in order, `i64.min`, `i64.max` and
+`i64.max - 1`. A `Count`, a float32 and a float have no spare pattern. For two or more empty cases the compiler uses
+the bounds over every system so that the words are the same on every target. `ExitCode`, whose bytes differ, has none.
 
 **I.** The index takes the bytes of an enum of as many cases, 1 for up to 256 of them, 2 for up to 65536 and 4 above, and
 every case's payload lies at one offset, the width of the widest of the index and the payloads, which is also the union's
@@ -7645,19 +7644,18 @@ store through the address writes those bytes alone and leaves the second word. T
 as one immortal object of the number and the word (`kindPair`), and marks the address of a pair's number, so that a load or
 a store through it moves the number's own bytes alone.
 
-Thrown, a union in the null form, in the String form or a pair is held in a box of its own (`ir.errorWrapped`, the box a
-one-element tuple of the union), since the error channel's 0 says no failure and a word is all it hands on: the throw makes
-it, and the handler that names the error takes the union out and frees it. A case without a payload, a
-constant (the null form's 0, the String niche, the number 0 with that case's word), is thrown in a box of the data that
-holds it (`ir.emptyErrorDatum`). A null or String form has one such case and one box, the datum `error null` or
-`error niche`, whatever the union. A union held as a pair has a table for each union, the datum `error pairs <union>`: an
-array of box addresses by case index, and after it one box for each case, that of a case with a payload holding 0 where a
-case's word is, which no error does. A throw that writes its case out reads the table at that index with no test; a throw
-of a value reads it at the value's tag and takes that box where its case word is not 0, and makes a box where it is. A
-function builds the table once however many throws of the union it makes, and a throw's code is the same whatever the count
-of cases. The box's copy is itself and its drop frees nothing (the error box's routines test that its address lies in the
-datum, `ir.staticErrorBox`), and the handler of a null or String form makes the case anew rather than move it out, as that of
-a pair copies its two words, so the throw allocates nothing.
+The error channel hands on one word and reserves 0 for success. A throw boxes a union in the null form, the String form,
+a pair or a number whose union uses every word (`ir.errorWrapped`). The box holds a one-element tuple of the union.
+The handler that names the error takes out the union and frees the box. An empty case uses a shared box in the
+program's data (`ir.emptyErrorDatum`), so throwing it allocates nothing. The box's copy is itself and its drop frees
+nothing. The routines recognise its address in the datum (`ir.staticErrorBox`).
+
+A null or String form has one such case and one box, the datum `error null` or `error niche`, whatever the union.
+For a numeric union with empty cases the datum `error numbers <union>` holds an array of box addresses by case index,
+followed by one box per case. A throw that names its case takes the shared box for an empty case and makes a box
+for a payload. A throw of a value reads the table at the value's tag. For a pair, a case word of 0 in the table
+identifies a case with a payload. For a scalar, every word can occur, so the throw compares the tag with the index
+of the sole case that carries a payload. The function builds the table once however many throws of the union it makes.
 
 A union of none of the shapes above, of at most seven cases
 (`ast.mostTaggedCases`) each with no payload or one payload that `taggedPayload` takes, is one tagged word
@@ -7676,17 +7674,22 @@ with a payload that no form above takes (a union or an unbound type parameter ha
 union is boxed).
 
 A union held as its case index or as `unionNiche` holds nothing to drop, so it is a scalar of the IR. No case needs an
-allocation. An array keeps each in the bytes that the layout gives it. Of shape N, a match tests a case by one compare of
-the word: a case without a payload by its pattern, and the case that carries by which side of the patterns the word lies on,
-which one test serves an arm that names every case without a payload. The tag, which the ordinal, the name and a raw value
-read, is how far the word lies past the first pattern, the index of that empty case where that is below their count and the
-carrier's otherwise, by one compare and one select (`ir.numberTag`). Of shape I, the tag is the index in the word, a case
-without a payload is told by the whole word and a case with one by its index. A thrown error of either shape is its word
-plus a bias that makes it nonzero, as an enum's case plus 1 is (`ir.errorBias`): 1 for I, whose word is never all ones. A
-union of one case whose number fills 8 bytes with no spare pattern (`ast.leavesNoWord`) is thrown in a box as a pair is.
-The debug info gives both shapes the kind `unionWord`. Of N, each case without a payload is at the word that stands for it;
-of I (`MxdbgTypeFlagIndexed`), each case is at its index, the type's alignment is the offset of the payload, and a debugger
-reads the index below it before it reads the payload, by the type of that case.
+allocation. An array keeps each in the bytes that the layout gives it. For N, a match compares the word with the
+pattern of an empty case. With one empty case the opposite test identifies the payload. With several, the unsigned
+distance from the first pattern in the direction of the run, modulo 2⁶⁴, identifies an empty case if it is below their
+count. Otherwise the word is a payload. The same distance gives the ordinal among the empty cases, which
+`ir.numberTag` maps to the case index, accounting for the position of the payload case. For I, the tag is the index
+in the word. A match tests an empty case by the whole word and a payload case by its index.
+
+A thrown error of either shape that leaves a word free adds a bias to its word (`ir.errorBias`). The bias is the
+negation of an unused word modulo 2⁶⁴, so only that unused word would give 0. For N over an 8-byte integer,
+`ast.unusedWord` takes the first spare pattern past the empty cases. For I the bias is 1 because the word is never
+all ones. When the payload and empty cases together use every word (`ast.leavesNoWord`), the throw uses a box.
+
+The debug info gives both shapes the kind `unionWord`. For N each empty case has its own pattern. Where N takes
+8 bytes, `MxdbgTypeFlagCaseWords` directs the reader to the full word in the constant data. For I
+(`MxdbgTypeFlagIndexed`), the debugger reads the index below the payload, then reads the payload at the offset
+given by the type's alignment, using that case's type.
 
 Code that depends on a union's form matches on every member of `ast.UnionForm`, with no default arm, or asks the one
 predicate of its question: `ast.heldAsBox` (a box of its case index and payload), `ast.heldAsPayload` (its payload's own

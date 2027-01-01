@@ -169,11 +169,10 @@ function errorWrapped(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) return
 	end 'form'
 end 'errorWrapped'
 
-// payloadLeavesNoWord is whether the union t, held as a word, is its one payload and that number leaves no word to say no
-// failure with. A payload kept beside its case's index leaves one, as its word is an image of both.
+// A case index beside its payload leaves room for success. A payload on its own can use the last spare for an empty case.
 function payloadLeavesNoWord(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
 	let carried = ast.carriedPayload(tt, reads: reads, t: t)
-	return carried != ast.noType and ast.leavesNoWord(tt, reads: reads, t: carried)
+	return carried != ast.noType and ast.leavesNoWord(tt, reads: reads, t: carried, empties: ast.emptyCaseCount(tt, reads: reads, t: t))
 end 'payloadLeavesNoWord'
 
 // staticErrorBox is whether a box of the type box may be a box of the data that a thrown error is in a case without a
@@ -186,15 +185,12 @@ export function staticErrorBox(tt ast.TypeSlot, reads ast.TypeTable, box ast.Typ
 	return errorWrapped(tt, reads: reads, t: t) and ast.emptyCaseCount(tt, reads: reads, t: t) > 0
 end 'staticErrorBox'
 
-// errorBias is what a thrown error of the union or enum t adds to its word, so that the word a failure hands on is
-// never 0, which says no failure: 1 for a case index, and past the least word of a union held as a word. It is 0 for a
-// union held in a box, one an error box wraps (errorWrapped), whose address is never 0, and one held as a tagged word,
-// whose key is never 0.
+// Only an unused word may become 0, which says success. Box addresses and tagged words already exclude 0.
 function errorBias(p ast.Project, tt ast.TypeSlot, t ast.TypeID) returns Word
 	if ast.typeKind(tt, reads: p.types, t: t) != ast.TypeKind.unionTy then return 1
 	return match ast.unionForm(tt, reads: p.types, t: t) 'form'
 		unionCases gives 1 as Word
-		unionNiche gives 0 as Word if errorWrapped(tt, reads: p.types, t: t) else nicheBias(p, tt: tt, t: t)
+		unionNiche gives 0 as Word if errorWrapped(tt, reads: p.types, t: t) else negateWord(ast.unusedWord(p, tt: tt, t: t) as Word)
 		unionBoxed or
 		unionNull or
 		unionString or
@@ -202,20 +198,6 @@ function errorBias(p ast.Project, tt ast.TypeSlot, t ast.TypeID) returns Word
 		unionTagged gives 0 as Word
 	end 'form'
 end 'errorBias'
-
-// nicheBias is errorBias of a union held as its payload's number: past the least word that it is, of a value or of a case
-// without a payload, or 1 where its word is an image of its case index and its payload, which is no word below 0.
-function nicheBias(p ast.Project, tt ast.TypeSlot, t ast.TypeID) returns Word
-	let patterns = try ast.emptyPatterns(p, tt: tt, t: t) otherwise return 1
-	let payload = ast.carriedPayload(tt, reads: p.types, t: t)
-	var least = 0 as Word
-	if ast.typeKind(tt, reads: p.types, t: payload) == ast.TypeKind.intRange then least = ast.typeEntry(tt, reads: p.types, t: payload).minVal.toSigned() as Word
-	if patterns.count > 0 'spared'
-		let lowest = patterns.least() as Word
-		if lowest < least then least = lowest
-	end 'spared'
-	return try 1 - least otherwise panic("ir: an error bias past a word")
-end 'nicheBias'
 
 // fieldsOf is how many fields the record owner has, an instance's as its origin declares them.
 export function fieldsOf(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID) returns Count

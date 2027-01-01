@@ -46,7 +46,7 @@ function constantWriter() returns mxdbg.MxdbgWriter
 	addPairAndEither(w, pairAt: 7, voidAt: 2)
 	addStructOfTwo(w, name: "Holder", size: 24, first: "items", firstType: 5, second: "label", secondType: 3)
 	w.addType("Opaque", kind: mxdbg.MxdbgTypeKindManagedRecord, size: 8, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
-	let big = addWideConstant(w, value: 12345678901)
+	let big = w.addWideConstant(12345678901)
 	let greeting = addConstantText(w, text: greetingText)
 	let title = addConstantText(w, text: titleText)
 	let tile = addConstantWords(w, words: squareThree())
@@ -56,7 +56,7 @@ function constantWriter() returns mxdbg.MxdbgWriter
 	let strings = addConstantWords(w, words: [constantAddressOf(greeting), longTextWord(greetingText), 0x6968, inlineE])
 	let names = addConstantWords(w, words: [2, 2, constantAddressOf(strings)])
 	let pair = addConstantWords(w, words: [10, 20])
-	let beyond = addWideConstant(w, value: pastEveryProgram)
+	let beyond = w.addWideConstant(pastEveryProgram)
 	addOverMain(w, name: "limit", kind: mxdbg.MxdbgLocKind.constant, value: 7, typeId: 0, flags: 0)
 	addOverMain(w, name: "big", kind: mxdbg.MxdbgLocKind.constant, value: big, typeId: 0, flags: mxdbg.MxdbgLocalFlagConstantWords)
 	addAddressOverMain(w, name: "tile", offset: tile, typeId: 1, flags: mxdbg.MxdbgLocalFlagIndirect)
@@ -120,7 +120,7 @@ end 'addReturnStub'
 
 // addUnion adds a union held in a box as the type at, whose case empty carries nothing, the void type after it, and whose
 // case carried, at offset, carries a value of the type payload.
-function addUnion(mutates w mxdbg.MxdbgWriter, name String, size mxdbg.MxdbgIndex, at mxdbg.MxdbgIndex, carried String, offset mxdbg.MxdbgIndex, payload mxdbg.MxdbgIndex)
+function addUnion(mutates w mxdbg.MxdbgWriter, name String, size mxdbg.MxdbgIndex, at mxdbg.MxdbgIndex, carried String, offset Count, payload mxdbg.MxdbgIndex)
 	w.addType(name, kind: mxdbg.MxdbgTypeKindUnion, size: size, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
 	w.addField("empty", offset: 0, typeId: try at + 1 otherwise panic("a type past the index"))
 	w.addField(carried, offset: offset, typeId: payload)
@@ -144,8 +144,8 @@ end 'addStructOfTwo'
 function addPairAndEither(mutates w mxdbg.MxdbgWriter, pairAt mxdbg.MxdbgIndex, voidAt mxdbg.MxdbgIndex)
 	addStructOfTwo(w, name: "Pair", size: 16, first: "a", firstType: 0, second: "b", secondType: 0)
 	w.addType("Either", kind: mxdbg.MxdbgTypeKindUnionTagged, size: 8, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
-	w.addField("empty", offset: mxdbg.mxdbgWord(ast.taggedKeyOf(0)), typeId: voidAt)
-	w.addField("first", offset: mxdbg.mxdbgWord(ast.taggedKeyOf(1)), typeId: pairAt)
+	w.addField("empty", offset: ast.taggedKeyOf(0), typeId: voidAt)
+	w.addField("first", offset: ast.taggedKeyOf(1), typeId: pairAt)
 end 'addPairAndEither'
 
 // squareThree is the box of the Shape square 3: the case word, then the payload.
@@ -153,18 +153,11 @@ function squareThree() returns project.CountList
 	return [2, 3]
 end 'squareThree'
 
-// addWideConstant adds a constant past a figure as its two halves, and is where the first is in the constant data.
-function addWideConstant(mutates w mxdbg.MxdbgWriter, value Count) returns mxdbg.MxdbgIndex
-	let first = w.addConstantWord(mxdbg.mxdbgHalfFigure(value, high: false))
-	_ = w.addConstantWord(mxdbg.mxdbgHalfFigure(value, high: true))
-	return first
-end 'addWideConstant'
-
 // addConstantWords adds words one after another to the constant data, and is where the first is.
 function addConstantWords(mutates w mxdbg.MxdbgWriter, words project.CountList) returns mxdbg.MxdbgIndex
-	let first = addWideConstant(w, value: try words.get(0) otherwise panic("constant data of no words"))
+	let first = w.addWideConstant(try words.get(0) otherwise panic("constant data of no words"))
 	for i in 1 upto words.count() 'words'
-		_ = addWideConstant(w, value: words.get(i))
+		_ = w.addWideConstant(words.get(i))
 	end 'words'
 	return first
 end 'addConstantWords'
@@ -352,7 +345,7 @@ function splitStructSidecar() returns mxdbg.MxdbgReader
 	w.addType("Found", kind: mxdbg.MxdbgTypeKindUnion, size: 24, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
 	w.addField("hit", offset: 0, typeId: 2)
 	w.addField("miss", offset: 1, typeId: 5)
-	let hiLen = addWideConstant(w, value: inlineE)
+	let hiLen = w.addWideConstant(inlineE)
 	addOverMain(w, name: "gone", kind: mxdbg.MxdbgLocKind.optimizedOut, value: 0, typeId: 3, flags: 0, pieceOffset: mxdbg.MxdbgWholeLocal)
 	addOverMain(w, name: "rec", kind: mxdbg.MxdbgLocKind.register, value: 0, typeId: 3, flags: 0, pieceOffset: 0)
 	addOverMain(w, name: "rec", kind: mxdbg.MxdbgLocKind.constant, value: 22, typeId: 3, flags: 0, pieceOffset: 8)
@@ -569,11 +562,24 @@ end 'addNumberType'
 
 // addWordUnion adds a union held as a word of size bytes, whose case some carries a value of the type carried and whose case none is the
 // word empty. Of one that keeps its case's index below the payload, some is the case of the index 1, and empty the index of none.
-function addWordUnion(mutates w mxdbg.MxdbgWriter, name String, size mxdbg.MxdbgIndex, flags mxdbg.MxdbgIndex, carried mxdbg.MxdbgIndex, empty mxdbg.MxdbgIndex)
+function addWordUnion(mutates w mxdbg.MxdbgWriter, name String, size mxdbg.MxdbgIndex, flags mxdbg.MxdbgIndex, carried mxdbg.MxdbgIndex, empty Count)
 	w.addType(name, kind: mxdbg.MxdbgTypeKindUnionWord, size: size, align: 1, elementTypeId: mxdbg.MxdbgNoElementType, flags: flags)
 	w.addField("some", offset: 1, typeId: carried)
 	w.addField("none", offset: empty, typeId: 1)
 end 'addWordUnion'
+
+test 'an empty word and a payload that agree in their low half show distinct cases'
+	var w = mainSidecarWriter()
+	w.addType(voidPayloadName, kind: mxdbg.MxdbgTypeKindPrimitive, size: 0, align: 1, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+	addNumberType(w, name: "Low", size: 8, flags: mxdbg.MxdbgTypeFlagSigned)
+	let marker = 0xFFFFFFFF4D2FA1FF as Count
+	addWordUnion(w, name: "MaybeLow", size: 8, flags: mxdbg.MxdbgTypeFlagSigned or mxdbg.MxdbgTypeFlagCaseWords, carried: 2, empty: marker)
+	addSlots(w, slots: [("absent", -16, 3), ("present", -8, 3)])
+	let reader = readSidecar(w)
+	let host = WordMemory.of(splitFramePointer - 16, words: [marker, 0x4D2FA1FF])
+	let reading = readingOf(FrameRegisters.held(splitRegisters(splitFramePointer)))
+	expectSplitPaths(host, reader: reader, reading: reading, paths: ["absent", "present", "present.some"], wanted: ["none|", "some|", "1294967295|"])
+end 'an empty word and a payload that agree in their low half show distinct cases'
 
 // absentSidecar is the sidecar of main with the locals absent and present, unions held as four bytes whose case with no value is the word of
 // their every bit, nothing and least, the case index and the payload of one of a signed byte, ones, an array of records of one byte in
@@ -730,7 +736,7 @@ let taggedBoxAddress = 0x1000 as Count
 function taggedSidecar() returns mxdbg.MxdbgReader
 	var w = mainSidecarWriter()
 	addPairAndEither(w, pairAt: 1, voidAt: 3)
-	w.addField("second", offset: mxdbg.mxdbgWord(ast.taggedKeyOf(2)), typeId: 1)
+	w.addField("second", offset: ast.taggedKeyOf(2), typeId: 1)
 	w.addType("void", kind: mxdbg.MxdbgTypeKindPrimitive, size: 0, align: 1, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
 	addOverMain(w, name: "none", kind: mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgWord(ast.taggedKeyOf(0)), typeId: 2, flags: 0)
 	addOverMain(w, name: "one", kind: mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgWord(plus(taggedBoxAddress, by: ast.taggedKeyOf(1))), typeId: 2, flags: 0)
@@ -1086,7 +1092,7 @@ function anyKindSidecar() returns mxdbg.MxdbgReader
 	var w = mainSidecarWriter()
 	w.addType(voidPayloadName, kind: mxdbg.MxdbgTypeKindPrimitive, size: 0, align: 1, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
 	w.addType("Real", kind: mxdbg.MxdbgTypeKindFloatRanged, size: 8, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: mxdbg.MxdbgTypeFlagSigned)
-	addWordUnion(w, name: "Result", size: 8, flags: 0, carried: 0, empty: 4294967295)
+	addWordUnion(w, name: "Result", size: 8, flags: mxdbg.MxdbgTypeFlagCaseWords, carried: 0, empty: u64.max)
 	w.addType("Handle", kind: mxdbg.MxdbgTypeKindManagedRecord, size: 8, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
 	addStructType(w, name: "Holder", size: 8, inPlace: false)
 	w.addField("result", offset: 0, typeId: 3)

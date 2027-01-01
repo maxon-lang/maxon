@@ -274,6 +274,16 @@ export let MxdbgTypeFlagIndexed = 2 as MxdbgIndex
 // a reader shows the address and never follows it.
 export let MxdbgTypeFlagAddress = 4 as MxdbgIndex
 
+// A field offset under MxdbgTypeFlagCaseWords names the full case word in constant data. The offset alone holds only half.
+export let MxdbgTypeFlagCaseWords = 8 as MxdbgIndex
+
+function caseWordsRefusal(i Count, kind MxdbgIndex, size MxdbgIndex, flags MxdbgIndex) throws MxdbgFlaw
+	if (flags and MxdbgTypeFlagCaseWords) == 0 then return
+	if kind != MxdbgTypeKindUnionWord or size as Count != machineWordBytes or (flags and MxdbgTypeFlagIndexed) != 0 'invalid'
+		throw MxdbgFlaw.broken("type {i} names constant case words without holding a union in a single unindexed word")
+	end 'invalid'
+end 'caseWordsRefusal'
+
 // Where a local is, maxon's: a displacement from the frame pointer, a register by its number in the target's register file
 // (the general ones, then the vector ones), nowhere over its code, a value the figure is (or the constant data at the
 // figure is, MxdbgLocalFlagConstantWords), or the constant address (MxdbgConstantBase) of the data at the figure. This compiler's are
@@ -548,13 +558,17 @@ end 'mxdbgHoldsConstantWords'
 // words constant words.
 function mxdbgConstantRefusal(what String, i Count, kindWord MxdbgIndex, flags MxdbgIndex, figure MxdbgIndex, words Count) throws MxdbgFlaw
 	let bytes = try words * MxdbgConstEntrySize otherwise panic("mxdbg: constant words past memory")
-	if mxdbgHoldsConstantWords(kindWord, flags: flags) and (figure as Count) + machineWordBytes > bytes 'word'
-		throw MxdbgFlaw.broken("{what} {i} names a constant word past the constant table")
-	end 'word'
+	if mxdbgHoldsConstantWords(kindWord, flags: flags) then try constantWordRefusal(what, i: i, offset: figure, bytes: bytes)
 	if kindWord == mxdbgLocKindWord(MxdbgLocKind.constantAddress) and figure as Count >= bytes 'address'
 		throw MxdbgFlaw.broken("{what} {i} names a constant address past the constant table")
 	end 'address'
 end 'mxdbgConstantRefusal'
+
+function constantWordRefusal(what String, i Count, offset MxdbgIndex, bytes Count) throws MxdbgFlaw
+	if (offset as Count) + machineWordBytes > bytes 'past'
+		throw MxdbgFlaw.broken("{what} {i} names a constant word past the constant table")
+	end 'past'
+end 'constantWordRefusal'
 
 // mxdbgMayHoldBase is whether the address of a held element's buffer may have the location kind.
 function mxdbgMayHoldBase(kind MxdbgLocKind) returns bool
