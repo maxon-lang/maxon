@@ -709,8 +709,8 @@ end 'BranchedCall'
 
 typealias BranchedCalls = Array with BranchedCall
 
-// CallTwin is a call of the calmed program: where it stands (callKey), its text, the labels of its arguments and the names it
-// reads.
+// CallTwin is a call of the calmed program: where it stands (callKey), its text as written for a line of no tab, the labels
+// of its arguments and the names it reads.
 type CallTwin
 	var key as String
 	var text as String
@@ -906,12 +906,17 @@ function callTwins(calmedSource String) returns CallTwins
 			if m.tree.kindOf(node) != ast.NodeKind.callExpr then continue 'nodes'
 			let start = callStart(calmedSource, tree: m.tree, call: node)
 			let close = closeOf(calmedSource, open: m.tree.startOf(node) as Count)
-			let text = calmedSource.sliceBytes(start, endPos: close).clone()
+			let text = unindented(calmedSource, from: start, to: close)
 			out.push(CallTwin.make(callKey(m.tree, call: node, within: functionKey(f)), text: text, labels: argumentLabels(m.tree, call: node), names: readNames(m.tree, nodes: subtreeOf(m.tree, root: node))))
 		end 'nodes'
 	end 'functions'
 	return out
 end 'callTwins'
+
+// unindented is the source from from to to, moved from the line that it starts on to a line of no tab.
+function unindented(source String, from Count, to Count) returns String
+	return movedTo(source.sliceBytes(from, endPos: to).clone(), base: leadingTabs(lineBefore(source, at: from)), indent: 0)
+end 'unindented'
 
 // callKey names a call by its function and the name it calls by.
 function callKey(tree ast.Tree, call ast.NodeID, within String) returns String
@@ -941,9 +946,9 @@ function readNames(tree ast.Tree, nodes ast.NodeIDList) returns StringList
 	return names
 end 'readNames'
 
-// twinText is the text of the call's twin: the call of the calmed program that stands where it does, the same of those of its
-// name in its function, where that takes the same labels and reads nothing that the function does not. Else it is the call's
-// own text, so that both values of the choice are the call.
+// twinText is the text of the call's twin, for a line of no tab: the call of the calmed program that stands where it
+// does, the same of those of its name in its function, where that takes the same labels and reads nothing that the function
+// does not. Else it is the call's own text, so that both values of the choice are the call.
 function twinText(tree ast.Tree, call FormableCall, source String, twins CallTwins) returns String
 	let key = callKey(tree, call: call.node, within: call.within.key)
 	var nth = 0 as Count
@@ -951,7 +956,7 @@ function twinText(tree ast.Tree, call FormableCall, source String, twins CallTwi
 		if node == call.node then break 'before'
 		if tree.kindOf(node) == ast.NodeKind.callExpr and callKey(tree, call: node, within: call.within.key) == key then nth = table.successor(nth)
 	end 'before'
-	let own = source.sliceBytes(call.start, endPos: call.close).clone()
+	let own = unindented(source, from: call.start, to: call.close)
 	let names = readNames(tree, nodes: call.within.nodes)
 	for twin in twins 'twins'
 		if twin.key != key then continue 'twins'
@@ -988,8 +993,16 @@ end 'choicePlace'
 // movedTo is text, written for a line of base tabs, on a line of indent tabs: the lines that it goes on over, those of a
 // handler's block among them, keep their depth below it.
 function movedTo(text String, base Count, indent Count) returns String
-	let deeper = try indent - base otherwise panic("fuzz: a call moved out of its line's depth")
-	return text.split("\n").joined(separator: "\n{tabs(deeper)}")
+	var lines = StringList.create(0)
+	for (at, line) in text.split("\n").enumerated() 'lines'
+		if at == 0 or line == "" 'kept'
+			lines.push(line.clone())
+			continue 'lines'
+		end 'kept'
+		if leadingTabs(line) < base then panic("fuzz: a call that goes on above the depth of its line")
+		lines.push("{tabs(indent)}{line.sliceBytes(base, endPos: line.byteLength())}")
+	end 'lines'
+	return lines.joined(separator: "\n")
 end 'movedTo'
 
 // BranchWriter writes the text of a source with its calls branched. A call inside another is written branched in the value
@@ -1033,13 +1046,14 @@ type BranchWriter
 		let own = self.written(call.start, to: call.close, first: table.successor(at), shifts: inside)
 		let started = "{kwAsync} " if self.awaits else ""
 		var value = "{started}{own}"
-		var other = "{started}{call.twin}"
+		let base = leadingTabs(lineBefore(self.source, at: call.start))
+		let twin = movedTo(call.twin, base: 0, indent: base)
+		var other = "{started}{twin}"
 		// A cancel of a choice of starts is written, in the branched form, as the choice of their cancels.
 		if call.cancels and not self.awaits 'cancelled'
 			value = "({kwAsync} {own}).cancel()"
-			other = "({kwAsync} {call.twin}).cancel()"
+			other = "({kwAsync} {twin}).cancel()"
 		end 'cancelled'
-		let base = leadingTabs(lineBefore(self.source, at: call.start))
 		let chosen = self.levelsText(call.levels, upto: call.levels.count(), value: value, other: other, indent: base, base: base)
 		if not self.awaits then return chosen
 		return "{chosen}.cancel()" if call.cancels else "({kwAwait} {chosen})"

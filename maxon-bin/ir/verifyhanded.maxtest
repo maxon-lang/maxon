@@ -21,6 +21,10 @@ enum Passing
 	heldInASlot
 	areaThroughATable
 	areaOfAFunctionValue
+	boxJoinedByABlock
+	boxOfThisPassOrTheLast
+	frameAreaRoundALoop
+	boxesOfTheLastPass
 	lentIntoAPartOfABox
 	endingWhereTheBoxDoes
 	theWholeOfItsOwnArea
@@ -33,6 +37,9 @@ enum Passing
 	lentIntoItsOwnArea
 	noCodeShown
 	errorOfACallInTheArea
+	boxOfTheLastPass
+	boxOfTheLastPassMadeOnOneSide
+	boxOfTheLastPassAtACountedOffset
 end 'Passing'
 
 // taker is a function named name that takes count values of the type t, after a receiver where hasReceiver says so, and
@@ -206,19 +213,110 @@ type Passer
 		_ = self.give(made, into: area)
 	end 'resultAsArgument'
 
-	// joined passes the parameter of a block that one edge gives the other area and one the area of the result, and is the block.
-	function joined(mutates self) returns BlockID
+	// eitherOf ends block in a branch to a new one, which takes one on one side and two on the other, and is that one and what it takes.
+	function eitherOf(mutates self, block BlockID, one Reg, two Reg) returns (BlockID, Reg)
 		let left = b.block()
 		let right = b.block()
 		let join = b.block()
 		let either = b.addressParam(join)
-		let zero = b.konst(start, value: 0)
-		b.branchOn(start, op: CmpOp.cmpEq, left: zero, right: zero, ifTrue: left, ifFalse: right)
-		b.jumpTo(left, target: join, args: regs1(other))
-		b.jumpTo(right, target: join, args: regs1(area))
-		_ = givenArea(b, block: join, callee: step, args: regs1(either), area: area)
+		let zero = b.konst(block, value: 0)
+		b.branchOn(block, op: CmpOp.cmpEq, left: zero, right: zero, ifTrue: left, ifFalse: right)
+		b.jumpTo(left, target: join, args: regs1(one))
+		b.jumpTo(right, target: join, args: regs1(two))
+		return (join, either)
+	end 'eitherOf'
+
+	// joined passes the parameter of a block that one edge gives the other area and one into, the area of the result, and is the block.
+	function joined(mutates self, into Reg) returns BlockID
+		let (join, either) = self.eitherOf(start, one: other, two: into)
+		_ = givenArea(b, block: join, callee: step, args: regs1(either), area: into)
 		return join
 	end 'joined'
+
+	function joinedWithABox(mutates self) returns BlockID
+		let into = self.boxIn(start)
+		return self.joined(into)
+	end 'joinedWithABox'
+
+	// loopOf is the head of a loop that the entry enters with first, and what it takes: the box that the pass before made, and first in the first pass.
+	function loopOf(mutates self, first Reg) returns (BlockID, Reg)
+		let head = b.block()
+		let last = b.addressParam(head)
+		b.jumpTo(start, target: head, args: regs1(first))
+		return (head, last)
+	end 'loopOf'
+
+	// goesRound ends block in a branch to head, the head of a loop, with again, and to the block after the loop, which it gives.
+	function goesRound(mutates self, block BlockID, head BlockID, again RegList) returns BlockID
+		let after = b.block()
+		let zero = b.konst(block, value: 0)
+		let same = b.cmp(block, op: CmpOp.cmpEq, left: zero, right: zero)
+		b.branchWith(block, cond: same, ifTrue: head, trueArgs: again, ifFalse: after, falseArgs: RegList.create(0))
+		return after
+	end 'goesRound'
+
+	// boxIn is the address of a new box that block makes, big enough for a pair.
+	function boxIn(mutates self, block BlockID) returns Reg
+		let box = b.allocated(block, bytes: 16)
+		return fieldIn(b, block: block, obj: box, offset: 0)
+	end 'boxIn'
+
+	// withTheLastBox gives each pass of a loop a box for the result of a call on the box of the pass before, made by the
+	// loop's head, or by a block that the head branches to where aside says so. It is the block after the loop.
+	function withTheLastBox(mutates self, aside bool) returns BlockID
+		let (head, last) = self.loopOf(other)
+		var maker = head
+		if aside 'aside'
+			let skipped = b.block()
+			maker = b.block()
+			let zero = b.konst(head, value: 0)
+			b.branchOn(head, op: CmpOp.cmpEq, left: zero, right: zero, ifTrue: maker, ifFalse: skipped)
+			b.returnsConstant(skipped, value: 0)
+		end 'aside'
+		let into = self.boxIn(maker)
+		_ = givenArea(b, block: maker, callee: step, args: regs1(last), area: into)
+		return self.goesRound(maker, head: head, again: regs1(into))
+	end 'withTheLastBox'
+
+	// atACountedOffset is withTheLastBox of a box of two pairs, the one that a parameter of the loop says being the result's.
+	function atACountedOffset(mutates self) returns BlockID
+		let (head, last) = self.loopOf(other)
+		let (at, offset) = self.countedIn(head)
+		let box = b.allocated(at, bytes: 32)
+		let whole = fieldIn(b, block: at, obj: box, offset: 0)
+		let into = b.bin(at, op: BinOp.binAdd, left: whole, right: offset, fail: noBlock)
+		_ = givenArea(b, block: at, callee: step, args: regs1(last), area: into)
+		return self.goesRound(at, head: head, again: regs1(into))
+	end 'atACountedOffset'
+
+	// countedIn ends block in a branch to a new one, which takes 0 on one side and 16 on the other, and is that one and the number.
+	function countedIn(mutates self, block BlockID) returns (BlockID, Reg)
+		let join = b.block()
+		let offset = b.param(join)
+		let zero = b.konst(block, value: 0)
+		let second = b.konst(block, value: 16)
+		let same = b.cmp(block, op: CmpOp.cmpEq, left: zero, right: zero)
+		b.branchWith(block, cond: same, ifTrue: join, trueArgs: regs1(zero), ifFalse: join, falseArgs: regs1(second))
+		return (join, offset)
+	end 'countedIn'
+
+	// withEitherBox makes a box on each pass of a loop and gives a call that one or the one of the pass before: where intoEither says so as
+	// the area of its result, beside the old box, and otherwise as its argument, beside the new one. A walk back meets the old one first.
+	function withEitherBox(mutates self, intoEither bool) returns BlockID
+		let (head, last) = self.loopOf(other)
+		let box = self.boxIn(head)
+		let (join, either) = self.eitherOf(head, one: box, two: last)
+		_ = givenArea(b, block: join, callee: step, args: regs1(last if intoEither else either), area: either if intoEither else box)
+		return self.goesRound(join, head: head, again: regs1(box))
+	end 'withEitherBox'
+
+	// roundALoop gives a call the area of its result in the pass before.
+	function roundALoop(mutates self) returns BlockID
+		let (head, last) = self.loopOf(other)
+		let into = areaIn(b, block: head, bytes: 16, box: home)
+		_ = givenArea(b, block: head, callee: step, args: regs1(last), area: into)
+		return self.goesRound(head, head: head, again: regs1(into))
+	end 'roundALoop'
 
 	function throughASlot(mutates self)
 		let (_, held) = b.throughSlot(start, src: area, borrow: true, into: start)
@@ -297,10 +395,14 @@ function passing(mutates p ast.Project, how Passing) returns IrFunction
 		ownArea then f.itsOwnArea()
 		secondArgument then f.besideAnother()
 		earlierResult then f.resultAsArgument()
-		joinedByABlock then last = f.joined()
+		joinedByABlock then last = f.joined(f.area)
 		heldInASlot then f.throughASlot()
 		areaThroughATable then f.throughATable(p, arg: f.area, into: f.area)
 		areaOfAFunctionValue then f.ofAFunctionValue(f.area, into: f.area)
+		boxJoinedByABlock then last = f.joinedWithABox()
+		boxOfThisPassOrTheLast then last = f.withEitherBox(false)
+		frameAreaRoundALoop then last = f.roundALoop()
+		boxesOfTheLastPass then last = f.withEitherBox(true)
 		lentIntoAPartOfABox then f.lendsIntoABox()
 		endingWhereTheBoxDoes then f.intoPart(24, offset: 8)
 		theWholeOfItsOwnArea then f.intoPartOfItsOwn(0)
@@ -313,6 +415,9 @@ function passing(mutates p ast.Project, how Passing) returns IrFunction
 		lentIntoItsOwnArea then f.lendsIntoItsOwn()
 		noCodeShown then f.ofAnUnseenValue()
 		errorOfACallInTheArea then f.errorAsArgument()
+		boxOfTheLastPass then last = f.withTheLastBox(false)
+		boxOfTheLastPassMadeOnOneSide then last = f.withTheLastBox(true)
+		boxOfTheLastPassAtACountedOffset then last = f.atACountedOffset()
 	end 'how'
 	f.b.returnsConstant(last, value: 0)
 	return f.b.b.clone().finish()
@@ -348,14 +453,21 @@ test 'a call is given no argument in the object that its result area lies in'
 	passingRefused(Passing.heldInASlot, fragment: "in the frame area at frame box 0, and argument 0")
 	passingRefused(Passing.areaThroughATable, fragment: "gives 'method' its result area in the frame area at frame box 0, and argument 1")
 	passingRefused(Passing.areaOfAFunctionValue, fragment: "gives 'step' its result area in the frame area at frame box 0, and argument 1")
+	passingRefused(Passing.boxJoinedByABlock, fragment: "in the box made by instruction 2, and argument 0")
 end 'a call is given no argument in the object that its result area lies in'
+
+test 'round a loop a call is given no argument in an object that its result area may lie in'
+	passingRefused(Passing.boxOfThisPassOrTheLast, fragment: "in the box made by instruction 2, and argument 0")
+	passingRefused(Passing.frameAreaRoundALoop, fragment: "in the frame area at frame box 0, and argument 0")
+	passingRefused(Passing.boxesOfTheLastPass, fragment: "in the box made by instruction 2, and argument 0")
+end 'round a loop a call is given no argument in an object that its result area may lie in'
 
 test 'a lent result is given a frame area or the whole of the function s own'
 	passingRefused(Passing.lentIntoAPartOfABox, fragment: "gives 'lender', which lends its result, an area that is neither a frame area nor the whole area")
 end 'a lent result is given a frame area or the whole of the function s own'
 
 test 'a call whose result fits and whose arguments lie in other objects than its area is accepted'
-	for how in [Passing.endingWhereTheBoxDoes, Passing.theWholeOfItsOwnArea, Passing.twoAreas, Passing.twoBoxes, Passing.ownAreaAndAFrameArea, Passing.wordReadFromTheArea, Passing.resultInAnotherArea, Passing.lentIntoAFrameArea, Passing.lentIntoItsOwnArea, Passing.noCodeShown, Passing.errorOfACallInTheArea] 'kept'
+	for how in [Passing.endingWhereTheBoxDoes, Passing.theWholeOfItsOwnArea, Passing.twoAreas, Passing.twoBoxes, Passing.ownAreaAndAFrameArea, Passing.wordReadFromTheArea, Passing.resultInAnotherArea, Passing.lentIntoAFrameArea, Passing.lentIntoItsOwnArea, Passing.noCodeShown, Passing.errorOfACallInTheArea, Passing.boxOfTheLastPass, Passing.boxOfTheLastPassMadeOnOneSide, Passing.boxOfTheLastPassAtACountedOffset] 'kept'
 		var p = irProject()
 		var f = passing(p, how: how)
 		markOrigins(f)

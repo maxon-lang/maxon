@@ -1,45 +1,70 @@
 // What the doors whose cells the seeds take in turn (placeInTurn) are held to.
 
-// CellOfTurn is the text of the cell of a door that a turn takes.
-typealias CellOfTurn = function(Count) returns String
+// CellsOfTurn are the texts of the cells of a door that a turn takes.
+typealias CellsOfTurn = function(Count) returns StringList
 
-// assertEachTaken panics unless a round of seeds takes each of the round cells of what once, and two rounds of the seeds whose awaited or
-// branched form is judged take each.
-function assertEachTaken(what String, round Count, cellOf CellOfTurn)
-	if cellsOfTurns(round, step: 1, cellOf: cellOf) != round then panic("fuzz: a round of seeds writes a cell of {what} twice")
-	let turns = try round * 2 otherwise panic("fuzz: more cells than seeds")
+// assertEachTaken panics unless a round of seeds takes each of the round cells of what once, each seed perTurn of them, and two
+// rounds of the seeds whose awaited or branched form is judged take each.
+function assertEachTaken(what String, round Count, cellsOf CellsOfTurn, perTurn Count = 1)
+	let seeds = try round / perTurn otherwise panic("fuzz: a turn of no cell")
+	if cellsOfTurns(seeds, step: 1, cellsOf: cellsOf) != round then panic("fuzz: a round of seeds writes a cell of {what} twice")
+	let turns = try seeds * 2 otherwise panic("fuzz: more cells than seeds")
 	for step in [awaitedDivisor, branchedDivisor] 'steps'
-		let taken = cellsOfTurns(turns, step: step, cellOf: cellOf)
+		let taken = cellsOfTurns(turns, step: step, cellsOf: cellsOf)
 		if taken != round then panic("fuzz: {turns} seeds, {step} apart, write {taken} of {round} cells of {what}")
 	end 'steps'
 end 'assertEachTaken'
 
 // cellsOfTurns is how many cells as many turns take, step apart.
-function cellsOfTurns(turns Count, step Count, cellOf CellOfTurn) returns Count
+function cellsOfTurns(turns Count, step Count, cellsOf CellsOfTurn) returns Count
 	var taken = table.StringMap.new() as TakenCells
 	for turn in 0 upto turns 'turns'
-		let cell = cellOf(try turn * step otherwise panic("fuzz: a seed past memory"))
-		if not taken.has(cell) then taken.insert(cell, value: turn)
+		for cell in cellsOf(try turn * step otherwise panic("fuzz: a seed past memory")) 'cells'
+			if not taken.has(cell) then taken.insert(cell.clone(), value: turn)
+		end 'cells'
 	end 'turns'
 	return taken.count()
 end 'cellsOfTurns'
 
 test 'the seeds take every cell of a field\'s old value'
-	assertEachTaken("a field's old value", round: takenCells().count(), cellOf: function(turn Count) gives takenCellInTurn(turn).text())
+	assertEachTaken("a field's old value", round: takenCells().count(), cellsOf: function(turn Count) gives [takenCellInTurn(turn).text()])
 end 'the seeds take every cell of a field\'s old value'
 
 test 'the seeds take every cell of a name in a lazy argument'
-	assertEachTaken("a name in a lazy argument", round: lazyNameCells().count(), cellOf: function(turn Count) gives lazyNameCellInTurn(turn).text())
+	assertEachTaken("a name in a lazy argument", round: lazyNameCells().count(), cellsOf: function(turn Count) gives [lazyNameCellInTurn(turn).text()])
 end 'the seeds take every cell of a name in a lazy argument'
 
 test 'the seeds take every cell of a list lent by its ranges'
-	assertEachTaken("a list lent by its ranges", round: rangeCells().count(), cellOf: function(turn Count) gives rangeCellInTurn(turn).text())
+	assertEachTaken("a list lent by its ranges", round: rangeCells().count(), cellsOf: function(turn Count) gives [rangeCellInTurn(turn).text()])
 end 'the seeds take every cell of a list lent by its ranges'
 
 test 'the seeds take every cell of a deferred reply'
-	assertEachTaken("a deferred reply", round: answerCells().count(), cellOf: function(turn Count) gives answerCellInTurn(turn).text())
+	assertEachTaken("a deferred reply", round: answerCells().count(), cellsOf: function(turn Count) gives [answerCellInTurn(turn).text()])
 end 'the seeds take every cell of a deferred reply'
 
 test 'the seeds take every cell of a handed result'
-	assertEachTaken("a handed result", round: handedCells().count(), cellOf: function(turn Count) gives handedCellInTurn(turn).text())
+	assertEachTaken("a handed result", round: handedCells().count(), cellsOf: function(turn Count) gives [handedCellInTurn(turn).text()])
 end 'the seeds take every cell of a handed result'
+
+test 'the seeds take every cell of a value made in the frame'
+	assertEachTaken("a value made in the frame", round: placedCells().count(), cellsOf: function(turn Count) gives placedTexts(turn), perTurn: placedCellsEach)
+end 'the seeds take every cell of a value made in the frame'
+
+// placedTexts are the texts of the cells of a value made in the frame that a turn takes.
+function placedTexts(turn Count) returns StringList
+	var out = StringList.create(0)
+	for cell in placedTurnCells(turn) 'cells'
+		match cell 'door'
+			ofPlaced(placed) then out.push(placed.text())
+			ofKeys or
+			ofTaken or
+			ofLazyName or
+			ofRange or
+			ofTables or
+			ofAnswer or
+			ofKept or
+			ofHanded then panic("fuzz: a cell of another door")
+		end 'door'
+	end 'cells'
+	return out
+end 'placedTexts'

@@ -7235,7 +7235,8 @@ what a later pass such as reference counting or an optimization changes.
   borrows them (`ir.homeFaults`, `maxon-bin/ir/verifyhomes.maxon`). On the IR the optimizer leaves it holds the area that a
   call is given for its result, one of its own or the place that `opt/handed` gave it, where the function shows the code that
   is called, to the box or area it is an address in: an
-  owned result ends inside it, and no other argument of the call is an address in it; the area of a lent result, which the
+  owned result ends inside it, and no other argument of the call is an address in it, the box that a loop's pass before made in
+  the same place being another one; the area of a lent result, which the
   callee may leave unwritten, is a frame area or the function's own area whole (`ir.handedFaults`,
   `maxon-bin/ir/verifyhanded.maxon`). There it also checks that a
   register holding a module constant (`datum`), or a projection of one (a use `ir.operandUse` calls `projects`), is never
@@ -10578,6 +10579,11 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   (`maxon-bin/dev/fuzz/handed.maxon`), which gives the second call the error, what a match binds of it, a local, what an earlier call
   gave or nothing, after a first call that wrote none or part of its result; the record is returned whole, and beside that put in a
   field of a literal, of a box or of a record that an earlier call gave, of which the calls also read.
+  So are those of four cases whose functions make a value of one to seventeen words in their own frame and then keep it
+  (`maxon-bin/dev/fuzz/placed.maxon`): a clone, an element taken out of an array, a tuple literal or the literal of a factory,
+  kept in a record that is returned, in a box or in a local record that another keeps, returned itself or assigned to a field,
+  each written where it is kept, held in a local, read again or lent first, beside a choice, a branch that reads or stores the
+  place, a later failure or a loop that assigns the variable from its old value. Every word of every value is printed.
   One door holds a value in flight (computed for a call, a literal or a message that has not run), a value that
   cannot be dropped, an array or the receiver of a method that consumes it, held in place or in a box, while a failure after
   it is handled, and leaves the handler each way, from a handler inside it and from the arguments of a call in it too, or

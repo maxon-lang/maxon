@@ -6,7 +6,8 @@
 //   reads its arguments, and may fail with the area half written;
 // - the area of a lent result is a frame area or the function's own area whole, since the callee may leave it unwritten and
 //   give the lender's place.
-// It follows each address back to what makes it, whatever pass put it there.
+// It follows each address back to what makes it, whatever pass put it there. A frame area and the function's own are the same
+// bytes on every pass of a loop, while the instruction that makes a box makes another on each (isOneBox).
 
 // AddressedKind is what an address lies in, and so what numbers one of them: the first of the frame boxes, which every
 // instruction that gives an address in it names, the instruction that makes a box, and nothing for the one result area.
@@ -17,13 +18,17 @@ enum AddressedKind
 	resultArea = "the area of the function's own result"
 end 'AddressedKind'
 
-type AddressedObject
+type AddressedObject implements Equatable
 	let kind as AddressedKind
 	let number as Count
 
 	static function make(kind AddressedKind, number Count) returns Self
 		return Self{kind: kind, number: number}
 	end 'make'
+
+	function equals(other AddressedObject) returns bool
+		return kind == other.kind and number == other.number
+	end 'equals'
 
 	function words() returns String
 		if kind == AddressedKind.resultArea then return kind.rawValue
@@ -50,16 +55,6 @@ function objectMadeBy(f IrFunction, k Count) returns AddressedObject throws Miss
 	if x.op == Opcode.opFrameClosure then return AddressedObject.make(AddressedKind.frameBoxes, number: frameClosureBox(x))
 	throw Miss.notFound
 end 'objectMadeBy'
-
-// sharedObject is the first object of objects that is one of others too, in words.
-function sharedObject(objects AddressedObjects, others AddressedObjects) returns String throws Miss
-	for object in objects 'objects'
-		for other in others 'others'
-			if object.kind == other.kind and object.number == other.number then return object.words()
-		end 'others'
-	end 'objects'
-	throw Miss.notFound
-end 'sharedObject'
 
 // AreaCall is a call that is given an area for its result: its instruction, the function whose code it runs, where its
 // arguments start and how many they are, which of them the area is, and whether it lends its result.
@@ -142,6 +137,23 @@ function areaPartAt(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo,
 	return AreaPart.make(object, offset: offset, bytes: memo.stride(p, tt: tt, t: entry.retTy, holding: ast.HoldingKind.inPlace))
 end 'areaPartAt'
 
+// Joins is what a walk back does at a register that several places give its address: a block's parameter, and a load of a slot.
+union Joins
+	followed
+	ends
+	// followedBelow ends it at a parameter of a block that dominates the segment.
+	followedBelow(segment Count)
+
+	// passes is whether the walk goes on past the join at the register at.
+	function passes(flow Flow, at Count) returns bool
+		return match self 'joins'
+			followed gives true
+			ends gives false
+			followedBelow(segment) gives flow.defs.instrAt(at) != noDef or not flow.graph.dominates(flow.defs.segAt(at), b: segment)
+		end 'joins'
+	end 'passes'
+end 'Joins'
+
 // AddressOrigins finds, in one function, the objects that an address may lie in. Registers are held as numbers.
 type AddressOrigins
 	// What gives the address that no instruction of a register's own does: by a block parameter's register, the arguments of
@@ -153,9 +165,11 @@ type AddressOrigins
 	// By register, the last walk that met it, since a loop's parameter leads a walk back to itself.
 	var met as Array with Count
 	var walks as Count
+	// The joins that the last walk met.
+	var joined as table.Places
 
 	static function of(f IrFunction, calls AreaCalls) returns Self
-		var origins = Self{params: table.IntMap.new(), slots: table.IntMap.new(), areas: table.IntMap.new(), met: Array.filled(f.regs.count(), value: 0 as Count), walks: 0}
+		var origins = Self{params: table.IntMap.new(), slots: table.IntMap.new(), areas: table.IntMap.new(), met: Array.filled(f.regs.count(), value: 0 as Count), walks: 0, joined: table.Places.create(0)}
 		var edges = SuccessorVisitor.new()
 		for b in 0 upto f.blocks.count() 'blocks'
 			visitBlock(edges, f: f, b: b)
@@ -177,20 +191,32 @@ type AddressOrigins
 
 	// objectsOf is what the address in r may lie in: r is followed back through whatever keeps or moves an address, to what
 	// makes one. A register that holds no address gives nothing.
-	function objectsOf(mutates self, f IrFunction, defs Defs, r Reg) returns AddressedObjects
+	function objectsOf(mutates self, f IrFunction, flow Flow, r Reg) returns AddressedObjects
+		return self.objectsBehind(f, flow: flow, starts: [regIndex(r)], joins: Joins.followed)
+	end 'objectsOf'
+
+	// objectsBehind is objectsOf of any of the registers starts, which does at a join what joins says.
+	function objectsBehind(mutates self, f IrFunction, flow Flow, consumes starts table.Places, joins Joins) returns AddressedObjects
 		var found = AddressedObjects.create(0)
 		walks = table.successor(walks)
-		var pending = table.Places from [regIndex(r)]
+		joined.clear()
+		var pending = starts
 		while not pending.isEmpty() 'walk'
 			let at = pending.pop()
 			if table.itemAt(met, at: at) == walks then continue 'walk'
 			table.setItemAt(met, at: at, value: walks)
-			let made = defs.instrAt(at)
+			let made = flow.defs.instrAt(at)
 			if made == noDef 'param'
-				pushGiven(params, key: at, pending: pending)
+				joined.push(at)
+				if joins.passes(flow, at: at) then pushGiven(params, key: at, pending: pending)
 				continue 'walk'
 			end 'param'
 			let k = made as Count
+			if f.instrAt(k).op == Opcode.opLoadSlot 'slot'
+				joined.push(at)
+				if joins.passes(flow, at: at) then pushGiven(slots, key: loadSlotSlot(f.instrAt(k)), pending: pending)
+				continue 'walk'
+			end 'slot'
 			// What an instruction writes beside its result is the number of an error, which is no address, whatever the result is.
 			if at != regIndex(f.instrAt(k).dst) then continue 'walk'
 			match instrAddress(f.instrAt(k)) 'flow'
@@ -204,16 +230,32 @@ type AddressOrigins
 			end 'flow'
 		end 'walk'
 		return found
-	end 'objectsOf'
+	end 'objectsBehind'
+
+	// isOneBox is whether an argument of a call of f may lie in the very box that the call's area does, where both may lie in
+	// one that the instruction of box makes. An area that comes from there past no join lies in the newest, since the
+	// instruction dominates the call. What a parameter of a block that dominates the instruction holds is older: every way from
+	// that block to the call runs the instruction again.
+	function isOneBox(mutates self, f IrFunction, flow Flow, area Reg, argument Reg, box AddressedObject) returns bool
+		_ = self.objectsBehind(f, flow: flow, starts: [regIndex(area)], joins: Joins.ends)
+		if self.objectsBehind(f, flow: flow, starts: joined.clone(), joins: Joins.followed).contains(box) then return true
+		let segment = flow.defs.segAt(regIndex(f.instrAt(box.number).dst))
+		return self.objectsBehind(f, flow: flow, starts: [regIndex(argument)], joins: Joins.followedBelow(segment)).contains(box)
+	end 'isOneBox'
+
+	// sharedObject is the first object that an argument of a call of f may lie in and that the call's area, which may lie in
+	// those of into, may lie in too, in words.
+	function sharedObject(mutates self, f IrFunction, flow Flow, area Reg, into AddressedObjects, argument Reg) returns String throws Miss
+		for object in self.objectsOf(f, flow: flow, r: argument) 'objects'
+			if not into.contains(object) then continue 'objects'
+			if object.kind != AddressedKind.heapBox or self.isOneBox(f, flow: flow, area: area, argument: argument, box: object) then return object.words()
+		end 'objects'
+		throw Miss.notFound
+	end 'sharedObject'
 
 	// pushHeld follows the instruction k of f, which gives no address into the stack that instrAddress knows of: a box or
-	// the function's own result area, what a slot holds, or the area that a call gives back.
+	// the function's own result area, or the area that a call gives back.
 	function pushHeld(f IrFunction, k Count, mutates pending table.Places, mutates found AddressedObjects)
-		let x = f.instrAt(k)
-		if x.op == Opcode.opLoadSlot 'slot'
-			pushGiven(slots, key: loadSlotSlot(x), pending: pending)
-			return
-		end 'slot'
 		if areas.has(k) 'call'
 			pending.push(try areas.get(k) otherwise panic("ir: the area of a call that is not there"))
 			return
@@ -244,10 +286,10 @@ end 'pushFrameObject'
 
 // handedFaults adds to problems what f, the function name as optimized, breaks of the rules of the areas that its calls are
 // given for their results.
-function handedFaults(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, name String, f IrFunction, defs Defs, mutates problems ast.StringList)
+function handedFaults(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, name String, f IrFunction, flow Flow, mutates problems ast.StringList)
 	var calls = AreaCalls.create(0)
 	for (k, x) in f.instrs.enumerated() 'instrs'
-		calls.push(try areaCall(tt, reads: reads, ft: ft, funcReads: funcReads, f: f, defs: defs, k: k as Count, x: x) otherwise continue 'instrs')
+		calls.push(try areaCall(tt, reads: reads, ft: ft, funcReads: funcReads, f: f, defs: flow.defs, k: k as Count, x: x) otherwise continue 'instrs')
 	end 'instrs'
 	if calls.isEmpty() then return
 	var origins = AddressOrigins.of(f, calls: calls)
@@ -256,16 +298,15 @@ function handedFaults(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMem
 		let callee = ast.funcEntry(ft, funcReads: funcReads, f: call.called).name.clone()
 		let says = "{name}: {opcodeName(f.instrAt(call.at).op)}, instruction {call.at}, gives '{callee}'"
 		if call.lends 'lent'
-			if not isWholeArea(f, defs: defs, r: area) then problems.push("{says}, which lends its result, an area that is neither a frame area nor the whole area of the function's own result")
+			if not isWholeArea(f, defs: flow.defs, r: area) then problems.push("{says}, which lends its result, an area that is neither a frame area nor the whole area of the function's own result")
 			continue 'calls'
 		end 'lent'
-		fitFaults(p, tt: tt, memo: memo, reads: reads, ft: ft, funcReads: funcReads, f: f, defs: defs, call: call, says: says, problems: problems)
-		let into = origins.objectsOf(f, defs: defs, r: area)
+		fitFaults(p, tt: tt, memo: memo, reads: reads, ft: ft, funcReads: funcReads, f: f, defs: flow.defs, call: call, says: says, problems: problems)
+		let into = origins.objectsOf(f, flow: flow, r: area)
 		if into.isEmpty() then continue 'calls'
 		for i in 0 upto call.count 'args'
 			if i == call.word then continue 'args'
-			let held = origins.objectsOf(f, defs: defs, r: call.argument(f, i: i))
-			let object = try sharedObject(held, others: into) otherwise continue 'args'
+			let object = try origins.sharedObject(f, flow: flow, area: area, into: into, argument: call.argument(f, i: i)) otherwise continue 'args'
 			problems.push("{says} its result area in {object}, and argument {i} an address in that object too: the callee may write its result there while it still reads its arguments")
 		end 'args'
 	end 'calls'
