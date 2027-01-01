@@ -2509,6 +2509,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 03:19:00 | 986a66d4 | The fuzzer and the cases pass a consumed record held in place by every kind of call | 504026 | 8427 | 7822 | 6647 | 22203648 | 1539.1 | 1574.3 | eric-pc x64-windows | Peak MB +2.4% since 440f6b71, Lint +0.1% since 025a1d15, Instructions +0.81% since 440f6b71 | 4369 | 127895 | 9.8 | 0.5 | 0.2 | 27288 | — | 238748175775 (index 90.245915, 6b006e4d) |
 | 2027-01-01 03:27:49 | 385d12a4 | A --sanitize build keeps a read behind the drop of the box it may read | 504203 | 8454 | 7916 | 6652 | 22210240 | 1544.3 | 1576.6 | eric-pc x64-windows | Peak MB +2.7% since 440f6b71, Lint +0.4% since 025a1d15 | 4359 | 127895 | 1.9 | 0.7 | 0.5 | 27396 | — | 238876573125 (index 89.623670, 6b006e4d) |
 | 2027-01-01 03:36:18 | 3517ff13 | Of the tasks that are ready, the one with the longest path from it on runs first | 504475 | 8478 | 7819 | 6483 | 22219904 | 1544.5 | 1580.2 | eric-pc x64-windows | Peak MB +2.7% since 440f6b71, Lint +0.4% since 025a1d15 | 4360 | 127895 | 1.0 | 1.3 | 0.3 | 27389 | — | 239143781295 (index 89.936545, 6b006e4d) |
+| 2027-01-01 03:36:53 | a8deb4ec | The debugger keeps a local's value past a select and past a threaded test, and never shows a stale one | 504505 | 8761 | 7827 | 6546 | 22221504 | 1549.2 | 1582.5 | eric-pc x64-windows | Peak MB +3.0% since 440f6b71, Lint +0.8% | 4350 | 127895 | 1.3 | 2.2 | 0.9 | 27509 | — | 239176724686 (index 89.830333, 6b006e4d) |
 
 ## Accepted rises
 
@@ -4215,6 +4216,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 03:19:00 | 986a66d4 | eric-pc x64-windows | 6 | 36584755 | 8632.2 | 66203 | 1000.2 | 1.996 | 5.79 | 4.38 | — | 25933748 | 2.001 |
 | 2027-01-01 03:27:49 | 385d12a4 | eric-pc x64-windows | 6 | 36587953 | 8632.4 | 67015 | 1002.8 | 1.996 | 5.77 | 4.33 | — | 25933748 | 2.001 |
 | 2027-01-01 03:36:18 | 3517ff13 | eric-pc x64-windows | 6 | 36588025 | 8632.6 | 66781 | 1002.9 | 1.996 | 5.74 | 4.31 | — | 25933816 | 2.001 |
+| 2027-01-01 03:36:53 | a8deb4ec | eric-pc x64-windows | 6 | 36372160 | 8644.1 | 66750 | 1007.1 | 1.996 | 5.99 | 4.41 | — | 25933816 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
