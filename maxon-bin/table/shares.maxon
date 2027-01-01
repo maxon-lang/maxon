@@ -8,11 +8,16 @@ let sharesPerProcessor = 2 as Count
 // sharesForced is how many shares ForcedSharing.always asks for.
 let sharesForced = 7 as Count
 
+// leastIdleProcessors is how many processors have to be idle for a run to be split, where there are that many beside the
+// task's. What repays the state each share makes anew is how many processors take shares, not their part of the machine.
+let leastIdleProcessors = 2 as Count
+
 // ForcedSharing is how a compile splits its runs of work: as their weights and the processors make worthwhile, or, as a test
-// asks, whatever those are.
+// asks, whatever those are. onceUnderWay is always, but that an OrderedRun finds no processor idle as it begins.
 export enum ForcedSharing
 	asWorthwhile
 	always
+	onceUnderWay
 	never
 end 'ForcedSharing'
 
@@ -65,7 +70,8 @@ export type Shares
 	export function maySplit(weight Count, leastShare Count) returns bool
 		return match forced 'forced'
 			asWorthwhile gives Scheduler.processorCount() as Count > 1 and fullShares(weight, leastShare: leastShare) > 1
-			always gives true
+			always or
+			onceUnderWay gives true
 			never gives false
 		end 'forced'
 	end 'maySplit'
@@ -115,23 +121,55 @@ export type Shares
 	function wanted(weight Count, leastShare Count) returns Count
 		return match forced 'forced'
 			asWorthwhile gives worthwhileShares(weight, leastShare: leastShare)
-			always gives max(1, min(sharesForced, weight))
+			always or
+			onceUnderWay gives max(1, min(sharesForced, weight))
 			never gives 1
 		end 'forced'
 	end 'wanted'
 end 'Shares'
+
+// OrderedRun is a run of items that one worker does in their order, which asks as it begins, and again after each leastShare
+// of weight it has done, for the items left to be split: processors that were busy when it asked may be idle by then.
+export type OrderedRun
+	var work as SharedWork
+	var leastShare as Count
+	var unasked as Count
+	// starts is where each share of the items left begins, and then the count of all, once splitsAt gives true.
+	export var starts as Places
+
+	export static function of(work SharedWork, leastShare Count) returns Self
+		return Self{work: work, leastShare: leastShare, unasked: leastShare, starts: Places.create(0)}
+	end 'of'
+
+	// splitsAt is whether the items of the weights from the place at on, of which the caller does the one at at next, are to
+	// be split, in the shares that starts then says. A caller told that they are not does that one itself, and asks of the next.
+	export function splitsAt(mutates self, at Count, weights Array with Count, mutates shares Shares) returns bool
+		let late = shares.forced == ForcedSharing.onceUnderWay
+		if late and at == 0 then return false
+		if late or unasked >= leastShare 'ask'
+			unasked = 0
+			starts = shares.starts(work, weights: weights, first: at, leastShare: leastShare)
+			if starts.count() > 2 then return true
+		end 'ask'
+		unasked = try unasked + itemAt(weights, at: at) otherwise panic("table: work past a count")
+		return false
+	end 'splitsAt'
+end 'OrderedRun'
 
 // worthwhileShares is how many shares to split work of the weight given into, of leastShare each at least. What it gives differs
 // from run to run.
 function worthwhileShares(weight Count, leastShare Count) returns Count
 	let most = fullShares(weight, leastShare: leastShare)
 	if most < 2 then return 1
-	let idle = Scheduler.counters().idleProcessors as Count
-	let half = try (Scheduler.processorCount() as Count + 1) / 2 otherwise 1
-	// With most processors busy on other tasks, too few would take the shares to repay the state each share makes anew.
-	if idle < half then return 1
-	return min(most, try successor(idle) * sharesPerProcessor otherwise panic("table: more processors than a count holds"))
+	return sharesOn(most, idle: Scheduler.counters().idleProcessors as Count, processors: Scheduler.processorCount() as Count)
 end 'worthwhileShares'
+
+// sharesOn is how many shares work of most full shares is split into on processors of which idle are idle.
+function sharesOn(most Count, idle Count, processors Count) returns Count
+	let needed = max(1, min(leastIdleProcessors, predecessor(processors)))
+	if idle < needed then return 1
+	return min(most, try successor(idle) * sharesPerProcessor otherwise panic("table: more processors than a count holds"))
+end 'sharesOn'
 
 function fullShares(weight Count, leastShare Count) returns Count
 	return try weight / leastShare otherwise panic("table: a share of no weight")

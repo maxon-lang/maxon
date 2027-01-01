@@ -42,17 +42,18 @@ function lowerEach(p ast.Project, mutates ms ast.ModuleState, fns ast.FuncIDList
 	for fn in fns 'weights'
 		weights.push(ast.nodesLowered(p, ms: ms, f: fn))
 	end 'weights'
-	let starts = shares.starts(table.SharedWork.lowering, weights: weights, first: 0, leastShare: leastLoweringShareNodes)
-	if starts.count() > 2 'split'
-		lowerShares(p, ms: ms, fns: fns, starts: starts, instances: instances, inRuntime: inRuntime, time: time, lowered: lowered)
-		return
-	end 'split'
-	for fn in fns 'each'
-		lowered.push(lowerFunction(p, ms: ms, fn: fn, instances: instances, inRuntime: inRuntime))
+	var run = table.OrderedRun.of(table.SharedWork.lowering, leastShare: leastLoweringShareNodes)
+	for at in 0 upto fns.count() 'each'
+		if run.splitsAt(at, weights: weights, shares: shares) 'split'
+			lowerShares(p, ms: ms, fns: fns, starts: run.starts, instances: instances, inRuntime: inRuntime, time: time, lowered: lowered)
+			return
+		end 'split'
+		lowered.push(lowerFunction(p, ms: ms, fn: fns.get(at), instances: instances, inRuntime: inRuntime))
 	end 'each'
 end 'lowerEach'
 
-// lowerShares is lowerEach with each run of fns from one of starts to the next lowered by a worker of its own.
+// lowerShares is lowerEach of the fns from the first of starts on, each run of them from one of starts to the next lowered by a
+// worker of its own.
 function lowerShares(p ast.Project, mutates ms ast.ModuleState, fns ast.FuncIDList, starts Array with Count, mutates instances LoweringSet, inRuntime bool, mutates time LoweringTime, mutates lowered IrFunctionList)
 	var runs = LoweringShares.create(0)
 	for i in 1 upto starts.count() 'runs'

@@ -234,8 +234,15 @@ typealias OptimizerShares = Array with OptimizerShare
 // onEachFunction runs pass on each of fns, in shares where processors are idle. The ownership verifier learned the module
 // whole and tells what it cannot judge in the functions' order, so under --verify-ir there is one share.
 function onEachFunction(mutates o Optimizer, mutates fns ir.IrFunctionList, p ast.Project, ms ast.ModuleState, pass FunctionPass)
-	let starts = passStarts(o, fns: fns)
-	inShares(o, fns: fns, starts: starts, p: p, ms: ms, pass: pass)
+	let weights = ir.functionWeights(fns)
+	var run = table.OrderedRun.of(table.SharedWork.optimizing, leastShare: leastPassShareInstrs)
+	var at = 0 as Count
+	for mutates f in fns 'each'
+		if not o.verifies and run.splitsAt(at, weights: weights, shares: o.shares) then break 'each'
+		passOver(o, f: f, p: p, ms: ms, pass: pass)
+		at = table.successor(at)
+	end 'each'
+	if at < fns.count() then inShares(o, fns: fns, starts: run.starts, p: p, ms: ms, pass: pass)
 end 'onEachFunction'
 
 // passStarts is where each share of a run of passes on each of fns alone begins, and then the count of all.
@@ -244,20 +251,19 @@ function passStarts(mutates o Optimizer, fns ir.IrFunctionList) returns Array wi
 	return o.shares.starts(table.SharedWork.optimizing, weights: ir.functionWeights(fns), first: 0, leastShare: leastPassShareInstrs)
 end 'passStarts'
 
-// inShares runs pass on each of fns, each run of them from one of starts to the next with passes of its own, whose times o's
-// clock takes. One share runs on o.
+// inShares runs pass on each of fns from the first of starts on, each run of them from one of starts to the next with passes
+// of its own, whose times o's clock takes. The functions before are as they are.
 function inShares(mutates o Optimizer, mutates fns ir.IrFunctionList, starts Array with Count, p ast.Project, ms ast.ModuleState, pass FunctionPass)
-	if starts.count() <= 2 'alone'
-		for mutates f in fns 'each'
-			passOver(o, f: f, p: p, ms: ms, pass: pass)
-		end 'each'
-		return
-	end 'alone'
+	var done = ir.IrFunctionList.create(0)
 	var shares = OptimizerShares.create(0)
 	var place = 0 as Count
 	for f in fns.drain() 'deal'
 		if place == table.itemAt(starts, at: shares.count()) then shares.push(OptimizerShare.make(o.clock.another()))
-		(try shares.last() otherwise panic("opt: a function before the first share")).fns.push(f)
+		if shares.count() == 0 'before'
+			done.push(f)
+		end 'before' else 'dealt'
+			shares.last().fns.push(f)
+		end 'dealt'
 		place = table.successor(place)
 	end 'deal'
 	let verifies = o.verifies
@@ -276,6 +282,7 @@ function inShares(mutates o Optimizer, mutates fns ir.IrFunctionList, starts Arr
 		end 'each'
 		share.clock = exchange(own.clock, value: table.PhaseClock.off())
 	end 'shares'
+	fns.append(done)
 	for mutates share in shares 'take'
 		o.clock.add(share.clock)
 		fns.append(exchange(share.fns, value: ir.IrFunctionList.create(0)))
