@@ -2569,6 +2569,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 13:33:46 | 935b83b7 | What a type holds is answered once for each declaration, so many generic types are checked in time by their number | 523656 | 8889 | 8672 | 6664 | 22713600 | 1513.4 | 1531.0 | eric-pc x64-windows | Instructions +1.51% since 2a3f7832 | 4472 | 128760 | 4.0 | 1.0 | 2.4 | 26335 | — | 249801659950 (index 88.779576, e9dc14e9) |
 | 2027-01-01 13:37:49 | b44d5d37 | The ownership check of coroutines that borrow takes time that grows with their number | 523786 | 8854 | 8185 | 6949 | 22723264 | 1510.7 | 1528.7 | eric-pc x64-windows | Instructions +2.44% | 4513 | 128760 | 6.6 | 0.8 | 2.0 | 26398 | — | 248136174741 (index 89.597480, e9dc14e9) |
 | 2027-01-01 13:44:56 | f1dda71a | A name given one value many times is described in time that grows with the function | 523182 | 8886 | 8480 | 6840 | 22704768 | 1492.8 | 1511.3 | eric-pc x64-windows | Lint +0.9%, Instructions +1.97% since b44d5d37 | 4504 | 128760 | 4.1 | 1.4 | 0.9 | 26624 | — | 249185054380 (index 89.181815, e9dc14e9) |
+| 2027-01-01 14:06:22 | 5ce30500 | Joins are threaded past reads of their parameters in time that grows with the function, whatever its size | 523419 | 8907 | 8106 | 6780 | 22707136 | 1542.2 | 1563.2 | eric-pc x64-windows | Peak MB +4.4%, Instructions +1.72% since b44d5d37 | 4528 | 128760 | 1.4 | 1.7 | 2.2 | 26383 | — | 248903951747 (index 88.964393, e9dc14e9) |
 
 ## Accepted rises
 
@@ -4340,6 +4341,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 13:33:46 | 935b83b7 | eric-pc x64-windows | 6 | 52078126 | 10901.2 | 18468 | 1279.9 | 1.996 | 2.35 | 1.87 | — | 36618611 | 1.999 |
 | 2027-01-01 13:37:49 | b44d5d37 | eric-pc x64-windows | 6 | 51783987 | 10903.1 | 18328 | 1279.0 | 1.996 | 2.21 | 1.84 | — | 36343673 | 1.999 |
 | 2027-01-01 13:44:56 | f1dda71a | eric-pc x64-windows | 6 | 51762759 | 10881.6 | 18359 | 1279.0 | 1.996 | 2.26 | 1.85 | — | 36343673 | 1.999 |
+| 2027-01-01 14:06:22 | 5ce30500 | eric-pc x64-windows | 6 | 51498018 | 10866.1 | 18312 | 1283.2 | 1.995 | 2.29 | 1.86 | — | 36159897 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
