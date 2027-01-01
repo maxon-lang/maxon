@@ -1,0 +1,54 @@
+// `window check`: tries every call on a small window behind the others, and prints the same lines on every system.
+
+#if os(macOS)
+	let checkWidth = 640
+
+	let checkHeight = 400
+
+	let smallerWidth = 480
+
+	let smallerHeight = 320
+
+	let checkFrames = 60
+
+	let postedEvents = 3
+
+	// The turns of `pause` milliseconds that an event has to arrive in.
+	let mostTurns = 300
+
+	function check(mutates window Window) returns ExitCode throws ForeignError
+		if not try arrives(Event.resized(checkWidth, height: checkHeight), after: "open {checkWidth}x{checkHeight}", window: window) then return 1
+		var picture = Picture.of(checkWidth, height: checkHeight)
+		for _ in 1 to checkFrames 'frames'
+			try drawNext(picture, window: window)
+		end 'frames'
+		print("draw: {checkFrames} frames\n")
+		for number in 1 to postedEvents 'post'
+			try window.post(number)
+		end 'post'
+		for number in 1 to postedEvents 'receive'
+			if not try arrives(Event.posted(number), after: "post {number}", window: window) then return 1
+		end 'receive'
+		try window.resize(smallerWidth, height: smallerHeight)
+		if not try arrives(Event.resized(smallerWidth, height: smallerHeight), after: "resize {smallerWidth}x{smallerHeight}", window: window) then return 1
+		try window.askToClose()
+		if not try arrives(Event.closed, after: "close", window: window) then return 1
+		return 0
+	end 'check'
+
+	// Passes over other events, since the window is on somebody's screen and some may be theirs.
+	function arrives(wanted Event, after String, mutates window Window) returns bool throws ForeignError
+		var others = ""
+		for _ in 1 to mostTurns 'turns'
+			let event = try window.nextEvent(pause)
+			let came = event.text()
+			if came == wanted.text() 'wanted'
+				print("{after}: {came}\n")
+				return true
+			end 'wanted'
+			if came != Event.nothing.text() then others = "{others}, {came}"
+		end 'turns'
+		printError("window: {after}: '{wanted.text()}' did not come{others}\n")
+		return false
+	end 'arrives'
+#endif

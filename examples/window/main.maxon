@@ -1,0 +1,170 @@
+// A window of the system that shows a moving picture, drawn from pixels that Maxon computes. README.md says how to build it.
+
+enum Mode
+	watch
+	check
+end 'Mode'
+
+enum UsageError implements Error
+	unknownArgument
+end 'UsageError'
+
+#if os(macOS)
+	typealias Number = int(0 to i32.max) implements CInt
+
+	typealias Pixels = Array with CUint8
+
+	typealias Phase = int(0 to 255) implements ElementIndex
+
+	typealias Step = int(1 to 255)
+
+	typealias Wave = FixedArray with 256 CUint8
+
+	typealias Events = List with Event
+
+	let title = "Maxon"
+
+	let fullTurn = 6.283185307179586
+
+	// How long the window waits for an event before the next frame, in milliseconds.
+	let pause = 10
+
+	union Event
+		nothing
+		key(character Number)
+		resized(width Number, height Number)
+		posted(number Number)
+		closed
+
+		function text() returns String
+			return match self 'event'
+				nothing gives "nothing"
+				key(character) gives "key {character}"
+				resized(width, height) gives "resized {width}x{height} pixels"
+				posted(number) gives "posted {number}"
+				closed gives "closed"
+			end 'event'
+		end 'text'
+	end 'Event'
+
+	union WindowError implements Error
+		unopened(reason String)
+		lost(failure ForeignError)
+
+		function message() returns String
+			return match self 'error'
+				unopened(reason) gives reason.clone()
+				lost(failure) gives "the window was lost: {failure}"
+			end 'error'
+		end 'message'
+	end 'WindowError'
+
+	// The top row comes first. A pixel is 4 bytes: blue, green, red and one that is not used.
+	type Picture
+		export let width as Number
+		export let height as Number
+		export var pixels = Pixels.create(0)
+		var phase = 0 as Phase
+		var step = 2 as Step
+		let wave as Wave
+
+		static function of(width Number, height Number) returns Self
+			var wave = Wave.create()
+			for i in 0 upto countof(Wave) 'wave'
+				let height = 127.5 + 127.5 * Math.sin(i * fullTurn / countof(Wave))
+				wave.set(i, value: try trunc(height) as CUint8 otherwise panic("a sine is at most 1"))
+			end 'wave'
+			return Self{width: width, height: height, wave: wave}
+		end 'of'
+
+		function turnRound(mutates self)
+			self.step = 256 - self.step
+		end 'turnRound'
+
+		// Three waves cross, each in its own direction, and their sum picks the colour.
+		function paintNext(mutates self)
+			self.phase = (self.phase + (self.step as Phase)) mod 256
+			self.pixels.clear()
+			for y in 0 upto self.height 'rows'
+				let row = (y mod 256) as Phase
+				let down = self.wave.get((row + self.phase) mod 256)
+				for x in 0 upto self.width 'columns'
+					let column = (x mod 256) as Phase
+					let across = self.wave.get((column + self.phase) mod 256)
+					let slanted = self.wave.get((column + row + 255 - self.phase) mod 256)
+					let sum = across + down + slanted
+					self.pixels.push(self.wave.get(sum mod 256))
+					self.pixels.push(self.wave.get((sum + 64) mod 256))
+					self.pixels.push(self.wave.get((sum + 128) mod 256))
+					self.pixels.push(0)
+				end 'columns'
+			end 'rows'
+		end 'paintNext'
+	end 'Picture'
+
+	// Draws a frame whenever no event waits, until the window is closed.
+	function watch(mutates window Window) returns ExitCode throws ForeignError
+		var picture = Picture.of(0, height: 0)
+		while true 'events'
+			let event = try window.nextEvent(pause)
+			match event 'event'
+				nothing then try drawNext(picture, window: window)
+				key then picture.turnRound()
+				resized(width, height) then picture = Picture.of(width, height: height)
+				posted then continue
+				closed then return 0
+			end 'event'
+		end 'events'
+	end 'watch'
+
+	function drawNext(mutates picture Picture, mutates window Window) throws ForeignError
+		picture.paintNext()
+		try window.draw(picture)
+	end 'drawNext'
+
+	function run(mode Mode) returns ExitCode throws WindowError
+		var opened = match mode 'mode'
+			watch gives try openWindow(title, width: 960, height: 640, quiet: false)
+			check gives try openWindow(title, width: checkWidth, height: checkHeight, quiet: true)
+		end 'mode'
+		let code = try use(opened.window, mode: mode) otherwise (failure) 'failed'
+			opened.close()
+			throw WindowError.lost(failure)
+		end 'failed'
+		opened.close()
+		return code
+	end 'run'
+
+	function use(mutates window Window, mode Mode) returns ExitCode throws ForeignError
+		return match mode 'mode'
+			watch gives try watch(window)
+			check gives try check(window)
+		end 'mode'
+	end 'use'
+#endif
+
+function modeOf(arguments StringArray) returns Mode throws UsageError
+	if arguments.count() == 1 then return Mode.watch
+	if arguments.count() > 2 then throw UsageError.unknownArgument
+	let name = try arguments.get(1) otherwise panic("there are two arguments")
+	if name != Mode.check.name then throw UsageError.unknownArgument
+	return Mode.check
+end 'modeOf'
+
+function main() returns ExitCode
+	let mode = try modeOf(CommandLine.args()) otherwise 'usage'
+		printError("usage: window [check]\n")
+		printError("Shows a moving picture in a window. A key turns it round.\n\n")
+		printError("  check\ttry every call on a small window behind the others, and print what came back\n")
+		return 1
+	end 'usage'
+	#if os(macOS)
+		return try run(mode) otherwise (failure) 'failed'
+			printError("window: {failure.message()}\n")
+			return 1
+		end 'failed'
+	#else
+		print("window: this example opens no window on this target\n")
+		return 1
+	#endif
+end 'main'

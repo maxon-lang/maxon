@@ -1,0 +1,104 @@
+// The window on macOS: AppKit, through the small Objective-C library of window.m.
+
+#if os(macOS)
+	let windowLibrary = "libwindow.dylib"
+
+	let buildLibrary = "clang -dynamiclib -fobjc-arc -O2 -framework AppKit -framework QuartzCore examples/window/window.m -o examples/window/libwindow.dylib"
+
+	// What window.m reports.
+	enum EventKind
+		key = 1
+		resized = 2
+		posted = 3
+		closed = 4
+	end 'EventKind'
+
+	typealias OnEvent = function(mutates Window, Number, Number, Number)
+
+	foreign type Window has library windowLibrary
+		export var events as Events
+		foreign function window_open(title String, width Number, height Number, quiet bool, onEvent ForeignPointer)
+		foreign function window_draw(pixels Pixels, bytes CSize, width Number, height Number) returns bool
+		foreign function window_turn(milliseconds Number)
+		foreign function window_post(number Number)
+		foreign function window_resize(width Number, height Number)
+		foreign function window_ask_to_close()
+		foreign function window_close()
+
+		function draw(mutates self, picture Picture) throws ForeignError
+			let bytes = picture.pixels.count() as CSize
+			let drawn = try self.window_draw(picture.pixels, bytes: bytes, width: picture.width, height: picture.height)
+			if not drawn then panic("a picture with too few pixels")
+		end 'draw'
+
+		// Gives the next event, or `nothing` where none came within the time.
+		function nextEvent(mutates self, milliseconds Number) returns Event throws ForeignError
+			if self.events.isEmpty() then try self.window_turn(milliseconds)
+			return try self.events.removeFirst() otherwise Event.nothing
+		end 'nextEvent'
+
+		function post(mutates self, number Number) throws ForeignError
+			try self.window_post(number)
+		end 'post'
+
+		function resize(mutates self, width Number, height Number) throws ForeignError
+			try self.window_resize(width, height: height)
+		end 'resize'
+
+		function askToClose(mutates self) throws ForeignError
+			try self.window_ask_to_close()
+		end 'askToClose'
+	end 'Window'
+
+	// C calls it during a call of the program's, as `window_turn`. The event waits until `nextEvent` takes it.
+	function onEvent(mutates window Window, kind Number, first Number, second Number)
+		let kindOfEvent = try EventKind.fromRawValue(kind) otherwise panic("window.m reports an event of kind {kind}")
+		window.events.append(match kindOfEvent 'kind'
+			key gives Event.key(first)
+			resized gives Event.resized(first, height: second)
+			posted gives Event.posted(first)
+			closed gives Event.closed
+		end 'kind')
+	end 'onEvent'
+
+	// C keeps the address of `onEvent` while the window is open, so what keeps the function for C lies here, beside the window.
+	type OpenWindow
+		export var window as Window
+		export let kept as Kept with OnEvent
+
+		static function of(consumes window Window, consumes kept Kept with OnEvent) returns Self
+			return Self{window: window, kept: kept}
+		end 'of'
+
+		// A library that has failed took the window and the function with it, so there is nothing to do about an error here.
+		function close(destructs self)
+			try self.window.window_close() otherwise ignore
+			try self.window.release(self.kept) otherwise ignore
+			self.window.close()
+		end 'close'
+	end 'OpenWindow'
+
+	function openWindow(title String, width Number, height Number, quiet bool) returns OpenWindow throws WindowError
+		var window = try Window.open(Events.create()) otherwise (failure) 'unopened'
+			throw WindowError.unopened(whyUnopened(failure))
+		end 'unopened'
+		let kept = try window.keep(onEvent as OnEvent) otherwise (failure) 'unkept'
+			window.close()
+			throw WindowError.lost(failure)
+		end 'unkept'
+		var opened = OpenWindow.of(window, kept: kept)
+		try opened.window.window_open(title, width: width, height: height, quiet: quiet, onEvent: opened.kept.pointer()) otherwise (failure) 'failed'
+			opened.close()
+			throw WindowError.lost(failure)
+		end 'failed'
+		return opened
+	end 'openWindow'
+
+	function whyUnopened(failure ForeignOpenError) returns String
+		return match failure 'failure'
+			libraryNotFound(name, reason) gives "{name} was not loaded: {reason}\n\nMake it from the directory that holds `examples/`:\n\n  {buildLibrary}"
+			symbolNotFound(name) gives "{windowLibrary} has no function {name}.\n\nMake it again from the directory that holds `examples/`:\n\n  {buildLibrary}"
+			workerNotStarted(reason) gives reason.clone()
+		end 'failure'
+	end 'whyUnopened'
+#endif
