@@ -2553,6 +2553,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 11:46:15 | 0196880f | A union of numbers of any count of cases, one of them wider than 4 bytes, is held as the number and its case | 520395 | 8932 | 8014 | 6666 | 22633408 | 1500.1 | 1521.5 | eric-pc x64-windows | Lint +0.8% since 1a23d782, Instructions +0.59% since 316b8f5c | 4443 | 128757 | 2.4 | 0.9 | 2.2 | 28146 | — | 242353491782 (index 87.974268, 8c3f0e00) |
 | 2027-01-01 11:46:50 | 26352794 | A value made in the frame is written where it is kept (#1261) | 521020 | 8834 | 8436 | 6595 | 22657920 | 1493.2 | 1510.6 | eric-pc x64-windows | Lint +1.1% since 1a23d782, Instructions +0.73% since 316b8f5c | 4466 | 128757 | 1.9 | 1.8 | 0.6 | 28254 | — | 245127907779 (index 88.103438, 8c3f0e00) |
 | 2027-01-01 11:50:56 | 286edc7e | The column of a literal and the checks of an argument say what type 0 meant there (#723) | 521068 | 8842 | 8067 | 6674 | 22660096 | 1489.9 | 1508.6 | eric-pc x64-windows | Lint +2.0% since 1a23d782, Instructions +0.52% since 316b8f5c | 4502 | 128757 | 5.2 | 5.1 | 3.0 | 28506 | — | 243974592211 (index 87.912924, 8c3f0e00) |
+| 2027-01-01 11:54:22 | e9dc14e9 | The accessors of __GroupMemory take a group and the index in it | 521125 | 9322 | 8289 | 6644 | 22659392 | 1503.1 | 1524.2 | eric-pc x64-windows | Lint +1.5% since 1a23d782, Instructions +0.63% since 316b8f5c | 4437 | 128759 | 1.2 | 1.3 | 1.4 | 28359 | — | 244266548356 (index 88.010136, per 1000 lines) |
 
 ## Accepted rises
 
@@ -4307,6 +4308,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 11:46:15 | 0196880f | eric-pc x64-windows | 6 | 40107795 | 9208.6 | 15828 | 1081.4 | 1.996 | 2.22 | 1.79 | — | 25900455 | 2.001 |
 | 2027-01-01 11:46:50 | 26352794 | eric-pc x64-windows | 6 | 40087431 | 9219.0 | 16015 | 1090.3 | 1.996 | 2.50 | 1.82 | — | 25900455 | 2.001 |
 | 2027-01-01 11:50:56 | 286edc7e | eric-pc x64-windows | 6 | 40094731 | 9219.2 | 15968 | 1090.2 | 1.996 | 2.27 | 1.81 | — | 25906504 | 2.001 |
+| 2027-01-01 11:54:22 | e9dc14e9 | eric-pc x64-windows | 6 | 40096310 | 9219.7 | 15937 | 1091.6 | 1.996 | 2.31 | 1.81 | — | 25907346 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
