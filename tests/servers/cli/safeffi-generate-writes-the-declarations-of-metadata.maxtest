@@ -1,0 +1,119 @@
+// `safeffi generate --metadata=` writes the declarations of Windows' functions from its metadata, whose test file is
+// tests/support/objects/metadata: with no library each function takes the one that the metadata names, and beside `--library=`
+// the functions are those that the library exports.
+
+let MetadataCaseDirName = "cli-safeffi-generate-writes-the-declarations-of-metadata"
+
+let MetadataGolden = "tests/support/objects/metadata/widgets.x64-windows.txt"
+
+let MetadataLibraries = ["widgets.dll", "stores.dll", "views.dll"]
+
+let MetadataTestsName = "decls.maxtest"
+
+let MetadataCallsName = "decls_calls.maxtest"
+
+let MetadataFlags = ["--type=Widgets", "--output=decls.maxon"]
+
+let MetadataAdvice = "to hold these declarations to the metadata again, run `maxon safeffi check <dir> --metadata=widgets.winmd --target=x64-windows`\n"
+
+let MetadataAliasesSaid = "the alias of a C enum holds every number of its type, since C may give one that no member names\nthe alias of a typedef has the whole range of its C type: narrow it to what the library's documentation allows\n"
+
+let MetadataUnlooked = "no library was looked into: the test of the functions that --tests writes does, and so does `maxon safeffi check`\n"
+
+let MetadataCallsSaid = "wrote decls_calls.maxtest: a test of each function for you to finish, where each `decide` name stands\n"
+
+// Each mark of the file that is written with no library, and what stands in its place.
+let MetadataMarks = ["returns DecideOwner\n\t// HANDLE OpenWidgetA", "lpName DecidePointer", "with HANDLE) returns DecideOwner", "read DecidePointer", "text DecidePointer) returns STORE_ERROR", "callback DecideCallback, param", "text DecidePointer, caption DecidePointer", "callback DecideCallback, note", "count CUint) returns DecideOwner", "returns DecideOwner\n\t// BOOL DropTimer", "returns DecideOwner\n\t// BOOL FindWidgetClose", "typealias NAMEENUMPROC = function(mutates Widgets, DecidePointer)"]
+
+let MetadataSettled = ["returns HANDLE\n\t// HANDLE OpenWidgetA", "lpName String", "with HANDLE) returns HANDLE", "mutates read CUint", "mutates text ForeignPointer) returns STORE_ERROR", "callback WIDGETENUMPROC, param", "text ForeignMaybeNull with String, caption ForeignMaybeNull with String", "callback NAMEENUMPROC, note", "count CUint) returns String", "returns HTIMER\n\t// BOOL DropTimer", "returns HANDLE\n\t// BOOL FindWidgetClose", "typealias NAMEENUMPROC = function(mutates Widgets, String)"]
+
+function metadataWritingCase(name String) returns SafeffiCase
+	let staged = metadataCase("{MetadataCaseDirName}-{name}", libraries: MetadataLibraries, files: [harness.TreeFile.make(SafeffiProgramName, content: safeffiProgram(StringArray.create(0)))])
+	staged.stageBeside("widgets.pdb", content: checkedLibraryBytes("metadata/widgets.pdb"))
+	return staged
+end 'metadataWritingCase'
+
+// generatedFrom runs `safeffi generate --metadata=` with more beside the type and the file, and holds it to what it says.
+function generatedFrom(generating SafeffiCase, more StringArray, said String) returns String throws TestFailure
+	var flags = MetadataFlags.clone()
+	flags.append(more.clone())
+	let ran = generating.generateMetadata(flags)
+	try Expect.isTrue(ran.status.exitedWith(0), message: "`maxon safeffi generate` {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	try Expect.equal(toldPaths(ran.stdout), expected: said)
+	try Expect.equal(ran.stderr, expected: "")
+	return harness.fileText(generating.treeCase.tree.join("decls.maxon"))
+end 'generatedFrom'
+
+// settleMetadata puts a choice in the place of each mark, as the author of a program would.
+function settleMetadata(generating SafeffiCase) throws TestFailure
+	var text = harness.fileText(generating.treeCase.tree.join("decls.maxon"))
+	for (at, mark) in MetadataMarks.enumerated() 'marks'
+		try Expect.equal(text.split(mark).count(), expected: 2 as Count, message: "`{mark}` is not once in:\n{text}")
+		text = text.replace(mark, with: try MetadataSettled.get(at as ElementIndex) otherwise panic("the gate could not run — a mark with no choice"))
+	end 'marks'
+	harness.writeStagedFile(generating.treeCase.tree.join("decls.maxon"), content: text)
+end 'settleMetadata'
+
+// compiledTests compiles the complete file of tests with the declarations for x64 Windows, the file of calls taken away.
+function compiledTests(generating SafeffiCase) throws TestFailure
+	harness.removeFile(generating.treeCase.tree.join(MetadataCallsName))
+	let ran = harness.spawnCompiler(["test", MetadataTestsName, "--compile-only", X64WindowsFlag], staged: generating.treeCase.tree)
+	try Expect.isTrue(ran.status.exitedWith(0), message: "the written files {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+end 'compiledTests'
+
+function unlookedSaid() returns String
+	let head = "wrote decls.maxon: `Widgets`, 24 functions of widgets.winmd for x64-windows\n{MetadataUnlooked}wrote decls.maxtest: a test that the library has every function of `Widgets`; no test holds the layout of a record: no library was looked into\n{MetadataCallsSaid}"
+	let marks = "13 places to decide, marked in the file with its choices:\n- NAMEENUMPROC: name\n- OpenWidgetW: the result\n- OpenWidgetA: lpName, the result\n- ReadWidget: read\n- FindFirstWidget: the result\n- StartTimer: the result\n- QueryStoreText: text\n- EnumWidgetWindows: callback\n- ShowMessageA: text, caption\n- EnumViewNames: callback\n- DescribeViewA: the result\n"
+	var assumed = ["assumptions:", "- a text in the code page of the machine; `String` is UTF-8, right for ASCII alone, where C only reads the record", "    VIEW_NOTE(title)", "- lent for the call of the function; C gives no null", "    WIDGETENUMPROC(window)", "- a text of `wchar_t` up to its zero, lent for the call: C does not keep it; where C keeps it, or reads past its zero, `ForeignPointer` to memory of C's", "    OpenWidgetW(lpName), FindFirstWidget(name), OpenStoreW(path), ShowMessageW(text),", "    ShowMessageW(caption)", "- lent for the call", "    OpenWidgetW(guard), OpenWidgetA(guard)", "- lent: write `consumes` where C ends it (E3919 asks); where `NO_WIDGET` is passed, write `ForeignPointer`, since no constant is a `foreign pointer`", "    OpenWidgetW(template), OpenWidgetA(template), ReadWidget(widget), WriteWidget(widget),", "    GetWidgetSlot(widget), LockWidget(widget)"]
+	assumed.append(["- C may write up to count bytes: give an array that holds them; it may be null, which no array is: `ForeignPointer` and `ForeignPointer.none` then", "    ReadWidget(buffer)", "- may be null: pass `ForeignPointer.none`, or `ForeignPointer.constant(n)` where C gives a number a meaning", "    ReadWidget(read), ShowMessageA(text), ShowMessageA(caption)", "- may be null, and points at a record that has no declaration: pass `ForeignPointer.none`, or the address of memory of C's", "    ReadWidget(pending)", "- C reads up to count bytes; it may be null, which no array is: `ForeignPointer` and `ForeignPointer.none` then", "    WriteWidget(buffer)", "- C declares `const unsigned int [2]`: exactly 2 elements; where C takes another number, write `Array with CUint`", "    SetGrid(grid)", "- lent: write `consumes` where C ends it (E3919 asks); where `STORE_OF_THE_MACHINE` is passed, write `ForeignPointer`, since no constant is a `foreign pointer`", "    OpenStoreW(store), QueryStoreText(store)", "- C ends what it points at: give the address that C gave, never that of a copy of Maxon's", "    FreeStoreText(text), DiscardLabel(label)", "- lent: write `consumes` where C ends it (E3919 asks)", "    ShowMessageW(owner), ShowMessageA(owner), GetViewTitleA(view), DescribeViewA(view)", "- C takes what is `HWINDOW` for `HANDLE` too: to pass it to a function that takes `HANDLE`, write `HANDLE` in its place", "    ShowMessageW(owner), ShowMessageA(owner), GetViewTitleA(view), DescribeViewA(view)", "- C may write up to count elements: give an array of that size", "    GetViewTitleA(title)", "- C reads up to count elements; it may be null, which no array is: `ForeignPointer` and `ForeignPointer.none` then", "    DescribeViewA(sizes)", "- the metadata states no alignment beyond what the fields need, so none is taken", "    GUARD, GUID, VIEW_NOTE", ""])
+	var left = ["left out:", "- 'GetCorners' gives an array, which no function of C does", "    GetCorners", "- is declared by two namespaces of widgets.winmd, of 'widgets.dll' and 'stores.dll', and no library is given to tell which is meant", "    FlushStore", "- is variadic", "    FormatWidget", "- IWidget is a COM interface, which no declaration can name", "    CreateWidgetObject", "- System.Decimal is a type of the assembly mscorlib, which the file does not define", "    MeasureWidget", "- names `struct PENDING`, which has the field 'Anonymous', a union", "    WaitWidget", "- names `struct OPTIONS`, which has a bit field, 'first'", "    SetWidgetOptions"]
+	left.append(["- 'NumberedWidget' is imported by an ordinal, '#7', which no declaration names", "    NumberedWidget", "- 'LooseWidget' is of 'api-ms-none-l1', which is no library", "    LooseWidget", "- is only for x86 in widgets.winmd, and the target is x64-windows", "    OldWidget", "- is a function that widgets.winmd names no library for", "    InlineWidget", "- is a value of a record, which no constant is", "    NO_GUARD", ""])
+	return "{head}{marks}{assumed.joined(separator: "\n")}{left.joined(separator: "\n")}{MetadataAliasesSaid}{MetadataAdvice}"
+end 'unlookedSaid'
+
+test 'safeffi generate --metadata= writes a foreign type of the libraries that the metadata names, which compiles'
+	let generating = metadataWritingCase("unlooked")
+	let written = try generatedFrom(generating, more: ["--only=*", "--tests"], said: unlookedSaid())
+	try Expect.equal(written, expected: harness.fileText(harness.checkoutFile(MetadataGolden)))
+	try settleMetadata(generating)
+	try compiledTests(generating)
+	generating.discard()
+end 'safeffi generate --metadata= writes a foreign type of the libraries that the metadata names, which compiles'
+
+test 'safeffi generate --metadata= beside --library= writes what the library exports of it, and tests the layouts'
+	let generating = metadataWritingCase("given")
+	let said = "wrote decls.maxon: `Widgets`, 13 functions of widgets.winmd for x64-windows\nwrote decls.maxtest: a test that the library has every function of `Widgets`, and a test of the layout of 1 record from the debug information of widgets.dll (widgets.pdb)\nnot in a layout test: `GUID`: it was not found where 'GetWidgetClass' passes it in the debug information of widgets.dll\nnot in a layout test: `SetGrid_grid`: it is the array of a parameter, of which C has no record\n{MetadataCallsSaid}"
+	let ran = generating.generateMetadata([librarySpelledBeside("widgets.dll"), "--type=Widgets", "--output=decls.maxon", "--tests"])
+	try Expect.isTrue(ran.status.exitedWith(0), message: "`maxon safeffi generate` {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	try Expect.isTrue(toldPaths(ran.stdout).startsWith(said), message: "it said:\n{ran.stdout}")
+	try Expect.contains(toldPaths(ran.stdout), needle: "\n- is not in widgets.dll\n    LockWidget\n", message: "it said:\n{ran.stdout}")
+	try Expect.isFalse(ran.stdout.contains("OpenStoreW"), message: "a function of another library is said:\n{ran.stdout}")
+	let written = harness.fileText(generating.treeCase.tree.join("decls.maxon"))
+	try Expect.isTrue(written.startsWith("// widgets.winmd as widgets.dll gives it on x64-windows, written by Maxon.\n"), message: written)
+	try Expect.contains(written, needle: "\nlet widgetsLibrary = \"widgets.dll\"\n", message: written)
+	try Expect.isFalse(written.contains("STORE_ERROR"), message: "an enum that no written function uses is written:\n{written}")
+	let tests = harness.fileText(generating.treeCase.tree.join(MetadataTestsName))
+	try Expect.contains(tests, needle: "\tif layout.size != 24 then panic(\"GUARD has \{layout.size\} bytes in C, and struct GUARD has 24 in widgets.dll\")\n", message: tests)
+	generating.discard()
+end 'safeffi generate --metadata= beside --library= writes what the library exports of it, and tests the layouts'
+
+test 'safeffi generate --metadata= writes an enum whole where a pattern gives its name, a member alone where it gives the member, and no other'
+	let generating = metadataWritingCase("enums")
+	let said = "wrote decls.maxon: `Widgets`, 1 function of widgets.winmd for x64-windows\n{MetadataUnlooked}not written: 1 member of `WIDGET_SHARE`, which C only gives here; `--only=WIDGET_SHARE` writes them all, `--only=<member>` one\n{MetadataAliasesSaid}{MetadataAdvice}"
+	let written = try generatedFrom(generating, more: ["--only=CloseWidget", "--only=WIDGET_SHARE_READ", "--only=MESSAGE_RESULT"], said: said)
+	try Expect.contains(written, needle: "\nlet WIDGET_SHARE_READ = 1 as WIDGET_SHARE\n", message: written)
+	try Expect.isFalse(written.contains("WIDGET_SHARE_WRITE"), message: "a member that nothing asks for is written:\n{written}")
+	try Expect.contains(written, needle: "\nlet ANSWER_YES = 6 as MESSAGE_RESULT\n", message: written)
+	try Expect.isFalse(written.contains("WIDGET_ACCESS"), message: "an enum that nothing asks for is written:\n{written}")
+	try Expect.isFalse(written.contains("WIDGET_WAIT_FOREVER"), message: "a constant that nothing asks for is written:\n{written}")
+	try Expect.contains(written, needle: "\nlet NO_WIDGET = ForeignPointer.constant(-1)\n", message: "a constant of a handle that a function names:\n{written}")
+	generating.discard()
+end 'safeffi generate --metadata= writes an enum whole where a pattern gives its name, a member alone where it gives the member, and no other'
+
+test 'safeffi generate --metadata= says nothing of another handle that the run does not write'
+	let generating = metadataWritingCase("one-handle")
+	let ran = generating.generateMetadata(["--type=Widgets", "--output=decls.maxon", "--only=GetViewTitleA"])
+	try Expect.isTrue(ran.status.exitedWith(0), message: "`maxon safeffi generate` {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	try Expect.isFalse(ran.stdout.contains("C takes what is "), message: ran.stdout)
+	generating.discard()
+end 'safeffi generate --metadata= says nothing of another handle that the run does not write'

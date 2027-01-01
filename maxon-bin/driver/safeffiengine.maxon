@@ -1,14 +1,36 @@
-// What makes foreign declarations follow a header and a library, as data, for `safeffi generate` and for a build alike:
+// What makes foreign declarations follow a header or metadata, and a library, as data, for `safeffi generate` and for a build alike:
 // plannedDeclarations says what the declarations of a line lack, comparedAdditions compiles a program once with what plans add,
 // and comparedEntry compares one line's declarations with what its plan read. Nothing here prints or ends a run.
 
 // callsTestsSuffix ends the name, before the extension, of the file of tests that the user finishes.
 let callsTestsSuffix = "_calls"
 
-// GenerationLine is what a run is asked. library and typeName are as written.
+// LineLibrary is the library of a line: a file that it names, or those that its metadata names, of which no file is read.
+union LineLibrary implements Cloneable
+	file(path String)
+	stated
+
+	function isFile() returns bool
+		return match self 'library'
+			file gives true
+			stated gives false
+		end 'library'
+	end 'isFile'
+
+	// path is that of the file, where the line names one.
+	function path() returns String throws Miss
+		return match self 'library'
+			file(path) gives path.clone()
+			stated throws Miss.notFound
+		end 'library'
+	end 'path'
+end 'LineLibrary'
+
+// GenerationLine is what a run is asked. source, library and typeName are as written.
 type GenerationLine
-	var header as String
-	var library as String
+	var source as String
+	var kind as ComparedSource
+	var library as LineLibrary
 	var typeName as String
 	var output as String
 	// only are the patterns of `--only=`, none for every function.
@@ -23,8 +45,13 @@ type GenerationLine
 	static function make(consumes header String, consumes library String, consumes typeName String, consumes output String, consumes only StringArray, consumes headers HeaderRequest, cTarget cheader.CTarget, tests bool, consumes hints safeffigen.FunctionHints) returns Self
 		var compared = headers
 		compared.headers.push(header.clone())
-		return Self{header: header, library: library, typeName: typeName, output: output, only: only, headers: compared, cTarget: cTarget, tests: tests, hints: hints}
+		return Self{source: header, kind: ComparedSource.header, library: LineLibrary.file(library), typeName: typeName, output: output, only: only, headers: compared, cTarget: cTarget, tests: tests, hints: hints}
 	end 'make'
+
+	// ofMetadata is a line of a command line whose headers ask for the metadata that it reads.
+	static function ofMetadata(consumes metadata String, consumes library LineLibrary, consumes typeName String, consumes output String, consumes only StringArray, consumes headers HeaderRequest, cTarget cheader.CTarget, tests bool) returns Self
+		return Self{source: metadata, kind: ComparedSource.metadata, library: library, typeName: typeName, output: output, only: only, headers: headers, cTarget: cTarget, tests: tests, hints: safeffigen.FunctionHints.create(0)}
+	end 'ofMetadata'
 end 'GenerationLine'
 
 // GenerationLines are the lines of the other targets that share a line's file of declarations. They stand beside a line and not
@@ -51,8 +78,8 @@ union TestsWritten
 end 'TestsWritten'
 
 type GenerationPlan
-	// header is the header's file name, as reports name it.
-	var header as String
+	// source is the file name of what is read, as reports name it.
+	var source as String
 	var isNew as bool
 	// generated is what a new file would hold of the functions asked for; its marks, assumptions and callbacks are those of what
 	// is written.
@@ -70,8 +97,8 @@ type GenerationPlan
 	var newFiles as NewFiles
 	var changes as SourceWrites
 
-	static function make(consumes header String, isNew bool, consumes generated safeffigen.ForeignFile, consumes added StringArray, consumes declared StringArray, consumes present safeffigen.DirectoryDeclarations, consumes comparison Comparison, consumes tests TestsWritten, consumes newFiles NewFiles, consumes changes SourceWrites) returns Self
-		return Self{header: header, isNew: isNew, generated: generated, added: added, declared: declared, present: present, comparison: comparison, tests: tests, records: GeneratedRecords.none(), newFiles: newFiles, changes: changes}
+	static function make(consumes source String, isNew bool, consumes generated safeffigen.ForeignFile, consumes added StringArray, consumes declared StringArray, consumes present safeffigen.DirectoryDeclarations, consumes comparison Comparison, consumes tests TestsWritten, consumes newFiles NewFiles, consumes changes SourceWrites) returns Self
+		return Self{source: source, isNew: isNew, generated: generated, added: added, declared: declared, present: present, comparison: comparison, tests: tests, records: GeneratedRecords.none(), newFiles: newFiles, changes: changes}
 	end 'make'
 
 	function writes() returns bool
@@ -80,12 +107,12 @@ type GenerationPlan
 
 	// ofFile is the run that makes the file generated of plan.
 	static function ofFile(plan DeclarationsPlan, generated safeffigen.ForeignFile, consumes comparison Comparison, consumes tests TestsWritten, consumes newFiles NewFiles, consumes changes SourceWrites) returns Self
-		return GenerationPlan.make(plan.headerName(), isNew: true, generated: generated.clone(), added: StringArray.create(0), declared: StringArray.create(0), present: safeffigen.DirectoryDeclarations.none(), comparison: comparison, tests: tests, newFiles: newFiles, changes: changes)
+		return GenerationPlan.make(plan.sourceName(), isNew: true, generated: generated.clone(), added: StringArray.create(0), declared: StringArray.create(0), present: safeffigen.DirectoryDeclarations.none(), comparison: comparison, tests: tests, newFiles: newFiles, changes: changes)
 	end 'ofFile'
 
 	// ofAdditions is the run that adds additions of plan to the declarations present.
 	static function ofAdditions(plan DeclarationsPlan, additions safeffigen.ForeignAdditions, present safeffigen.PresentDeclarations, consumes comparison Comparison, consumes tests TestsWritten, consumes newFiles NewFiles, consumes changes SourceWrites) returns Self
-		return GenerationPlan.make(plan.headerName(), isNew: false, generated: additions.asked.clone(), added: functionNames(additions.added), declared: additions.declarationNames.clone(), present: present.declared.clone(), comparison: comparison, tests: tests, newFiles: newFiles, changes: changes)
+		return GenerationPlan.make(plan.sourceName(), isNew: false, generated: additions.asked.clone(), added: functionNames(additions.added), declared: additions.declarationNames.clone(), present: present.declared.clone(), comparison: comparison, tests: tests, newFiles: newFiles, changes: changes)
 	end 'ofAdditions'
 
 	// writing is the run that writes what plan adds and nothing beside it.
@@ -109,21 +136,35 @@ type GenerationPlan
 	end 'isSettled'
 end 'GenerationPlan'
 
-// ForeignReading is what a plan read of the disk for a line. header is where the line's header was found, probes are the places
-// where it was looked for before and was not, and libraryPaths is the library's own.
+// ReadLibrary is the library of a reading: the file that the line names, or what its metadata names as one that imports them.
+union ReadLibrary implements Cloneable
+	file(named NamedLibrary)
+	stated(imports objects.LibraryFile)
+end 'ReadLibrary'
+
+// ForeignReading is what a plan read of the disk for a line. source is where the line's header or metadata was found, probes
+// are the places that were asked for on the way to it and its own, and libraryPaths is the library's own.
 type ForeignReading
-	var header as String
+	var source as String
 	var listing as cheader.HeaderWithMacros
-	var library as NamedLibrary
+	var library as ReadLibrary
 	var libraryPaths as cheader.AskedPaths
 	var probes as cheader.AskedPaths
 
-	static function make(consumes header String, consumes listing cheader.HeaderWithMacros, consumes library NamedLibrary, consumes libraryPaths cheader.AskedPaths, consumes probes cheader.AskedPaths) returns Self
-		return Self{header: header, listing: listing, library: library, libraryPaths: libraryPaths, probes: probes}
+	static function make(consumes source String, consumes listing cheader.HeaderWithMacros, consumes library ReadLibrary, consumes libraryPaths cheader.AskedPaths, consumes probes cheader.AskedPaths) returns Self
+		return Self{source: source, listing: listing, library: library, libraryPaths: libraryPaths, probes: probes}
 	end 'make'
 
+	// entryLibrary is the file of a reading of an entry of the project file, which names one.
+	function entryLibrary() returns NamedLibrary
+		return match library 'library'
+			file(named) gives named.clone()
+			stated gives panic("driver: an entry reads no metadata")
+		end 'library'
+	end 'entryLibrary'
+
 	// askedPaths are the paths that the reading asked for, with what each held, in the order of asking: the probes of the line's
-	// header first, then what the reader asked for beside them, then the library.
+	// source first, then what the reader of headers asked for beside them, then the library.
 	function askedPaths() returns cheader.AskedPaths
 		var asked = cheader.AskedRecord.new()
 		asked.append(probes)
@@ -165,10 +206,10 @@ type DeclarationsPlan
 		return Self{line: line, sharers: sharers, reading: reading, seen: seen, lack: lack, bare: bare}
 	end 'make'
 
-	// headerName is the header's file name, as reports name it.
-	function headerName() returns String
-		return fileNameOf(reading.header, system: hostTarget().system)
-	end 'headerName'
+	// sourceName is the file name of what is read, as reports name it.
+	function sourceName() returns String
+		return fileNameOf(reading.source, system: hostTarget().system)
+	end 'sourceName'
 
 	// isNewFile is whether the file of declarations is not there.
 	function isNewFile() returns bool
@@ -232,7 +273,7 @@ typealias DeclarationsPlans = Array with DeclarationsPlan
 
 // EntryInput is which of the files that a line names cannot be taken.
 enum EntryInput
-	header
+	source
 	library
 	output
 end 'EntryInput'
@@ -255,16 +296,22 @@ union PlannedDeclarations
 	refused(refusal PlanRefusal)
 end 'PlannedDeclarations'
 
-// EntryFiles are the header and the library that a line names, found and the library read. header is where the header was
-// found.
+// NamedFile is the library's file of a line, read, where it names one.
+union NamedFile
+	read(named NamedLibrary)
+	unnamed
+end 'NamedFile'
+
+// EntryFiles are the source and the library that a line names, found and the library read. source is where the header or the
+// metadata was found.
 type EntryFiles
-	var header as String
+	var source as String
 	var probes as cheader.AskedPaths
-	var library as NamedLibrary
+	var library as NamedFile
 	var libraryPaths as cheader.AskedPaths
 
-	static function make(consumes header String, consumes probes cheader.AskedPaths, consumes library NamedLibrary, consumes libraryPaths cheader.AskedPaths) returns Self
-		return Self{header: header, probes: probes, library: library, libraryPaths: libraryPaths}
+	static function make(consumes source String, consumes probes cheader.AskedPaths, consumes library NamedFile, consumes libraryPaths cheader.AskedPaths) returns Self
+		return Self{source: source, probes: probes, library: library, libraryPaths: libraryPaths}
 	end 'make'
 end 'EntryFiles'
 
@@ -353,19 +400,22 @@ function writtenText(written StringArray) returns String
 	return "{written.joined(separator: " and ")} {"is" if written.count() == 1 else "are"} written"
 end 'writtenText'
 
-// entryFilesOf finds the header and the library of line, and reads the library.
+// entryFilesOf finds the source and the library of line, and reads the library.
 function entryFilesOf(line GenerationLine) returns FoundFiles throws ast.OutputRefusal
 	var probes = cheader.AskedPaths.create(0)
-	var header as String
-	match consumes namedHeader(line.header, directories: line.headers.directories, asker: line.headers.asker, probes: probes) 'named'
-		found(path) then header = path
-		refused(why) then return FoundFiles.refused(PlanRefusal.input(line.clone(), input: EntryInput.header, why: why))
-	end 'named'
+	var source = line.source.clone()
+	if line.kind == ComparedSource.header 'header'
+		match consumes namedHeader(line.source, directories: line.headers.directories, asker: line.headers.asker, probes: probes) 'named'
+			found(path) then source = path
+			refused(why) then return FoundFiles.refused(PlanRefusal.input(line.clone(), input: EntryInput.source, why: why))
+		end 'named'
+	end 'header'
 	if Directory.isDirectory(try ast.outputPathOf(line.output)) then return FoundFiles.refused(PlanRefusal.input(line.clone(), input: EntryInput.output, why: "it is a directory"))
-	if project.samePlace(line.output, b: header) then return FoundFiles.refused(PlanRefusal.input(line.clone(), input: EntryInput.output, why: "it is the header that is read"))
+	if project.samePlace(line.output, b: source) then return FoundFiles.refused(PlanRefusal.input(line.clone(), input: EntryInput.output, why: "it is the {line.kind.noun()} that is read"))
+	let path = try line.library.path() otherwise return FoundFiles.found(EntryFiles.make(source, probes: probes, library: NamedFile.unnamed, libraryPaths: cheader.AskedPaths.create(0)))
 	var bytes as ByteArray
 	var disk = LibraryDisk.new()
-	match consumes disk.bytes(line.library) 'bytes'
+	match consumes disk.bytes(path) 'bytes'
 		read(found) then bytes = found
 		absent then return FoundFiles.refused(PlanRefusal.input(line.clone(), input: EntryInput.library, why: objects.noFileThere.clone()))
 		unread(reason) then return FoundFiles.refused(PlanRefusal.input(line.clone(), input: EntryInput.library, why: reason))
@@ -375,29 +425,119 @@ function entryFilesOf(line GenerationLine) returns FoundFiles throws ast.OutputR
 		read then break
 		unread(reason, _) then return FoundFiles.refused(PlanRefusal.input(line.clone(), input: EntryInput.library, why: reason.clone()))
 	end 'content'
-	return FoundFiles.found(EntryFiles.make(header, probes: probes, library: NamedLibrary.make(line.library.clone(), content: content), libraryPaths: disk.asked.paths.clone()))
+	return FoundFiles.found(EntryFiles.make(source, probes: probes, library: NamedFile.read(NamedLibrary.make(path, content: content)), libraryPaths: disk.asked.paths.clone()))
 end 'entryFilesOf'
 
-// FoundReading is what the header and the library of a line say, or why one of them cannot be read.
+// FoundReading is what the source and the library of a line say, or why one of them cannot be read.
 union FoundReading
 	read(reading ForeignReading)
 	refused(refusal PlanRefusal)
 end 'FoundReading'
 
-// foreignReadingOf reads the header of line, from where headers takes it, and its library.
+// foreignReadingOf reads the source of line, a header from where headers takes it, and its library.
 function foreignReadingOf(line GenerationLine, consumes headers cheader.HeaderFiles) returns FoundReading throws ast.OutputRefusal
 	var files as EntryFiles
 	match consumes try entryFilesOf(line) 'files'
 		found(found) then files = found
 		refused(refusal) then return FoundReading.refused(refusal)
 	end 'files'
-	var named = ast.StringList.create(0)
-	named.push(files.header.clone())
-	let listing = cheader.readWithMacros(headerSettings(line.headers, cTarget: line.cTarget), headers: named, files: headers)
-	return FoundReading.read(ForeignReading.make(files.header.clone(), listing: listing, library: files.library.clone(), libraryPaths: files.libraryPaths.clone(), probes: files.probes.clone()))
+	return match line.kind 'kind'
+		header gives headerReadingOf(line, files: files, headers: headers)
+		metadata gives metadataReadingOf(line, files: files)
+	end 'kind'
 end 'foreignReadingOf'
 
-// plannedDeclarations reads the header and the library of line and says what its declarations lack, sharers being the lines of
+function headerReadingOf(line GenerationLine, files EntryFiles, consumes headers cheader.HeaderFiles) returns FoundReading
+	var named = ast.StringList.create(0)
+	named.push(files.source.clone())
+	let listing = cheader.readWithMacros(headerSettings(line.headers, cTarget: line.cTarget), headers: named, files: headers)
+	let library = match files.library 'library'
+		read(named) gives ReadLibrary.file(named.clone())
+		unnamed gives panic("driver: {line.source}, a header, with no library")
+	end 'library'
+	return FoundReading.read(ForeignReading.make(files.source.clone(), listing: listing, library: library, libraryPaths: files.libraryPaths.clone(), probes: files.probes.clone()))
+end 'headerReadingOf'
+
+// MetadataOpened is a file of metadata, or why it is not one that can be read.
+union MetadataOpened
+	opened(metadata objects.CliMetadata)
+	refused(why String)
+end 'MetadataOpened'
+
+// openedMetadata opens the file at path, which disk reads.
+function openedMetadata(path String, mutates disk LibraryDisk) returns MetadataOpened
+	var bytes as ByteArray
+	match consumes disk.bytes(path) 'bytes'
+		read(found) then bytes = found
+		absent then return MetadataOpened.refused(objects.noFileThere.clone())
+		unread(reason) then return MetadataOpened.refused(reason)
+	end 'bytes'
+	let metadata = try objects.CliMetadata.open(bytes) otherwise (fault) 'damaged'
+		return MetadataOpened.refused(fault.describe())
+	end 'damaged'
+	return MetadataOpened.opened(metadata)
+end 'openedMetadata'
+
+// metadataReadingOf converts what line asks of its metadata file.
+function metadataReadingOf(line GenerationLine, files EntryFiles) returns FoundReading
+	var libraries = StringArray.create(0)
+	match files.library 'given'
+		read(named) then libraries = namesOfLibrary(named, line: line)
+		unnamed then break
+	end 'given'
+	let asked = cheader.CMetadataAsked.patterns(line.only.clone(), libraries: libraries)
+	var listing as cheader.HeaderWithMacros
+	var disk = LibraryDisk.new()
+	match consumes openedMetadata(files.source, disk: disk) 'metadata'
+		opened(metadata) then listing = try cheader.readMetadata(metadata, fileName: fileNameOf(files.source, system: hostTarget().system), cTarget: line.cTarget, asked: asked) otherwise (refusal) 'unconverted'
+			return FoundReading.refused(PlanRefusal.other(refusal.describe()))
+		end 'unconverted'
+		refused(why) then return FoundReading.refused(PlanRefusal.input(line.clone(), input: EntryInput.source, why: why))
+	end 'metadata'
+	var library as ReadLibrary
+	match files.library 'library'
+		read(named) then library = ReadLibrary.file(named.clone())
+		unnamed then library = try statedReadLibrary(listing) otherwise (unstated) 'unstated'
+			return FoundReading.refused(PlanRefusal.other(noStatedLibraryText(files.source, listing: listing, why: unstated.message())))
+		end 'unstated'
+	end 'library'
+	var probes = files.probes.clone()
+	probes.append(disk.asked.paths.clone())
+	return FoundReading.read(ForeignReading.make(files.source.clone(), listing: listing, library: library, libraryPaths: files.libraryPaths.clone(), probes: probes))
+end 'metadataReadingOf'
+
+function statedReadLibrary(listing cheader.HeaderWithMacros) returns ReadLibrary throws CommandRefusal
+	match safeffigen.statedLibrary(listing) 'stated'
+		imports(file) then return ReadLibrary.stated(file.clone())
+		unnamed(why) then throw CommandRefusal.refused(why.clone())
+	end 'stated'
+end 'statedReadLibrary'
+
+// noStatedLibraryText is why a metadata file names no library, where listing is what was read of it and why is that of a
+// function that it does not decide.
+function noStatedLibraryText(source String, listing cheader.HeaderWithMacros, why String) returns String
+	let file = fileNameOf(source, system: hostTarget().system)
+	if listing.unmade.isEmpty() and listing.declarations.functions.isEmpty() and listing.macros.isEmpty() and listing.declarations.ownEnums().isEmpty() then return "{commandline.onlyFlag} gives no function and no constant that {file} has"
+	let none = "no function of {file} that {commandline.onlyFlag} gives can be declared, so no library is named: give {commandline.libraryFlag} where constants alone are meant"
+	var lines = [none]
+	if not why.isEmpty() then lines.push(why.clone())
+	for held in listing.unmade 'unmade'
+		lines.push("'{cheader.shownName(held.name)}' {held.why}")
+	end 'unmade'
+	return lines.joined(separator: "\n")
+end 'noStatedLibraryText'
+
+// namesOfLibrary are the names that `has library` may take of a line's library, none where it holds no library for the target,
+// which the writer refuses.
+function namesOfLibrary(named NamedLibrary, line GenerationLine) returns StringArray
+	let none = StringArray.create(0)
+	return match named.content 'content'
+		read(file) gives try safeffigen.libraryNamesOf(file, fileName: fileNameOf(named.spelled, system: hostTarget().system), path: staticLibraryName(named.spelled, output: line.output), target: line.cTarget.rawValue) otherwise none
+		unread(reason, _) gives panic("driver: a reading of {named.spelled}, which was not read: {reason}")
+	end 'content'
+end 'namesOfLibrary'
+
+// plannedDeclarations reads the source and the library of line and says what its declarations lack, sharers being the lines of
 // the other targets of the file. It writes nothing.
 function plannedDeclarations(line GenerationLine, sharers GenerationLines, options Options, over project.SourceFiles = project.SourceFiles.disk(), kept KeptBare = KeptBare.unheld, under BareKey = BareKey.unkeyed) returns PlannedDeclarations throws ast.OutputRefusal
 	return match consumes try foreignReadingOf(line, headers: DiskHeaders.make()) 'found'
@@ -420,18 +560,28 @@ function textOver(files project.SourceFiles, path String) returns String throws 
 end 'textOver'
 
 // readLibrary is the library of line, which reading read.
-function readLibrary(line GenerationLine, reading ForeignReading) returns objects.LibraryFile
-	return match reading.library.content 'content'
-		read(file) gives file.clone()
-		unread(reason, _) gives panic("driver: a reading of {line.library}, which was not read: {reason}")
-	end 'content'
+function readLibrary(reading ForeignReading) returns objects.LibraryFile
+	return match reading.library 'library'
+		file(named) gives match named.content 'content'
+			read(file) gives file.clone()
+			unread(reason, _) gives panic("driver: a reading of {named.spelled}, which was not read: {reason}")
+		end 'content'
+		stated(imports) gives imports.clone()
+	end 'library'
 end 'readLibrary'
 
 // requestOf is what the writer of declarations is asked for line, of a file that no other target shares.
 function requestOf(line GenerationLine, reading ForeignReading) returns safeffigen.GenerationRequest
 	let system = hostTarget().system
-	var request = safeffigen.GenerationRequest.make(fileNameOf(reading.header, system: system), libraryFile: fileNameOf(line.library, system: system), typeName: line.typeName.clone(), asker: line.headers.asker)
-	request.libraryPath = staticLibraryName(line.library, output: line.output)
+	let source = fileNameOf(reading.source, system: system)
+	// The libraries that metadata names are those of the metadata's own file.
+	let path = try line.library.path() otherwise reading.source.clone()
+	var request = safeffigen.GenerationRequest.make(source.clone(), libraryFile: fileNameOf(path, system: system), typeName: line.typeName.clone(), asker: line.headers.asker)
+	request.libraryPath = staticLibraryName(path, output: line.output)
+	if line.kind == ComparedSource.metadata 'metadata'
+		let libraries = safeffigen.MetadataLibraries.given if line.library.isFile() else safeffigen.MetadataLibraries.stated
+		request.source = safeffigen.DeclarationsSource.metadata(source, libraries: libraries)
+	end 'metadata'
 	request.defines = line.headers.defines.clone()
 	request.only = line.only.clone()
 	request.hints = line.hints.clone()
@@ -462,11 +612,16 @@ function entriesAnew(sharers GenerationLines) returns FoundSharers throws ast.Ou
 			found(found) then files = found
 			refused(refusal) then return FoundSharers.refused(refusal)
 		end 'files'
-		let library = match files.library.content 'content'
+		var named as NamedLibrary
+		match files.library 'file'
+			read(held) then named = held.clone()
+			unnamed then panic("driver: an entry that shares a file names no library")
+		end 'file'
+		let library = match named.content 'content'
 			read(file) gives file.clone()
-			unread(reason, _) gives panic("driver: {other.library}, which was found, is not read: {reason}")
+			unread(reason, _) gives panic("driver: {named.spelled}, which was found, is not read: {reason}")
 		end 'content'
-		entries.push(safeffigen.SharingEntry.make(other.cTarget, only: other.only.clone(), libraryFile: fileNameOf(other.library, system: hostTarget().system), libraryPath: staticLibraryName(other.library, output: other.output), library: library))
+		entries.push(safeffigen.SharingEntry.make(other.cTarget, only: other.only.clone(), libraryFile: fileNameOf(named.spelled, system: hostTarget().system), libraryPath: staticLibraryName(named.spelled, output: other.output), library: library))
 	end 'others'
 	return FoundSharers.found(entries)
 end 'entriesAnew'
@@ -475,7 +630,7 @@ end 'entriesAnew'
 // and under are those of keptOrRead.
 function plannedFrom(line GenerationLine, sharers GenerationLines, consumes reading ForeignReading, options Options, over project.SourceFiles = project.SourceFiles.disk(), kept KeptBare = KeptBare.unheld, under BareKey = BareKey.unkeyed) returns PlannedDeclarations throws ast.OutputRefusal
 	let outputPath = try ast.outputPathOf(line.output)
-	let library = readLibrary(line, reading: reading)
+	let library = readLibrary(reading)
 	var request = requestOf(line, reading: reading)
 	let bare = keptOrRead(kept, options: options, path: line.output, under: under)
 	if over.holds(line.output) or File.exists(outputPath) 'there'
@@ -647,7 +802,7 @@ function refutedLines(plan DeclarationsPlan, declarations String, names safeffig
 	let line = plan.line.clone()
 	var request = requestOf(line, reading: plan.reading)
 	request.sharing = entriesThere(plan.sharers)
-	return safeffigen.linesForRefuted(safeffigen.DirectorySource.make(line.output, text: declarations.clone()), listing: plan.reading.listing.clone(), library: readLibrary(line, reading: plan.reading), request: request, bare: plan.bare.program, refuted: names.clone())
+	return safeffigen.linesForRefuted(safeffigen.DirectorySource.make(line.output, text: declarations.clone()), listing: plan.reading.listing.clone(), library: readLibrary(plan.reading), request: request, bare: plan.bare.program, refuted: names.clone())
 end 'refutedLines'
 
 // pathInProgram is the path by which a compile of the program at place reads the file at path, which lies below it.
@@ -699,9 +854,16 @@ function comparedEntry(program ComparedProgram, plan DeclarationsPlan, options O
 	for declared in program.types 'types'
 		types.push(declared.lookedUpIn(directory))
 	end 'types'
-	let findings = lookedUp(types, search: entrySearch(plan.line, library: plan.reading.library, options: options), disk: LibraryDisk.new())
-	return CheckedDirectory.compared(findings, headers: entryHeaders(program, plan: plan))
+	return CheckedDirectory.compared(entryFindings(types, plan: plan, options: options), headers: entryHeaders(program, plan: plan))
 end 'comparedEntry'
+
+// entryFindings is the lookup of types in the library file of a plan's line, and of nothing where the line names none.
+function entryFindings(types DeclaredLibraryTypes, plan DeclarationsPlan, options Options) returns LibraryFindings
+	return match plan.reading.library 'library'
+		file(named) gives lookedUp(types, search: entrySearch(plan.line, library: named, options: options), disk: LibraryDisk.new())
+		stated gives LibraryFindings.noneLookedUp(options.target.clone())
+	end 'library'
+end 'entryFindings'
 
 // entrySearch takes the library file of line alone, and searches no directory of the host.
 function entrySearch(line GenerationLine, library NamedLibrary, options Options) returns LibrarySearch
@@ -711,14 +873,16 @@ function entrySearch(line GenerationLine, library NamedLibrary, options Options)
 	return LibrarySearch.make(options.target, host: hostTarget(), places: none, overrides: none, moving: none, cache: LoaderCache.unavailable, named: named, asker: line.headers.asker)
 end 'entrySearch'
 
-// entryHeaders is the comparison of program with the header of the plan's line.
+// entryHeaders is the comparison of program with the header or the metadata of the plan's line.
 function entryHeaders(program ComparedProgram, plan DeclarationsPlan) returns HeaderReport
-	let files = [plan.reading.header.clone()]
+	let files = [plan.reading.source.clone()]
+	let source = plan.line.kind
 	let compared = match plan.reading.listing.declarations.refusal 'refusal'
 		refused(refusal) gives HeaderReading.unread(refusal.clone())
-		whole gives HeaderReading.compared(programAnswers(program, listing: plan.reading.listing.clone(), headers: files, bare: plan.bare.program))
+		whole gives HeaderReading.compared(programAnswers(program, listing: plan.reading.listing.clone(), headers: files, bare: plan.bare.program, source: source))
 	end 'refusal'
 	var report = HeaderReport.make(program.target.clone(), defines: plan.line.headers.defines.clone(), files: files, reading: compared)
+	report.source = source
 	report.library = try HeaderLibrary.chosen(plan.reading.listing.declarations.library()) otherwise HeaderLibrary.unspecified
 	return report
 end 'entryHeaders'
@@ -755,8 +919,8 @@ end 'refusedPlan'
 // inputRefusal names the file of line that cannot be taken by the word of the command line that gave it.
 function inputRefusal(line GenerationLine, input EntryInput, why String) returns String
 	return match input 'input'
-		header gives "{line.header}: {why}"
-		library gives "{commandline.libraryFlag}{line.library}: {why}"
+		source gives "{"" if line.kind == ComparedSource.header else commandline.metadataFlag}{line.source}: {why}"
+		library gives "{commandline.libraryFlag}{try line.library.path() otherwise panic("driver: a refusal of a library that the line names no file of")}: {why}"
 		output gives "{commandline.outputFlag}{line.output}: {why}"
 	end 'input'
 end 'inputRefusal'
@@ -834,7 +998,7 @@ end 'addedGeneration'
 // there and cannot be read.
 function callsMisplaced(path String, line GenerationLine) throws CommandRefusal
 	if project.samePlace(path, b: line.output) then throw CommandRefusal.refused("{path} is the file of {commandline.outputFlag}, and the tests of added functions are written there")
-	if project.samePlace(path, b: line.header) then throw CommandRefusal.refused("{path} is the header that is read, and the tests of added functions are written there")
+	if project.samePlace(path, b: line.source) then throw CommandRefusal.refused("{path} is the {line.kind.noun()} that is read, and the tests of added functions are written there")
 	if project.isReadableFile(path) then return
 	let held = try FilePath.from(path) otherwise throw CommandRefusal.refused("{path} cannot be read")
 	if File.exists(held) or Directory.isDirectory(held) then throw CommandRefusal.refused("{path} cannot be read")
@@ -862,17 +1026,25 @@ function isWritable(comparison Comparison) returns bool
 	end 'comparison'
 end 'isWritable'
 
+// askedLibrariesOf is the lookup that the check of a line's directory does.
+function askedLibrariesOf(line GenerationLine) returns AskedLibraries
+	return match line.library 'library'
+		file(path) gives AskedLibraries.named([path.clone()])
+		stated gives AskedLibraries.unlooked
+	end 'library'
+end 'askedLibrariesOf'
+
 // comparisonOf checks the directory as it is, and then as it would be with what plan adds. A mark fails every compile, so a
 // directory that holds one is not compiled.
 function comparisonOf(plan DeclarationsPlan, place ProgramPlace, additions safeffigen.ForeignAdditions, present safeffigen.PresentDeclarations, marks safeffigen.OpenMarks, options Options) returns Comparison
 	let line = plan.line.clone()
 	if present.written.openMarks().isEmpty() 'comparable'
-		let asItIs = checkedDirectory(place, files: project.SourceFiles.disk(), named: [line.library.clone()], headers: line.headers, options: options, kept: KeptBare.retained(share(plan.bare)))
+		let asItIs = checkedDirectory(place, files: project.SourceFiles.disk(), libraries: askedLibrariesOf(line), headers: line.headers, options: options, kept: KeptBare.retained(share(plan.bare)))
 		// What differs is mended before anything is added; what only does not compile may lack what is added.
 		if additions.isEmpty() or asItIs.differs() then return Comparison.checked(asItIs, isAsAdded: false)
 	end 'comparable'
 	if not marks.isEmpty() then return Comparison.marked(marks.clone())
 	let written = try plan.written() otherwise panic("driver: declarations that lack nothing are compared as they would be")
 	let files = project.SourceFiles.overDisk([project.SourceFile.make(pathInProgram(place, path: line.output), text: written)])
-	return Comparison.checked(checkedDirectory(place, files: files, named: [line.library.clone()], headers: line.headers, options: options, kept: KeptBare.retained(share(plan.bare))), isAsAdded: true)
+	return Comparison.checked(checkedDirectory(place, files: files, libraries: askedLibrariesOf(line), headers: line.headers, options: options, kept: KeptBare.retained(share(plan.bare))), isAsAdded: true)
 end 'comparisonOf'

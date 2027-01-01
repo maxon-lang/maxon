@@ -410,6 +410,48 @@ export type CTypes
 		return CTypes{cTarget: cTarget, nodes: CTypeNodes.create(0), typedefs: CTypedefList.create(0), records: CRecordList.create(0), enums: CEnumList.create(0), signatures: CSignatureList.create(0), undecideds: CUndecidedList.create(0)}
 	end 'new'
 
+	// pushNode, pushRecord, pushEnum, pushTypedef, pushSignature and pushUndecided are the one maker of each table's numbers.
+	function pushNode(mutates self, consumes form CTypeForm, qualifiers CQualifiers = CQualifiers.none()) returns CTypeId
+		nodes.push(CTypeNode.make(form, qualifiers: qualifiers))
+		return try table.predecessor(nodes.count()) as CTypeId otherwise panic("cheader: more types than are told apart")
+	end 'pushNode'
+
+	function pushRecord(mutates self, consumes record CRecord) returns CRecordId
+		records.push(record)
+		return try table.predecessor(records.count()) as CRecordId otherwise panic("cheader: more records than are told apart")
+	end 'pushRecord'
+
+	function pushEnum(mutates self, consumes made CEnum) returns CEnumId
+		enums.push(made)
+		return try table.predecessor(enums.count()) as CEnumId otherwise panic("cheader: more enums than are told apart")
+	end 'pushEnum'
+
+	function pushTypedef(mutates self, consumes made CTypedef) returns CTypedefId
+		typedefs.push(made)
+		return try table.predecessor(typedefs.count()) as CTypedefId otherwise panic("cheader: more typedefs than are told apart")
+	end 'pushTypedef'
+
+	function pushSignature(mutates self, consumes made CSignature) returns CSignatureId
+		signatures.push(made)
+		return try table.predecessor(signatures.count()) as CSignatureId otherwise panic("cheader: more function types than are told apart")
+	end 'pushSignature'
+
+	function pushUndecided(mutates self, consumes held CUndecided) returns CUndecidedId
+		undecideds.push(held)
+		return try table.predecessor(undecideds.count()) as CUndecidedId otherwise panic("cheader: more reasons than are told apart")
+	end 'pushUndecided'
+
+	// note keeps why something is not decided, as a message shows it, since each reason may be a part of others.
+	function note(mutates self, kind CUndecidedKind, subject String, why String, place Place) returns CUndecidedId
+		return self.pushUndecided(CUndecided.make(kind, subject: table.shownText(subject, most: mostReasonBytes), why: table.shownText(why, most: mostReasonBytes), place: place))
+	end 'note'
+
+	// recordReason is the decision that a fault leaves a record with.
+	function recordReason(mutates self, id CRecordId, fault CFault) returns CDecision
+		let subject = self.recordText(id)
+		return CDecision.undecided(self.note(CUndecidedKind.contents, subject: subject, why: fault.why(), place: fault.place()))
+	end 'recordReason'
+
 	export function node(id CTypeId) returns borrowed CTypeNode
 		return table.itemAt(nodes, at: id as Count)
 	end 'node'
@@ -433,6 +475,31 @@ export type CTypes
 	export function undecidedAt(id CUndecidedId) returns borrowed CUndecided
 		return table.itemAt(undecideds, at: id as Count)
 	end 'undecidedAt'
+
+	// innermostPointee is what pointers and arrays lead to from a type, as far as no typedef stands between.
+	function innermostPointee(id CTypeId) returns CTypeId
+		var inner = id
+		while true 'types'
+			match self.node(inner).form 'form'
+				pointer(to) then inner = to
+				array(element, _) then inner = element
+				void or
+				integer or
+				float32 or
+				float64 or
+				function or
+				record or
+				enumeration or
+				typedef or
+				undecided then return inner
+			end 'form'
+		end 'types'
+	end 'innermostPointee'
+
+	// isTypedef is whether the header writes the type by a typedef.
+	function isTypedef(id CTypeId) returns bool
+		return try (self.typedefOf(id) <= u32.max) otherwise false
+	end 'isTypedef'
 
 	// typedefOf is the typedef that the header writes the type by.
 	export function typedefOf(id CTypeId) returns CTypedefId throws Miss

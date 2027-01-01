@@ -76,6 +76,29 @@ type DeclarationStarts
 	end 'takeKey'
 end 'DeclarationStarts'
 
+// StringsAndNames are the strings and the names that an expression writes.
+type StringsAndNames implements Cloneable
+	var strings as StringArray
+	var names as StringArray
+
+	static function none() returns StringsAndNames
+		return StringsAndNames{strings: StringArray.create(0), names: StringArray.create(0)}
+	end 'none'
+
+	function takeIn(mutates self, tree ast.Tree, root ast.NodeID)
+		var nodes = ast.NodeIDList.create(0)
+		ast.subtreeNodes(tree, root: root, out: nodes)
+		for node in nodes 'nodes'
+			if tree.kindOf(node) == ast.NodeKind.nameExpr then names.push(ast.nameExprName(tree, id: node).clone())
+			if tree.kindOf(node) != ast.NodeKind.strLit then continue 'nodes'
+			let parts = ast.strLitPartsRef(tree, id: node)
+			if tree.strIsPlain(parts) then strings.push(ast.strPartsText(tree, partsRef: parts))
+		end 'nodes'
+	end 'takeIn'
+end 'StringsAndNames'
+
+typealias ValuesByName = table.StringMap with StringsAndNames
+
 // DirectoryDeclarations is what the directory declares: all that decides whether it lacks anything, and all that is digested of it.
 // Where and how that is written is DirectoryText's, so that an edit of a line or of a comment leaves the digest.
 export type DirectoryDeclarations implements Cloneable
@@ -97,6 +120,10 @@ export type DirectoryDeclarations implements Cloneable
 	// declared there, so it is no name of C that this directory has to declare.
 	var typeNames as NameSet
 	var libraryNames as NameSet
+	// clause is what the foreign type's `has library` writes, and constants what each constant of the top of a file of sources
+	// does, by its name.
+	var clause as StringsAndNames
+	var constants as ValuesByName
 	var signatures as SignaturesByName
 	// conditioned are the names that a file declares under a `#if`, and the foreign functions of the foreign type there, by
 	// keyOf, each with where it first stands: `in decls.maxon under `#if os(Linux)``.
@@ -109,7 +136,7 @@ export type DirectoryDeclarations implements Cloneable
 
 	// none is what a new file is written beside.
 	export static function none() returns DirectoryDeclarations
-		return DirectoryDeclarations{tops: DeclaredByName.new(), fields: FieldsByName.new(), functions: NameSet.new(), members: NameSet.new(), tests: NameSet.new(), unions: NameSet.new(), raws: RawByName.new(), typeNames: NameSet.new(), libraryNames: NameSet.new(), signatures: SignaturesByName.new(), conditioned: ConditionsByName.new(), shown: TextByName.new(), unfit: UnfitTypes.none()}
+		return DirectoryDeclarations{tops: DeclaredByName.new(), fields: FieldsByName.new(), functions: NameSet.new(), members: NameSet.new(), tests: NameSet.new(), unions: NameSet.new(), raws: RawByName.new(), typeNames: NameSet.new(), libraryNames: NameSet.new(), clause: StringsAndNames.none(), constants: ValuesByName.new(), signatures: SignaturesByName.new(), conditioned: ConditionsByName.new(), shown: TextByName.new(), unfit: UnfitTypes.none()}
 	end 'none'
 
 	// digest is that of what the directory declares for the target. What only other branches declare is part of it where
@@ -196,6 +223,30 @@ export type DirectoryDeclarations implements Cloneable
 		return libraryNames.has(name)
 	end 'writesLibrary'
 
+	// listsLibrary is whether `has library` of the foreign type names the library, through the constants of the directory. A
+	// constant that the clause names and no file declares is the one that is written, which names every one.
+	function listsLibrary(name String) returns bool
+		let wanted = cheader.windowsLibraryKey(name)
+		var waiting = clause.clone()
+		var seen = NameSet.new()
+		var at = 0 as Count
+		while true 'constants'
+			for text in waiting.strings 'strings'
+				if cheader.windowsLibraryKey(text) == wanted then return true
+			end 'strings'
+			if at == waiting.names.count() then return false
+			let constant = table.itemAt(waiting.names, at: at).clone()
+			at = table.successor(at)
+			waiting.strings = StringArray.create(0)
+			if seen.has(constant) then continue 'constants'
+			seen.insert(constant.clone(), value: true)
+			if not constants.has(constant) then return not tops.has(constant)
+			let value = try constants.copied(constant) otherwise panic("safeffigen: the value of {constant} is not there")
+			waiting.strings = value.strings.clone()
+			waiting.names.append(value.names.clone())
+		end 'constants'
+	end 'listsLibrary'
+
 	export function declaresFunction(symbol String) returns bool
 		return functions.has(symbol)
 	end 'declaresFunction'
@@ -235,7 +286,7 @@ export type DirectoryDeclarations implements Cloneable
 		for d in m.decls 'decls'
 			match d 'd'
 				funcDecl(f) then self.takeFunction(f, starts: starts)
-				constDecl(c) then self.declare(c.name, kind: Declared.other if isTests else Declared.constant, at: c.id, starts: starts)
+				constDecl(c) then self.takeConstant(m.tree, c: c, isTests: isTests, starts: starts)
 				typeDecl(td) then self.takeType(m.tree, td: td, typeName: typeName, isTests: isTests, starts: starts)
 				enumDecl(e) then self.declare(e.name, kind: Declared.other if isTests else Declared.otherType, at: e.id, starts: starts)
 				unionDecl(u) then self.takeUnion(u, isTests: isTests, starts: starts)
@@ -246,6 +297,14 @@ export type DirectoryDeclarations implements Cloneable
 		end 'decls'
 		if not isTests then self.takeTypeNames(m.tree)
 	end 'take'
+
+	function takeConstant(mutates self, tree ast.Tree, c ast.ConstDecl, isTests bool, mutates starts DeclarationStarts)
+		self.declare(c.name, kind: Declared.other if isTests else Declared.constant, at: c.id, starts: starts)
+		if isTests then return
+		var value = StringsAndNames.none()
+		value.takeIn(tree, root: c.value)
+		constants.insert(c.name.clone(), value: value)
+	end 'takeConstant'
 
 	function takeUnion(mutates self, u ast.UnionDecl, isTests bool, mutates starts DeclarationStarts)
 		self.declare(u.name, kind: Declared.other if isTests else Declared.otherType, at: u.id, starts: starts)
@@ -299,7 +358,7 @@ export type DirectoryDeclarations implements Cloneable
 	function takeType(mutates self, tree ast.Tree, td ast.TypeDecl, typeName String, isTests bool, mutates starts DeclarationStarts)
 		self.declare(td.name, kind: Declared.other if isTests else typeKind(td), at: td.id, starts: starts)
 		if td.name == typeName and ast.declaredForeignKind(td) == ast.ForeignKind.library 'library'
-			self.takeLibraryNames(tree, clause: td.library)
+			self.takeLibraryNames(tree, written: td.library)
 			self.takeNames(tree, methods: td.methods, statics: td.statics, aliases: td.aliases, starts: starts)
 			for field in td.fields 'fields'
 				members.insert(field.name.clone(), value: true)
@@ -314,12 +373,11 @@ export type DirectoryDeclarations implements Cloneable
 		end 'record'
 	end 'takeType'
 
-	function takeLibraryNames(mutates self, tree ast.Tree, clause ast.NodeID)
-		var nodes = ast.NodeIDList.create(0)
-		ast.subtreeNodes(tree, root: clause, out: nodes)
-		for node in nodes 'nodes'
-			if tree.kindOf(node) == ast.NodeKind.nameExpr then libraryNames.insert(ast.nameExprName(tree, id: node).clone(), value: true)
-		end 'nodes'
+	function takeLibraryNames(mutates self, tree ast.Tree, written ast.NodeID)
+		clause.takeIn(tree, root: written)
+		for name in clause.names 'names'
+			libraryNames.insert(name.clone(), value: true)
+		end 'names'
 	end 'takeLibraryNames'
 
 	// takeNames keeps what a body of the foreign type or of an extension of it declares.

@@ -46,6 +46,8 @@ let mayBeNullText = "may be null: pass `ForeignPointer.none`, or `ForeignPointer
 
 let undeclaredRecordText = "may be null, and points at a record that has no declaration: pass `ForeignPointer.none`, or the address of memory of C's"
 
+let endedMemoryText = "C ends what it points at: give the address that C gave, never that of a copy of Maxon's"
+
 // ExactName is a name by which a header says how wide a number is. Its alias of Maxon's has that width.
 enum ExactName
 	int8 = "int8_t"
@@ -139,18 +141,66 @@ let writtenCountWords = [cheader.CAnnotationWord.salOutWrites, cheader.CAnnotati
 
 let byteCountWords = [cheader.CAnnotationWord.salInReadsBytes, cheader.CAnnotationWord.salOutWritesBytes, cheader.CAnnotationWord.salInoutUpdatesBytes]
 
+// SaidBy is what says the words of a function: a header, or metadata, which says more than C does.
+union SaidBy implements Cloneable
+	header
+	// metadata is with the form of the function that takes in UTF-16 what it takes in the code page.
+	metadata(wideForm cheader.CWideForm)
+end 'SaidBy'
+
+// saidBy is what says the words of a function.
+function saidBy(f cheader.CFunction) returns SaidBy
+	return match f.facts 'facts'
+		noMetadata gives SaidBy.header
+		stated(_, _, wideForm) gives SaidBy.metadata(wideForm.clone())
+		contested gives panic("safeffigen: '{f.name}', which is contested, is written")
+	end 'facts'
+end 'saidBy'
+
 // Said are the words that a declaration says of a parameter or a result.
 type Said
 	let words as cheader.CAnnotations
+	let by as SaidBy
 
-	static function of(consumes words cheader.CAnnotations) returns Said
-		return Said{words: words}
+	static function of(consumes words cheader.CAnnotations, consumes by SaidBy = SaidBy.header) returns Said
+		return Said{words: words, by: by}
 	end 'of'
 
 	// nothing is what is said where no header's word applies.
 	static function nothing() returns Said
-		return Said{words: cheader.CAnnotations.create(0)}
+		return Said{words: cheader.CAnnotations.create(0), by: SaidBy.header}
 	end 'nothing'
+
+	// saysNullOfArray is whether metadata allows a null where a counted array is given. Only metadata's is said beside the
+	// array, which no null can be.
+	function saysNullOfArray() returns bool
+		return match by 'by'
+			header gives false
+			metadata gives self.saysNullElsewhere()
+		end 'by'
+	end 'saysNullOfArray'
+
+	// codePageText is why a `String` is no text of the function's, where metadata says that it is in the code page.
+	function codePageText() returns String throws Miss
+		if not self.has(cheader.CAnnotationWord.codePage) then throw Miss.notFound
+		let why = "in the code page of the machine, and `{textText}` is UTF-8, so it is right for ASCII alone"
+		return match by 'by'
+			header gives panic("safeffigen: a header says no code page")
+			metadata(wideForm) gives match wideForm 'wide'
+				unnamed gives why
+				named(name) gives "{why}; `{cheader.shownName(name)}` takes UTF-16"
+			end 'wide'
+		end 'by'
+	end 'codePageText'
+
+	// ender is the function that ends what C gives at the place, where metadata names one.
+	function ender() returns String throws Miss
+		let held = try self.find(cheader.CAnnotationWord.endedBy) otherwise throw Miss.notFound
+		return match held.argument 'argument'
+			written(name) gives name.clone()
+			bare gives panic("safeffigen: what ends a value is not named")
+		end 'argument'
+	end 'ender'
 
 	function has(word cheader.CAnnotationWord) returns bool
 		return try (self.find(word).word == word) otherwise false
@@ -208,7 +258,7 @@ type Said
 		for held in words 'words'
 			uncounted.push(held.uncounted())
 		end 'words'
-		return Said.of(uncounted)
+		return Said.of(uncounted, by: by.clone())
 	end 'ofOneRecord'
 
 	function countOf(counted AnnotationWords) returns Counted throws Miss
@@ -264,6 +314,9 @@ type Shapes
 	// saysSizes is whether the comment of a record gives its size, which in a file of several targets is one target's alone.
 	let saysSizes as bool
 	let standsInMarks as bool
+	let readsMetadata as bool
+	// handleConstants names, of each handle of metadata that has constants, one of them, by the record that it points at.
+	var handleConstants as NamesById
 	// present is what is declared already: a record of it is built by its own factory.
 	let present as DirectoryDeclarations
 	// hints are those of the run, which settle parts of the functions that they speak of.
@@ -274,8 +327,9 @@ type Shapes
 	static function of(consumes d cheader.HeaderDeclarations, consumes macros cheader.COwnMacros, request GenerationRequest, present DirectoryDeclarations, consumes constantNumbers ast.PointerNumbers) returns Shapes
 		let targets = fileTargets(request, own: d.cTarget)
 		let saysSizes = targets.count() == 1 and not request.isForSharedFile
-		var shapes = Shapes{d: d, recordNames: NamesById.new(), enumNames: NamesById.new(), pointerNames: NamesById.new(), otherPointers: OtherPointers.create(0), fileNames: WrittenNames.new(), macros: macros, typeName: request.typeName.clone(), targets: targets, saysSizes: saysSizes, standsInMarks: request.standsInMarks, present: present.clone(), hints: request.hints.clone(), constantNumbers: constantNumbers}
+		var shapes = Shapes{d: d, recordNames: NamesById.new(), enumNames: NamesById.new(), pointerNames: NamesById.new(), otherPointers: OtherPointers.create(0), fileNames: WrittenNames.new(), macros: macros, typeName: request.typeName.clone(), targets: targets, saysSizes: saysSizes, standsInMarks: request.standsInMarks, readsMetadata: request.source.isMetadata(), handleConstants: NamesById.new(), present: present.clone(), hints: request.hints.clone(), constantNumbers: constantNumbers}
 		shapes.nameByTypedefs()
+		if shapes.readsMetadata then shapes.nameHandleConstants()
 		return shapes
 	end 'of'
 
@@ -298,6 +352,35 @@ type Shapes
 			end 'form'
 		end 'typedefs'
 	end 'nameByTypedefs'
+
+	function nameHandleConstants(mutates self)
+		for macro in macros.clone() 'constants'
+			match macro.value 'value'
+				pointer(_, typedef, _) then self.keepHandleConstant(typedef, name: macro.name)
+				integer or
+				floating or
+				text or
+				refused or
+				hasParameters then continue 'constants'
+			end 'value'
+		end 'constants'
+	end 'nameHandleConstants'
+
+	function keepHandleConstant(mutates self, typedef cheader.CMacroTypedef, name String)
+		let id = try typedef.id() otherwise return
+		let to = try d.types.pointedAt(d.types.typedefAt(id).typeId) otherwise return
+		let record = try d.types.recordOf(to) otherwise return
+		keepFirst(handleConstants, key: record as Count, name: name)
+	end 'keepHandleConstant'
+
+	// lentText is what is assumed of a handle that a call borrows, with more that null asks, and of one that has constants,
+	// what is written where one is passed.
+	function lentAssumption(id cheader.CRecordId, more String) returns String
+		let lent = "lent: write `consumes` where C ends it (E3919 asks){more}"
+		let constant = handleConstants.getOr(id as Count, fallback: "").clone()
+		if constant.isEmpty() then return lent
+		return "{lent}; where `{cheader.shownName(constant)}` is passed, write `{pointerText}`, since no constant is a `foreign pointer`"
+	end 'lentAssumption'
 
 	function namePointer(mutates self, to cheader.CTypeId, name String)
 		let record = try d.types.recordOf(to) otherwise return
@@ -855,7 +938,9 @@ extension Shapes
 		let f = table.itemAt(d.functions, at: id)
 		let parameter = self.seenParameter(id, at: at, reach: reach)
 		let made = MadeName.inFunction(f.name, part: name)
-		let said = Said.of((try f.parameterAnnotations.get(at) otherwise cheader.CAnnotations.create(0)).clone())
+		let said = self.parameterSaid(id, at: at)
+		// Ahead of all that would give C a copy: what C ends is the address that C gave.
+		if said.has(cheader.CAnnotationWord.ends) and self.isAtMemory(parameter.typeId) then return ForeignPart.assumed(ast.Convention.convLet, typeText: pointerText.clone(), assumption: endedMemoryText.clone())
 		// Ahead of the arrays: one of a written size is a pointer too, which may be null.
 		if let address = try self.optionalAddress(parameter.typeId, said: said, reach: reach) 'unwritable'
 			return address.clone()
@@ -875,6 +960,25 @@ extension Shapes
 		let key = self.callbackKey(parameter.written, other: ItemKey.of(ItemKind.callbackOf, number: id, at: at))
 		return try self.pointerPart(to, said: said, key: key, made: made, place: parameter.place, nulls: nulls, reach: reach)
 	end 'parameterPart'
+
+	// isAtMemory is whether the type is a pointer at memory, which a foreign pointer's is not.
+	function isAtMemory(id cheader.CTypeId) returns bool
+		let to = try d.types.pointedAt(id) otherwise return false
+		let record = try d.types.recordOf(to) otherwise return true
+		return not self.isForeign(record)
+	end 'isAtMemory'
+
+	// parameterSaid are the words of the parameter at a place of a function.
+	function parameterSaid(id Count, at Count) returns Said
+		let f = table.itemAt(d.functions, at: id)
+		return Said.of((try f.parameterAnnotations.get(at) otherwise cheader.CAnnotations.create(0)).clone(), by: saidBy(f))
+	end 'parameterSaid'
+
+	// resultSaid are the words of the result of a function.
+	function resultSaid(id Count) returns Said
+		let f = table.itemAt(d.functions, at: id)
+		return Said.of(f.resultAnnotations.clone(), by: saidBy(f))
+	end 'resultSaid'
 
 	// optionalAddress is a parameter that may be null and points at a record of the library's own that no `type` can be. Any
 	// other is a miss.
@@ -1020,7 +1124,12 @@ extension Shapes
 			end 'counted'
 		end 'read'
 		let isText = said.has(cheader.CAnnotationWord.salInZ)
-		if isConst or isText and not said.writes() then return lentText(textText, said: said, isConst: isConst, nulls: nulls)
+		if isConst or isText and not said.writes() 'text'
+			if let why = try said.codePageText() 'codePage'
+				return codePageChoices(unit, why: why, said: said, nulls: nulls)
+			end 'codePage'
+			return lentText(textText, said: said, isConst: isConst, nulls: nulls)
+		end 'text'
 		if let counted = try writtenArray(byteText, said: said) 'counted'
 			return counted
 		end 'counted'
@@ -1036,11 +1145,12 @@ extension Shapes
 	function recordPart(id cheader.CRecordId, isConst bool, said Said, made MadeName, nulls NullForm, mutates reach Reach) returns ForeignPart throws LeftOut
 		if self.isForeign(id) 'foreign'
 			let name = self.foreignPointerText(id, reach: reach)
-			if said.saysNull() then return nullablePart(name, assumption: "lent: write `consumes` where C ends it (E3919 asks)", nulls: nulls)
+			if said.has(cheader.CAnnotationWord.ends) then return ForeignPart.passed(ast.Convention.convConsumes, typeText: maybeNullText(name) if said.saysNull() else name.clone())
+			if said.saysNull() then return nullablePart(name, assumption: self.lentAssumption(id, more: ""), nulls: nulls)
 			let orNull = "" if said.forbidsNull() else ", and {nullWording(nulls)} where null is allowed"
 			var instead = ForeignChoices.create(0)
 			offerNull(instead, name: name, said: said, nulls: nulls)
-			return ForeignPart.assumed(ast.Convention.convLet, typeText: name, assumption: "lent: write `consumes` where C ends it (E3919 asks){orNull}", instead: instead)
+			return ForeignPart.assumed(ast.Convention.convLet, typeText: name, assumption: self.lentAssumption(id, more: orNull), instead: instead)
 		end 'foreign'
 		let name = try self.recordValue(id, made: made, reach: reach)
 		return recordPointerPart(name, element: name, isConst: isConst, said: said, nulls: nulls)
@@ -1055,7 +1165,9 @@ extension Shapes
 			choices.push(ForeignChoice.of(ChoiceForm.many, typeText: arrayText(unit)))
 			choices.push(ForeignChoice.yours(ChoiceForm.one, typeText: "", own: OwnDeclaration.recordOf(unit.clone())))
 			if isByte then choices.push(ForeignChoice.of(ChoiceForm.text, typeText: textText.clone()))
-			return markedPointer(choices, said: said)
+			var part = markedPointer(choices, said: said)
+			if isByte then remarkCodePage(part, said: said)
+			return part
 		end 'read'
 		if let settled = try settledPlace(unit, said: said) 'settled'
 			return settled
@@ -1123,17 +1235,18 @@ end 'recordPointerPart'
 // as it is, since every other choice gives C a copy whose address is good for the call alone.
 function markedPointer(consumes choices ForeignChoices, said Said, mark ForeignMark = ForeignMark.pointer) returns ForeignPart
 	var all = choices
-	if not offersAddress(all) then all.push(ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone()))
+	if not offersForm(all, form: ChoiceForm.address) then all.push(ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone()))
 	let assumption = Assumption.assumed(mayBeNullText.clone()) if said.saysNullElsewhere() else Assumption.unassumed
 	return ForeignPart.marked(mark, choices: all, assumption: assumption)
 end 'markedPointer'
 
-function offersAddress(choices ForeignChoices) returns bool
+// offersForm is whether one of the choices is of the form.
+function offersForm(choices ForeignChoices, form ChoiceForm) returns bool
 	for choice in choices 'choices'
-		if choice.form == ChoiceForm.address then return true
+		if choice.form == form then return true
 	end 'choices'
 	return false
-end 'offersAddress'
+end 'offersForm'
 
 // yourPointer is the choice of a `foreign pointer` of the user's, for an address that C made.
 function yourPointer() returns ForeignChoice
@@ -1173,14 +1286,44 @@ function writtenArray(unit String, said Said) returns ForeignPart throws Miss
 		counts = "{counts} and reads up to {read.text()}"
 		size = "give an array that holds the more"
 	end 'both'
-	return ForeignPart.assumed(ast.Convention.convMutates, typeText: arrayText(unit), assumption: "{counts}: {size}")
+	return countedArray(ast.Convention.convMutates, unit: unit, counts: "{counts}: {size}", said: said)
 end 'writtenArray'
 
 // readArray is an array that C reads, where the header says how many it reads.
 function readArray(unit String, said Said) returns ForeignPart throws Miss
 	let read = try said.readCount()
-	return ForeignPart.assumed(ast.Convention.convLet, typeText: arrayText(unit), assumption: "C reads up to {read.text()}")
+	return countedArray(ast.Convention.convLet, unit: unit, counts: "C reads up to {read.text()}", said: said)
 end 'readArray'
+
+// countedArray is an array whose count is said, of which counts is said.
+function countedArray(convention ast.Convention, unit String, counts String, said Said) returns ForeignPart
+	if not said.saysNullOfArray() then return ForeignPart.assumed(convention, typeText: arrayText(unit), assumption: counts.clone())
+	return ForeignPart.assumed(convention, typeText: arrayText(unit), assumption: "{counts}; it may be null, which no array is: `{pointerText}` and `{pointerText}.{ast.pointerNoneName}` then", instead: [ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone())])
+end 'countedArray'
+
+// codePageChoices is a text that C reads in the code page of the machine: why says so, and which function takes UTF-16.
+function codePageChoices(unit String, consumes why String, said Said, nulls NullForm) returns ForeignPart
+	var choices = [ForeignChoice.of(ChoiceForm.text, typeText: textText.clone())]
+	if said.saysNull() then offerNull(choices, name: textText, said: said, nulls: nulls)
+	choices.push(ForeignChoice.of(ChoiceForm.many, typeText: arrayText(unit)))
+	var part = markedPointer(choices, said: said)
+	part.remarks.push(why)
+	return part
+end 'codePageChoices'
+
+// remarkCodePage says of a part that offers a `String` why that is no text of the code page's.
+function remarkCodePage(mutates part ForeignPart, said Said)
+	if let why = try said.codePageText() 'codePage'
+		part.remarks.push(why.clone())
+	end 'codePage'
+end 'remarkCodePage'
+
+// codePageResult is givenText of a result, whose copy as a `String` is the user's to choose where it is in the code page.
+function codePageResult(isConst bool, said Said, nulls NullForm) returns ForeignPart
+	var part = givenText(isConst and not said.has(cheader.CAnnotationWord.codePage), said: said, nulls: nulls)
+	remarkCodePage(part, said: said)
+	return part
+end 'codePageResult'
 
 function lentText(name String, said Said, isConst bool, nulls NullForm) returns ForeignPart
 	let text = "a text of `wchar_t`" if name == wideText else "a text in UTF-8"
@@ -1245,7 +1388,7 @@ end 'nullChoice'
 function offerNull(mutates instead ForeignChoices, name String, said Said, nulls NullForm)
 	if said.forbidsNull() then return
 	let choice = nullChoice(name, nulls: nulls)
-	if choice.form == ChoiceForm.address and offersAddress(instead) then return
+	if choice.form == ChoiceForm.address and offersForm(instead, form: ChoiceForm.address) then return
 	instead.push(choice)
 end 'offerNull'
 
@@ -1264,9 +1407,9 @@ extension Shapes
 		let result = d.types.signatureAt(f.signature).result
 		let made = MadeName.inFunction(f.name, part: resultPart)
 		let target = try d.types.pointedAt(result) otherwise return ForeignPart.plain(try self.givenValue(result, made: made, reach: reach))
-		let said = Said.of(f.resultAnnotations.clone())
+		let said = self.resultSaid(id)
 		if self.isWide(target) then return ForeignPart.marked(ForeignMark.owner, choices: [ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone())])
-		if self.isPlainChar(target) then return givenText(d.types.isConst(target), said: said, nulls: nulls)
+		if self.isPlainChar(target) then return codePageResult(d.types.isConst(target), said: said, nulls: nulls)
 		if self.isByte(target) then return givenBytes(said, nulls: nulls)
 		if not d.types.isFunction(target) then try self.requirePointee(target, reach: reach)
 		return self.givenPointer(target, said: said, nulls: nulls, reach: reach)
@@ -1378,6 +1521,7 @@ extension Shapes
 		for (at, parameter) in signature.parameters.enumerated() 'parameters'
 			let named = table.itemAt(names, at: at as Count).clone()
 			var part = try self.lentToCallback(parameter.typeId, made: MadeName.inItem(key, part: named, within: within, isNamed: true), reach: reach)
+			if offersForm(part.choices, form: ChoiceForm.text) then remarkCodePage(part, said: Said.of(parameter.annotations.clone(), by: SaidBy.metadata(cheader.CWideForm.unnamed)))
 			part.name = named
 			parts.push(part)
 		end 'parameters'

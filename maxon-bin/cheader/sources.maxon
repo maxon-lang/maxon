@@ -1,17 +1,51 @@
-// HeaderPosition is where a place is: the line and the column, in bytes, of the file as it is on disk, whatever a `#line` says.
+// HeaderSpot is where in its file a place is.
+export union HeaderSpot implements Cloneable
+	// lineAt is a line and a column, in bytes, of the file as it is on disk, whatever a `#line` says.
+	lineAt(line Count, column Count)
+	// declaredAs is the name of what declares it in a file of metadata, which has no lines.
+	declaredAs(name String)
+end 'HeaderSpot'
+
+// HeaderPosition is where a place is.
 export type HeaderPosition
 	export var file as String
-	export var line as Count
-	export var column as Count
+	export var spot as HeaderSpot
 
 	static function make(consumes file String, line Count, column Count) returns HeaderPosition
-		return HeaderPosition{file: file, line: line, column: column}
+		return HeaderPosition{file: file, spot: HeaderSpot.lineAt(line, column: column)}
 	end 'make'
 
-	// text is the file and the line, as a sentence names a place.
+	static function declaredAs(consumes file String, consumes name String) returns HeaderPosition
+		return HeaderPosition{file: file, spot: HeaderSpot.declaredAs(name)}
+	end 'declaredAs'
+
+	// text is the file with the line, or what declares it, as a sentence names a place.
 	export function text() returns String
-		return "{file}:{line}"
+		return self.textIn(file)
 	end 'text'
+
+	// textIn is text with the file called shownFile.
+	export function textIn(shownFile String) returns String
+		return match self.spot 'spot'
+			lineAt(line, _) gives "{shownFile}:{line}"
+			declaredAs(name) gives "'{name}' of {shownFile}"
+		end 'spot'
+	end 'textIn'
+
+	// line and column are a miss for a place of a file with no lines.
+	export function line() returns Count throws Miss
+		return match self.spot 'spot'
+			lineAt(line, _) gives line
+			declaredAs throws Miss.notFound
+		end 'spot'
+	end 'line'
+
+	export function column() returns Count throws Miss
+		return match self.spot 'spot'
+			lineAt(_, column) gives column
+			declaredAs throws Miss.notFound
+		end 'spot'
+	end 'column'
 end 'HeaderPosition'
 
 // SourceOrigin is whose a source is.
@@ -22,6 +56,8 @@ enum SourceOrigin
 	// own is a header that Maxon brings.
 	own
 	file
+	// metadata is a file of metadata, whose text here is the names of what declares what was converted, one a line.
+	metadata
 end 'SourceOrigin'
 
 type Source
@@ -183,6 +219,7 @@ type Sources
 		let offset = try (place as Count) - (entry.base as Count) otherwise panic("cheader: a place before its file")
 		let line = table.countAtMost(source.clean.lineStarts, at: offset)
 		let start = table.itemAt(source.clean.lineStarts, at: table.predecessor(line))
+		if source.origin == SourceOrigin.metadata then return HeaderPosition.declaredAs(source.shown.clone(), name: source.clean.lineAt(table.predecessor(line)))
 		return HeaderPosition.make(source.shown.clone(), line: line, column: try offset - start + 1 otherwise panic("cheader: a place before its line"))
 	end 'position'
 
@@ -232,7 +269,7 @@ type Sources
 	end 'reachedFiles'
 
 	function lineOf(place Place) returns Count
-		return self.position(place).line
+		return try self.position(place).line() otherwise panic("cheader: a line of a file that has none")
 	end 'lineOf'
 
 	function pathOf(source Count) returns borrowed String
@@ -250,7 +287,7 @@ type Sources
 	function startsLine(place Place) returns bool
 		let entry = self.entryOf(place)
 		let offset = try (place as Count) - (entry.base as Count) otherwise panic("cheader: a place before its file")
-		return offset > 0 and self.position(place).column == 1 and self.byteBefore(place) != '\n'
+		return offset > 0 and (try self.position(place).column() == 1 otherwise panic("cheader: a column of a file that has no lines")) and self.byteBefore(place) != '\n'
 	end 'startsLine'
 
 	// byteBefore is the byte before a place that is not the first of its file.

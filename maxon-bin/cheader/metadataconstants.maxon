@@ -1,0 +1,266 @@
+// The constants of metadata as those of the macros of a header.
+
+// The value of NativeEncoding that says a constant's text is in the code page of the machine.
+let codePageEncoding = "ansi"
+
+// The first byte of UTF-8 that is no ASCII.
+let firstWideByte = 0x80 as Byte
+
+extension CMetadataReading
+	// wantHandleConstants adds to wanted the constants whose type is a handle's that a converted function names.
+	function wantHandleConstants(mutates self, mutates wanted CMetadataWanted) throws objects.CliFault
+		if handles.count() == 0 then return
+		for name in constantRows.names.clone() 'constants'
+			var held = CMetadataWanted.none()
+			try self.wantConstant(name, wanted: held)
+			if held.constants.isEmpty() then continue 'constants'
+			let row = table.itemAt(held.constants, at: 0)
+			let isNamed = try self.isOfNamedHandle(cliFieldRow(row))
+			if isNamed then wanted.constants.push(row)
+		end 'constants'
+	end 'wantHandleConstants'
+
+	function isOfNamedHandle(mutates self, field objects.CliFieldRow) returns bool throws objects.CliFault
+		let signature = try metadata.fieldTypeOf(field)
+		match table.itemAt(signature.types, at: signature.root as Count) 'type'
+			valueType(token) then return try self.namesHandle(token)
+			nothing or
+			boolean or
+			character or
+			integer or
+			real or
+			nativeInteger or
+			text or
+			pointer or
+			classType or
+			array or
+			unread then return false
+		end 'type'
+	end 'isOfNamedHandle'
+
+	// namesHandle is whether a token names a typedef of a handle that a converted function names.
+	function namesHandle(mutates self, token objects.CliTypeToken) returns bool throws objects.CliFault
+		let variant = try self.variantNamed(token)
+		match variant 'variant'
+			taken(row) then return self.isHandleRow(row)
+			elsewhere then return false
+		end 'variant'
+	end 'namesHandle'
+
+	function isHandleRow(row objects.CliTypeRow) returns bool
+		if not named.has(row as Count) then return false
+		let held = named.expect(row as Count, what: "cheader: a converted type").clone()
+		return match held 'held'
+			typedef(id) gives handles.has(id as Count)
+			converting or
+			record or
+			enumeration or
+			undecided gives false
+		end 'held'
+	end 'isHandleRow'
+
+	function addConstant(mutates self, row objects.CliFieldRow) throws objects.CliFault
+		let name = (try metadata.fieldAt(row)).name.clone()
+		var value = try self.constantValue(row, name: name)
+		// Two namespaces may hold one name, which is one constant only where both give it one value.
+		for other in constantRows.of(name) 'others'
+			if other == row as Count then continue 'others'
+			let isTaken = try self.takes(objects.CliOwner.field(cliFieldRow(other)))
+			if not isTaken then continue 'others'
+			let there = try self.constantValue(cliFieldRow(other), name: name)
+			if constantKey(there) != constantKey(value) then value = CMacroValue.refused("is declared by two namespaces of {fileName} with two values")
+		end 'others'
+		// Placed after its value, so that a type that the value names stands before the constant.
+		let place = self.place(name)
+		macros.push(COwnMacro.make(name.clone(), place: place, value: value))
+	end 'addConstant'
+
+	// constantValue is what C has for a constant, or why it is none that a program can have.
+	function constantValue(mutates self, row objects.CliFieldRow, name String) returns CMacroValue throws objects.CliFault
+		let owner = objects.CliOwner.field(row)
+		let attributes = try CMetadataAttributes.of(metadata, owner: owner)
+		if attributes.has(guidAttribute) then return CMacroValue.refused("is a GUID, which no constant is")
+		if attributes.has(constantAttribute) then return CMacroValue.refused("is a value of a record, which no constant is")
+		if not metadata.hasConstant(owner) then return CMacroValue.refused("has no value in {fileName}")
+		let value = try metadata.constantOf(owner)
+		match value 'value'
+			text(written) then return textConstant(written, isCodePage: try self.isCodePageText(attributes))
+			nullReference then return CMacroValue.refused("is null, which no constant is")
+			unread(form) then return CMacroValue.refused("is {form}")
+			boolean or
+			character or
+			integer or
+			real then break
+		end 'value'
+		let signature = try metadata.fieldTypeOf(row)
+		match table.itemAt(signature.types, at: signature.root as Count) 'type'
+			valueType or
+			classType then return self.typedConstant(value, typeId: try self.typeOf(signature.types, at: signature.root, within: CMetadataWithin.file, place: self.place(name)))
+			nothing or
+			boolean or
+			character or
+			integer or
+			real or
+			nativeInteger or
+			text or
+			pointer or
+			array or
+			unread then return plainConstant(value)
+		end 'type'
+	end 'constantValue'
+
+	function isCodePageText(attributes CMetadataAttributes) returns bool throws objects.CliFault
+		let encoding = try attributes.text(metadata, name: encodingAttribute)
+		return match encoding 'encoding'
+			stated(said) gives said == codePageEncoding
+			unstated gives false
+		end 'encoding'
+	end 'isCodePageText'
+
+	// typedConstant is a number whose type is a typedef or an enum.
+	function typedConstant(mutates self, value objects.CliValue, typeId CTypeId) returns CMacroValue
+		let form = types.node(typeId).form.clone()
+		match form 'form'
+			typedef(id) then return self.typedefConstant(value, typeId: typeId, typedef: id)
+			enumeration(enumeration) then return self.enumConstant(value, enumeration: enumeration)
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			record then return self.noConstantOf(typeId)
+			undecided(why) then return CMacroValue.refused("is a value of a type that is not decided: {undecidedText(types.undecidedAt(why))}")
+		end 'form'
+	end 'typedConstant'
+
+	function enumConstant(mutates self, value objects.CliValue, enumeration CEnumId) returns CMacroValue
+		let integer = types.enumAt(enumeration).integer
+		let typedef = self.enumTypedef(enumeration)
+		return namedConstant(value, typedef: typedef, integer: integer)
+	end 'enumConstant'
+
+	// typedefConstant is a number whose type is a typedef's: that of a pointer is the address that it is.
+	function typedefConstant(value objects.CliValue, typeId CTypeId, typedef CTypedefId) returns CMacroValue
+		let behind = types.formOf(typeId).clone()
+		match behind 'behind'
+			pointer then return pointerConstant(value, typedef: typedef, isHandle: self.isHandle(typedef))
+			integer(integer) then return namedConstant(value, typedef: typedef, integer: integer)
+			float32 or
+			float64 then return plainConstant(value)
+			enumeration(enumeration) then return namedConstant(value, typedef: typedef, integer: types.enumAt(enumeration).integer)
+			void or
+			array or
+			function or
+			record or
+			typedef or
+			undecided then return self.noConstantOf(typeId)
+		end 'behind'
+	end 'typedefConstant'
+
+	function noConstantOf(typeId CTypeId) returns CMacroValue
+		return CMacroValue.refused("is a value of `{types.textOf(typeId)}`, which no constant is")
+	end 'noConstantOf'
+
+	// enumTypedef is the typedef by which a constant names an enum.
+	function enumTypedef(mutates self, id CEnumId) returns CTypedefId
+		if enumTypedefs.has(id as Count) then return try enumTypedefs.expect(id as Count, what: "cheader: an enum's typedef") as CTypedefId otherwise panic("cheader: a typedef past its range")
+		let held = types.enumAt(id).clone()
+		let behind = types.pushNode(CTypeForm.enumeration(id))
+		let made = types.pushTypedef(CTypedef.make(held.tag.clone(), typeId: behind, place: held.place, alignment: CAlignment.natural))
+		enumTypedefs.insert(id as Count, value: made as Count)
+		return made
+	end 'enumTypedef'
+end 'CMetadataReading'
+
+// constantKey is one for each value and type of a constant.
+function constantKey(value CMacroValue) returns String
+	return match value 'value'
+		integer(number, written, _) gives "{number.toString()} {integerKey(written)}"
+		floating(bits, isSingle) gives "{bits} {isSingle}"
+		text(bytes) gives "\"{bytes}"
+		pointer(address, typedef, _) gives "*{address.toString()} {pointerKey(typedef)}"
+		refused(why) gives "!{why}"
+		hasParameters gives "("
+	end 'value'
+end 'constantKey'
+
+function integerKey(written CIntegerType) returns String
+	return match written 'written'
+		plain(integer) gives integer.text()
+		size gives "size"
+		named(typedef, _) gives "typedef {typedef}"
+	end 'written'
+end 'integerKey'
+
+function pointerKey(typedef CMacroTypedef) returns String
+	return match typedef 'typedef'
+		unaliased gives ""
+		typedef(id) gives "{id}"
+	end 'typedef'
+end 'pointerKey'
+
+function textConstant(written String, isCodePage bool) returns CMacroValue
+	for at in 0 upto written.byteLength() 'bytes'
+		let b = written.byteAt(at)
+		if b == 0 then return CMacroValue.refused("is a text that holds a zero byte")
+		if isCodePage and b >= firstWideByte then return CMacroValue.refused("is a text in the code page of the machine that is not ASCII")
+	end 'bytes'
+	return CMacroValue.text(written.clone())
+end 'textConstant'
+
+// plainConstant is the value of a constant whose type is a number.
+function plainConstant(value objects.CliValue) returns CMacroValue
+	match value 'value'
+		boolean(held) then return booleanConstant(held)
+		character(unit) then return CMacroValue.integer(ast.I128.fromCount(unit), written: CIntegerType.plain(CInteger.unsignedShort), isHex: false)
+		integer(bits, bytes, isSigned) then return CMacroValue.integer(wideValue(bits, isSigned: isSigned), written: CIntegerType.plain(integerOfWidth(bytes, isSigned: isSigned)), isHex: false)
+		real(bits, isSingle) then return CMacroValue.floating(doubleBits(bits, isSingle: isSingle), isSingle: isSingle)
+		text or
+		nullReference or
+		unread then panic("cheader: a constant that is no number")
+	end 'value'
+end 'plainConstant'
+
+function booleanConstant(held bool) returns CMacroValue
+	let number = 1 as Count if held else 0 as Count
+	return CMacroValue.integer(ast.I128.fromCount(number), written: CIntegerType.plain(CInteger.boolean), isHex: false)
+end 'booleanConstant'
+
+// doubleBits are the bits of a float as a double's.
+function doubleBits(bits Count, isSingle bool) returns Count
+	if not isSingle then return bits
+	return ast.singleWiden(try bits as ast.SingleBits otherwise panic("cheader: a float of more than four bytes"))
+end 'doubleBits'
+
+function namedConstant(value objects.CliValue, typedef CTypedefId, integer CInteger) returns CMacroValue
+	match value 'value'
+		integer(bits, _, isSigned) then return CMacroValue.integer(wideValue(bits, isSigned: isSigned), written: CIntegerType.named(typedef, integer: integer), isHex: false)
+		boolean or
+		character or
+		real or
+		text or
+		nullReference or
+		unread then return plainConstant(value)
+	end 'value'
+end 'namedConstant'
+
+// pointerConstant is the address that a number is: a handle's has its sign in the width that it is stored in.
+function pointerConstant(value objects.CliValue, typedef CTypedefId, isHandle bool) returns CMacroValue
+	match value 'value'
+		integer(bits, bytes, isSigned) then return addressConstant(bits, bytes: bytes, isSigned: isSigned or isHandle, typedef: typedef)
+		boolean or
+		character or
+		real or
+		text or
+		nullReference or
+		unread then return CMacroValue.refused("is an address whose value is no whole number")
+	end 'value'
+end 'pointerConstant'
+
+function addressConstant(bits Count, bytes target.FieldBytes, isSigned bool, typedef CTypedefId) returns CMacroValue
+	var address = bits
+	if isSigned then address = target.signExtended(bits, bits: target.product(bytes as Count, b: target.bitsPerByte))
+	return CMacroValue.pointer(wideValue(address, isSigned: isSigned), typedef: CMacroTypedef.typedef(typedef), isHex: false)
+end 'addressConstant'

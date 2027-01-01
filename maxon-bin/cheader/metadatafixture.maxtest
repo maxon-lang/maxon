@@ -1,0 +1,111 @@
+// widgets.winmd and codes.winmd of tests/support/objects/metadata, the files of metadata that the server tests of `safeffi`
+// read, are those that their sources beside them say. A change of a source, or of the writer, writes its file anew: run this test with the
+// environment variable MAXON_WRITE_FIXTURES set, and it writes the files instead of comparing them.
+
+let fixtureStems = ["objects/metadata/widgets", "objects/metadata/codes"]
+
+let writeFixturesVariable = "MAXON_WRITE_FIXTURES"
+
+// The flags of PInvokeAttributes beside the platform's convention: that the function sets the last error.
+let modelSetsLastError = 0x40 as Count
+
+// What a mark of a function's result starts with in a source, which is a mark of the function otherwise.
+let resultMarkPrefix = "result:"
+
+// The first byte of the signature of a method with a variadic list (ECMA-335, II.23.2.1).
+let modelVarargs = 5 as Count
+
+test 'each metadata file of the server tests is the one that its source says'
+	let writes = try Process.environmentVariable(writeFixturesVariable) otherwise ""
+	for stem in fixtureStems 'files'
+		let bytes = fixtureOf(String.from(table.supportFile("{stem}.txt"))).file()
+		if not writes.isEmpty() 'writes'
+			try File.writeBinary(FilePath.init("../../tests/support/{stem}.winmd"), content: bytes) otherwise panic("the fixture cannot be written")
+			continue 'files'
+		end 'writes'
+		Expect.equal(bytes == table.supportFile("{stem}.winmd"), expected: true, message: "{stem}.winmd is not what {stem}.txt says: write it anew with {writeFixturesVariable}=1")
+	end 'files'
+end 'each metadata file of the server tests is the one that its source says'
+
+// fixtureOf is the model that the lines of a source say.
+function fixtureOf(source String) returns MetadataModel
+	var model = MetadataModel.named("Example", namespace: "Example.Files")
+	var records = table.StringMap.new() as table.StringMap with Count
+	for line in source.split("\n") 'lines'
+		if line.isEmpty() or line.startsWith("#") then continue 'lines'
+		let parts = line.split(" | ")
+		let words = table.itemAt(parts, at: 0).split(" ")
+		var rest = StringArray.create(0)
+		for at in 1 upto parts.count() 'parts'
+			rest.push(table.itemAt(parts, at: at).clone())
+		end 'parts'
+		takeFixtureLine(model, words: words, rest: rest, records: records)
+	end 'lines'
+	return model
+end 'fixtureOf'
+
+// takeFixtureLine adds to the model what one line says, whose words stand before the first `|` and whose rest after each.
+function takeFixtureLine(mutates model MetadataModel, words StringArray, rest StringArray, mutates records table.StringMap with Count)
+	let kind = table.itemAt(words, at: 0).clone()
+	if kind == "namespace" then return
+	let name = table.itemAt(words, at: 1).clone()
+	if kind == "typedef" 'typedef'
+		_ = model.typedefStruct(name, over: table.itemAt(words, at: 2), marks: wordsFrom(words, first: 3))
+	end 'typedef' else if kind == "record" 'record'
+		records.insert(name.clone(), value: model.record(name, fields: rest))
+	end 'record' else if kind == "union" 'union'
+		var fields = StringArray.create(0)
+		for field in rest 'fields'
+			fields.push("{field} at 0")
+		end 'fields'
+		// A union of the format is a struct of an explicit layout (TypeAttributes, II.23.1.15).
+		records.insert(name.clone(), value: model.record(name, fields: fields, flags: 0x10))
+	end 'union' else if kind == "nested" 'nested'
+		model.w.nest(records.getOr(table.itemAt(words, at: 2), fallback: 0), enclosing: records.getOr(name, fallback: 0))
+	end 'nested' else if kind == "enum" 'enum'
+		_ = model.enumeration(name, element: table.itemAt(words, at: 2), members: rest)
+	end 'enum' else if kind == "interface" 'interface'
+		_ = model.interfaceType(name)
+	end 'interface' else if kind == "delegate" 'delegate'
+		_ = model.delegate(name, returns_: table.itemAt(words, at: 2), params: rest)
+	end 'delegate' else if kind == "apis" 'apis'
+		model.apis(name)
+	end 'apis' else if kind == "constant" 'constant'
+		model.constant("{wordsFrom(words, first: 1).joined(separator: " ")}")
+	end 'constant' else if kind == "record-constant" 'valued'
+		_ = model.field(wordsFrom(words, first: 1).joined(separator: " "), flags: modelStaticField)
+	end 'valued' else if kind == "function" 'function'
+		takeFixtureFunction(model, words: words, parameters: rest)
+	end 'function' else if kind == "unimported" 'unimported'
+		model.unimported(name)
+	end 'unimported' else 'unknown'
+		panic("the fixture has no line of {kind}")
+	end 'unknown'
+end 'takeFixtureLine'
+
+function takeFixtureFunction(mutates model MetadataModel, words StringArray, parameters StringArray)
+	var flags = modelWinapi
+	var convention = 0 as Count
+	var marks = StringArray.create(0)
+	var result = table.itemAt(words, at: 3).clone()
+	for word in wordsFrom(words, first: 4) 'words'
+		if word.startsWith(resultMarkPrefix) 'result'
+			result = "{result} {word.replace(resultMarkPrefix, with: "")}"
+		end 'result' else if word == "sets" 'sets'
+			flags = flags or modelSetsLastError
+		end 'sets' else if word == "varargs" 'varargs'
+			convention = modelVarargs
+		end 'varargs' else 'mark'
+			marks.push(word.clone())
+		end 'mark'
+	end 'words'
+	model.function_(table.itemAt(words, at: 2), returns_: result, params: parameters, library: table.itemAt(words, at: 1), flags: flags, marks: marks, convention: convention)
+end 'takeFixtureFunction'
+
+function wordsFrom(words StringArray, first Count) returns StringArray
+	var rest = StringArray.create(0)
+	for at in first upto words.count() 'words'
+		rest.push(table.itemAt(words, at: at).clone())
+	end 'words'
+	return rest
+end 'wordsFrom'

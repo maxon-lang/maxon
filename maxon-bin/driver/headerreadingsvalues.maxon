@@ -6,13 +6,15 @@ type CUse
 	var typeId as cheader.CTypeId
 	var written as cheader.CTypeId
 	var count as cheader.CWrittenCount
+	// isEnded is whether the function ends what a parameter points at.
+	var isEnded as bool
 
-	static function ofParameter(parameter cheader.CParameter) returns CUse
-		return CUse{typeId: parameter.typeId, written: parameter.written, count: parameter.writtenCount.clone()}
+	static function ofParameter(parameter cheader.CParameter, isEnded bool = false) returns CUse
+		return CUse{typeId: parameter.typeId, written: parameter.written, count: parameter.writtenCount.clone(), isEnded: isEnded}
 	end 'ofParameter'
 
 	static function ofResult(typeId cheader.CTypeId) returns CUse
-		return CUse{typeId: typeId, written: typeId, count: cheader.CWrittenCount.unstated}
+		return CUse{typeId: typeId, written: typeId, count: cheader.CWrittenCount.unstated, isEnded: false}
 	end 'ofResult'
 end 'CUse'
 
@@ -22,6 +24,22 @@ let readsOnly = "C only reads it; write no word"
 
 let whereWritten = "; where it does, write 'mutates'"
 
+let endsWhatCrosses = "C ends what it points at, and would end a copy of Maxon's; write a ForeignPointer"
+
+// isCopy is whether C is given the address of a copy that Maxon makes, which is good for the call alone.
+function isCopy(form CrossingForm) returns bool
+	return match form 'form'
+		record or
+		behind or
+		elements or
+		text gives true
+		number or
+		address or
+		pointer or
+		callback gives false
+	end 'form'
+end 'isCopy'
+
 // compareValue adds to r what keeps the parameter or result here from being C's there.
 function compareValue(mutates r FunctionReading, run HeaderRun, d cheader.CPlacedTypes, here Crossing, there CUse, place ReadingPlace)
 	if r.source.isOfRecords() and not here.passesRecord() then return
@@ -29,6 +47,10 @@ function compareValue(mutates r FunctionReading, run HeaderRun, d cheader.CPlace
 	keepLacked(r, types: d.ctypes(), here: here, id: there.typeId)
 	keepUnaligned(r, types: d.ctypes(), here: here, id: there.typeId)
 	if undecideValue(r, d: d, id: there.typeId, place: at) then return
+	if there.isEnded and isCopy(here.form) 'copied'
+		r.differ(at, reason: endsWhatCrosses)
+		return
+	end 'copied'
 	match here.form 'form'
 		number(cType) then compareNumber(r, types: d.ctypes(), cType: cType, id: there.typeId, place: at)
 		address then compareAddress(r, types: d.ctypes(), id: there.typeId, place: at)
@@ -518,20 +540,21 @@ function compareFunction(declared PlacedName, parameters Crossings, result Cross
 	let isKnown = undecideCall(r, d: d, signature: signature, why: there.undecided, before: "", parameter: FindingName.unnamed)
 	if not isKnown and not there.isInline then return r
 	if not signature.hasPrototype then r.undecideHere("the header does not say what parameters it takes: '{d.types.declaredText(there.typeId, inner: there.name)}'", parameter: FindingName.unnamed)
-	if compareParameters(r, run: run, d: d, parameters: parameters, signature: signature) then compareParameterNames(r, run: run, d: d, parameters: parameters, there: there)
+	if compareParameters(r, run: run, d: d, parameters: parameters, signature: signature, annotations: there.parameterAnnotations) then compareParameterNames(r, run: run, d: d, parameters: parameters, there: there)
 	compareResult(r, run: run, d: d, here: result, there: signature.result, place: ReadingPlace.ofResult(result))
 	return r
 end 'compareFunction'
 
 // compareParameters compares the parameters of a foreign function with C's, and is whether C's has as many.
-function compareParameters(mutates r FunctionReading, run HeaderRun, d cheader.CPlacedTypes, parameters Crossings, signature cheader.CSignature) returns bool
+function compareParameters(mutates r FunctionReading, run HeaderRun, d cheader.CPlacedTypes, parameters Crossings, signature cheader.CSignature, annotations cheader.CParameterAnnotations) returns bool
 	if isOtherCount(signature, here: parameters.count()) 'count'
 		r.say("it has {counted(parameters.count(), one: "parameter", many: "parameters")} here and {signature.parameters.count()} there", parameter: FindingName.unnamed)
 		return false
 	end 'count'
 	for (i, parameter) in parameters.enumerated() 'each'
 		let held = try signature.parameters.get(i) otherwise break 'each'
-		compareValue(r, run: run, d: d, here: parameter, there: CUse.ofParameter(held), place: ReadingPlace.ofParameter(table.successor(i as Count), crossing: parameter))
+		let words = (try annotations.get(i) otherwise cheader.CAnnotations.create(0)).clone()
+		compareValue(r, run: run, d: d, here: parameter, there: CUse.ofParameter(held, isEnded: cheader.saysEnds(words)), place: ReadingPlace.ofParameter(table.successor(i as Count), crossing: parameter))
 	end 'each'
 	return true
 end 'compareParameters'
@@ -544,7 +567,7 @@ function compareLayouts(here ComparedFunction, run HeaderRun, d cheader.CDebugTy
 		_ = undecideCall(r, d: d, signature: signature, why: signature.undecided, before: "", parameter: FindingName.unnamed)
 		return r
 	end 'several'
-	_ = compareParameters(r, run: run, d: d, parameters: here.parameters, signature: signature)
+	_ = compareParameters(r, run: run, d: d, parameters: here.parameters, signature: signature, annotations: cheader.CParameterAnnotations.create(0))
 	compareResult(r, run: run, d: d, here: here.result, there: signature.result, place: ReadingPlace.ofResult(here.result))
 	return r
 end 'compareLayouts'

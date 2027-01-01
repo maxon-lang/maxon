@@ -1,0 +1,58 @@
+// `safeffi generate --metadata=` over a file that is there adds what it lacks and changes no line: a function of a library that
+// its foreign type does not name is said, and not added.
+
+let MetadataAddCaseDirName = "cli-safeffi-generate-adds-to-declarations-of-metadata"
+
+let MetadataAddFlags = ["--type=Widgets", "--output=decls.maxon"]
+
+let MetadataAddAdvice = "to hold these declarations to the metadata again, run `maxon safeffi check <dir> --metadata=widgets.winmd --target=x64-windows`\n"
+
+let MetadataAddUnlooked = "no library was looked into: the test of the functions that --tests writes does, and so does `maxon safeffi check`\n"
+
+// What the comparison of the declarations that are there with the metadata says, before what is added.
+let MetadataAddCompared = "../widgets.winmd read for x64-windows, its records laid out as cl 19.52.37032 lays them out\n"
+
+// The lines of the foreign type that `StartTimer` and `OpenStoreW` are added as, and the declarations that they need.
+let MetadataAddedStore = "\t// enum STORE_ERROR OpenStoreW(HSTORE store, const wchar_t *path, unsigned int options, enum STORE_ACCESS access, HSTORE *opened);\n\t// opened: CloseStore ends one that is yours\n\tforeign function OpenStoreW(store HSTORE, path ForeignMaybeNull with WideText, options CUint, access STORE_ACCESS, mutates opened ForeignPointer) returns STORE_ERROR\n"
+
+function metadataAddCase(name String) returns SafeffiCase
+	return metadataCase("{MetadataAddCaseDirName}-{name}", libraries: StringArray.create(0), files: [harness.TreeFile.make(SafeffiProgramName, content: safeffiProgram(StringArray.create(0)))])
+end 'metadataAddCase'
+
+// addedBy runs `safeffi generate` of the functions that patterns give, and holds it to the code and to what it says.
+function addedBy(generating SafeffiCase, patterns StringArray, code ExitInt, said String) returns String throws TestFailure
+	var flags = MetadataAddFlags.clone()
+	for pattern in patterns 'patterns'
+		flags.push("--only={pattern}")
+	end 'patterns'
+	let ran = generating.generateMetadata(flags)
+	try Expect.isTrue(ran.status.exitedWith(code), message: "`maxon safeffi generate` {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	try Expect.equal(toldPaths(ran.stdout), expected: said)
+	try Expect.equal(ran.stderr, expected: "")
+	return harness.fileText(generating.treeCase.tree.join("decls.maxon"))
+end 'addedBy'
+
+function wroteSaid(functions String) returns String
+	return "wrote decls.maxon: `Widgets`, {functions} of widgets.winmd for x64-windows\n{MetadataAddUnlooked}the alias of a typedef has the whole range of its C type: narrow it to what the library's documentation allows\n{MetadataAddAdvice}"
+end 'wroteSaid'
+
+test 'safeffi generate --metadata= adds no function of a library that the foreign type does not name, and says so'
+	let generating = metadataAddCase("unlisted")
+	let written = try addedBy(generating, patterns: ["CloseWidget"], code: 0, said: wroteSaid("1 function"))
+	generating.age("decls.maxon")
+	let kept = try addedBy(generating, patterns: ["CloseWidget", "CloseStore"], code: 1, said: "{MetadataAddCompared}1 agrees; 1 constant agrees\nnothing is added to decls.maxon\nnot added:\n- is of 'stores.dll', which `has library` of `Widgets` does not name\n    CloseStore\n")
+	try Expect.equal(kept, expected: written)
+	try generating.expectAged("decls.maxon")
+	generating.discard()
+end 'safeffi generate --metadata= adds no function of a library that the foreign type does not name, and says so'
+
+test 'safeffi generate --metadata= adds a function of a library that the foreign type names after the last one, and changes no line'
+	let generating = metadataAddCase("listed")
+	let written = try addedBy(generating, patterns: ["CloseWidget", "CloseStore"], code: 0, said: wroteSaid("2 functions").replace("the alias of a typedef", with: "not written: 2 members of `STORE_ERROR`, which C only gives here; `--only=STORE_ERROR` writes them all, `--only=<member>` one\nthe alias of a C enum holds every number of its type, since C may give one that no member names\nthe alias of a typedef"))
+	try Expect.contains(written, needle: "\nlet widgetsLibrary = [\"widgets.dll\", \"stores.dll\"]\n", message: written)
+	let said = "{MetadataAddCompared}3 agree; 4 constants agree; 2 enum types agree\nadded 1 function of widgets.winmd to `Widgets` in decls.maxon, for x64-windows:\n    OpenStoreW\nand these declarations that were not there:\n    STORE_ACCESS, STORE_READ, STORE_WRITE\n{MetadataAddUnlooked}assumptions:\n- lent: write `consumes` where C ends it (E3919 asks); where `STORE_OF_THE_MACHINE` is passed, write `ForeignPointer`, since no constant is a `foreign pointer`\n    OpenStoreW(store)\n- a text of `wchar_t` up to its zero, lent for the call: C does not keep it; where C keeps it, or reads past its zero, `ForeignPointer` to memory of C's\n    OpenStoreW(path)\nthe alias of a C enum holds every number of its type, since C may give one that no member names\n{MetadataAddAdvice}"
+	let added = try addedBy(generating, patterns: ["OpenStoreW"], code: 0, said: said)
+	let parts = written.split("end 'Widgets'\n")
+	try Expect.isTrue(added.startsWith("{parts.get(0)}{MetadataAddedStore}end 'Widgets'\n"), message: "a line that was there is changed:\n{added}")
+	generating.discard()
+end 'safeffi generate --metadata= adds a function of a library that the foreign type names after the last one, and changes no line'

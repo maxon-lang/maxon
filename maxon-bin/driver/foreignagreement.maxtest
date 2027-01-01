@@ -160,7 +160,7 @@ test 'an agreement that a comparison without a difference writes is read back be
 	for each in asked 'asked'
 		paths.push(askedLine(each))
 	end 'asked'
-	for path in [case.line.header.clone(), case.line.library.clone()] 'rested'
+	for path in [case.line.source.clone(), libraryPathOf(case.line)] 'rested'
 		if not paths.contains("read {path}") then panic("the agreement does not rest on {path}:\n{paths.joined(separator: "\n")}")
 	end 'rested'
 	case.ended()
@@ -295,10 +295,10 @@ end 'each part of the key that changes alone has the header read anew for its ow
 function changedLines(line GenerationLine) returns ChangedLines
 	var lines = ChangedLines.create(0)
 	var header = line.clone()
-	header.header = throughSub(line.header)
+	header.source = throughSub(line.source)
 	lines.push(ChangedLine.make("the header", line: header))
 	var library = line.clone()
-	library.library = throughSub(line.library)
+	library.library = libraryThroughSub(line.library)
 	lines.push(ChangedLine.make("the library", line: library))
 	var typeName = line.clone()
 	typeName.typeName = "Sum"
@@ -313,7 +313,7 @@ function changedLines(line GenerationLine) returns ChangedLines
 	_ = defined.headers.defineMacro("TOTAL_WIDE=1")
 	lines.push(ChangedLine.make("the macros", line: defined))
 	var included = line.clone()
-	included.headers.include(project.parentDir(line.header))
+	included.headers.include(project.parentDir(line.source))
 	lines.push(ChangedLine.make("the include directories", line: included))
 	var hinted = line.clone()
 	hinted.hints = [safeffigen.FunctionHint.make("total", outputs: ["1"], status: safeffigen.HintStatus.unsaid)]
@@ -345,6 +345,10 @@ test 'each part of the entry that changes alone has the header read anew'
 	case.ended()
 end 'each part of the entry that changes alone has the header read anew'
 
+function libraryThroughSub(library LineLibrary) returns LineLibrary
+	return LineLibrary.file(throughSub(try library.path() otherwise panic("the line of an entry names its library file")))
+end 'libraryThroughSub'
+
 // throughSub is path written through the directory sub beside it, which no key folds away, since a link there would lead
 // elsewhere.
 function throughSub(path String) returns String
@@ -355,14 +359,14 @@ test 'an entry whose paths are written another way names the same files'
 	var case = AgreementCase.linux("spelled")
 	let written = entryKeyOf(case.line, given: case.options, from: case.dir)
 	var dotted = case.line.clone()
-	dotted.header = FilePath.joinedSpelling(case.dir.path, name: "./total.h")
-	dotted.headers.headers = [dotted.header.clone()]
-	dotted.library = FilePath.joinedSpelling(case.dir.path, name: "./{linuxLibrary}")
+	dotted.source = FilePath.joinedSpelling(case.dir.path, name: "./total.h")
+	dotted.headers.headers = [dotted.source.clone()]
+	dotted.library = LineLibrary.file(FilePath.joinedSpelling(case.dir.path, name: "./{linuxLibrary}"))
 	dotted.output = FilePath.joinedSpelling(case.dir.path, name: "./program/decls.maxon")
 	var relative = case.line.clone()
-	relative.header = "total.h"
-	relative.headers.headers = [relative.header.clone()]
-	relative.library = "./{linuxLibrary}"
+	relative.source = "total.h"
+	relative.headers.headers = [relative.source.clone()]
+	relative.library = LineLibrary.file("./{linuxLibrary}")
 	relative.output = "program/decls.maxon"
 	for (spelled, what) in [(dotted, "written through `.`"), (relative, "written from the working directory")] 'spellings'
 		if not entryKeyOf(spelled, given: case.options, from: case.dir).equals(written) then panic("an entry {what} has another key")
@@ -382,7 +386,7 @@ test 'the working directory is part of an entry with a relative path, and of no 
 	case.agreed()
 	mustSay(askedAgreement(agreements.clone(), line: case.line, options: case.options, from: elsewhere), wanted: "holds")
 	var relative = case.line.clone()
-	relative.library = "{checkedLibraries}/{linuxLibrary}"
+	relative.library = LineLibrary.file("{checkedLibraries}/{linuxLibrary}")
 	_ = askedPlan(case.askedOf(relative, given: case.options), options: case.options).comparedAnew(case.program(), options: case.options)
 	mustSay(askedAgreement(agreements.clone(), line: relative, options: case.options, from: here), wanted: "holds")
 	mustSay(askedAgreement(agreements, line: relative, options: case.options, from: elsewhere), wanted: "entryChanged")
@@ -706,8 +710,12 @@ function lookedThenChanged(mutates case AgreementCase, mutates staged TestDirect
 	return looks
 end 'lookedThenChanged'
 
+function libraryPathOf(line GenerationLine) returns String
+	return try line.library.path() otherwise panic("the line of an entry names its library file")
+end 'libraryPathOf'
+
 function entryOfLine(line GenerationLine, target ast.Target) returns projectfile.ForeignEntry
-	return projectfile.ForeignEntry.make(line.typeName.clone(), header: line.header.clone(), library: line.library.clone(), output: line.output.clone(), only: ast.StringList.create(0), includes: ast.StringList.create(0), macros: ast.StringList.create(0), target: projectfile.EntryTargets.only(target.clone()), hints: projectfile.ForeignHints.create(0), projectFile: "app.maxproj")
+	return projectfile.ForeignEntry.make(line.typeName.clone(), header: line.source.clone(), library: libraryPathOf(line), output: line.output.clone(), only: ast.StringList.create(0), includes: ast.StringList.create(0), macros: ast.StringList.create(0), target: projectfile.EntryTargets.only(target.clone()), hints: projectfile.ForeignHints.create(0), projectFile: "app.maxproj")
 end 'entryOfLine'
 
 function expectAddsKept(plan DeclarationsPlan)
@@ -936,7 +944,7 @@ test 'the agreements of two targets lie beside each other, and neither is read f
 	var case = AgreementCase.make("targets", header: OneTotalHeader, library: linuxLibrary, declarations: declared, cTarget: cheader.CTarget.x64Linux)
 	case.agreed()
 	var windows = case.line.clone()
-	windows.library = "{checkedLibraries}/total.dll"
+	windows.library = LineLibrary.file("{checkedLibraries}/total.dll")
 	windows.cTarget = cheader.CTarget.x64Windows
 	var options = case.options.clone()
 	options.target = foreignTargetOf(windows.cTarget)

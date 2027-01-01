@@ -1,5 +1,5 @@
-// `maxon safeffi generate <header>`: the foreign type of one library's functions that the header declares, written as a Maxon file
-// for one target, or added to where the file is there. The work is safeffiengine's: here its line is read and what it did said.
+// `maxon safeffi generate <header>` or `--metadata=<file.winmd>`: the foreign type of the functions that the header declares, or
+// that Windows' metadata has, written as a Maxon file for one target, or added to where the file is there. The work is safeffiengine's: here its line is read and what it did said.
 
 // bareProgram is a program that declares nothing.
 let bareProgram = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
@@ -74,12 +74,28 @@ function generationAskedOf(paths StringArray, flags StringArray, output String, 
 			only.push((try word.cutPrefix(commandline.onlyFlag) otherwise panic("driver: the flag begins with its prefix")).clone())
 		end 'only'
 	end 'flags'
-	if paths.isEmpty() then return refusedGenerationLine("name the header to read after `{commandline.safeffiGenerateVerb}`")
-	var libraryText as String
+	var source as String
+	var kind = ComparedSource.header
+	if let named = try headers.metadataPath() 'metadata'
+		if not paths.isEmpty() then return refusedGenerationLine("{commandline.metadataFlag}{named}: it stands in the place of the header, and '{paths.get(0)}' is named too: give one of the two")
+		if let word = try headers.besidesWord() 'besides'
+			return refusedGenerationLine("{word}: it is for a header of C, and {commandline.metadataFlag} gives none")
+		end 'besides'
+		source = named.clone()
+		kind = ComparedSource.metadata
+	end 'metadata' else 'header'
+		if paths.isEmpty() then return refusedGenerationLine("name the header to read after `{commandline.safeffiGenerateVerb}`, or give {commandline.metadataFlag}<file.winmd>")
+		source = paths.get(0).clone()
+	end 'header'
+	var lineLibrary = LineLibrary.stated
 	match consumes library 'library'
-		written(text) then libraryText = text
-		unwritten then return refusedGenerationLine("{commandline.libraryFlag}<file> is missing, the library whose functions are declared")
+		written(text) then lineLibrary = LineLibrary.file(text)
+		unwritten then break
 	end 'library'
+	if not lineLibrary.isFile() 'without'
+		if kind == ComparedSource.header then return refusedGenerationLine("{commandline.libraryFlag}<file> is missing, the library whose functions are declared")
+		if only.isEmpty() then return refusedGenerationLine("{commandline.onlyFlag}<pattern> is missing: without {commandline.libraryFlag} it says which functions are written")
+	end 'without'
 	var typeNameText as String
 	match consumes typeName 'typeName'
 		written(text) then typeNameText = text
@@ -87,9 +103,12 @@ function generationAskedOf(paths StringArray, flags StringArray, output String, 
 	end 'typeName'
 	if output == "" then return refusedGenerationLine("{commandline.outputFlag}<file.maxon> is missing, the file that is written")
 	if not ast.lastComponent(output).endsWith(project.sourceExtension) then return refusedGenerationLine("{commandline.outputFlag}{output}: the declarations are written to a {project.sourceExtension} file")
-	let cTarget = try cheader.CTarget.fromRawValue(options.target.name()) otherwise return refusedGenerationLine("{commandline.targetFlag}{options.target.name()}: the target has no `foreign type`, so no header is read for it")
-	let header = paths.get(0).clone()
-	return GenerationAsked.asked(GenerationLine.make(header, library: libraryText, typeName: typeNameText, output: output.clone(), only: only, headers: headers, cTarget: cTarget, tests: options.checksTests, hints: safeffigen.FunctionHints.create(0)))
+	let cTarget = try cheader.CTarget.fromRawValue(options.target.name()) otherwise return refusedGenerationLine("{commandline.targetFlag}{options.target.name()}: the target has no `foreign type`, so no {kind.noun()} is read for it")
+	let line = match kind 'line'
+		header gives GenerationLine.make(source, library: try lineLibrary.path() otherwise panic("driver: a header with no library"), typeName: typeNameText, output: output.clone(), only: only, headers: headers, cTarget: cTarget, tests: options.checksTests, hints: safeffigen.FunctionHints.create(0))
+		metadata gives GenerationLine.ofMetadata(source, library: lineLibrary, typeName: typeNameText, output: output.clone(), only: only, headers: headers, cTarget: cTarget, tests: options.checksTests)
+	end 'line'
+	return GenerationAsked.asked(line)
 end 'generationAskedOf'
 
 function refusedGenerationLine(reason String) returns GenerationAsked
@@ -285,11 +304,17 @@ function addedTestLine(calls String, count Count, isNew bool) returns String
 	return "wrote {calls}: {what}\n" if isNew else "added to {calls} {what}\n"
 end 'addedTestLine'
 
+// unlookedLine says of a run with no library's file what looks for the functions that it wrote.
+function unlookedLine(line GenerationLine) returns String
+	if line.library.isFile() then return ""
+	return "no library was looked into: the test of the functions that {commandline.testsFlag} writes does, and so does `maxon {commandline.safeffiCommandName} {commandline.safeffiCheckVerb}`\n"
+end 'unlookedLine'
+
 // writtenReport says what was written to a new file, then each place to decide by its function, then each assumption and each
 // reason to leave something out once, with the names it is of, and last the notes on the whole file.
 function writtenReport(plan GenerationPlan, line GenerationLine) returns String
 	let file = plan.generated.clone()
-	var report = "wrote {line.output}: `{line.typeName}`, {counted(file.functions.count(), one: "function", many: "functions")} of {plan.header} for {line.cTarget.rawValue}\n{testLines(plan, line: line)}"
+	var report = "wrote {line.output}: `{line.typeName}`, {counted(file.functions.count(), one: "function", many: "functions")} of {plan.source} for {line.cTarget.rawValue}\n{unlookedLine(line)}{testLines(plan, line: line)}"
 	if not file.marks.isEmpty() 'marks'
 		var marked = safeffigen.NoteGroups.new()
 		for note in file.marks 'notes'
@@ -308,8 +333,17 @@ function writtenReport(plan GenerationPlan, line GenerationLine) returns String
 		leftOut.add(note.text, member: subjectOf(note))
 	end 'leftOuts'
 	if not leftOut.groups.isEmpty() then report = "{report}left out:\n{headedLines(leftOut)}"
-	return "{report}{leftConstantLines(file, plan: plan, line: line)}{closingLines(file)}"
+	return "{report}{leftRunLines(file)}{leftConstantLines(file, plan: plan, line: line)}{closingLines(file)}"
 end 'writtenReport'
+
+// leftRunLines say what a run leaves of what it was asked for, a line each.
+function leftRunLines(file safeffigen.ForeignFile) returns String
+	var report = ""
+	for note in file.leftLines 'lines'
+		report = "{report}{note.text}\n"
+	end 'lines'
+	return report
+end 'leftRunLines'
 
 // leftConstantLines count the constants that `only:` does not ask for, header by header, each line with the patterns that
 // write the most of them.
@@ -334,7 +368,7 @@ function leftConstantLines(file safeffigen.ForeignFile, plan GenerationPlan, lin
 		lines.push("- {left.header} {left.count}{said}\n")
 	end 'headers'
 	if others > 0 then lines.push("- {counted(others, one: "more header", many: "more headers")}: {otherConstants}\n")
-	return "not written: {counted(total, one: "constant", many: "constants")} of headers that {plan.header} includes. {line.headers.asker.words().onlyWord} writes those whose name a pattern gives:\n{lines.joined(separator: "")}"
+	return "not written: {counted(total, one: "constant", many: "constants")} of headers that {plan.source} includes. {line.headers.asker.words().onlyWord} writes those whose name a pattern gives:\n{lines.joined(separator: "")}"
 end 'leftConstantLines'
 
 // groupLines are a line to each heading, with its members after it.
@@ -394,20 +428,20 @@ end 'printCheckOf'
 function additionsReport(plan GenerationPlan, line GenerationLine, saysTaken bool) returns String
 	var all = plan.added.clone()
 	all.append(plan.declared.clone())
-	if all.isEmpty() then return "{declaredLines(plan, line: line)}{markedLines(plan)}"
+	if all.isEmpty() then return "{declaredLines(plan, line: line)}{markedLines(plan, line: line)}"
 	let apart = apartLines(plan.generated) if saysTaken else ""
 	if not plan.writes() then return "nothing is written to {line.output}, which would gain:\n{memberLines(all)}{apart}"
 	var report as String
 	if plan.added.isEmpty() 'declarations'
-		report = "added {counted(plan.declared.count(), one: "declaration", many: "declarations")} of {plan.header} to {line.output}, for {line.cTarget.rawValue}:\n{memberLines(plan.declared)}"
+		report = "added {counted(plan.declared.count(), one: "declaration", many: "declarations")} of {plan.source} to {line.output}, for {line.cTarget.rawValue}:\n{memberLines(plan.declared)}"
 	end 'declarations' else 'functions'
-		report = "added {counted(plan.added.count(), one: "function", many: "functions")} of {plan.header} to `{line.typeName}` in {line.output}, for {line.cTarget.rawValue}:\n{memberLines(plan.added)}"
+		report = "added {counted(plan.added.count(), one: "function", many: "functions")} of {plan.source} to `{line.typeName}` in {line.output}, for {line.cTarget.rawValue}:\n{memberLines(plan.added)}"
 		if not plan.declared.isEmpty() then report = "{report}and these declarations that were not there:\n{memberLines(plan.declared)}"
 	end 'functions'
-	report = "{report}{testLines(plan, line: line)}{unwrittenTestLine(plan, line: line)}{markedLines(plan)}{assumedLines(plan.generated)}"
+	report = "{report}{unlookedLine(line)}{testLines(plan, line: line)}{unwrittenTestLine(plan, line: line)}{markedLines(plan, line: line)}{assumedLines(plan.generated)}"
 	let undeclarable = undeclarableLines(plan, saysTaken: saysTaken)
 	if not undeclarable.isEmpty() then report = "{report}left out:\n{undeclarable}"
-	return "{report}{apart}{leftConstantLines(plan.generated, plan: plan, line: line)}{closingLines(plan.generated)}"
+	return "{report}{apart}{leftRunLines(plan.generated)}{leftConstantLines(plan.generated, plan: plan, line: line)}{closingLines(plan.generated)}"
 end 'additionsReport'
 
 // undeclarableLines are the functions asked for that no declaration can be written of and none is there of, by reason.
@@ -450,24 +484,24 @@ function declaredLines(plan GenerationPlan, line GenerationLine) returns String
 		return "nothing is added to {line.output}\n{left}{apart}"
 	end 'kept'
 	let chosen = "" if line.only.isEmpty() else " that {line.headers.asker.words().onlyWord} gives"
-	let all = "`{line.typeName}` declares each function of {plan.header}{chosen}"
+	let all = "`{line.typeName}` declares each function of {plan.source}{chosen}"
 	if undeclarable.isEmpty() then return "{all}\n"
 	return "{all} but those that cannot be declared:\n{undeclarable}"
 end 'declaredLines'
 
 // markedLines are the marks that stand, by the declaration that holds them.
-function markedLines(plan GenerationPlan) returns String
+function markedLines(plan GenerationPlan, line GenerationLine) returns String
 	return match plan.comparison 'comparison'
-		marked(marks) gives openMarkLines(marks)
+		marked(marks) gives openMarkLines(marks, kind: line.kind)
 		unchecked or
 		checked gives ""
 	end 'comparison'
 end 'markedLines'
 
-function openMarkLines(marks safeffigen.OpenMarks) returns String
+function openMarkLines(marks safeffigen.OpenMarks, kind ComparedSource) returns String
 	var held = safeffigen.NoteGroups.new()
 	for mark in marks 'marks'
 		held.add("{mark.holder} ({mark.path}:{mark.line})", member: mark.part)
 	end 'marks'
-	return "{counted(marks.count(), one: "place", many: "places")} to decide, marked with their choices; the declarations are compared with the header once they are settled:\n{groupLines(held)}"
+	return "{counted(marks.count(), one: "place", many: "places")} to decide, marked with their choices; the declarations are compared with the {kind.noun()} once they are settled:\n{groupLines(held)}"
 end 'openMarkLines'

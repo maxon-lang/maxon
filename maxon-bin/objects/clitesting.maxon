@@ -1,0 +1,587 @@
+// A writer of .NET metadata for the tests of its readers, those of this module and of the modules above it: a PE file with a
+// CLI header, a metadata root and streams, whose tables hold the rows that a test gives. It is written from ECMA-335 and
+// shares no column layout and no coded index with the reader, so that a file that it writes holds the reader to the
+// standard. Nothing but tests calls it.
+
+// The columns of each table, by the table's number, empty for a number of no table: 2 and 4 are numbers, s g b indexes
+// of the heaps, @N a row of table N, and a word a coded index.
+let cliwColumns = ["2 s g g g", "resolutionScope s s", "4 s s typeDefOrRef @4 @6", "", "2 s b", "", "4 2 2 s b @8", "", "2 2 s", "@2 typeDefOrRef", "memberRefParent s b", "2 hasConstant b", "hasCustomAttribute customAttributeType b", "hasFieldMarshal b", "2 hasDeclSecurity b", "2 4 @2", "4 @4", "b", "@2 @20", "", "2 s typeDefOrRef", "@2 @23", "", "2 s b", "2 @6 hasSemantics", "@2 methodDefOrRef methodDefOrRef", "s", "b", "2 memberForwarded s @26", "4 @4", "", "", "4 2 2 2 2 4 b s s", "4", "4 4 4", "2 2 2 2 4 b s s b", "4 @35", "4 4 4 @35", "4 s b", "4 4 s s implementation", "4 4 s implementation", "@2 @2", "2 2 typeOrMethodDef s", "methodDefOrRef b", "@42 typeDefOrRef"]
+
+// A tag of a coded index that stands for no table.
+let cliwNoTable = 63 as Count
+
+// The tables that each coded index names, by tag.
+let cliwCodedTables = ["typeDefOrRef 2 1 27", "hasConstant 4 8 23", "hasCustomAttribute 6 4 1 2 8 9 10 0 14 23 20 17 26 27 32 35 38 39 40 42 44 43", "hasFieldMarshal 4 8", "hasDeclSecurity 2 6 32", "memberRefParent 2 1 26 6 27", "hasSemantics 20 23", "methodDefOrRef 6 10", "memberForwarded 4 6", "implementation 38 35 39", "customAttributeType 63 63 6 10 63", "resolutionScope 0 26 35 1", "typeOrMethodDef 2 6"]
+
+let cliwModule = 0 as Count
+
+export let cliwTypeRef = 1 as Count
+
+export let cliwTypeDef = 2 as Count
+
+export let cliwField = 4 as Count
+
+export let cliwMethodDef = 6 as Count
+
+export let cliwParam = 8 as Count
+
+export let cliwMemberRef = 10 as Count
+
+let cliwConstant = 11 as Count
+
+let cliwCustomAttribute = 12 as Count
+
+let cliwClassLayout = 15 as Count
+
+let cliwFieldLayout = 16 as Count
+
+let cliwProperty = 23 as Count
+
+let cliwModuleRef = 26 as Count
+
+let cliwTypeSpec = 27 as Count
+
+let cliwImplMap = 28 as Count
+
+let cliwAssembly = 32 as Count
+
+let cliwAssemblyRef = 35 as Count
+
+let cliwNestedClass = 41 as Count
+
+// The tables that the standard sorts among those that a test fills, each as its number and the column of its key.
+let cliwSorted = ["9 0", "11 1", "12 0", "15 2", "16 1", "28 1", "41 0"]
+
+let cliwPeOffset = 64 as Count
+
+let cliwHeaderBytes = 512 as Count
+
+let cliwSectionAddress = 0x2000 as Count
+
+let cliwCliHeaderBytes = 72 as Count
+
+typealias CliwRow = Array with Count
+
+typealias CliwRows = Array with CliwRow
+
+// CliwPart is a part of a file that was written, by the name that a refusal of it says.
+type CliwPart
+	var said as String
+	var start as Count
+	var length as Count
+
+	static function make(consumes said String, start Count, length Count) returns CliwPart
+		return CliwPart{said: said, start: start, length: length}
+	end 'make'
+end 'CliwPart'
+
+typealias CliwParts = Array with CliwPart
+
+// CliwFile is a file that was written, and where its parts are.
+export type CliwFile
+	export var bytes as ByteArray
+	var parts as CliwParts
+
+	static function make(consumes bytes ByteArray, consumes parts CliwParts) returns CliwFile
+		return CliwFile{bytes: bytes, parts: parts}
+	end 'make'
+end 'CliwFile'
+
+// CliwWriter is a description of a file: its rows and heaps, and how it is to be written.
+export type CliwWriter
+	// The rows of every table in the order in which they were added, the table of each, and how many each table has.
+	var added as CliwRows
+	var addedTo as CliwRow
+	var counts as CliwRow
+	var strings as ByteArray
+	var stringAt as table.StringMap with Count
+	var blobs as ByteArray
+	var wideStrings as bool
+	var wideGuids as bool
+	var wideBlobs as bool
+	var plus as bool
+	var tablesName as String
+	var sorts as bool
+	// A bit of the present tables to set beside those of the rows, and bits of the heap sizes' byte to set beside theirs.
+	var extraValid as Count
+	var extraHeapSizes as Count
+	var clrHeader as bool
+
+	// new is a file of an assembly of a name, with its module and the type <Module> that owns the global members.
+	export static function new(assembly String) returns CliwWriter
+		var writer = CliwWriter.bare()
+		let module = writer.string("{assembly}.winmd")
+		_ = writer.row(cliwModule, cells: [0, module, 1, 0, 0])
+		let name = writer.string(assembly)
+		_ = writer.row(cliwAssembly, cells: [0x8004, 1, 0, 0, 0, 0, 0, name, 0])
+		_ = writer.type("", name: "<Module>", flags: 0, base: 0)
+		return writer
+	end 'new'
+
+	// bare is a file with no row at all.
+	static function bare() returns CliwWriter
+		var counts = CliwRow.create(0)
+		table.resetCounts(counts, n: cliwColumns.count())
+		var strings = ByteArray.create(0)
+		strings.push(0)
+		var blobs = ByteArray.create(0)
+		blobs.push(0)
+		return CliwWriter{added: CliwRows.create(0), addedTo: CliwRow.create(0), counts: counts, strings: strings, stringAt: table.StringMap.new(), blobs: blobs, wideStrings: false, wideGuids: false, wideBlobs: false, plus: false, tablesName: "#~", sorts: true, extraValid: 0, extraHeapSizes: 0, clrHeader: true}
+	end 'bare'
+
+	function string(mutates self, text String) returns Count
+		if text.byteLength() == 0 then return 0
+		if let slot = try stringAt.find(text) 'known'
+			return stringAt.valueAt(slot)
+		end 'known'
+		let at = strings.count()
+		strings.appendString(text)
+		strings.push(0)
+		stringAt.insert(text.clone(), value: at)
+		return at
+	end 'string'
+
+	function blob(mutates self, value ByteArray) returns Count
+		if value.count() == 0 then return 0
+		let at = blobs.count()
+		cliwCompressed(blobs, value: value.count())
+		blobs.append(value.clone())
+		return at
+	end 'blob'
+
+	function rows(number Count) returns Count
+		return table.itemAt(counts, at: number)
+	end 'rows'
+
+	// row adds a row of cells to a table and is its number, from 1.
+	function row(mutates self, number Count, consumes cells CliwRow) returns Count
+		added.push(cells)
+		addedTo.push(number)
+		table.countUp(counts, at: number)
+		return self.rows(number)
+	end 'row'
+
+	// filler adds rows of zeros to a table, by which indexes into it widen.
+	function filler(mutates self, number Count, count Count)
+		let columns = table.itemAt(cliwColumns, at: number).split(" ").count()
+		for _ in 0 upto count 'rows'
+			var cells = CliwRow.create(0)
+			table.resetCounts(cells, n: columns)
+			_ = self.row(number, cells: cells)
+		end 'rows'
+	end 'filler'
+
+	export function type(mutates self, namespace String, name String, flags Count, base Count) returns Count
+		let text = self.string(name)
+		let space = self.string(namespace)
+		let fields = table.successor(self.rows(cliwField))
+		return self.row(cliwTypeDef, cells: [flags, text, space, base, fields, table.successor(self.rows(cliwMethodDef))])
+	end 'type'
+
+	// field, method and param add a member of the last type or method.
+	export function field(mutates self, name String, flags Count, signature ByteArray) returns Count
+		return self.signed(cliwField, first: flags, name: name, signature: signature)
+	end 'field'
+
+	export function method(mutates self, name String, flags Count, signature ByteArray) returns Count
+		let text = self.string(name)
+		let spelled = self.blob(signature)
+		return self.row(cliwMethodDef, cells: [0, 0, flags, text, spelled, table.successor(self.rows(cliwParam))])
+	end 'method'
+
+	export function param(mutates self, name String, sequence Count, flags Count) returns Count
+		return self.row(cliwParam, cells: [flags, sequence, self.string(name)])
+	end 'param'
+
+	// assembly and here are the scopes of a type that is another assembly's, and of one that this module has.
+	export function assembly(mutates self, name String) returns Count
+		return cliwCoded("resolutionScope", number: cliwAssemblyRef, row: self.assemblyRef(name))
+	end 'assembly'
+
+	export static function here() returns Count
+		return cliwCoded("resolutionScope", number: cliwModule, row: 1)
+	end 'here'
+
+	export static function nestedIn(typeRef Count) returns Count
+		return cliwCoded("resolutionScope", number: cliwTypeRef, row: typeRef)
+	end 'nestedIn'
+
+	export function typeRef(mutates self, scope Count, namespace String, name String) returns Count
+		let text = self.string(name)
+		return self.row(cliwTypeRef, cells: [scope, text, self.string(namespace)])
+	end 'typeRef'
+
+	function assemblyRef(mutates self, name String) returns Count
+		return self.row(cliwAssemblyRef, cells: [1, 0, 0, 0, 0, 0, self.string(name), 0, 0])
+	end 'assemblyRef'
+
+	export function moduleRef(mutates self, name String) returns Count
+		return self.row(cliwModuleRef, cells: [self.string(name)])
+	end 'moduleRef'
+
+	export function memberRef(mutates self, owner Count, name String, signature ByteArray) returns Count
+		return self.signed(cliwMemberRef, first: owner, name: name, signature: signature)
+	end 'memberRef'
+
+	// signed adds a row of a number or an index, a name and a signature, as Field and MemberRef have.
+	function signed(mutates self, number Count, first Count, name String, signature ByteArray) returns Count
+		let text = self.string(name)
+		return self.row(number, cells: [first, text, self.blob(signature)])
+	end 'signed'
+
+	export function constant(mutates self, parent Count, element Count, value ByteArray)
+		_ = self.row(cliwConstant, cells: [element, parent, self.blob(value)])
+	end 'constant'
+
+	export function attribute(mutates self, parent Count, constructor Count, value ByteArray)
+		_ = self.row(cliwCustomAttribute, cells: [parent, constructor, self.blob(value)])
+	end 'attribute'
+
+	export function nest(mutates self, nested Count, enclosing Count)
+		_ = self.row(cliwNestedClass, cells: [nested, enclosing])
+	end 'nest'
+
+	export function classLayout(mutates self, type Count, packing Count, size Count)
+		_ = self.row(cliwClassLayout, cells: [packing, size, type])
+	end 'classLayout'
+
+	export function fieldLayout(mutates self, field Count, offset Count)
+		_ = self.row(cliwFieldLayout, cells: [offset, field])
+	end 'fieldLayout'
+
+	export function importOf(mutates self, method Count, flags Count, name String, moduleRef Count)
+		let member = cliwCoded("memberForwarded", number: cliwMethodDef, row: method)
+		_ = self.row(cliwImplMap, cells: [flags, member, self.string(name), moduleRef])
+	end 'importOf'
+
+	// widthOf is the bytes of a column of the code that cliwColumns writes.
+	function widthOf(code String, heapSizes Count) returns Count
+		if code == "2" then return 2
+		if code == "4" then return 4
+		if code == "s" then return 4 if (heapSizes and 1) != 0 else 2
+		if code == "g" then return 4 if (heapSizes and 2) != 0 else 2
+		if code == "b" then return 4 if (heapSizes and 4) != 0 else 2
+		if code.startsWith("@") 'simple'
+			let number = try Count.fromDigits(code.sliceBytes(1, endPos: code.byteLength())) otherwise panic("cli writer: no table {code}")
+			return 2 if self.rows(number) < 0x10000 else 4
+		end 'simple'
+		let named = cliwTablesOf(code)
+		var most = 0 as Count
+		for number in named 'tables'
+			if number != cliwNoTable and self.rows(number) > most then most = self.rows(number)
+		end 'tables'
+		return 2 if most < (0x10000 as Count shr cliwTagBits(named.count())) else 4
+	end 'widthOf'
+
+	function heapSizes() returns Count
+		var sizes = extraHeapSizes
+		if wideStrings or strings.count() >= 0x10000 then sizes = sizes or 1
+		if wideGuids then sizes = sizes or 2
+		if wideBlobs or blobs.count() >= 0x10000 then sizes = sizes or 4
+		return sizes
+	end 'heapSizes'
+
+	// rowsInOrder are the places in added of each table's rows, the sorted tables' by their keys and rows of one key as they
+	// were given.
+	function rowsInOrder() returns table.Csr
+		var order = table.Csr.new()
+		order.buildIndexes(addedTo, nodes: counts.count())
+		var out = table.Csr.new()
+		out.openRows()
+		for number in 0 upto counts.count() 'tables'
+			var places = CliwRow.create(0)
+			order.pushRow(number, out: places)
+			if sorts then self.sortPlaces(places, number: number)
+			for place in places 'places'
+				out.push(place)
+			end 'places'
+			out.closeRow()
+		end 'tables'
+		return out
+	end 'rowsInOrder'
+
+	function sortPlaces(mutates places CliwRow, number Count)
+		for sorted in cliwSorted 'sorted'
+			let parts = sorted.split(" ")
+			if cliwNumber(table.itemAt(parts, at: 0)) != number then continue 'sorted'
+			let column = cliwNumber(table.itemAt(parts, at: 1))
+			for at in 1 upto places.count() 'rows'
+				var place = at
+				while place > 0 and self.keyAt(places, place: place - 1, column: column) > self.keyAt(places, place: place, column: column) 'back'
+					try places.managed.swap(place - 1, j: place) otherwise panic("cli writer: a row past the table")
+					place = place - 1
+				end 'back'
+			end 'rows'
+		end 'sorted'
+	end 'sortPlaces'
+
+	function keyAt(places CliwRow, place Count, column Count) returns Count
+		return table.itemAt(table.itemAt(added, at: table.itemAt(places, at: place)), at: column)
+	end 'keyAt'
+
+	// tablesStream is the stream #~, and adds the parts of its header and of each table, whose places start at 0.
+	function tablesStream(mutates parts CliwParts) returns ByteArray
+		let sizes = self.heapSizes()
+		var valid = extraValid
+		for number in 0 upto counts.count() 'valid'
+			if self.rows(number) != 0 then valid = valid or (try 1 as Count shl number otherwise panic("cli writer: a bit past a word"))
+		end 'valid'
+		var out = ByteArray.create(0)
+		target.pushU32(out, v: 0)
+		target.pushU8(out, v: 2)
+		target.pushU8(out, v: 0)
+		target.pushU8(out, v: sizes)
+		target.pushU8(out, v: 1)
+		target.pushU64(out, v: valid)
+		target.pushU64(out, v: 0x16003301FA00)
+		for number in 0 upto 64 'counts'
+			if ((valid shr number) and 1) == 0 then continue 'counts'
+			target.pushU32(out, v: self.rows(number) if number < counts.count() else 0)
+		end 'counts'
+		parts.push(CliwPart.make("#~", start: 0, length: out.count()))
+		let order = self.rowsInOrder()
+		for number in 0 upto counts.count() 'tables'
+			if self.rows(number) == 0 then continue 'tables'
+			let start = out.count()
+			var widths = CliwRow.create(0)
+			for code in table.itemAt(cliwColumns, at: number).split(" ") 'columns'
+				widths.push(self.widthOf(code, heapSizes: sizes))
+			end 'columns'
+			for entry in order.rowStart(number) upto order.rowEnd(number) 'rows'
+				for (at, value) in table.itemAt(added, at: order.entryAt(entry)).enumerated() 'cells'
+					let width = table.itemAt(widths, at: at as Count)
+					let from = out.count()
+					target.pushZeros(out, n: width)
+					target.writeLittle(out, at: from, width: width, value: value)
+				end 'cells'
+			end 'rows'
+			let named = try CliTable.fromRawValue(number) otherwise panic("cli writer: a table {number} that the reader has no name for")
+			parts.push(CliwPart.make("the {named.name} table", start: start, length: try out.count() - start otherwise panic("cli writer: a table before its start")))
+		end 'tables'
+		cliwAlign(out)
+		return out
+	end 'tablesStream'
+
+	// written is the file: its DOS header, PE headers, one section with the CLI header and the metadata.
+	export function written() returns CliwFile
+		var parts = CliwParts.create(0)
+		var inTables = CliwParts.create(0)
+		let stream = self.tablesStream(inTables)
+		var heap = strings.clone()
+		cliwAlign(heap)
+		var blobHeap = blobs.clone()
+		cliwAlign(blobHeap)
+		var guids = ByteArray.create(0)
+		target.pushZeros(guids, n: 16)
+		let names = [tablesName.clone(), "#Strings", "#US", "#GUID", "#Blob"]
+		var userStrings = ByteArray.create(0)
+		target.pushZeros(userStrings, n: 4)
+		let streams = [stream, heap, userStrings, guids, blobHeap]
+		var root = ByteArray.create(0)
+		target.pushU32(root, v: 0x424A5342)
+		target.pushU16(root, v: 1)
+		target.pushU16(root, v: 1)
+		target.pushU32(root, v: 0)
+		let version = "v4.0.30319".toByteArray()
+		target.pushU32(root, v: 12)
+		root.append(version)
+		target.pushZeros(root, n: 2)
+		target.pushU16(root, v: 0)
+		target.pushU16(root, v: names.count())
+		var headerBytes = root.count()
+		for name in names 'names'
+			headerBytes = target.sum(headerBytes, b: target.sum(8, b: target.alignDown(target.sum(name.byteLength(), b: 4), alignment: 4)))
+		end 'names'
+		var offset = headerBytes
+		for (at, name) in names.enumerated() 'headers'
+			let length = table.itemAt(streams, at: at as Count).count()
+			target.pushU32(root, v: offset)
+			target.pushU32(root, v: length)
+			root.appendString(name)
+			target.pushZeros(root, n: 1)
+			cliwAlign(root)
+			offset = target.sum(offset, b: length)
+		end 'headers'
+		let metadataAt = target.sum(cliwHeaderBytes, b: cliwCliHeaderBytes)
+		var metadata = root.clone()
+		parts.push(CliwPart.make("the PE image", start: 0, length: cliwHeaderBytes))
+		parts.push(CliwPart.make("the CLI header", start: cliwHeaderBytes, length: cliwCliHeaderBytes))
+		parts.push(CliwPart.make("the metadata root", start: metadataAt, length: root.count()))
+		for (at, held) in streams.enumerated() 'streams'
+			let start = target.sum(metadataAt, b: metadata.count())
+			if at == 0 'tables'
+				for part in inTables 'parts'
+					parts.push(CliwPart.make(part.said.clone(), start: target.sum(start, b: part.start), length: part.length))
+				end 'parts'
+			end 'tables'
+			if at == 1 then parts.push(CliwPart.make("#Strings", start: start, length: held.count()))
+			if at == 4 then parts.push(CliwPart.make("#Blob", start: start, length: held.count()))
+			metadata.append(held.clone())
+		end 'streams'
+		var section = ByteArray.create(0)
+		target.pushU32(section, v: cliwCliHeaderBytes)
+		target.pushU16(section, v: 2)
+		target.pushU16(section, v: 5)
+		target.pushU32(section, v: cliwSectionAddress + cliwCliHeaderBytes)
+		target.pushU32(section, v: metadata.count())
+		target.pushU32(section, v: 1)
+		target.pushZeros(section, n: try cliwCliHeaderBytes - section.count() otherwise panic("cli writer: a CLI header past its bytes"))
+		section.append(metadata)
+		var file = self.peHeaders(section.count())
+		file.append(section)
+		return CliwFile.make(file, parts: parts)
+	end 'written'
+
+	function peHeaders(sectionBytes Count) returns ByteArray
+		let optionalBytes = 240 as Count if plus else 224
+		var out = ByteArray.create(0)
+		target.pushU16(out, v: 0x5A4D)
+		target.pushZeros(out, n: 58)
+		target.pushU32(out, v: cliwPeOffset)
+		target.pushU32(out, v: 0x4550)
+		target.pushU16(out, v: 0x8664 if plus else 0x14C)
+		target.pushU16(out, v: 1)
+		target.pushZeros(out, n: 12)
+		target.pushU16(out, v: optionalBytes)
+		target.pushU16(out, v: 0x2102)
+		var optional = ByteArray.create(0)
+		target.pushZeros(optional, n: optionalBytes)
+		target.writeLittle(optional, at: 0, width: 2, value: 0x20B if plus else 0x10B)
+		target.writeLittle(optional, at: 60, width: 4, value: cliwHeaderBytes)
+		let countAt = 108 as Count if plus else 92
+		target.writeLittle(optional, at: countAt, width: 4, value: 16)
+		// The directory of the CLI header is the fifteenth.
+		let clrAt = target.sum(countAt, b: 4 + 14 * 8)
+		if clrHeader 'clr'
+			target.writeLittle(optional, at: clrAt, width: 4, value: cliwSectionAddress)
+			target.writeLittle(optional, at: target.sum(clrAt, b: 4), width: 4, value: cliwCliHeaderBytes)
+		end 'clr'
+		out.append(optional)
+		out.appendString(".text")
+		target.pushZeros(out, n: 3)
+		target.pushU32(out, v: sectionBytes)
+		target.pushU32(out, v: cliwSectionAddress)
+		target.pushU32(out, v: sectionBytes)
+		target.pushU32(out, v: cliwHeaderBytes)
+		target.pushZeros(out, n: 12)
+		target.pushU32(out, v: 0x60000020)
+		target.pushZeros(out, n: try cliwHeaderBytes - out.count() otherwise panic("cli writer: headers past their block"))
+		return out
+	end 'peHeaders'
+end 'CliwWriter'
+
+function cliwNumber(text String) returns Count
+	return try Count.fromDigits(text) otherwise panic("cli writer: no number {text}")
+end 'cliwNumber'
+
+function cliwTablesOf(kind String) returns CliwRow
+	for held in cliwCodedTables 'kinds'
+		let words = held.split(" ")
+		if table.itemAt(words, at: 0) != kind then continue 'kinds'
+		var named = CliwRow.create(0)
+		for at in 1 upto words.count() 'tags'
+			named.push(cliwNumber(table.itemAt(words, at: at)))
+		end 'tags'
+		return named
+	end 'kinds'
+	panic("cli writer: no coded index {kind}")
+end 'cliwTablesOf'
+
+function cliwTagBits(tags Count) returns Count
+	if tags <= 2 then return 1
+	if tags <= 4 then return 2
+	if tags <= 8 then return 3
+	return 5
+end 'cliwTagBits'
+
+// cliwCoded is the value of a coded index that names a row of a table.
+export function cliwCoded(kind String, number Count, row Count) returns Count
+	let named = cliwTablesOf(kind)
+	for (tag, held) in named.enumerated() 'tags'
+		if held != number then continue 'tags'
+		return (try row shl cliwTagBits(named.count()) otherwise panic("cli writer: a row past a coded index")) or (tag as Count)
+	end 'tags'
+	panic("cli writer: {kind} names no table {number}")
+end 'cliwCoded'
+
+// cliwCompressed appends an unsigned number of one, two or four bytes, the high one first.
+export function cliwCompressed(mutates out ByteArray, value Count)
+	if value < 0x80 'one'
+		target.pushU8(out, v: value)
+		return
+	end 'one'
+	if value < 0x4000 'two'
+		target.pushU8(out, v: 0x80 or (value shr 8))
+		target.pushU8(out, v: value and 0xFF)
+		return
+	end 'two'
+	target.pushU8(out, v: 0xC0 or (value shr 24))
+	target.pushU8(out, v: (value shr 16) and 0xFF)
+	target.pushU8(out, v: (value shr 8) and 0xFF)
+	target.pushU8(out, v: value and 0xFF)
+end 'cliwCompressed'
+
+function cliwAlign(mutates out ByteArray)
+	while out.count() mod 4 != 0 'pad'
+		out.push(0)
+	end 'pad'
+end 'cliwAlign'
+
+// cliBytes is the bytes of a signature or of a value.
+export function cliBytes(values Array with Count) returns ByteArray
+	var out = ByteArray.create(0)
+	for value in values 'values'
+		target.pushU8(out, v: value)
+	end 'values'
+	return out
+end 'cliBytes'
+
+// The element bytes that start a signature's VALUETYPE and a field's signature.
+let cliwValueType = 0x11 as Byte
+
+let cliwFieldMark = 0x06 as Byte
+
+// cliValueTypeBytes is a signature's VALUETYPE of a token.
+export function cliValueTypeBytes(token Count) returns ByteArray
+	var out = ByteArray.create(0)
+	out.push(cliwValueType)
+	cliwCompressed(out, value: token)
+	return out
+end 'cliValueTypeBytes'
+
+export function cliFieldBytes(spelled ByteArray) returns ByteArray
+	var out = ByteArray.create(0)
+	out.push(cliwFieldMark)
+	out.append(spelled.clone())
+	return out
+end 'cliFieldBytes'
+
+// cliMethodBytes is the signature of a static method of a result and parameters.
+export function cliMethodBytes(result ByteArray, parameters Array with ByteArray) returns ByteArray
+	var out = ByteArray.create(0)
+	out.push(0)
+	cliwCompressed(out, value: parameters.count())
+	out.append(result.clone())
+	for parameter in parameters 'parameters'
+		out.append(parameter.clone())
+	end 'parameters'
+	return out
+end 'cliMethodBytes'
+
+// cliConstructor is the signature of a constructor of parameters, as a signature spells their types.
+export function cliConstructor(parameters Array with ByteArray) returns ByteArray
+	var out = cliBytes([0x20, parameters.count(), 0x01])
+	for parameter in parameters 'parameters'
+		out.append(parameter.clone())
+	end 'parameters'
+	return out
+end 'cliConstructor'
+
+// cliUnits is the UTF-16 of code units.
+export function cliUnits(units Array with Count) returns ByteArray
+	var out = ByteArray.create(0)
+	for unit in units 'units'
+		target.pushU16(out, v: unit)
+	end 'units'
+	return out
+end 'cliUnits'

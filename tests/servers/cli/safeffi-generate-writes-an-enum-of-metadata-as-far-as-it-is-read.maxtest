@@ -1,0 +1,76 @@
+// An enum of Windows' metadata can have thousands of members. `safeffi generate --metadata=` writes them all where C reads the
+// enum, and where C only gives it writes the alias with the members that `--only=` asks for. The metadata file of the test is
+// tests/support/objects/metadata/codes.winmd.
+
+let MetadataEnumCaseDirName = "cli-safeffi-generate-writes-an-enum-of-metadata-as-far-as-it-is-read"
+
+let CodesFileName = "codes.winmd"
+
+let CodesBeside = "--metadata=../codes.winmd"
+
+function enumCase(name String) returns SafeffiCase
+	let made = SafeffiCase.stagedAlone("{MetadataEnumCaseDirName}-{name}", files: [harness.TreeFile.make(SafeffiProgramName, content: safeffiProgram(StringArray.create(0)))], libraries: StringArray.create(0))
+	made.stageBeside(CodesFileName, content: checkedLibraryBytes("metadata/{CodesFileName}"))
+	return made
+end 'enumCase'
+
+// enumsGenerated writes the declarations that patterns ask for and gives what the command said.
+function enumsGenerated(generating SafeffiCase, patterns StringArray) returns String throws TestFailure
+	var arguments = [SafeffiCommandWord, SafeffiGenerateVerb, CodesBeside.clone(), X64WindowsFlag, "--type=Codes", "--output=decls.maxon"]
+	for pattern in patterns 'patterns'
+		arguments.push("--only={pattern}")
+	end 'patterns'
+	let ran = harness.spawnCompiler(arguments, staged: generating.treeCase.tree)
+	try Expect.isTrue(ran.status.exitedWith(0), message: "`maxon safeffi generate` {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	return toldPaths(ran.stdout)
+end 'enumsGenerated'
+
+function writtenEnums(generating SafeffiCase) returns String
+	return harness.fileText(generating.treeCase.tree.join("decls.maxon"))
+end 'writtenEnums'
+
+function unwrittenSaid(count Count, name String) returns String
+	return "not written: {count} members of `{name}`, which C only gives here; `--only={name}` writes them all, `--only=<member>` one\n"
+end 'unwrittenSaid'
+
+// expectMembers holds that the file declares each of present and none of absent.
+function expectMembers(written String, present StringArray, absent StringArray) throws TestFailure
+	for name in present 'present'
+		try Expect.equal(written.split("\nlet {name} = ").count(), expected: 2 as Count, message: "`{name}` is not declared once:\n{written}")
+	end 'present'
+	for name in absent 'absent'
+		try Expect.isFalse(written.contains("\nlet {name} = "), message: "`{name}` is declared:\n{written}")
+	end 'absent'
+end 'expectMembers'
+
+test 'safeffi generate --metadata= writes an enum that C only gives as its alias, with the members that --only= asks for'
+	let generating = enumCase("given")
+	let said = try enumsGenerated(generating, patterns: ["LastCode", "CODE_BAD", "ReadState", "Judge"])
+	let written = writtenEnums(generating)
+	for name in ["CODE", "STATE", "VERDICT", "ANSWER"] 'aliases'
+		try Expect.contains(written, needle: "\ntypealias {name} = int(", message: written)
+	end 'aliases'
+	// What a function that C calls gives back is what the program gives.
+	try expectMembers(written, present: ["CODE_BAD", "ANSWER_NO", "ANSWER_YES"], absent: ["CODE_OK", "CODE_LATE", "STATE_IDLE", "STATE_BUSY", "VERDICT_GO", "VERDICT_STOP"])
+	try Expect.contains(said, needle: "{unwrittenSaid(2, name: "CODE")}{unwrittenSaid(2, name: "STATE")}{unwrittenSaid(2, name: "VERDICT")}", message: said)
+	generating.discard()
+end 'safeffi generate --metadata= writes an enum that C only gives as its alias, with the members that --only= asks for'
+
+test 'safeffi generate --metadata= writes an enum whole where C reads it, a record holds it or --only= names it'
+	let generating = enumCase("read")
+	let said = try enumsGenerated(generating, patterns: ["LastCode", "ClearCode", "StepPhase", "ApplySetting", "ReadState", "STATE"])
+	try expectMembers(writtenEnums(generating), present: ["CODE_OK", "CODE_BAD", "CODE_LATE", "PHASE_FIRST", "PHASE_LAST", "MODE_PLAIN", "MODE_WIDE", "STATE_IDLE", "STATE_BUSY"], absent: StringArray.create(0))
+	try Expect.isFalse(said.contains("not written: "), message: said)
+	generating.discard()
+end 'safeffi generate --metadata= writes an enum whole where C reads it, a record holds it or --only= names it'
+
+test 'safeffi generate --metadata= adds the members of an enum once a function that is added reads it'
+	let generating = enumCase("added")
+	_ = try enumsGenerated(generating, patterns: ["LastCode", "CODE_BAD"])
+	let checked = harness.spawnCompiler([SafeffiCommandWord, SafeffiVerb, "decls.maxon", X64WindowsFlag, CodesBeside.clone()], staged: generating.treeCase.tree)
+	try Expect.contains(toldPaths(checked.stdout), needle: "\n1 agrees; 1 constant agrees; 1 enum type agrees\n", message: "the check of the one member:\n{checked.stdout}{checked.stderr}")
+	let said = try enumsGenerated(generating, patterns: ["ClearCode"])
+	try expectMembers(writtenEnums(generating), present: ["CODE_OK", "CODE_BAD", "CODE_LATE"], absent: StringArray.create(0))
+	try Expect.isFalse(said.contains("not written: "), message: said)
+	generating.discard()
+end 'safeffi generate --metadata= adds the members of an enum once a function that is added reads it'

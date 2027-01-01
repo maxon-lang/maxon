@@ -1,0 +1,605 @@
+// Files of metadata for the tests of their conversion, written by the reader's writer (objects.CliwWriter) from short texts,
+// and the declarations that come of them as text.
+//
+// A type is `void bool char i1 u1 i2 u2 i4 u4 i8 u8 f4 f8 string iptr uptr`, `*T` a pointer, `T[n]` an array, `class:Name` a
+// type by CLASS, and any other word a value type's name: one of Example.Things, `Outer/Inner` a nested one, `System.Guid`
+// and `Other.Name` ones of another assembly, `Example.Other:Name` one of another namespace of this file.
+// A parameter is `in out opt` as it has them, its type, its name, and `@Attribute(arguments)` for each attribute.
+
+// TypeAttributes, FieldAttributes, MethodAttributes and ParamAttributes (ECMA-335, II.23.1).
+let modelSequential = 0x8 as Count
+
+let modelInterface = 0x20 as Count
+
+let modelPublicField = 0x6 as Count
+
+let modelLiteralField = 0x56 as Count
+
+let modelStaticField = 0x16 as Count
+
+let modelStaticMethod = 0x16 as Count
+
+// PInvokeAttributes: the platform's convention.
+let modelWinapi = 0x100 as Count
+
+let modelNamespace = "Example.Things"
+
+let modelFile = "Example.winmd"
+
+let metadataAttributeNamespace = "Windows.Win32.Foundation.Metadata"
+
+// The element bytes of the types that a text names by a word.
+let modelElements = ["void 1", "bool 2", "char 3", "i1 4", "u1 5", "i2 6", "u2 7", "i4 8", "u4 9", "i8 10", "u8 11", "f4 12", "f8 13", "string 14", "iptr 24", "uptr 25"]
+
+type MetadataModel
+	var w as objects.CliwWriter
+	var refs as table.StringMap with Count
+	var constructors as table.StringMap with Count
+	var assemblies as table.StringMap with Count
+	// namespace is that of the types and of the Apis that the model's own file holds.
+	var namespace as String
+
+	static function start() returns MetadataModel
+		return MetadataModel.named("Example", namespace: modelNamespace)
+	end 'start'
+
+	static function named(assembly String, consumes namespace String) returns MetadataModel
+		return MetadataModel{w: objects.CliwWriter.new(assembly), refs: table.StringMap.new(), constructors: table.StringMap.new(), assemblies: table.StringMap.new(), namespace: namespace}
+	end 'named'
+
+	function assemblyScope(mutates self, name String) returns Count
+		if assemblies.has(name) then return assemblies.getOr(name, fallback: 0)
+		let scope = w.assembly(name)
+		assemblies.insert(name.clone(), value: scope)
+		return scope
+	end 'assemblyScope'
+
+	// refTo is the TypeRef row of a name.
+	function refTo(mutates self, name String) returns Count
+		if refs.has(name) then return refs.getOr(name, fallback: 0)
+		var row = 0 as Count
+		if name.contains("/") 'nested'
+			let parts = name.split("/")
+			let outer = self.refTo(table.itemAt(parts, at: 0))
+			row = w.typeRef(objects.CliwWriter.nestedIn(outer), namespace: "", name: table.itemAt(parts, at: 1))
+		end 'nested' else if name.contains(":") 'spaced'
+			let parts = name.split(":")
+			row = w.typeRef(objects.CliwWriter.here(), namespace: table.itemAt(parts, at: 0), name: table.itemAt(parts, at: 1))
+		end 'spaced' else if name.contains(".") 'foreign'
+			let parts = name.split(".")
+			let scope = self.assemblyScope("mscorlib")
+			row = w.typeRef(scope, namespace: table.itemAt(parts, at: 0), name: table.itemAt(parts, at: 1))
+		end 'foreign' else 'here'
+			row = w.typeRef(objects.CliwWriter.here(), namespace: namespace, name: name)
+		end 'here'
+		refs.insert(name.clone(), value: row)
+		return row
+	end 'refTo'
+
+	function coded(mutates self, name String) returns Count
+		let row = self.refTo(name)
+		return objects.cliwCoded("typeDefOrRef", number: objects.cliwTypeRef, row: row)
+	end 'coded'
+
+	function baseNamed(mutates self, name String) returns Count
+		return self.coded(name)
+	end 'baseNamed'
+
+	// spelled are the bytes of a signature that say a type.
+	function spelled(mutates self, text String) returns ByteArray
+		var out = ByteArray.create(0)
+		if text.startsWith("*") 'pointer'
+			out.push(0x0F)
+			out.append(self.spelled(text.sliceBytes(1, endPos: text.byteLength()).clone()))
+			return out
+		end 'pointer'
+		if text.endsWith("]") 'array'
+			let parts = text.sliceBytes(0, endPos: table.predecessor(text.byteLength())).clone().split("[")
+			out.push(0x14)
+			out.append(self.spelled(table.itemAt(parts, at: 0)))
+			out.append(objects.cliBytes([1, 1]))
+			objects.cliwCompressed(out, value: modelNumber(table.itemAt(parts, at: 1)))
+			out.append(objects.cliBytes([1, 0]))
+			return out
+		end 'array'
+		for element in modelElements 'elements'
+			let parts = element.split(" ")
+			if table.itemAt(parts, at: 0) != text then continue 'elements'
+			return objects.cliBytes([modelNumber(table.itemAt(parts, at: 1))])
+		end 'elements'
+		if text.startsWith("class:") 'class'
+			out.push(0x12)
+			objects.cliwCompressed(out, value: self.coded(text.sliceBytes(6, endPos: text.byteLength()).clone()))
+			return out
+		end 'class'
+		return objects.cliValueTypeBytes(self.coded(text))
+	end 'spelled'
+
+	// constructorOf is the reference to the constructor of an attribute with parameters of the types.
+	function constructorOf(mutates self, name String, kinds Array with String) returns Count
+		let key = "{name}({kinds.joined(separator: ",")})"
+		if constructors.has(key) then return constructors.getOr(key, fallback: 0)
+		var space = metadataAttributeNamespace
+		if name == "UnmanagedFunctionPointer" then space = "System.Runtime.InteropServices"
+		let scope = self.assemblyScope("Example.Marks")
+		let class_ = w.typeRef(scope, namespace: space, name: "{name}Attribute")
+		var parameters = Array.create(0) as Array with ByteArray
+		for kind in kinds 'kinds'
+			if kind == "enum" 'enumeration'
+				let held = w.typeRef(scope, namespace: space, name: "{name}Kind")
+				parameters.push(objects.cliValueTypeBytes(objects.cliwCoded("typeDefOrRef", number: objects.cliwTypeRef, row: held)))
+			end 'enumeration' else 'plain'
+				parameters.push(self.spelled(kind))
+			end 'plain'
+		end 'kinds'
+		let parent = objects.cliwCoded("memberRefParent", number: objects.cliwTypeRef, row: class_)
+		let row = w.memberRef(parent, name: ".ctor", signature: objects.cliConstructor(parameters))
+		constructors.insert(key, value: row)
+		return row
+	end 'constructorOf'
+
+	// mark adds the attribute that a text writes to the row of a table.
+	function mark(mutates self, kind String, row Count, text String)
+		var name = text.sliceBytes(1, endPos: text.byteLength()).clone()
+		var arguments = StringArray.create(0)
+		if name.contains("(") 'called'
+			let parts = name.sliceBytes(0, endPos: table.predecessor(name.byteLength())).clone().split("(")
+			name = table.itemAt(parts, at: 0).clone()
+			arguments = table.itemAt(parts, at: 1).split(",")
+		end 'called'
+		var kinds = StringArray.create(0)
+		var value = objects.cliBytes([1, 0])
+		var named = ByteArray.create(0)
+		var namedCount = 0 as Count
+		for (at, argument) in arguments.enumerated() 'arguments'
+			if argument.contains("=") 'named'
+				let parts = argument.split("=")
+				let member = table.itemAt(parts, at: 0).clone()
+				var code = (8 if member == "CountConst" else 6) as Count
+				var width = (4 if member == "CountConst" else 2) as Count
+				var spelled = member.clone()
+				// `~u8` writes the argument as an unsigned number of eight bytes, which a file may do.
+				if member.endsWith(wideMemberMark) 'long'
+					spelled = (try member.cutSuffix(wideMemberMark) otherwise panic("a member with its mark")).clone()
+					code = 11
+					width = 8
+				end 'long'
+				named.append(objects.cliBytes([0x53, code, spelled.byteLength()]))
+				named.appendString(spelled)
+				pushLittle(named, width: width, value: modelNumber(table.itemAt(parts, at: 1)))
+				namedCount = target.sum(namedCount, b: 1)
+				continue 'arguments'
+			end 'named'
+			let kind = modelKind(name, at: at as Count)
+			kinds.push(kind.clone())
+			if kind == "string" 'text'
+				value.append(objects.cliBytes([argument.byteLength()]))
+				value.appendString(argument)
+			end 'text' else if kind == "i8" 'long'
+				pushLittle(value, width: 8, value: modelNumber(argument))
+			end 'long' else 'word'
+				pushLittle(value, width: 4, value: modelNumber(argument))
+			end 'word'
+		end 'arguments'
+		pushLittle(value, width: 2, value: namedCount)
+		value.append(named)
+		let constructor = self.constructorOf(name, kinds: kinds)
+		w.attribute(objects.cliwCoded("hasCustomAttribute", number: tableNumber(kind), row: row), constructor: objects.cliwCoded("customAttributeType", number: objects.cliwMemberRef, row: constructor), value: value)
+	end 'mark'
+
+	function marks(mutates self, kind String, row Count, words StringArray, from Count)
+		for at in from upto words.count() 'words'
+			let word = table.itemAt(words, at: at).clone()
+			if not word.isEmpty() then self.mark(kind, row: row, text: word)
+		end 'words'
+	end 'marks'
+
+	// type adds a type of Example.Things, or of the namespace that a text `namespace:name` gives.
+	function type(mutates self, name String, flags Count, base Count) returns Count
+		var space = namespace.clone()
+		var own = name.clone()
+		if name.contains(":") 'spaced'
+			let parts = name.split(":")
+			space = table.itemAt(parts, at: 0).clone()
+			own = table.itemAt(parts, at: 1).clone()
+		end 'spaced'
+		return w.type(space, name: own, flags: flags, base: base)
+	end 'type'
+
+	function field(mutates self, text String, flags Count) returns Count
+		let words = text.split(" ")
+		let signature = objects.cliFieldBytes(self.spelled(table.itemAt(words, at: 0)))
+		let row = w.field(table.itemAt(words, at: 1), flags: flags, signature: signature)
+		self.marks("field", row: row, words: words, from: 2)
+		return row
+	end 'field'
+
+	// typedefStruct is a struct of one field, marked as a typedef of C's.
+	function typedefStruct(mutates self, name String, over String, marks StringArray = StringArray.create(0)) returns Count
+		let base = self.baseNamed("System.ValueType")
+		let row = self.type(name, flags: modelSequential, base: base)
+		_ = self.field("{over} Value", flags: modelPublicField)
+		self.mark("type", row: row, text: "@NativeTypedef")
+		self.marks("type", row: row, words: marks, from: 0)
+		return row
+	end 'typedefStruct'
+
+	// record is a struct of the fields; a field's `@n` mark, its first, is its offset in an explicit layout.
+	function record(mutates self, name String, fields StringArray, packing Count = 0, size Count = 0, flags Count = modelSequential) returns Count
+		let base = self.baseNamed("System.ValueType")
+		let row = self.type(name, flags: flags, base: base)
+		for text in fields 'fields'
+			let parts = text.split(" at ")
+			let field = self.field(table.itemAt(parts, at: 0), flags: modelPublicField)
+			if parts.count() > 1 then w.fieldLayout(field, offset: modelNumber(table.itemAt(parts, at: 1)))
+		end 'fields'
+		if packing != 0 or size != 0 then w.classLayout(row, packing: packing, size: size)
+		return row
+	end 'record'
+
+	function enumeration(mutates self, name String, element String, members StringArray) returns Count
+		let base = self.baseNamed("System.Enum")
+		let row = self.type(name, flags: 0, base: base)
+		_ = self.field("{element} value__", flags: modelPublicField)
+		let held = self.spelled(element)
+		for member in members 'members'
+			let words = member.split(" ")
+			let field = self.field("{name} {table.itemAt(words, at: 0)}", flags: modelLiteralField)
+			let code = try held.get(0) otherwise panic("a type of no bytes")
+			self.value(field, element: code as Count, text: table.itemAt(words, at: 1))
+		end 'members'
+		return row
+	end 'enumeration'
+
+	function interfaceType(mutates self, name String) returns Count
+		return self.type(name, flags: modelInterface, base: 0)
+	end 'interfaceType'
+
+	// value gives a field its constant of an element.
+	function value(mutates self, field Count, element Count, text String)
+		var bytes = ByteArray.create(0)
+		if element == 14 'text'
+			var units = Array.create(0) as Array with Count
+			for at in 0 upto text.byteLength() 'units'
+				units.push(text.byteAt(at) as Count)
+			end 'units'
+			bytes = objects.cliUnits(units)
+		end 'text' else 'number'
+			pushLittle(bytes, width: elementWidth(element), value: modelNumber(text))
+		end 'number'
+		w.constant(objects.cliwCoded("hasConstant", number: objects.cliwField, row: field), element: element, value: bytes)
+	end 'value'
+
+	// apis starts the type that holds the functions and the constants that follow.
+	function apis(mutates self, space String = modelNamespace)
+		_ = w.type(space, name: "Apis", flags: 0, base: 0)
+	end 'apis'
+
+	// constant is a literal field of the Apis: `type name value` and its marks, a text with no blank.
+	function constant(mutates self, text String)
+		let words = text.split(" ")
+		let typeText = table.itemAt(words, at: 0).clone()
+		let signature = objects.cliFieldBytes(self.spelled(typeText))
+		let row = w.field(table.itemAt(words, at: 1), flags: modelLiteralField, signature: signature)
+		var element = 8 as Count
+		for held in modelElements 'elements'
+			let parts = held.split(" ")
+			if table.itemAt(parts, at: 0) == typeText then element = modelNumber(table.itemAt(parts, at: 1))
+		end 'elements'
+		var written = table.itemAt(words, at: 2).clone()
+		if written.contains("~") 'typed'
+			let parts = written.split("~")
+			element = modelNumber(table.itemAt(parts, at: 0))
+			written = table.itemAt(parts, at: 1).clone()
+		end 'typed'
+		self.value(row, element: element, text: written)
+		self.marks("field", row: row, words: words, from: 3)
+	end 'constant'
+
+	// signatureFor is the signature of a static method of the result and the parameters that the texts say.
+	function signatureFor(mutates self, result String, params StringArray) returns ByteArray
+		var spelledParameters = Array.create(0) as Array with ByteArray
+		for text in params 'params'
+			spelledParameters.push(self.spelled(table.itemAt(text.split(" "), at: typeWordAt(text))))
+		end 'params'
+		let spelledResult = self.spelled(table.itemAt(result.split(" "), at: 0))
+		return objects.cliMethodBytes(spelledResult, parameters: spelledParameters)
+	end 'signatureFor'
+
+	// parameterRows writes the rows of the last method's result, where the text marks it, and of each parameter.
+	function parameterRows(mutates self, result String, params StringArray)
+		let resultWords = result.split(" ")
+		if resultWords.count() > 1 'marked'
+			let row = w.param("", sequence: 0, flags: 0)
+			self.marks("param", row: row, words: resultWords, from: 1)
+		end 'marked'
+		for (at, text) in params.enumerated() 'params'
+			let words = text.split(" ")
+			let next = typeWordAt(text)
+			var flags = 0 as Count
+			for i in 0 upto next 'flags'
+				flags = flags or flagOf(table.itemAt(words, at: i))
+			end 'flags'
+			let row = w.param(table.itemAt(words, at: target.sum(next, b: 1)), sequence: table.successor(at as Count), flags: flags)
+			self.marks("param", row: row, words: words, from: target.sum(next, b: 2))
+		end 'params'
+	end 'parameterRows'
+
+	// unimported is a static method of the Apis that no library has.
+	function unimported(mutates self, name String)
+		let signature = self.signatureFor("void", params: StringArray.create(0))
+		_ = w.method(name, flags: modelStaticMethod, signature: signature)
+	end 'unimported'
+
+	// function_ is a method of the Apis that a library's function stands behind: `name` or `name=symbol`.
+	function function_(mutates self, name String, returns_ String, params StringArray, library String = "widgets.dll", flags Count = modelWinapi, marks StringArray = StringArray.create(0), convention Count = 0)
+		var own = name.clone()
+		var symbol = name.clone()
+		if name.contains("=") 'named'
+			let parts = name.split("=")
+			own = table.itemAt(parts, at: 0).clone()
+			symbol = table.itemAt(parts, at: 1).clone()
+		end 'named'
+		var signature = self.signatureFor(returns_, params: params)
+		// The first byte of a method's signature is its convention (ECMA-335, II.23.2.1).
+		try signature.set(0, value: try convention as Byte otherwise panic("no convention {convention}")) otherwise panic("a signature with no byte")
+		let method = w.method(own, flags: modelStaticMethod, signature: signature)
+		self.parameterRows(returns_, params: params)
+		let module = w.moduleRef(library)
+		w.importOf(method, flags: flags, name: symbol, moduleRef: module)
+		self.marks("method", row: method, words: marks, from: 0)
+	end 'function_'
+
+	function delegate(mutates self, name String, returns_ String, params StringArray, marks StringArray = StringArray.create(0)) returns Count
+		let base = self.baseNamed("System.MulticastDelegate")
+		let row = self.type(name, flags: 0, base: base)
+		let signature = self.signatureFor(returns_, params: params)
+		_ = w.method("Invoke", flags: 0x1C6, signature: signature)
+		self.parameterRows(returns_, params: params)
+		self.marks("type", row: row, words: marks, from: 0)
+		return row
+	end 'delegate'
+
+	function file() returns ByteArray
+		return w.written().bytes.clone()
+	end 'file'
+end 'MetadataModel'
+
+// typeWordAt is the place of a parameter's type among the words of its text, which the flags stand before.
+function typeWordAt(text String) returns Count
+	var at = 0 as Count
+	let words = text.split(" ")
+	while flagOf(table.itemAt(words, at: at)) != 0 'flags'
+		at = target.sum(at, b: 1)
+	end 'flags'
+	return at
+end 'typeWordAt'
+
+function flagOf(word String) returns Count
+	if word == "in" then return 0x1
+	if word == "out" then return 0x2
+	return 0x10 if word == "opt" else 0
+end 'flagOf'
+
+let wideMemberMark = "~u8"
+
+// modelKind is the type of a positional argument of an attribute of the metadata.
+function modelKind(name String, at Count) returns String
+	if name == "RAIIFree" or name == "FreeWith" or name == "Constant" or name == "NativeEncoding" or name == "AlsoUsableFor" then return "string"
+	if name == "SupportedArchitecture" or name == "UnmanagedFunctionPointer" then return "enum"
+	if name == "InvalidHandleValue" then return "i8"
+	if name == "NativeBitfield" then return "string" if at == 0 else "i8"
+	return "u4"
+end 'modelKind'
+
+function tableNumber(kind String) returns Count
+	if kind == "type" then return objects.cliwTypeDef
+	if kind == "field" then return objects.cliwField
+	if kind == "method" then return objects.cliwMethodDef
+	if kind == "param" then return objects.cliwParam
+	panic("no table of {kind}")
+end 'tableNumber'
+
+function elementWidth(element Count) returns Count
+	if element == 2 or element == 4 or element == 5 then return 1
+	if element == 3 or element == 6 or element == 7 then return 2
+	if element == 10 or element == 11 or element == 13 then return 8
+	return 4
+end 'elementWidth'
+
+function pushLittle(mutates out ByteArray, width Count, value Count)
+	let at = out.count()
+	target.pushZeros(out, n: width)
+	target.writeLittle(out, at: at, width: width, value: value)
+end 'pushLittle'
+
+// modelNumber reads a number, a negative one as its two's complement.
+function modelNumber(text String) returns Count
+	if text.startsWith("-") 'negative'
+		let digits = try Count.fromDigits(text.sliceBytes(1, endPos: text.byteLength())) otherwise panic("no number {text}")
+		return target.sum(0xFFFFFFFFFFFFFFFF - digits, b: 1)
+	end 'negative'
+	return try Count.fromDigits(text) otherwise panic("no number {text}")
+end 'modelNumber'
+
+// converted is what comes of a file of the model for x64 Windows.
+function converted(model MetadataModel, asked CMetadataAsked) returns HeaderWithMacros
+	return try convertedOn(CTarget.x64Windows, file: model.file(), asked: asked) otherwise (refusal) 'refused'
+		panic("{refusal.describe()}")
+	end 'refused'
+end 'converted'
+
+function convertedOn(cTarget CTarget, file ByteArray, asked CMetadataAsked) returns HeaderWithMacros throws CMetadataRefusal
+	let opened = try objects.CliMetadata.open(file.clone()) otherwise (fault) 'open'
+		throw CMetadataRefusal.unread(modelFile, fault: fault.clone())
+	end 'open'
+	return try readMetadata(opened, fileName: modelFile, cTarget: cTarget, asked: asked)
+end 'convertedOn'
+
+function every() returns CMetadataAsked
+	return askedPatterns(StringArray.create(0))
+end 'every'
+
+// askedPatterns and askedNames ask of a file where no library is given.
+function askedPatterns(consumes written StringArray) returns CMetadataAsked
+	return CMetadataAsked.patterns(written, libraries: StringArray.create(0))
+end 'askedPatterns'
+
+function askedNames(written StringArray) returns CMetadataAsked
+	return namesOf(written, libraries: StringArray.create(0))
+end 'askedNames'
+
+// namesOf asks each of the names, its function meant being that of the libraries where two have the name.
+function namesOf(written StringArray, libraries StringArray) returns CMetadataAsked
+	var names = CMetadataNames.create(0)
+	for name in written 'names'
+		names.push(CMetadataName.make(name.clone(), libraries: libraries.clone()))
+	end 'names'
+	return CMetadataAsked.names(names)
+end 'namesOf'
+
+function refusalOf(model MetadataModel, asked CMetadataAsked, cTarget CTarget = CTarget.x64Windows) returns String
+	_ = try convertedOn(cTarget, file: model.file(), asked: asked) otherwise (refusal) 'refused'
+		return refusal.describe()
+	end 'refused'
+	return "converted"
+end 'refusalOf'
+
+// declaredAs is a function as C declares it, then the words of its result and of each parameter, and why it is not decided.
+function declaredAs(listing HeaderWithMacros, name String) returns String
+	let id = try listing.declarations.functionNamed(name) otherwise return "no function"
+	let f = listing.declarations.functionAt(id).clone()
+	var said = StringArray.create(0)
+	if not f.resultAnnotations.isEmpty() then said.push("returns {wordsText(f.resultAnnotations)}")
+	let signature = listing.declarations.types.signatureAt(f.signature)
+	for (at, parameter) in signature.parameters.enumerated() 'parameters'
+		let words = (try f.parameterAnnotations.get(at) otherwise CAnnotations.create(0)).clone()
+		if not words.isEmpty() then said.push("{parameter.name}: {wordsText(words)}")
+	end 'parameters'
+	if let why = try f.undecided.why() 'undecided'
+		said.push("! {undecidedText(listing.declarations.types.undecidedAt(why))}")
+	end 'undecided'
+	let words = "" if said.isEmpty() else " [{said.joined(separator: "; ")}]"
+	return "{listing.declarations.prototypeText(f)}{words}"
+end 'declaredAs'
+
+function wordsText(words CAnnotations) returns String
+	var out = StringArray.create(0)
+	for word in words 'words'
+		match word.argument 'argument'
+			bare then out.push(word.word.rawValue.clone())
+			written(text) then out.push("{word.word.rawValue}({text})")
+		end 'argument'
+	end 'words'
+	return out.joined(separator: " ")
+end 'wordsText'
+
+// recordsText are the records of a reading, one a line: size, alignment and fields, or why they are not known.
+function recordsText(listing HeaderWithMacros) returns String
+	var lines = StringArray.create(0)
+	for record in listing.declarations.types.records 'records'
+		if not record.isDefined then continue 'records'
+		let name = "{"union" if record.isUnion else "struct"} {record.tag}"
+		if let why = try record.undecided.why() 'undecided'
+			lines.push("{name} ! {undecidedText(listing.declarations.types.undecidedAt(why))}")
+			continue 'records'
+		end 'undecided'
+		var fields = StringArray.create(0)
+		for field in record.fields 'fields'
+			fields.push("{field.name}@{field.offset} {listing.declarations.types.textOf(field.typeId)}")
+		end 'fields'
+		if let tail = try record.tail.field() 'tail'
+			fields.push("{tail.name}@{tail.offset} {listing.declarations.types.textOf(tail.typeId)} (tail)")
+		end 'tail'
+		var line = "{name} {record.size}/{record.alignment}: {fields.joined(separator: ", ")}"
+		if let why = try record.byValue.why() 'byValue'
+			line = "{line} ! {undecidedText(listing.declarations.types.undecidedAt(why))}"
+		end 'byValue'
+		lines.push(line)
+	end 'records'
+	return lines.joined(separator: "\n")
+end 'recordsText'
+
+// typedefsText are the typedefs of a reading, one a line.
+function typedefsText(listing HeaderWithMacros) returns String
+	var lines = StringArray.create(0)
+	for typedef in listing.declarations.types.typedefs 'typedefs'
+		var line = "{typedef.name} = {listing.declarations.types.textOf(typedef.typeId)}"
+		if let why = try listing.declarations.types.undecidedOf(typedef.typeId) 'undecided'
+			line = "{line} ! {undecidedText(listing.declarations.types.undecidedAt(why))}"
+		end 'undecided'
+		lines.push(line)
+	end 'typedefs'
+	return lines.joined(separator: "\n")
+end 'typedefsText'
+
+function enumsText(listing HeaderWithMacros) returns String
+	var lines = StringArray.create(0)
+	for held in listing.declarations.types.enums 'enums'
+		lines.push("enum {held.tag} : {held.integer.text()} = {membersText(held.enumerators)}")
+	end 'enums'
+	return lines.joined(separator: "\n")
+end 'enumsText'
+
+function membersText(enumerators CEnumerators) returns String
+	var members = ""
+	for member in enumerators 'members'
+		let apart = "" if members.isEmpty() else ", "
+		members = "{members}{apart}{member.name} {member.value.toString()}"
+	end 'members'
+	return members
+end 'membersText'
+
+function constantsText(listing HeaderWithMacros) returns String
+	var lines = StringArray.create(0)
+	for macro in listing.macros 'macros'
+		lines.push("{macro.name} = {macroValueText(listing.declarations, value: macro.value)}")
+	end 'macros'
+	return lines.joined(separator: "\n")
+end 'constantsText'
+
+function macroValueText(d HeaderDeclarations, value CMacroValue) returns String
+	return match value 'value'
+		integer(number, written, _) gives "{number.toString()} {integerTypeText(d, written: written)}"
+		floating(bits, isSingle) gives "{"float" if isSingle else "double"} {bits}"
+		text(bytes) gives "\"{bytes}\""
+		pointer(address, typedef, _) gives "{address.toString()} of {pointerTypedefText(d, typedef: typedef)}"
+		refused(why) gives "! {why}"
+		hasParameters gives "parameters"
+	end 'value'
+end 'macroValueText'
+
+function integerTypeText(d HeaderDeclarations, written CIntegerType) returns String
+	return match written 'written'
+		plain(integer) gives integer.text()
+		size gives "size_t"
+		named(typedef, integer) gives "{d.types.typedefAt(typedef).name} ({integer.text()})"
+	end 'written'
+end 'integerTypeText'
+
+function pointerTypedefText(d HeaderDeclarations, typedef CMacroTypedef) returns String
+	return match typedef 'typedef'
+		unaliased gives "nothing"
+		typedef(id) gives d.types.typedefAt(id).name.clone()
+	end 'typedef'
+end 'pointerTypedefText'
+
+function expectDeclared(listing HeaderWithMacros, name String, gives String)
+	table.assertEqStr(declaredAs(listing, name: name), expected: gives, label: name)
+end 'expectDeclared'
+
+// handleModel has a handle of each kind, the number that is none, and a text.
+function handleModel() returns MetadataModel
+	var model = MetadataModel.start()
+	_ = model.typedefStruct("HWIDGET", over: "*void", marks: ["@RAIIFree(CloseWidget)"])
+	_ = model.typedefStruct("HSMALL", over: "iptr", marks: ["@RAIIFree(CloseSmall)"])
+	_ = model.typedefStruct("HBAD", over: "uptr", marks: ["@InvalidHandleValue(-1)"])
+	_ = model.typedefStruct("NUMBER", over: "iptr")
+	_ = model.typedefStruct("BSTR", over: "*char", marks: ["@RAIIFree(FreeString)"])
+	_ = model.typedefStruct("PWSTR", over: "*char")
+	_ = model.typedefStruct("PSTR", over: "*u1")
+	_ = model.typedefStruct("BOOL", over: "i4")
+	_ = model.typedefStruct("HRESULT", over: "i4")
+	_ = model.typedefStruct("LPARAM", over: "iptr")
+	return model
+end 'handleModel'

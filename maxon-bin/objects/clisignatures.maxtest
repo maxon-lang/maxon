@@ -1,0 +1,183 @@
+// Every form of a signature's type that the reader says, and every form that it reads past as unread.
+
+// cliDescribed writes a type of a signature as text.
+function cliDescribed(m CliMetadata, types CliTypes, at CliTypeAt) returns String
+	return match table.itemAt(types, at: at as Count) 'type'
+		nothing gives "void"
+		boolean gives "bool"
+		character gives "char"
+		integer(bytes, isSigned) gives "{"int" if isSigned else "uint"}{bytes}"
+		real(isSingle) gives "float4" if isSingle else "float8"
+		nativeInteger(isSigned) gives "intptr" if isSigned else "uintptr"
+		text gives "string"
+		pointer(to) gives "pointer to {cliDescribed(m, types: types, at: to)}"
+		valueType(token) gives cliTokenText(m, token: token)
+		classType(token) gives "class {cliTokenText(m, token: token)}"
+		array(element, rank, sizes, lowerBounds) gives "{cliShapeText(rank, sizes: sizes, lowerBounds: lowerBounds)} of {cliDescribed(m, types: types, at: element)}"
+		unread(form) gives "unread {form}"
+	end 'type'
+end 'cliDescribed'
+
+function cliShapeText(rank Count, sizes CliSizes, lowerBounds CliLowerBounds) returns String
+	var sized = ""
+	for size in sizes 'sizes'
+		sized = "{sized} {size}"
+	end 'sizes'
+	var bounded = ""
+	for bound in lowerBounds 'bounds'
+		bounded = "{bounded} {bound}"
+	end 'bounds'
+	return "array[{rank};{sized};{bounded}]"
+end 'cliShapeText'
+
+function cliSignatureText(m CliMetadata, signature CliMethodSignature) returns String
+	var parameters = StringArray.create(0)
+	for at in signature.parameters 'parameters'
+		parameters.push(cliDescribed(m, types: signature.types, at: at))
+	end 'parameters'
+	let this = "instance" if signature.hasThis else "static"
+	let generic = "" if signature.genericParameters == 0 else " generic {signature.genericParameters}"
+	return "{signature.convention.name} {this}{generic} ({parameters.joined(separator: ", ")}) returns {cliDescribed(m, types: signature.types, at: signature.result)}"
+end 'cliSignatureText'
+
+function cliMethodText(m CliMetadata, row Count) returns String
+	let signature = try m.signatureOf(cliMethodRowOf(row)) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	return cliSignatureText(m, signature: signature)
+end 'cliMethodText'
+
+function cliFieldText(m CliMetadata, row Count) returns String
+	let signature = try m.fieldTypeOf(cliFieldRowOf(row)) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	return cliDescribed(m, types: signature.types, at: signature.root)
+end 'cliFieldText'
+
+// CliSpelled is a type as a signature spells it and as it is to be read.
+type CliSpelled
+	var bytes as ByteArray
+	var said as String
+
+	// make takes the bytes as the standard's tables print them, in hexadecimal, apart by spaces.
+	static function make(spelled String, consumes said String) returns CliSpelled
+		let bytes = try Hex.decode(spelled.replace(" ", with: "")) otherwise panic("test: no bytes are spelled {spelled}")
+		return CliSpelled{bytes: bytes, said: said}
+	end 'make'
+end 'CliSpelled'
+
+typealias CliSpellings = Array with CliSpelled
+
+// cliByteText is a byte as two hexadecimal digits.
+function cliByteText(value Count) returns String
+	return Hex.encode(cliBytes([value]))
+end 'cliByteText'
+
+// cliExpectFields writes a field of each spelling into a type after <Module>, beside a type that the tokens name, and holds
+// each to what it is to be read as.
+function cliExpectFields(spellings CliSpellings) throws TestFailure
+	var w = CliwWriter.new("Example")
+	let runtime = cliwCoded("resolutionScope", number: cliwAssemblyRef, row: w.assemblyRef("mscorlib"))
+	_ = w.typeRef(runtime, namespace: "System", name: "Guid")
+	_ = w.type("Example.Shapes", name: "Widget", flags: 0, base: 0)
+	var fields = Array.create(0) as Array with Count
+	for spelled in spellings 'fields'
+		fields.push(w.field("f", flags: 0x6, signature: cliFieldBytes(spelled.bytes)))
+	end 'fields'
+	w.filler(cliwTypeSpec, count: 1)
+	let m = cliOpened(w.written().bytes)
+	var read = StringArray.create(0)
+	var expected = StringArray.create(0)
+	for (at, spelled) in spellings.enumerated() 'spellings'
+		read.push(cliFieldText(m, row: table.itemAt(fields, at: at as Count)))
+		expected.push(spelled.said.clone())
+	end 'spellings'
+	try Expect.equal(read.joined(separator: "\n"), expected: expected.joined(separator: "\n"))
+end 'cliExpectFields'
+
+test 'every primitive, pointer and named type of a signature is read'
+	var spellings = CliSpellings.create(0)
+	let names = ["bool", "char", "int1", "uint1", "int2", "uint2", "int4", "uint4", "int8", "uint8", "float4", "float8", "string"]
+	for (at, name) in names.enumerated() 'primitives'
+		spellings.push(CliSpelled.make(cliByteText(2 + (at as Count)), said: name.clone()))
+	end 'primitives'
+	spellings.push(CliSpelled.make("18", said: "intptr"))
+	spellings.push(CliSpelled.make("19", said: "uintptr"))
+	spellings.push(CliSpelled.make("0F 01", said: "pointer to void"))
+	spellings.push(CliSpelled.make("0F 0F 08", said: "pointer to pointer to int4"))
+	// A TypeDefOrRef: the row, above two bits that say which of the three tables.
+	spellings.push(CliSpelled.make("11 08", said: "def Example.Shapes.Widget"))
+	spellings.push(CliSpelled.make("12 05", said: "class ref System.Guid"))
+	spellings.push(CliSpelled.make("11 06", said: "spec 1"))
+	// An optional modifier is passed over, and a required one keeps the type from being read.
+	spellings.push(CliSpelled.make("20 05 08", said: "int4"))
+	spellings.push(CliSpelled.make("0F 20 05 20 05 02", said: "pointer to bool"))
+	spellings.push(CliSpelled.make("1F 05 08", said: "unread a type with a required modifier"))
+	try cliExpectFields(spellings)
+end 'every primitive, pointer and named type of a signature is read'
+
+test 'an array says its rank, its sizes and its lower bounds, by every form of a compressed number'
+	var spellings = CliSpellings.create(0)
+	spellings.push(CliSpelled.make("14 08 02 00 00", said: "array[2;;] of int4"))
+	spellings.push(CliSpelled.make("14 05 01 01 10 00", said: "array[1; 16;] of uint1"))
+	// The examples of II.23.2: 0x80, 0x2E57, 0x3FFF, 0x4000 and 0x1FFFFFFF.
+	spellings.push(CliSpelled.make("14 05 05 05 80 80 AE 57 BF FF C0 00 40 00 DF FF FF FF 00", said: "array[5; 128 11863 16383 16384 536870911;] of uint1"))
+	// And its signed ones: 3, -3, 64, -64, 8192, -8192, 268435455 and -268435456.
+	spellings.push(CliSpelled.make("14 05 08 00 08 06 7B 80 80 01 C0 00 40 00 80 01 DF FF FF FE C0 00 00 01", said: "array[8;; 3 -3 64 -64 8192 -8192 268435455 -268435456] of uint1"))
+	spellings.push(CliSpelled.make("0F 14 11 08 01 01 04 00", said: "pointer to array[1; 4;] of def Example.Shapes.Widget"))
+	try cliExpectFields(spellings)
+end 'an array says its rank, its sizes and its lower bounds, by every form of a compressed number'
+
+test 'a form that C has no declaration for is read past and said to be unread'
+	var spellings = CliSpellings.create(0)
+	spellings.push(CliSpelled.make("10 08", said: "unread a reference (BYREF)"))
+	spellings.push(CliSpelled.make("1D 08", said: "unread an array of the runtime (SZARRAY)"))
+	spellings.push(CliSpelled.make("13 00", said: "unread a generic parameter"))
+	spellings.push(CliSpelled.make("1E 01", said: "unread a generic parameter"))
+	spellings.push(CliSpelled.make("15 12 05 02 08 0F 01", said: "unread a generic type"))
+	spellings.push(CliSpelled.make("16", said: "unread a typed reference"))
+	spellings.push(CliSpelled.make("1C", said: "unread an object of the runtime"))
+	// A function pointer of a variable count of arguments, which a sentinel parts.
+	spellings.push(CliSpelled.make("1B 05 02 01 08 41 0E", said: "unread a function pointer"))
+	spellings.push(CliSpelled.make("0F 1D 0E", said: "pointer to unread an array of the runtime (SZARRAY)"))
+	try cliExpectFields(spellings)
+end 'a form that C has no declaration for is read past and said to be unread'
+
+test 'a method says its convention, whether it takes this, and its result and parameters'
+	var w = CliwWriter.new("Example")
+	_ = w.type("Example.Shapes", name: "Apis", flags: 0, base: 0)
+	let signatures = [cliBytes([0, 0, 0x01]), cliBytes([0x05, 1, 0x08, 0x0E]), cliBytes([0x20, 2, 0x02, 0x10, 0x08, 0x1C]), cliBytes([0x30, 1, 1, 0x1E, 0, 0x1E, 0]), cliBytes([0x02, 0, 0x01]), cliBytes([0x61, 1, 0x01, 0x0F, 0x01]), cliBytes([0x03, 0, 0x01]), cliBytes([0x04, 0, 0x01])]
+	var methods = Array.create(0) as Array with Count
+	for signature in signatures 'methods'
+		methods.push(w.method("m", flags: 0x16, signature: signature))
+	end 'methods'
+	let m = cliOpened(w.written().bytes)
+	var read = StringArray.create(0)
+	for method in methods 'read'
+		read.push(cliMethodText(m, row: method))
+	end 'read'
+	let expected = ["standard static () returns void", "varargs static (string) returns int4", "standard instance (unread a reference (BYREF), unread an object of the runtime) returns bool", "standard instance generic 1 (unread a generic parameter) returns unread a generic parameter", "stdcall static () returns void", "c instance (pointer to void) returns void", "thiscall static () returns void", "fastcall static () returns void"]
+	try Expect.equal(read.joined(separator: "\n"), expected: expected.joined(separator: "\n"))
+end 'a method says its convention, whether it takes this, and its result and parameters'
+
+// cliPointers is a field's signature of an integer behind a count of pointers.
+function cliPointers(count Count) returns ByteArray
+	var out = ByteArray.create(0)
+	for _ in 0 upto count 'pointers'
+		out.push(cliTestPointer)
+	end 'pointers'
+	out.push(cliTestI4 as Byte)
+	return cliFieldBytes(out)
+end 'cliPointers'
+
+test 'a type nested in thirty-two types is read and one in thirty-three is refused'
+	var w = CliwWriter.new("Example")
+	_ = w.type("Example.Shapes", name: "Widget", flags: 0, base: 0)
+	let deepest = w.field("deepest", flags: 0x6, signature: cliPointers(32))
+	let deeper = w.field("deeper", flags: 0x6, signature: cliPointers(33))
+	let m = cliOpened(w.written().bytes)
+	try Expect.isTrue(cliFieldText(m, row: deepest).endsWith("pointer to int4"))
+	let refused = cliFieldText(m, row: deeper)
+	try Expect.contains(refused, needle: "row {deeper} of the field table: at offset ")
+	try Expect.contains(refused, needle: "a type nested in more than 32 types in the stream #Blob")
+end 'a type nested in thirty-two types is read and one in thirty-three is refused'

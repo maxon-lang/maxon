@@ -1,0 +1,62 @@
+// Beside `--library=`, what the file exports decides which functions of Windows' metadata are written, whatever library the
+// metadata names for one, and nothing that `--only=` asks for is passed over without a word.
+
+let ExportedCaseDirName = "cli-safeffi-generate-takes-what-the-library-exports-of-metadata"
+
+// exportedCase stages the libraries beside an empty tree.
+function exportedCase(name String, libraries StringArray) returns SafeffiCase
+	return metadataCase("{ExportedCaseDirName}-{name}", libraries: libraries, files: [harness.TreeFile.make(SafeffiProgramName, content: safeffiProgram(StringArray.create(0)))])
+end 'exportedCase'
+
+// askedOfLibrary runs `safeffi generate` of what patterns ask for of the library beside the tree.
+function askedOfLibrary(generating SafeffiCase, library String, patterns StringArray) returns MxCollectedOutput
+	var flags = [librarySpelledBeside(library), "--type=Widgets", "--output=decls.maxon"]
+	for pattern in patterns 'patterns'
+		flags.push("--only={pattern}")
+	end 'patterns'
+	return generating.generateMetadata(flags)
+end 'askedOfLibrary'
+
+// exportedSaid is what a run that wrote said, which is held to have exit code 0.
+function exportedSaid(generating SafeffiCase, library String, patterns StringArray) returns String throws TestFailure
+	let ran = askedOfLibrary(generating, library: library, patterns: patterns)
+	try Expect.isTrue(ran.status.exitedWith(0), message: "`maxon safeffi generate` {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	return toldPaths(ran.stdout)
+end 'exportedSaid'
+
+// An import library may give a function by the name of an API set or of no DLL that the metadata knows, as an umbrella
+// library of Windows does.
+test 'safeffi generate --metadata= writes what an import library exports, whatever library the metadata names for it'
+	let generating = exportedCase("umbrella", libraries: ["apiset.lib"])
+	_ = try exportedSaid(generating, library: "apiset.lib", patterns: ["CloseWidget"])
+	let written = harness.fileText(generating.treeCase.tree.join("decls.maxon"))
+	try Expect.contains(written, needle: "\nlet widgetsLibrary = \"api-ms-win-example-widgets-l1-1-0.dll\"\n", message: written)
+	try Expect.contains(written, needle: "\tforeign function CloseWidget(consumes object HANDLE) returns BOOL\n", message: written)
+	generating.discard()
+end 'safeffi generate --metadata= writes what an import library exports, whatever library the metadata names for it'
+
+test 'safeffi generate --metadata= says of a name that two other libraries hold that the given one has it not'
+	let generating = exportedCase("neither", libraries: ["views.dll"])
+	let said = try exportedSaid(generating, library: "views.dll", patterns: ["FlushStore", "GetViewTitleA"])
+	try Expect.contains(said, needle: "\nleft out:\n- is of 'widgets.dll' and 'stores.dll' by widgets.winmd, and not of views.dll\n    FlushStore\n", message: said)
+	generating.discard()
+end 'safeffi generate --metadata= says of a name that two other libraries hold that the given one has it not'
+
+test 'safeffi generate --metadata= counts what a pattern matches of other libraries, and refuses one that matches nothing else'
+	let generating = exportedCase("counted", libraries: ["widgets.dll", "stores.dll"])
+	let refused = askedOfLibrary(generating, library: "stores.dll", patterns: ["*Timer"])
+	try Expect.isTrue(refused.status.exitedWith(1), message: "`maxon safeffi generate` {refused.status.description()}:\n{refused.stdout}{refused.stderr}")
+	try Expect.equal(toldPaths(refused.stderr), expected: "error: safeffi generate: '*Timer' matches only functions of other libraries than stores.dll: of 'widgets.dll'\n")
+	let said = try exportedSaid(generating, library: "widgets.dll", patterns: ["Close*"])
+	try Expect.contains(said, needle: "\n`Close*` matches 1 more function of another library: of 'stores.dll'\n", message: said)
+	try Expect.contains(said, needle: "`Widgets`, 1 function of widgets.winmd", message: said)
+	generating.discard()
+end 'safeffi generate --metadata= counts what a pattern matches of other libraries, and refuses one that matches nothing else'
+
+test 'safeffi generate --metadata= leaves out, with why, a function of another processor and one of no library that is asked for'
+	let generating = exportedCase("unmade", libraries: ["widgets.dll"])
+	let said = try exportedSaid(generating, library: "widgets.dll", patterns: ["Old*", "InlineWidget", "CloseWidget"])
+	try Expect.contains(said, needle: "\n- is only for x86 in widgets.winmd, and the target is x64-windows\n    OldWidget\n", message: said)
+	try Expect.contains(said, needle: "\n- is a function that widgets.winmd names no library for\n    InlineWidget\n", message: said)
+	generating.discard()
+end 'safeffi generate --metadata= leaves out, with why, a function of another processor and one of no library that is asked for'

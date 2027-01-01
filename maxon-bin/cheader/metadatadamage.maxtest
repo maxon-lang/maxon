@@ -1,0 +1,74 @@
+// Damaged copies of a file of metadata: whatever a copy holds, its conversion ends in declarations or in a refusal. The
+// damage comes from a fixed seed, so every run reads the same copies.
+
+let metadataCopies = 500 as Count
+
+let metadataDamageSeed = 2027 as Count
+
+// The bytes of the headers of a file of the writer, past which its metadata stands.
+let metadataHeaderBytes = 584 as Count
+
+// damageModel has one of each thing that the conversion reads.
+function damageModel() returns MetadataModel
+	var model = handleModel()
+	_ = model.record("PAIR", fields: ["u4 first", "PAIR_LINK link"], packing: 8, size: 24)
+	_ = model.record("PAIR_LINK", fields: ["*PAIR back", "u2[3] items @FlexibleArray", "u4 _bitfield @NativeBitfield(open,0,1)"])
+	_ = model.record("CHOICE", fields: ["u4 number at 0", "*void address at 0", "WidgetProc proc at 0"], flags: 0x10)
+	_ = model.enumeration("Color", element: "u4", members: ["Red 1", "Blue 2"])
+	_ = model.delegate("WidgetProc", returns_: "BOOL", params: ["in HWIDGET widget", "in opt *CHOICE data"], marks: ["@UnmanagedFunctionPointer(1)"])
+	_ = model.interfaceType("IWidget")
+	model.apis()
+	model.constant("HWIDGET ROOT 8~-1")
+	model.constant("Color DEFAULT 9~1")
+	model.constant("string NAME widget @NativeEncoding(ansi)")
+	model.constant("HRESULT FAILED 8~-2147467259 @SupportedArchitecture(7)")
+	model.function_("OpenWidgetW", returns_: "HWIDGET @DoNotRelease", params: ["in PWSTR name", "in opt PSTR other @NotNullTerminated", "out *HWIDGET widget @RAIIFree(CloseWidget)", "in u4 count", "in out opt *u1 data @MemorySize(BytesParamIndex=3)", "in *PAIR pair @NativeArrayInfo(CountConst=2)", "out *System.Guid id"], marks: ["@SupportedArchitecture(2)"])
+	model.function_("CloseWidget", returns_: "BOOL", params: ["in HWIDGET widget"])
+	model.function_("Enumerate", returns_: "Color", params: ["in class:WidgetProc proc", "in class:IWidget sink @Const", "in System.Decimal amount"], flags: 0x140)
+	return model
+end 'damageModel'
+
+test 'every damaged copy of a file of metadata ends in its declarations or in a refusal'
+	let model = damageModel()
+	let file = model.file()
+	var random = table.DamageRandom.seeded(metadataDamageSeed)
+	var read = 0 as Count
+	var refused = 0 as Count
+	for i in 0 upto metadataCopies 'copies'
+		var copy = file.clone()
+		if i mod 5 == 0 'cut'
+			copy = table.cutShort(file, random: random)
+		end 'cut' else 'changed'
+			let changes = target.sum(1, b: random.below(4))
+			for _ in 0 upto changes 'changes'
+				let at = target.sum(metadataHeaderBytes, b: random.below(try copy.count() - metadataHeaderBytes otherwise panic("damage test: a file of headers alone")))
+				copy.set(at, value: random.below(256) as Byte)
+			end 'changes'
+		end 'changed'
+		let asked = every() if i mod 2 == 0 else askedPatterns(["*"])
+		if let listing = try convertedOn(CTarget.x64Windows, file: copy, asked: asked) 'converted'
+			read = target.sum(read, b: walked(listing))
+		end 'converted' else (refusal) 'refused'
+			refused = target.sum(refused, b: 0 if refusal.describe().isEmpty() else 1)
+		end 'refused'
+	end 'copies'
+	Expect.equal(target.sum(read, b: refused), expected: metadataCopies)
+	// Both happen, so the damage reaches the conversion's insides.
+	Expect.equal(read > 50 and refused > 50, expected: true, message: "{read} read, {refused} refused")
+end 'every damaged copy of a file of metadata ends in its declarations or in a refusal'
+
+// walked reads what the writer of declarations reads of a listing, and is 1.
+function walked(listing HeaderWithMacros) returns Count
+	var said = 0 as Count
+	let d = listing.declarations.clone()
+	for f in d.functions 'functions'
+		said = target.sum(said, b: declaredAs(listing, name: f.name).byteLength())
+	end 'functions'
+	said = target.sum(said, b: recordsText(listing).byteLength())
+	said = target.sum(said, b: typedefsText(listing).byteLength())
+	said = target.sum(said, b: constantsText(listing).byteLength())
+	for typedef in d.types.typedefs 'typedefs'
+		said = target.sum(said, b: d.positionOf(typedef.place).text().byteLength())
+	end 'typedefs'
+	return 1
+end 'walked'

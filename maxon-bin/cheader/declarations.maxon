@@ -1,5 +1,21 @@
 export typealias CFunctionId = int(0 to u32.max)
 
+// CWideForm is the function that takes in UTF-16 what one takes in the code page of the machine, where there is one.
+export union CWideForm implements Cloneable
+	unnamed
+	named(name String)
+end 'CWideForm'
+
+// CMetadataFacts is what metadata states of a function and C has no word for.
+export union CMetadataFacts implements Cloneable
+	noMetadata
+	// stated is the file name of the function's library, whether it sets the last error, and its form of UTF-16.
+	stated(library String, setsLastError bool, wideForm CWideForm)
+	// contested is a name that two functions of the target have and nothing given tells apart, with why and the file names of
+	// their libraries.
+	contested(why String, libraries StringArray)
+end 'CMetadataFacts'
+
 // CFunction is a function that the headers declare.
 export type CFunction
 	export let name as String
@@ -20,10 +36,11 @@ export type CFunction
 	export var undecided as CDecision
 	// The words that the declarations say of the result, and of each parameter at its place among them.
 	export let resultAnnotations as CAnnotations
-	export let parameterAnnotations as CParameterAnnotations
+	export var parameterAnnotations as CParameterAnnotations
+	export let facts as CMetadataFacts
 
-	static function make(consumes name String, consumes symbol String, typeId CTypeId, signature CSignatureId, names CNamesId, place Place, isInline bool, consumes undecided CDecision, consumes resultAnnotations CAnnotations, consumes parameterAnnotations CParameterAnnotations) returns CFunction
-		return CFunction{name: name, symbol: symbol, typeId: typeId, signature: signature, names: names, place: place, isInline: isInline, isFound: true, undecided: undecided, resultAnnotations: resultAnnotations, parameterAnnotations: parameterAnnotations}
+	static function make(consumes name String, consumes symbol String, typeId CTypeId, signature CSignatureId, names CNamesId, place Place, isInline bool, consumes undecided CDecision, consumes resultAnnotations CAnnotations, consumes parameterAnnotations CParameterAnnotations, consumes facts CMetadataFacts = CMetadataFacts.noMetadata) returns CFunction
+		return CFunction{name: name, symbol: symbol, typeId: typeId, signature: signature, names: names, place: place, isInline: isInline, isFound: true, undecided: undecided, resultAnnotations: resultAnnotations, parameterAnnotations: parameterAnnotations, facts: facts}
 	end 'make'
 end 'CFunction'
 
@@ -47,6 +64,9 @@ typealias CNameIds = table.StringMap with Count
 typealias PlaceAmong = function(Count) returns Place
 
 // HeaderDeclarations is what the headers of one reading declare.
+// CUsableRecords are, of a handle's record, that of another handle that C takes it for too.
+export typealias CUsableRecords = table.IntMap with Count
+
 export type HeaderDeclarations implements CPlacedTypes
 	export let cTarget as CTarget
 	export var types as CTypes
@@ -62,6 +82,8 @@ export type HeaderDeclarations implements CPlacedTypes
 	var reached as ReachedFiles
 	// declared counts what the headers declare, apart from what reading the value of a macro adds.
 	var declared as CDeclaredCounts
+	// usableAs is what metadata alone says of a handle.
+	export var usableAs as CUsableRecords
 
 	static function of(consumes unit HeaderUnit) returns HeaderDeclarations
 		var parser = CParser.make(unit)
@@ -70,8 +92,14 @@ export type HeaderDeclarations implements CPlacedTypes
 	end 'of'
 
 	static function made(consumes parser CParser, consumes refusal HeaderEnd) returns HeaderDeclarations
-		return HeaderDeclarations{declared: parser.declared, reached: parser.unit.sources.reachedFiles(), cTarget: parser.unit.cTarget, types: parser.types, functions: parser.functions, variables: parser.variables, givenNames: parser.givenNames, functionIds: parser.functionIds, refusal: refusal, unit: parser.unit}
+		return HeaderDeclarations{usableAs: CUsableRecords.new(), declared: parser.declared, reached: parser.unit.sources.reachedFiles(), cTarget: parser.unit.cTarget, types: parser.types, functions: parser.functions, variables: parser.variables, givenNames: parser.givenNames, functionIds: parser.functionIds, refusal: refusal, unit: parser.unit}
 	end 'made'
+
+	// converted is the declarations of a source that is no header, which a converter made: unit's one file holds the names of what
+	// declares them.
+	static function converted(consumes unit HeaderUnit, consumes types CTypes, consumes functions CFunctions, consumes givenNames CGivenNames, consumes functionIds CNameIds, consumes usableAs CUsableRecords) returns HeaderDeclarations
+		return HeaderDeclarations{usableAs: usableAs, declared: CDeclaredCounts.of(types), reached: unit.sources.reachedFiles(), cTarget: unit.cTarget, types: types, functions: functions, variables: CVariables.create(0), givenNames: givenNames, functionIds: functionIds, refusal: HeaderEnd.whole, unit: unit}
+	end 'converted'
 
 	// isOwn is whether a place is in a header of the user's: one that was given, or one that such a header reaches which is not
 	// of the C library.
@@ -217,11 +245,25 @@ end 'HeaderDeclarations'
 export type HeaderWithMacros
 	export var declarations as HeaderDeclarations
 	export var macros as COwnMacros
+	// unmade is what was asked of metadata and no declaration is made of.
+	export var unmade as CUnmadeFunctions
 
-	static function make(consumes declarations HeaderDeclarations, consumes macros COwnMacros) returns HeaderWithMacros
-		return HeaderWithMacros{declarations: declarations, macros: macros}
+	static function make(consumes declarations HeaderDeclarations, consumes macros COwnMacros, consumes unmade CUnmadeFunctions = CUnmadeFunctions.create(0)) returns HeaderWithMacros
+		return HeaderWithMacros{declarations: declarations, macros: macros, unmade: unmade}
 	end 'make'
 end 'HeaderWithMacros'
+
+// CUnmade is a function that was asked for and is none that a declaration can be made of, with why.
+export type CUnmade implements Cloneable
+	export let name as String
+	export let why as String
+
+	static function make(consumes name String, consumes why String) returns CUnmade
+		return CUnmade{name: name, why: why}
+	end 'make'
+end 'CUnmade'
+
+export typealias CUnmadeFunctions = Array with CUnmade
 
 // readWithMacros reads what the headers declare, in order as one file of C that includes each would, and the value of each macro of
 // the user's headers. A header that no file is at, or that holds what C does not have, ends the reading with a refusal, and such a

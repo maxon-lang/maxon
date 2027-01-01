@@ -1,0 +1,584 @@
+// The functions of metadata, and what it says of each parameter and result in the words of a declaration.
+
+// CMetadataPassing is what a function or a delegate takes and gives.
+type CMetadataPassing
+	var parameters as CParameters
+	var annotations as CParameterAnnotations
+	var result as CTypeId
+	var resultAnnotations as CAnnotations
+	// faults are why C has no function of this type, the first being the one that is said.
+	var faults as StringArray
+
+	static function make(consumes parameters CParameters, consumes annotations CParameterAnnotations, result CTypeId, consumes resultAnnotations CAnnotations, consumes faults StringArray) returns CMetadataPassing
+		return CMetadataPassing{parameters: parameters, annotations: annotations, result: result, resultAnnotations: resultAnnotations, faults: faults}
+	end 'make'
+
+	// signature is the type of what takes and gives this, whose list is variadic where spelled says so.
+	function signature(spelled objects.CliMethodSignature) returns CSignature
+		return CSignature.make(result, parameters: parameters.clone(), isVariadic: spelled.convention == objects.CliConvention.varargs, hasPrototype: true)
+	end 'signature'
+end 'CMetadataPassing'
+
+// CMetadataParameter is what the file says of a parameter or of the result beside its type.
+type CMetadataParameter
+	var name as String
+	var isIn as bool
+	var isOut as bool
+	var isOptional as bool
+	var attributes as CMetadataAttributes
+
+	static function unsaid() returns CMetadataParameter
+		return CMetadataParameter{name: "", isIn: false, isOut: false, isOptional: false, attributes: CMetadataAttributes.none()}
+	end 'unsaid'
+
+	static function make(consumes name String, isIn bool, isOut bool, isOptional bool, consumes attributes CMetadataAttributes) returns CMetadataParameter
+		return CMetadataParameter{name: name, isIn: isIn, isOut: isOut, isOptional: isOptional, attributes: attributes}
+	end 'make'
+
+	// isOnlyRead is whether C only reads what is pointed at.
+	function isOnlyRead() returns bool
+		return (isIn and not isOut) or attributes.has(constAttribute)
+	end 'isOnlyRead'
+end 'CMetadataParameter'
+
+typealias CMetadataParameters = Array with CMetadataParameter
+
+// CMetadataCount is how many elements the file says that a pointer is at.
+union CMetadataCount
+	// one is a pointer with no array attribute, which is at one element.
+	one
+	unknown
+	elements(count String)
+	bytes(count String)
+end 'CMetadataCount'
+
+// CMetadataDirection is whether C reads a counted array, writes it, or both.
+enum CMetadataDirection
+	reads
+	writes
+	updates
+end 'CMetadataDirection'
+
+// PInvokeAttributes' convention (ECMA-335, II.23.1.8): the one that a call on each target of metadata makes otherwise.
+let conventionMask = 0x700 as Count
+
+let thisCallFlags = 0x400 as Count
+
+// What the name of an import by ordinal starts with, and what a library's file name has.
+let ordinalMark = "#"
+
+let extensionMark = "."
+
+extension CMetadataReading
+	function addFunction(mutates self, row objects.CliMethodRow) throws objects.CliFault
+		let method = try metadata.methodAt(row)
+		let name = method.name.clone()
+		let imported = try metadata.importOf(row)
+		let spelled = try metadata.signatureOf(row)
+		if spelled.hasThis then throw objects.CliFault.unread("'{shownName(name)}' is imported from a library and takes an object")
+		let place = self.place(name)
+		let passing = try self.passingOf(row, signature: spelled, name: name, place: place)
+		var made = passing.signature(spelled)
+		if (imported.flags and conventionMask) == thisCallFlags then made.convention = thisCallName
+		let signature = types.pushSignature(made)
+		let typeId = types.pushNode(CTypeForm.function(signature))
+		let why = uncalledReason(imported, isGeneric: spelled.genericParameters != 0)
+		var undecided = CDecision.decided
+		if not why.isEmpty() then undecided = CDecision.undecided(types.note(CUndecidedKind.declaration, subject: "'{shownName(name)}'", why: why, place: place))
+		if not passing.faults.isEmpty() then undecided = self.faulted(passing, name: name, place: place)
+		var facts = CMetadataFacts.stated(imported.moduleName.clone(), setsLastError: imported.setsLastError(), wideForm: try self.wideFormOf(name))
+		if contested.has(row as Count) 'two'
+			let disputed = contested.expect(row as Count, what: "cheader: a contested function").clone()
+			undecided = CDecision.undecided(types.note(CUndecidedKind.declaration, subject: "'{shownName(name)}'", why: disputed.why, place: place))
+			facts = CMetadataFacts.contested(disputed.why.clone(), libraries: disputed.libraries.clone())
+		end 'two'
+		let names = givenNames.start(passing.parameters)
+		functionIds.insert(name.clone(), value: functions.count())
+		self.noteHandles(passing)
+		functions.push(CFunction.make(name, symbol: imported.name.clone(), typeId: typeId, signature: signature, names: names, place: place, isInline: false, undecided: undecided, resultAnnotations: passing.resultAnnotations.clone(), parameterAnnotations: passing.annotations.clone(), facts: facts))
+	end 'addFunction'
+
+	// wideFormOf is the function that takes in UTF-16 the text that the function of the name takes in the code page.
+	function wideFormOf(name String) returns CWideForm throws objects.CliFault
+		let stem = try name.cutSuffix(codeSuffix) otherwise return CWideForm.unnamed
+		let wide = "{stem}{wideSuffix}"
+		let held = try self.takenFunctions(functionRows.of(wide))
+		return CWideForm.unnamed if held.isEmpty() else CWideForm.named(wide)
+	end 'wideFormOf'
+
+	// noteHandles keeps the typedefs of handles that a function names, whose constants are written with it.
+	function noteHandles(mutates self, passing CMetadataPassing)
+		self.noteHandle(passing.result)
+		for parameter in passing.parameters 'parameters'
+			self.noteHandle(parameter.typeId)
+		end 'parameters'
+	end 'noteHandles'
+
+	function noteHandle(mutates self, typeId CTypeId)
+		let id = try types.typedefOf(types.innermostPointee(typeId)) otherwise return
+		if self.isHandle(id) then handles.insert(id as Count, value: true)
+	end 'noteHandle'
+
+	function shapeOfTypedef(id CTypedefId) returns CMetadataShape
+		if not typedefs.has(id as Count) then return CMetadataShape.other
+		return typedefs.expect(id as Count, what: "cheader: a typedef's shape").shape
+	end 'shapeOfTypedef'
+
+	function enderOfTypedef(id CTypedefId) returns CMetadataText
+		if not typedefs.has(id as Count) then return CMetadataText.unstated
+		return typedefs.expect(id as Count, what: "cheader: a typedef's ender").ender.clone()
+	end 'enderOfTypedef'
+
+	// isHandle is whether a typedef is a handle's, or one of a typedef that is.
+	function isHandle(id CTypedefId) returns bool
+		var next = id
+		while true 'typedefs'
+			if self.shapeOfTypedef(next) == CMetadataShape.handle then return true
+			next = try types.typedefOf(types.typedefAt(next).typeId) otherwise return false
+		end 'typedefs'
+	end 'isHandle'
+
+	// parametersOf are what the file says of a method's result and of each of its parameters, by the sequence of its rows.
+	function parametersOf(row objects.CliMethodRow, count Count, name String) returns CMetadataParameters throws objects.CliFault
+		var said = CMetadataParameters.create(0)
+		for _ in 0 to count 'unsaid'
+			said.push(CMetadataParameter.unsaid())
+		end 'unsaid'
+		var isSaid = table.IntMap.new() as table.IntMap with bool
+		for paramRow in metadata.paramsOf(row) 'rows'
+			let param = try metadata.paramAt(paramRow)
+			if param.sequence > count then throw objects.CliFault.unread("'{shownName(name)}' has a row for its parameter {param.sequence}, and {count} parameters")
+			if isSaid.has(param.sequence) then throw objects.CliFault.unread("'{shownName(name)}' has two rows for its parameter {param.sequence}")
+			isSaid.insert(param.sequence, value: true)
+			let attributes = try CMetadataAttributes.of(metadata, owner: objects.CliOwner.param(paramRow))
+			table.setItemAt(said, at: param.sequence, value: CMetadataParameter.make(param.name.clone(), isIn: param.isIn(), isOut: param.isOut(), isOptional: param.isOptional(), attributes: attributes))
+		end 'rows'
+		return said
+	end 'parametersOf'
+
+	// faulted is that of a function, or of a function type, that C has none of.
+	function faulted(mutates self, passing CMetadataPassing, name String, place Place) returns CDecision
+		let why = table.itemAt(passing.faults, at: 0).clone()
+		return CDecision.undecided(types.note(CUndecidedKind.declaration, subject: "'{shownName(name)}'", why: why, place: place))
+	end 'faulted'
+
+	function passingOf(mutates self, row objects.CliMethodRow, signature objects.CliMethodSignature, name String, place Place) returns CMetadataPassing throws objects.CliFault
+		let count = signature.parameters.count()
+		let said = try self.parametersOf(row, count: count, name: name)
+		var parameters = CParameters.create(0)
+		var annotations = CParameterAnnotations.create(0)
+		var faults = StringArray.create(0)
+		for at in 0 upto count 'parameters'
+			let spelledAt = table.itemAt(signature.parameters, at: at)
+			var words = CAnnotations.create(0)
+			let counted = try self.countOf(table.itemAt(said, at: table.successor(at)), said: said, signature: signature, name: name)
+			let typeId = try self.passedType(signature.types, at: spelledAt, parameter: table.itemAt(said, at: table.successor(at)), counted: counted, words: words, place: place)
+			// C passes an array as the address of its elements, which a name of the array's type does not say.
+			if types.isTypedef(typeId) and types.isArray(typeId) then faults.push("takes a `{types.textOf(typeId)}`, a type of an array, which no declaration names")
+			let parameter = try self.parameterOf(table.itemAt(said, at: table.successor(at)), typeId: typeId, counted: counted, words: words, place: place)
+			parameters.push(parameter)
+			annotations.push(words)
+		end 'parameters'
+		var resultWords = CAnnotations.create(0)
+		let resultType = try self.passedType(signature.types, at: signature.result, parameter: table.itemAt(said, at: 0), counted: CMetadataCount.one, words: resultWords, place: place)
+		if types.isArray(resultType) then faults.push("gives an array, which no function of C does")
+		try self.endsWhatIsThere(table.itemAt(said, at: 0), typeId: resultType, words: resultWords)
+		return CMetadataPassing.make(parameters, annotations: annotations, result: resultType, resultAnnotations: resultWords, faults: faults)
+	end 'passingOf'
+
+	// parameterOf is a parameter of the type, which gains its words. An array is passed as a pointer to its elements.
+	function parameterOf(mutates self, said CMetadataParameter, typeId CTypeId, counted CMetadataCount, mutates words CAnnotations, place Place) returns CParameter throws objects.CliFault
+		self.directionWords(said, counted: counted, typeId: typeId, words: words)
+		if said.isOut then try self.enderWord(said, typeId: typeId, words: words)
+		var passed = typeId
+		var writtenCount = CWrittenCount.unstated
+		var written = typeId
+		if let element = try types.elementOf(typeId) 'array'
+			writtenCount = self.writtenCountOf(typeId)
+			var each = element
+			// What C only reads is const in the array as it is written, too.
+			if said.isOnlyRead() 'read'
+				each = self.constOf(element)
+				written = self.constOf(self.arrayOf(each, like: typeId))
+			end 'read'
+			passed = self.pointerTo(each)
+		end 'array'
+		return CParameter.make(said.name, typeId: passed, written: written, writtenCount: writtenCount, place: place, annotations: words.clone())
+	end 'parameterOf'
+
+	// arrayOf is an array of the elements with the length of the array type like.
+	function arrayOf(mutates self, element CTypeId, like CTypeId) returns CTypeId
+		let length = try types.arrayLengthOf(like) otherwise panic("cheader: an array with no length")
+		return types.pushNode(CTypeForm.array(element, length: length.clone()))
+	end 'arrayOf'
+
+	function writtenCountOf(typeId CTypeId) returns CWrittenCount
+		let length = try types.arrayLengthOf(typeId) otherwise panic("cheader: an array with no length")
+		return match length 'length'
+			exactly(count) gives CWrittenCount.stated(count)
+			unwritten or
+			undecided gives CWrittenCount.unstated
+		end 'length'
+	end 'writtenCountOf'
+
+	// countOf is how many elements a parameter is at. A parameter that counts them is named by its index among the
+	// parameters of the signature.
+	function countOf(parameter CMetadataParameter, said CMetadataParameters, signature objects.CliMethodSignature, name String) returns CMetadataCount throws objects.CliFault
+		let byIndex = try parameter.attributes.field(metadata, name: arrayAttribute, member: "CountParamIndex")
+		match byIndex 'index'
+			stated(index) then return CMetadataCount.elements(try countName(said, signature: signature, index: index, name: name))
+			unstated then break
+		end 'index'
+		let byConstant = try parameter.attributes.field(metadata, name: arrayAttribute, member: "CountConst")
+		match byConstant 'constant'
+			stated(count) then return CMetadataCount.elements(try heldCount(count, name: name))
+			unstated then break
+		end 'constant'
+		let bySize = try parameter.attributes.field(metadata, name: memorySizeAttribute, member: "BytesParamIndex")
+		match bySize 'bytes'
+			stated(index) then return CMetadataCount.bytes(try countName(said, signature: signature, index: index, name: name))
+			unstated then break
+		end 'bytes'
+		return CMetadataCount.unknown if parameter.attributes.has(arrayAttribute) else CMetadataCount.one
+	end 'countOf'
+
+	// passedType is the type of a parameter or of a result, whose pointee is const where C only reads it. A text that is not
+	// written as the typedef of the file is the pointer that it stands for. words gains the one of a text in the code page.
+	function passedType(mutates self, spelled objects.CliTypes, at objects.CliTypeAt, parameter CMetadataParameter, counted CMetadataCount, mutates words CAnnotations, place Place) returns CTypeId throws objects.CliFault
+		let isRead = parameter.isOnlyRead()
+		let isNotTerminated = parameter.attributes.has(notTerminatedAttribute) or parameter.attributes.has(doublyTerminatedAttribute)
+		let isCounted = match counted 'counted'
+			one gives false
+			unknown or
+			elements or
+			bytes gives true
+		end 'counted'
+		let shape = try self.textShapeOf(table.itemAt(spelled, at: at as Count))
+		if shape == CMetadataShape.wideText 'wide'
+			if isNotTerminated or isCounted then return self.pointerToUnit(CInteger.unsignedShort, isRead: isRead)
+			if isRead then return self.constWideText()
+		end 'wide' else if shape == CMetadataShape.codeText 'code'
+			words.push(CAnnotation.of(CAnnotationWord.codePage))
+			if isNotTerminated then return self.pointerToUnit(CInteger.unsignedChar, isRead: isRead)
+			if isRead then return self.pointerToUnit(CInteger.plainChar, isRead: true)
+		end 'code'
+		let typeId = try self.typeOf(spelled, at: at, within: CMetadataWithin.file, place: place)
+		if self.reachesCodeText(typeId) then keepAnnotation(words, one: CAnnotation.of(CAnnotationWord.codePage))
+		if not isRead or types.isTypedef(typeId) then return typeId
+		let to = try types.pointedAt(typeId) otherwise return typeId
+		let only = self.constOf(to)
+		return self.pointerTo(only)
+	end 'passedType'
+
+	function constWideText(mutates self) returns CTypeId
+		let unit = self.wideCharacterType()
+		let only = self.constOf(unit)
+		return self.pointerTo(only)
+	end 'constWideText'
+
+	// textShapeOf is the shape of the typedef struct that a signature spells by value, or `other`.
+	function textShapeOf(mutates self, spelled objects.CliType) returns CMetadataShape throws objects.CliFault
+		match spelled 'spelled'
+			valueType(token) then return try self.shapeNamed(token)
+			nothing or
+			boolean or
+			character or
+			integer or
+			real or
+			nativeInteger or
+			text or
+			pointer or
+			classType or
+			array or
+			unread then return CMetadataShape.other
+		end 'spelled'
+	end 'textShapeOf'
+
+	function shapeNamed(mutates self, token objects.CliTypeToken) returns CMetadataShape throws objects.CliFault
+		let variant = try self.variantNamed(token)
+		match variant 'variant'
+			taken(row) then return try self.shapeOfRow(row)
+			elsewhere then return CMetadataShape.other
+		end 'variant'
+	end 'shapeNamed'
+
+	function shapeOfRow(row objects.CliTypeRow) returns CMetadataShape throws objects.CliFault
+		let isTypedef = try self.isTypedefStruct(row)
+		if not isTypedef then return CMetadataShape.other
+		return try self.typedefShape(row)
+	end 'shapeOfRow'
+
+	// reachesCodeText is whether a text in the code page is what the type is, or what it leads to.
+	function reachesCodeText(typeId CTypeId) returns bool
+		var inner = typeId
+		while true 'types'
+			inner = types.innermostPointee(inner)
+			let id = try types.typedefOf(inner) otherwise return false
+			if self.shapeOfTypedef(id) == CMetadataShape.codeText then return true
+			inner = types.typedefAt(id).typeId
+		end 'types'
+	end 'reachesCodeText'
+
+	// directionWords are the words of SAL that the direction of a parameter, its count and whether it is optional make.
+	function directionWords(parameter CMetadataParameter, counted CMetadataCount, typeId CTypeId, mutates words CAnnotations)
+		let isOptional = parameter.isOptional
+		if parameter.attributes.has(reservedAttribute) or (not parameter.isIn and not parameter.isOut and isOptional) 'reserved'
+			words.push(CAnnotation.of(CAnnotationWord.nullable))
+			return
+		end 'reserved'
+		var direction = CMetadataDirection.updates
+		if parameter.isOnlyRead() 'read'
+			direction = CMetadataDirection.reads
+		end 'read' else if parameter.isOut and not parameter.isIn 'written'
+			direction = CMetadataDirection.writes
+		end 'written'
+		match counted 'counted'
+			elements(count) then countedWords(direction, isBytes: false, count: count, isOptional: isOptional, words: words)
+			bytes(count) then countedWords(direction, isBytes: true, count: count, isOptional: isOptional, words: words)
+			unknown then keepNullable(isOptional, words: words)
+			one then self.singleWords(parameter, typeId: typeId, words: words)
+		end 'counted'
+	end 'directionWords'
+
+	// singleWords are those of a parameter that is at one element.
+	function singleWords(parameter CMetadataParameter, typeId CTypeId, mutates words CAnnotations)
+		let isOptional = parameter.isOptional
+		let isWritten = parameter.isOut and not parameter.isIn
+		if parameter.attributes.has(comOutAttribute) or (isWritten and self.isHandlePointer(typeId)) 'address'
+			words.push(CAnnotation.of(CAnnotationWord.salOutptrOpt if isOptional else CAnnotationWord.salOutptr))
+		end 'address' else if isWritten 'out'
+			words.push(CAnnotation.of(CAnnotationWord.salOutOpt if isOptional else CAnnotationWord.salOut))
+		end 'out' else if parameter.isIn and parameter.isOut 'inout'
+			words.push(CAnnotation.of(CAnnotationWord.salInoutOpt if isOptional else CAnnotationWord.salInout))
+		end 'inout' else if parameter.isIn 'in'
+			words.push(CAnnotation.of(CAnnotationWord.salInOpt if isOptional else CAnnotationWord.salIn))
+		end 'in'
+	end 'singleWords'
+
+	function isHandlePointer(typeId CTypeId) returns bool
+		if types.isTypedef(typeId) then return false
+		let to = try types.pointedAt(typeId) otherwise return false
+		let id = try types.typedefOf(to) otherwise return false
+		return self.isHandle(id)
+	end 'isHandlePointer'
+
+	// enderWord says of a place that C writes what ends what is there.
+	function enderWord(parameter CMetadataParameter, typeId CTypeId, mutates words CAnnotations) throws objects.CliFault
+		if types.isTypedef(typeId) then return
+		let to = try types.pointedAt(typeId) otherwise return
+		try self.endsWhatIsThere(parameter, typeId: to, words: words)
+	end 'enderWord'
+
+	// endsWhatIsThere says what ends a value of the type: the function that the file names where it stands, or else the one of
+	// its typedef.
+	function endsWhatIsThere(parameter CMetadataParameter, typeId CTypeId, mutates words CAnnotations) throws objects.CliFault
+		if parameter.attributes.has(doNotReleaseAttribute) or types.isVoid(typeId) then return
+		var ender = try parameter.attributes.text(metadata, name: raiiFreeAttribute)
+		if not isStated(ender) then ender = try parameter.attributes.text(metadata, name: freeWithAttribute)
+		if not isStated(ender) then ender = self.typedefEnder(typeId)
+		match ender 'said'
+			stated(ending) then words.push(CAnnotation.make(CAnnotationWord.endedBy, argument: CArgument.written(shownName(ending))))
+			unstated then break
+		end 'said'
+	end 'endsWhatIsThere'
+
+	// holdEnders says `ends` of what a function that ends something takes. Of memory it is each address that C reads, which no
+	// copy of Maxon's may be. Of a handle it is the one parameter of a type that a place names the function as ending, and
+	// nothing where it takes none or several of that type.
+	function holdEnders(mutates self) throws objects.CliFault
+		var enders = table.StringMap.new() as table.StringMap with Tallies
+		for ender in try endersOf(metadata) 'named'
+			var ended = enders.getOr(ender.name, fallback: Tallies.create(0)).clone()
+			try self.keepEndedType(ender.place, ended: ended)
+			enders.insert(ender.name.clone(), value: ended)
+		end 'named'
+		for at in 0 upto functions.count() 'functions'
+			let f = table.itemAt(functions, at: at)
+			if not enders.has(f.name) then continue 'functions'
+			var annotations = f.parameterAnnotations.clone()
+			let parameters = types.signatureAt(f.signature).parameters.clone()
+			for (position, parameter) in parameters.enumerated() 'parameters'
+				if not self.isAtMemory(parameter.typeId) or saysWrittenAlone(table.itemAt(annotations, at: position as Count)) then continue 'parameters'
+				holdEnded(annotations, at: position as Count)
+			end 'parameters'
+			for row in ascendingOnce(enders.getOr(f.name, fallback: Tallies.create(0))) 'types'
+				let id = try self.typedefOfRow(cliTypeRow(row)) otherwise continue 'types'
+				holdOnlyOfType(parameters, typedef: id, annotations: annotations, types: types)
+			end 'types'
+			var held = f.clone()
+			held.parameterAnnotations = annotations
+			table.setItemAt(functions, at: at, value: held)
+		end 'functions'
+	end 'holdEnders'
+
+	// keepEndedType adds the row of the type that a place is of: a typedef's own, that of a parameter or of a result, or that
+	// of what a place that C writes points at.
+	function keepEndedType(mutates self, place objects.CliOwner, mutates ended Tallies) throws objects.CliFault
+		match place 'place'
+			typeDef(row) then ended.push(row as Count)
+			param(row) then try self.keepParameterType(row, ended: ended)
+			field or
+			method then return
+		end 'place'
+	end 'keepEndedType'
+
+	function keepParameterType(mutates self, row objects.CliParamRow, mutates ended Tallies) throws objects.CliFault
+		let method = try metadata.methodOfParam(row) otherwise return
+		let sequence = (try metadata.paramAt(row)).sequence
+		let signature = try metadata.signatureOf(method)
+		var spelled = signature.result
+		if sequence != 0 then spelled = try signature.parameters.get((sequence - 1) as ElementIndex) otherwise return
+		match table.itemAt(signature.types, at: spelled as Count) 'type'
+			valueType(token) then try self.keepTypeNamed(token, ended: ended)
+			pointer(to) then try self.keepPointee(table.itemAt(signature.types, at: to as Count), ended: ended)
+			nothing or
+			boolean or
+			character or
+			integer or
+			real or
+			nativeInteger or
+			text or
+			classType or
+			array or
+			unread then return
+		end 'type'
+	end 'keepParameterType'
+
+	function keepPointee(mutates self, pointee objects.CliType, mutates ended Tallies) throws objects.CliFault
+		match pointee 'pointee'
+			valueType(token) then try self.keepTypeNamed(token, ended: ended)
+			nothing or
+			boolean or
+			character or
+			integer or
+			real or
+			nativeInteger or
+			text or
+			pointer or
+			classType or
+			array or
+			unread then return
+		end 'pointee'
+	end 'keepPointee'
+
+	function keepTypeNamed(mutates self, token objects.CliTypeToken, mutates ended Tallies) throws objects.CliFault
+		let variant = try self.variantNamed(token)
+		match variant 'variant'
+			taken(row) then ended.push(row as Count)
+			elsewhere then return
+		end 'variant'
+	end 'keepTypeNamed'
+
+	// typedefOfRow is the typedef that the type of a row was converted to, where it was converted to one.
+	function typedefOfRow(row objects.CliTypeRow) returns CTypedefId throws Miss
+		if not named.has(row as Count) then throw Miss.notFound
+		let held = named.expect(row as Count, what: "cheader: a converted type").clone()
+		return match held 'held'
+			typedef(id) gives id
+			converting or
+			record or
+			enumeration or
+			undecided throws Miss.notFound
+		end 'held'
+	end 'typedefOfRow'
+
+	function isAtMemory(typeId CTypeId) returns bool
+		if let id = try types.typedefOf(typeId) 'named'
+			if self.isHandle(id) then return false
+		end 'named'
+		let to = try types.pointedAt(typeId) otherwise return false
+		return not types.isFunction(to)
+	end 'isAtMemory'
+
+	function typedefEnder(typeId CTypeId) returns CMetadataText
+		let id = try types.typedefOf(typeId) otherwise return CMetadataText.unstated
+		return self.enderOfTypedef(id)
+	end 'typedefEnder'
+end 'CMetadataReading'
+
+// uncalledReason is why no declaration calls an import, or empty.
+function uncalledReason(imported objects.CliImport, isGeneric bool) returns String
+	if not imported.moduleName.contains(extensionMark) then return "is of '{shownName(imported.moduleName)}', which is no library"
+	if imported.name.startsWith(ordinalMark) then return "is imported by an ordinal, '{shownName(imported.name)}', which no declaration names"
+	return "is generic" if isGeneric else ""
+end 'uncalledReason'
+
+function isStated(text CMetadataText) returns bool
+	return match text 'text'
+		unstated gives false
+		stated gives true
+	end 'text'
+end 'isStated'
+
+function holdEnded(mutates annotations CParameterAnnotations, at Count)
+	var words = table.itemAt(annotations, at: at).clone()
+	keepAnnotation(words, one: CAnnotation.of(CAnnotationWord.ends))
+	table.setItemAt(annotations, at: at, value: words)
+end 'holdEnded'
+
+// holdOnlyOfType says `ends` of the one parameter of the typedef, and of none where there are several.
+function holdOnlyOfType(parameters CParameters, typedef CTypedefId, mutates annotations CParameterAnnotations, types CTypes)
+	var taking = Tallies.create(0)
+	for (at, parameter) in parameters.enumerated() 'parameters'
+		let id = try types.typedefOf(parameter.typeId) otherwise continue 'parameters'
+		if id == typedef then taking.push(at as Count)
+	end 'parameters'
+	if taking.count() == 1 then holdEnded(annotations, at: table.itemAt(taking, at: 0))
+end 'holdOnlyOfType'
+
+// keepNullable says of an optional pointer at an unknown number of elements that it may be null.
+function keepNullable(isOptional bool, mutates words CAnnotations)
+	if isOptional then words.push(CAnnotation.of(CAnnotationWord.nullable))
+end 'keepNullable'
+
+// countName is what counts another parameter: the one at an index, or where that is a pointer the number that it is at.
+function countName(said CMetadataParameters, signature objects.CliMethodSignature, index Count, name String) returns String throws objects.CliFault
+	// Compared before it is stepped: a file may write an index as large as a number is.
+	if index >= table.predecessor(said.count()) then throw objects.CliFault.unread("'{shownName(name)}' counts by its parameter {index}, counted from 0, and it has {table.predecessor(said.count())}")
+	let counting = table.itemAt(said, at: table.successor(index)).name.clone()
+	let counted = "{index}" if counting.isEmpty() else shownName(counting)
+	return "*{counted}" if isPointerAt(signature, at: table.itemAt(signature.parameters, at: index)) else counted
+end 'countName'
+
+// mostCounted is the most elements that an array of C may be said to have here.
+let mostCounted = 0xFFFFFFFF as Count
+
+// heldCount is the count of an attribute as a declaration writes it, held to its range.
+function heldCount(count Count, name String) returns String throws objects.CliFault
+	if count > mostCounted then throw objects.CliFault.unread("'{shownName(name)}' counts {count} elements, more than any array has")
+	return "{count}"
+end 'heldCount'
+
+function isPointerAt(signature objects.CliMethodSignature, at objects.CliTypeAt) returns bool
+	return match table.itemAt(signature.types, at: at as Count) 'form'
+		pointer gives true
+		nothing or
+		boolean or
+		character or
+		integer or
+		real or
+		nativeInteger or
+		text or
+		valueType or
+		classType or
+		array or
+		unread gives false
+	end 'form'
+end 'isPointerAt'
+
+// countedWords are the words of an array of a count: the count's, and where the array may be null the one that says so.
+function countedWords(direction CMetadataDirection, isBytes bool, count String, isOptional bool, mutates words CAnnotations)
+	let word = match direction 'word'
+		reads gives CAnnotationWord.salInReadsBytes if isBytes else CAnnotationWord.salInReads
+		writes gives CAnnotationWord.salOutWritesBytes if isBytes else CAnnotationWord.salOutWrites
+		updates gives CAnnotationWord.salInoutUpdatesBytes if isBytes else CAnnotationWord.salInoutUpdates
+	end 'word'
+	words.push(CAnnotation.make(word, argument: CArgument.written(count.clone())))
+	if not isOptional then return
+	let optional = match direction 'optional'
+		reads gives CAnnotationWord.salInOpt
+		writes gives CAnnotationWord.salOutOpt
+		updates gives CAnnotationWord.salInoutOpt
+	end 'optional'
+	words.push(CAnnotation.of(optional))
+end 'countedWords'

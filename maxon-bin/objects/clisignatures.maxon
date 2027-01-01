@@ -1,0 +1,371 @@
+// The signatures of methods and fields, and the types that they spell (ECMA-335, partition II, 23.1.16 and 23.2). A form
+// that C has no declaration for is read past and said to be unread, so that what holds it can be left out.
+
+// A type of a signature, by its place among the signature's types.
+export typealias CliTypeAt = int(0 to u32.max)
+
+export typealias CliTypeAts = Array with CliTypeAt
+
+export typealias CliSizes = Array with Count
+
+export typealias CliLowerBounds = Array with CliSignedNumber
+
+export union CliType
+	// VOID, of a result or of what a pointer points at.
+	nothing
+	boolean
+	// A code unit of UTF-16.
+	character
+	integer(bytes target.FieldBytes, isSigned bool)
+	real(isSingle bool)
+	// An integer as wide as a pointer.
+	nativeInteger(isSigned bool)
+	text
+	pointer(to CliTypeAt)
+	valueType(token CliTypeToken)
+	classType(token CliTypeToken)
+	array(element CliTypeAt, rank Count, sizes CliSizes, lowerBounds CliLowerBounds)
+	unread(form String)
+end 'CliType'
+
+export typealias CliTypes = Array with CliType
+
+// CliConvention is a method's calling convention, by its number in the signature.
+export enum CliConvention
+	standard = 0
+	c = 1
+	stdcall = 2
+	thiscall = 3
+	fastcall = 4
+	varargs = 5
+end 'CliConvention'
+
+export type CliMethodSignature
+	export let convention as CliConvention
+	export let hasThis as bool
+	export let genericParameters as Count
+	export let types as CliTypes
+	export let result as CliTypeAt
+	export let parameters as CliTypeAts
+
+	static function make(consumes convention CliConvention, hasThis bool, genericParameters Count, consumes types CliTypes, result CliTypeAt, consumes parameters CliTypeAts) returns CliMethodSignature
+		return CliMethodSignature{convention: convention, hasThis: hasThis, genericParameters: genericParameters, types: types, result: result, parameters: parameters}
+	end 'make'
+end 'CliMethodSignature'
+
+export type CliFieldSignature
+	export let types as CliTypes
+	// The field's type, among types.
+	export let root as CliTypeAt
+
+	static function make(consumes types CliTypes, root CliTypeAt) returns CliFieldSignature
+		return CliFieldSignature{types: types, root: root}
+	end 'make'
+end 'CliFieldSignature'
+
+// CliElement is the byte that starts a type in a signature or in the value of an attribute.
+enum CliElement
+	nothing = 0x01
+	boolean = 0x02
+	character = 0x03
+	int8 = 0x04
+	uint8 = 0x05
+	int16 = 0x06
+	uint16 = 0x07
+	int32 = 0x08
+	uint32 = 0x09
+	int64 = 0x0A
+	uint64 = 0x0B
+	single = 0x0C
+	double = 0x0D
+	text = 0x0E
+	pointer = 0x0F
+	byReference = 0x10
+	valueType = 0x11
+	classType = 0x12
+	typeParameter = 0x13
+	array = 0x14
+	genericInstance = 0x15
+	typedReference = 0x16
+	nativeInt = 0x18
+	nativeUint = 0x19
+	functionPointer = 0x1B
+	object = 0x1C
+	vector = 0x1D
+	methodParameter = 0x1E
+	requiredModifier = 0x1F
+	optionalModifier = 0x20
+	sentinel = 0x41
+	systemType = 0x50
+	boxed = 0x51
+	namedField = 0x53
+	namedProperty = 0x54
+	enumeration = 0x55
+end 'CliElement'
+
+// How many types a type of a signature is nested in at most.
+let cliMostTypeNesting = 32 as Count
+
+let cliMostSignatureBytes = 4096 as Count
+
+// The first byte of a method's signature: its convention, and what it says besides.
+let cliConventionMask = 0x0F as Count
+
+let cliGenericSignature = 0x10 as Count
+
+let cliHasThis = 0x20 as Count
+
+let cliExplicitThis = 0x40 as Count
+
+let cliFieldSignatureMark = 0x06 as Count
+
+let cliSignatureWhat = "a signature in the stream #Blob"
+
+// CliMethodParts is what a method's signature says, its types among those of the signature that holds it.
+type CliMethodParts
+	var convention as CliConvention
+	var hasThis as bool
+	var genericParameters as Count
+	var result as CliTypeAt
+	var parameters as CliTypeAts
+
+	static function make(consumes convention CliConvention, hasThis bool, genericParameters Count, result CliTypeAt, consumes parameters CliTypeAts) returns CliMethodParts
+		return CliMethodParts{convention: convention, hasThis: hasThis, genericParameters: genericParameters, result: result, parameters: parameters}
+	end 'make'
+end 'CliMethodParts'
+
+// cliPrimitiveOf is the type of a number that an element byte spells, and fails for any other byte.
+function cliPrimitiveOf(element CliElement) returns CliType throws Miss
+	return match element 'element'
+		boolean gives CliType.boolean
+		character gives CliType.character
+		int8 gives CliType.integer(target.u8FieldBytes, isSigned: true)
+		uint8 gives CliType.integer(target.u8FieldBytes, isSigned: false)
+		int16 gives CliType.integer(target.u16FieldBytes, isSigned: true)
+		uint16 gives CliType.integer(target.u16FieldBytes, isSigned: false)
+		int32 gives CliType.integer(target.u32FieldBytes, isSigned: true)
+		uint32 gives CliType.integer(target.u32FieldBytes, isSigned: false)
+		int64 gives CliType.integer(target.u64FieldBytes, isSigned: true)
+		uint64 gives CliType.integer(target.u64FieldBytes, isSigned: false)
+		single gives CliType.real(true)
+		double gives CliType.real(false)
+		nothing or
+		text or
+		pointer or
+		byReference or
+		valueType or
+		classType or
+		typeParameter or
+		array or
+		genericInstance or
+		typedReference or
+		nativeInt or
+		nativeUint or
+		functionPointer or
+		object or
+		vector or
+		methodParameter or
+		requiredModifier or
+		optionalModifier or
+		sentinel or
+		systemType or
+		boxed or
+		namedField or
+		namedProperty or
+		enumeration throws Miss.notFound
+	end 'element'
+end 'cliPrimitiveOf'
+
+function cliVoid(allowed bool, at Count) returns CliType throws target.FieldError
+	if not allowed then throw target.FieldError.impossible("VOID where the stream #Blob has a value", at: at)
+	return CliType.nothing
+end 'cliVoid'
+
+// cliElementAt reads an element byte, which the standard defines.
+function cliElementAt(file ByteArray, mutates cursor CliCursor) returns CliElement throws target.FieldError
+	let at = cursor.offset()
+	let code = try cursor.byte(file)
+	return try CliElement.fromRawValue(code) otherwise throw target.FieldError.impossible("an element type {code} in the stream #Blob", at: at)
+end 'cliElementAt'
+
+extension CliMetadata
+	export function signatureOf(row CliMethodRow) returns CliMethodSignature throws CliFault
+		let offset = self.cell(CliTable.methodDef, row: row as Count, column: cliMethodSignatureColumn)
+		return try self.methodSignatureAt(offset) otherwise (fault) 'signature'
+			throw CliFault.damaged(fault, part: CliTable.methodDef.rowPart(row as Count))
+		end 'signature'
+	end 'signatureOf'
+
+	export function fieldTypeOf(row CliFieldRow) returns CliFieldSignature throws CliFault
+		let offset = self.cell(CliTable.field, row: row as Count, column: cliFieldSignatureColumn)
+		return try self.fieldSignatureAt(offset) otherwise (fault) 'signature'
+			throw CliFault.damaged(fault, part: CliTable.field.rowPart(row as Count))
+		end 'signature'
+	end 'fieldTypeOf'
+
+	function signatureCursor(offset Count) returns CliCursor throws target.FieldError
+		let blob = try cliBlobAt(file, heap: streams.blobs, offset: offset, most: cliMostSignatureBytes)
+		return CliCursor.over(blob, what: cliSignatureWhat)
+	end 'signatureCursor'
+
+	function methodSignatureAt(offset Count) returns CliMethodSignature throws target.FieldError
+		var cursor = try self.signatureCursor(offset)
+		var types = CliTypes.create(0)
+		let parts = try self.methodParts(cursor, types: types, depth: 0)
+		if not cursor.atEnd() then throw cursor.impossible()
+		return CliMethodSignature.make(parts.convention, hasThis: parts.hasThis, genericParameters: parts.genericParameters, types: types, result: parts.result, parameters: parts.parameters.clone())
+	end 'methodSignatureAt'
+
+	function fieldSignatureAt(offset Count) returns CliFieldSignature throws target.FieldError
+		var cursor = try self.signatureCursor(offset)
+		if (try cursor.byte(file)) != cliFieldSignatureMark then throw cursor.impossible()
+		var types = CliTypes.create(0)
+		let root = try self.typeIn(cursor, types: types, depth: 0, voidAllowed: false)
+		if not cursor.atEnd() then throw cursor.impossible()
+		return CliFieldSignature.make(types, root: root)
+	end 'fieldSignatureAt'
+
+	// methodParts reads a method's signature. One inside a type is that of a function pointer, whose parameters a sentinel
+	// may part.
+	function methodParts(mutates cursor CliCursor, mutates types CliTypes, depth Count) returns CliMethodParts throws target.FieldError
+		let first = try cursor.byte(file)
+		if first > (cliConventionMask or cliGenericSignature or cliHasThis or cliExplicitThis) then throw cursor.impossible()
+		let convention = try CliConvention.fromRawValue(first and cliConventionMask) otherwise throw cursor.impossible()
+		var genericParameters = 0 as Count
+		if (first and cliGenericSignature) != 0 then genericParameters = try cursor.compressed(file)
+		let count = try cursor.compressed(file)
+		let result = try self.typeIn(cursor, types: types, depth: depth, voidAllowed: true)
+		var parameters = CliTypeAts.create(0)
+		for _ in 0 upto count 'parameters'
+			if depth > 0 and (try cursor.peek(file)) == (CliElement.sentinel.rawValue as Count) 'sentinel'
+				_ = try cursor.byte(file)
+			end 'sentinel'
+			parameters.push(try self.typeIn(cursor, types: types, depth: depth, voidAllowed: false))
+		end 'parameters'
+		return CliMethodParts.make(convention, hasThis: (first and cliHasThis) != 0, genericParameters: genericParameters, result: result, parameters: parameters)
+	end 'methodParts'
+
+	// typeToken reads a TypeDefOrRefOrSpecEncoded, which is a coded index of the tables, compressed.
+	function typeToken(mutates cursor CliCursor) returns CliTypeToken throws target.FieldError
+		let value = try cursor.compressed(file)
+		match cliCodedCheck(tables, kind: CliCoded.typeDefOrRef, value: value, optional: false) 'token'
+			held then return cliTokenOf(value)
+			run then panic("objects: a token that is a run")
+			refused(why) then throw target.FieldError.impossible("a type of a signature in the stream #Blob, {why}", at: cursor.offset())
+		end 'token'
+	end 'typeToken'
+
+	// skipModifiers reads the custom modifiers before a type, and is whether one of them is required. An optional one may be
+	// passed over (II.7.1.1).
+	function skipModifiers(mutates cursor CliCursor) returns bool throws target.FieldError
+		var required = false
+		while not cursor.atEnd() 'modifiers'
+			let next = try cursor.peek(file)
+			let isRequired = next == CliElement.requiredModifier.rawValue as Count
+			if not isRequired and next != CliElement.optionalModifier.rawValue as Count then break 'modifiers'
+			_ = try cursor.byte(file)
+			_ = try self.typeToken(cursor)
+			if isRequired then required = true
+		end 'modifiers'
+		return required
+	end 'skipModifiers'
+
+	// typeIn reads a type, adds it to types after those that it is made of, and is its place.
+	function typeIn(mutates cursor CliCursor, mutates types CliTypes, depth Count, voidAllowed bool) returns CliTypeAt throws target.FieldError
+		if depth > cliMostTypeNesting then throw target.FieldError.impossible("a type nested in more than {cliMostTypeNesting} types in the stream #Blob", at: cursor.offset())
+		let required = try self.skipModifiers(cursor)
+		let found = try self.unmodifiedType(cursor, types: types, depth: depth, voidAllowed: voidAllowed)
+		let made = CliType.unread("a type with a required modifier") if required else found
+		return try appendedAt(types, item: made) as CliTypeAt otherwise panic("objects: more types than a signature's bytes")
+	end 'typeIn'
+
+	function unmodifiedType(mutates cursor CliCursor, mutates types CliTypes, depth Count, voidAllowed bool) returns CliType throws target.FieldError
+		let at = cursor.offset()
+		let element = try cliElementAt(file, cursor: cursor)
+		let inner = table.successor(depth)
+		return match element 'element'
+			boolean or
+			character or
+			int8 or
+			uint8 or
+			int16 or
+			uint16 or
+			int32 or
+			uint32 or
+			int64 or
+			uint64 or
+			single or
+			double gives try cliPrimitiveOf(element) otherwise panic("objects: a number that is no primitive")
+			nothing gives try cliVoid(voidAllowed, at: at)
+			text gives CliType.text
+			nativeInt gives CliType.nativeInteger(true)
+			nativeUint gives CliType.nativeInteger(false)
+			pointer gives CliType.pointer(try self.typeIn(cursor, types: types, depth: inner, voidAllowed: true))
+			valueType gives CliType.valueType(try self.typeToken(cursor))
+			classType gives CliType.classType(try self.typeToken(cursor))
+			array gives try self.arrayType(cursor, types: types, depth: inner)
+			byReference gives try self.unreadOf(cursor, types: types, depth: inner, form: "a reference (BYREF)")
+			vector gives try self.unreadOf(cursor, types: types, depth: inner, form: "an array of the runtime (SZARRAY)")
+			typeParameter or
+			methodParameter gives try self.genericParameterType(cursor)
+			genericInstance gives try self.genericType(cursor, types: types, depth: inner)
+			functionPointer gives try self.functionPointerType(cursor, types: types, depth: inner)
+			typedReference gives CliType.unread("a typed reference")
+			object gives CliType.unread("an object of the runtime")
+			requiredModifier or
+			optionalModifier or
+			sentinel or
+			systemType or
+			boxed or
+			namedField or
+			namedProperty or
+			enumeration throws target.FieldError.impossible("an element type {element.name} where the stream #Blob has a type", at: at)
+		end 'element'
+	end 'unmodifiedType'
+
+	// unreadOf reads past a form that is a form of one type.
+	function unreadOf(mutates cursor CliCursor, mutates types CliTypes, depth Count, consumes form String) returns CliType throws target.FieldError
+		_ = try self.typeIn(cursor, types: types, depth: depth, voidAllowed: false)
+		return CliType.unread(form)
+	end 'unreadOf'
+
+	function genericParameterType(mutates cursor CliCursor) returns CliType throws target.FieldError
+		_ = try cursor.compressed(file)
+		return CliType.unread("a generic parameter")
+	end 'genericParameterType'
+
+	function genericType(mutates cursor CliCursor, mutates types CliTypes, depth Count) returns CliType throws target.FieldError
+		_ = try cursor.byte(file)
+		_ = try self.typeToken(cursor)
+		let arguments = try cursor.compressed(file)
+		for _ in 0 upto arguments 'arguments'
+			_ = try self.typeIn(cursor, types: types, depth: depth, voidAllowed: false)
+		end 'arguments'
+		return CliType.unread("a generic type")
+	end 'genericType'
+
+	function functionPointerType(mutates cursor CliCursor, mutates types CliTypes, depth Count) returns CliType throws target.FieldError
+		_ = try self.methodParts(cursor, types: types, depth: depth)
+		return CliType.unread("a function pointer")
+	end 'functionPointerType'
+
+	// arrayType reads an array's element and shape (II.23.2.13).
+	function arrayType(mutates cursor CliCursor, mutates types CliTypes, depth Count) returns CliType throws target.FieldError
+		let element = try self.typeIn(cursor, types: types, depth: depth, voidAllowed: false)
+		let rank = try cursor.compressed(file)
+		if rank == 0 then throw cursor.impossible()
+		let sizeCount = try cursor.compressed(file)
+		if sizeCount > rank then throw cursor.impossible()
+		var sizes = CliSizes.create(0)
+		for _ in 0 upto sizeCount 'sizes'
+			sizes.push(try cursor.compressed(file))
+		end 'sizes'
+		let boundCount = try cursor.compressed(file)
+		if boundCount > rank then throw cursor.impossible()
+		var lowerBounds = CliLowerBounds.create(0)
+		for _ in 0 upto boundCount 'bounds'
+			lowerBounds.push(try cursor.compressedSigned(file))
+		end 'bounds'
+		return CliType.array(element, rank: rank, sizes: sizes, lowerBounds: lowerBounds)
+	end 'arrayType'
+end 'CliMetadata'

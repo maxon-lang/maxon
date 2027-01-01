@@ -1,0 +1,76 @@
+// `safeffi generate --metadata=` refuses what its command line, its file or what is asked of it cannot give, and writes no file.
+
+let MetadataRefusalCaseDirName = "cli-safeffi-generate-refuses-metadata-it-cannot-take"
+
+let MetadataRefusalHeader = "int f(void);\n"
+
+let MetadataRefusalLead = "safeffi generate: "
+
+// A file that ends inside its headers.
+let MetadataCutBytes = 2000
+
+// MetadataRefusal is the words of one command after `safeffi generate`, and what it refuses.
+type MetadataRefusal
+	export let words as StringArray
+	export let why as String
+
+	static function make(consumes words StringArray, consumes why String) returns MetadataRefusal
+		return MetadataRefusal{words: words, why: why}
+	end 'make'
+end 'MetadataRefusal'
+
+typealias MetadataRefusals = Array with MetadataRefusal
+
+// asked is a command over the metadata file that names the file to write and the type, with more after them.
+function asked(more StringArray) returns StringArray
+	var words = [MetadataBeside.clone(), "--type=Widgets", "--output=decls.maxon", X64WindowsFlag.clone()]
+	words.append(more.clone())
+	return words
+end 'asked'
+
+function metadataRefusals() returns MetadataRefusals
+	var refusals = MetadataRefusals.create(0)
+	refusals.push(MetadataRefusal.make(asked(StringArray.create(0)), why: "--only=<pattern> is missing: without --library= it says which functions are written"))
+	refusals.push(MetadataRefusal.make(asked(["shapes.h", "--only=CloseWidget"]), why: "--metadata=../widgets.winmd: it stands in the place of the header, and 'shapes.h' is named too: give one of the two"))
+	refusals.push(MetadataRefusal.make(["--type=Widgets", "--output=decls.maxon", librarySpelledBeside("widgets.dll")], why: "name the header to read after `generate`, or give --metadata=<file.winmd>"))
+	refusals.push(MetadataRefusal.make(asked(["--only=CloseWidget", "--include=."]), why: "--include=.: it is for a header of C, and --metadata= gives none"))
+	refusals.push(MetadataRefusal.make(asked(["--only=CloseWidget", "--safeffi-define=WIDE"]), why: "--safeffi-define=WIDE: it is for a header of C, and --metadata= gives none"))
+	refusals.push(MetadataRefusal.make(asked(["--only=OpenWidget"]), why: "'OpenWidget' is no function of widgets.winmd, which has 'OpenWidgetA' and 'OpenWidgetW': name one of them"))
+	refusals.push(MetadataRefusal.make(asked(["--only=Nothing"]), why: "--only= gives no function and no constant that widgets.winmd has"))
+	refusals.push(MetadataRefusal.make(asked(["--only=CloseWidget", "--only=Nothing"]), why: "'Nothing' matches no function and no constant that widgets.winmd has"))
+	let unnamed = "no function of widgets.winmd that --only= gives can be declared, so no library is named: give --library= where constants alone are meant"
+	refusals.push(MetadataRefusal.make(asked(["--only=WIDGET_WAIT_FOREVER"]), why: unnamed.clone()))
+	refusals.push(MetadataRefusal.make(asked(["--only=Old*"]), why: "{unnamed}\n'OldWidget' is only for x86 in widgets.winmd, and the target is x64-windows"))
+	refusals.push(MetadataRefusal.make(asked(["--only=FlushStore"]), why: "{unnamed}\n'FlushStore' is declared by two namespaces of widgets.winmd, of 'widgets.dll' and 'stores.dll', and no library is given to tell which is meant"))
+	refusals.push(MetadataRefusal.make(["--metadata=../cut.winmd", "--type=Widgets", "--output=decls.maxon", "--only=CloseWidget", X64WindowsFlag.clone()], why: "--metadata=../cut.winmd: the CLI header: at offset 512, past the end of what holds it: a section's bytes"))
+	refusals.push(MetadataRefusal.make(["--metadata=../none.winmd", "--type=Widgets", "--output=decls.maxon", "--only=CloseWidget", X64WindowsFlag.clone()], why: "--metadata=../none.winmd: there is no file at that path"))
+	refusals.push(MetadataRefusal.make([MetadataBeside.clone(), "--type=Widgets", "--output=decls.maxon", "--only=CloseWidget", "--target=x64-linux"], why: "widgets.winmd is read for Windows alone, and the target is x64-linux"))
+	return refusals
+end 'metadataRefusals'
+
+test 'safeffi generate --metadata= refuses what it cannot take, and writes nothing'
+	let generating = metadataCase(MetadataRefusalCaseDirName, libraries: ["widgets.dll"], files: [harness.TreeFile.make("shapes.h", content: MetadataRefusalHeader)])
+	let whole = checkedLibraryBytes("metadata/{MetadataFileName}")
+	generating.stageBeside("cut.winmd", content: (try whole.slice(0, endIndex: MetadataCutBytes) otherwise panic("the gate could not run — the metadata file is shorter than its cut")).toArray())
+	for refusal in metadataRefusals() 'refusals'
+		var arguments = [SafeffiCommandWord, SafeffiGenerateVerb]
+		arguments.append(refusal.words.clone())
+		let ran = harness.spawnCompiler(arguments, staged: generating.treeCase.tree)
+		generating.expect(ran, exitCode: 1, stdout: "", stderr: "error: {MetadataRefusalLead}{refusal.why}\n", what: "`maxon safeffi generate {refusal.words.joined(" ")}`")
+	end 'refusals'
+	let twice = harness.spawnCompiler([SafeffiCommandWord, SafeffiGenerateVerb, MetadataBeside.clone(), MetadataBeside.clone(), "--type=Widgets", "--output=decls.maxon"], staged: generating.treeCase.tree)
+	try Expect.contains(twice.stderr, needle: "--metadata= names one file, and --metadata=../widgets.winmd names it already", message: "a second file of metadata:\n{twice.stderr}")
+	try Expect.isFalse(twice.status.exitedWith(0), message: "a second file of metadata is taken:\n{twice.stdout}")
+	generating.discard()
+end 'safeffi generate --metadata= refuses what it cannot take, and writes nothing'
+
+test 'safeffi generate --metadata= beside --library= says a function asked for by name that is of another library'
+	let generating = metadataCase("{MetadataRefusalCaseDirName}-other-library", libraries: ["widgets.dll"], files: [harness.TreeFile.make("shapes.h", content: MetadataRefusalHeader)])
+	let ran = generating.generateMetadata([librarySpelledBeside("widgets.dll"), "--type=Widgets", "--output=decls.maxon", "--only=CloseStore", "--only=CloseWidget", "--only=Flush*"])
+	try Expect.isTrue(ran.status.exitedWith(0), message: "`maxon safeffi generate` {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	try Expect.contains(toldPaths(ran.stdout), needle: "    FlushStore(widget)\nleft out:\n- is of 'stores.dll' by widgets.winmd, and not of widgets.dll\n    CloseStore\n", message: "what it said:\n{ran.stdout}")
+	try Expect.contains(toldPaths(ran.stdout), needle: "`Widgets`, 2 functions of widgets.winmd", message: "what it said:\n{ran.stdout}")
+	let written = harness.fileText(generating.treeCase.tree.join("decls.maxon"))
+	try Expect.contains(written, needle: "\tforeign function FlushStore(widget HANDLE) returns BOOL\n", message: "the function of the given library that two namespaces hold:\n{written}")
+	generating.discard()
+end 'safeffi generate --metadata= beside --library= says a function asked for by name that is of another library'

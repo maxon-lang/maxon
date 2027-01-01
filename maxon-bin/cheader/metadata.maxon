@@ -1,0 +1,408 @@
+// A file of .NET metadata as the declarations of a C header: the functions and the constants that are asked for, and the types
+// that they reach. All of it counts as the user's own, so that what writes a header's declarations writes all of these.
+
+// CMetadataName is a C name that is asked for. libraries, as those of CMetadataAsked, are of this name alone.
+export type CMetadataName
+	export var name as String
+	export var libraries as StringArray
+
+	export static function make(consumes name String, consumes libraries StringArray) returns Self
+		return Self{name: name, libraries: libraries}
+	end 'make'
+end 'CMetadataName'
+
+export typealias CMetadataNames = Array with CMetadataName
+
+// CMetadataAsked is what is wanted of a file. libraries are the file names of those whose function is meant where two of the
+// target have one name, none where no library is given.
+export union CMetadataAsked
+	// patterns are those of `--only=`, where none asks for every function.
+	patterns(written StringArray, libraries StringArray)
+	// names are the C names of functions and of constants.
+	names(written CMetadataNames)
+end 'CMetadataAsked'
+
+export union CMetadataRefusal implements Error
+	// unread is a file that is damaged, or that has what is not read.
+	unread(file String, fault objects.CliFault)
+	// request is what was asked and the file cannot answer for the target.
+	request(why String)
+
+	export function describe() returns String
+		return match self 'refusal'
+			unread(file, fault) gives "{file}: {fault.describe()}"
+			request(why) gives why.clone()
+		end 'refusal'
+	end 'describe'
+end 'CMetadataRefusal'
+
+// readMetadata converts what asked wants of the file, which messages call fileName, as the target has it.
+export function readMetadata(consumes metadata objects.CliMetadata, fileName String, cTarget CTarget, asked CMetadataAsked) returns HeaderWithMacros throws CMetadataRefusal
+	let processor = try processorOf(cTarget) otherwise throw CMetadataRefusal.request("{fileName} is read for Windows alone, and the target is {cTarget.rawValue}")
+	var reading = CMetadataReading.start(metadata, fileName: fileName.clone(), cTarget: cTarget, processor: processor)
+	let outcome = try reading.convert(asked) otherwise (fault) 'unreadable'
+		throw CMetadataRefusal.unread(fileName.clone(), fault: fault.clone())
+	end 'unreadable'
+	match outcome 'outcome'
+		refused(why) then throw CMetadataRefusal.request(why.clone())
+		read then return reading.finished()
+	end 'outcome'
+end 'readMetadata'
+
+// The bits by which SupportedArchitecture names the processors.
+let x86Processor = 1 as Count
+
+let x64Processor = 2 as Count
+
+let arm64Processor = 4 as Count
+
+let everyProcessor = 7 as Count
+
+// processorOf is the bit of the target's processor, and the one place that refuses a target that metadata is not read for.
+function processorOf(cTarget CTarget) returns Count throws Miss
+	return match cTarget 'cTarget'
+		x64Windows gives x64Processor
+		x64Linux or
+		arm64Linux or
+		arm64Macos throws Miss.notFound
+	end 'cTarget'
+end 'processorOf'
+
+// untoldText is why the libraries that are given do not settle which of two functions is meant.
+function untoldText(libraries StringArray) returns String
+	if libraries.isEmpty() then return "no library is given to tell which is meant"
+	var quoted = StringArray.create(0)
+	for library in libraries 'libraries'
+		quoted.push("'{shownName(library)}'")
+	end 'libraries'
+	return "{table.joinedWords(quoted)} {"does" if quoted.count() == 1 else "do"} not tell which is meant"
+end 'untoldText'
+
+function processorNames(mask Count) returns String
+	var names = StringArray.create(0)
+	for (bit, name) in [(x86Processor, "x86"), (x64Processor, "x64"), (arm64Processor, "arm64")] 'processors'
+		if (mask and bit) != 0 then names.push(name.clone())
+	end 'processors'
+	return "no processor" if names.isEmpty() else table.joinedWords(names)
+end 'processorNames'
+
+// The name of the type that holds the functions and the constants of a namespace.
+let apisName = "Apis"
+
+// The suffixes of the two forms of a function of Windows that takes or gives text, in the code page of the machine and in UTF-16.
+let codeSuffix = "A"
+
+let wideSuffix = "W"
+
+let textSuffixes = [codeSuffix, wideSuffix]
+
+let windowsLibraryExtension = ".dll"
+
+let windowsSeparator = "\\"
+
+// windowsOpenedName is the name that LoadLibraryExW opens for a declared one: one with no extension is given `.dll`, and one
+// that ends in a dot loses it.
+export function windowsOpenedName(declared String) returns String
+	if declared.endsWith(".") then return declared.sliceBytes(0, endPos: table.predecessor(declared.byteLength())).clone()
+	let parted = declared.replace(windowsSeparator, with: FilePath.separator())
+	if ast.lastComponent(parted).contains(extensionMark) then return declared.clone()
+	return "{declared}{windowsLibraryExtension}"
+end 'windowsOpenedName'
+
+// windowsLibraryKey is one for each library of Windows, however a name writes it.
+export function windowsLibraryKey(name String) returns String
+	let parted = windowsOpenedName(name).replace(windowsSeparator, with: FilePath.separator())
+	return ast.lastComponent(parted).toLower()
+end 'windowsLibraryKey'
+
+// CMetadataRows are rows of a table by their names, which are in the order of the table.
+type CMetadataRows
+	var names as StringArray
+	var rows as table.StringMap with Tallies
+
+	static function none() returns CMetadataRows
+		return CMetadataRows{names: StringArray.create(0), rows: table.StringMap.new()}
+	end 'none'
+
+	function add(mutates self, name String, row Count)
+		var held = self.of(name)
+		if held.isEmpty() then names.push(name.clone())
+		held.push(row)
+		rows.insert(name.clone(), value: held)
+	end 'add'
+
+	function of(name String) returns Tallies
+		let slot = try rows.find(name) otherwise return Tallies.create(0)
+		return rows.valueAt(slot).clone()
+	end 'of'
+end 'CMetadataRows'
+
+// CMetadataOutcome is whether what was asked was converted.
+union CMetadataOutcome
+	read
+	refused(why String)
+end 'CMetadataOutcome'
+
+// CMetadataWanted are the rows of what is to be converted.
+type CMetadataWanted
+	var functions as Tallies
+	var constants as Tallies
+	var enums as Tallies
+
+	static function none() returns CMetadataWanted
+		return CMetadataWanted{functions: Tallies.create(0), constants: Tallies.create(0), enums: Tallies.create(0)}
+	end 'none'
+end 'CMetadataWanted'
+
+// ascendingOnce are the rows in the order of their table, each once.
+function ascendingOnce(rows Tallies) returns Tallies
+	var sorted = rows.clone()
+	sorted.sortBy(function(a Count, b Count) gives table.countOrder(a, b: b))
+	var once = Tallies.create(0)
+	for row in sorted 'rows'
+		if not once.isEmpty() and table.itemAt(once, at: table.predecessor(once.count())) == row then continue 'rows'
+		once.push(row)
+	end 'rows'
+	return once
+end 'ascendingOnce'
+
+function cliTypeRow(row Count) returns objects.CliTypeRow
+	return try row as objects.CliTypeRow otherwise panic("cheader: a type past its rows")
+end 'cliTypeRow'
+
+function cliMethodRow(row Count) returns objects.CliMethodRow
+	return try row as objects.CliMethodRow otherwise panic("cheader: a method past its rows")
+end 'cliMethodRow'
+
+function cliFieldRow(row Count) returns objects.CliFieldRow
+	return try row as objects.CliFieldRow otherwise panic("cheader: a field past its rows")
+end 'cliFieldRow'
+
+// What is asked for, by name.
+extension CMetadataReading
+	function convert(mutates self, asked CMetadataAsked) returns CMetadataOutcome throws objects.CliFault
+		try self.indexApis()
+		var wanted = CMetadataWanted.none()
+		let found = try self.want(asked, wanted: wanted)
+		match found 'found'
+			refused(why) then return CMetadataOutcome.refused(why.clone())
+			read then break
+		end 'found'
+		for row in ascendingOnce(wanted.functions) 'functions'
+			try self.addFunction(cliMethodRow(row))
+		end 'functions'
+		try self.wantHandleConstants(wanted)
+		for row in ascendingOnce(wanted.constants) 'constants'
+			try self.addConstant(cliFieldRow(row))
+		end 'constants'
+		for row in ascendingOnce(wanted.enums) 'enums'
+			_ = try self.rowType(cliTypeRow(row))
+		end 'enums'
+		try self.completePending()
+		try self.holdEnders()
+		return CMetadataOutcome.read
+	end 'convert'
+
+	function want(mutates self, asked CMetadataAsked, mutates wanted CMetadataWanted) returns CMetadataOutcome throws objects.CliFault
+		return match asked 'asked'
+			patterns(written, libraries) gives try self.wantPatterns(written, libraries: libraries, wanted: wanted)
+			names(written) gives try self.wantNames(written, wanted: wanted)
+		end 'asked'
+	end 'want'
+
+	function indexApis(mutates self) throws objects.CliFault
+		for at in 1 upto table.successor(metadata.typeCount()) 'types'
+			let row = cliTypeRow(at)
+			if self.isNested(row) then continue 'types'
+			if (try metadata.typeAt(row)).name != apisName then continue 'types'
+			for method in metadata.methodsOf(row) 'methods'
+				if metadata.hasImport(method) 'imported'
+					try self.indexFunction(method)
+				end 'imported' else 'unimported'
+					unimported.push((try metadata.methodAt(method)).name.clone())
+				end 'unimported'
+			end 'methods'
+			for field in metadata.fieldsOf(row) 'fields'
+				try self.indexConstant(field)
+			end 'fields'
+		end 'types'
+	end 'indexApis'
+
+	// indexFunction lists a function by its name, and by the name that its library has it by where that is another.
+	function indexFunction(mutates self, method objects.CliMethodRow) throws objects.CliFault
+		let name = (try metadata.methodAt(method)).name.clone()
+		functionRows.add(name, row: method as Count)
+		let imported = try metadata.importOf(method)
+		if imported.name != name then importedRows.add(imported.name, row: method as Count)
+	end 'indexFunction'
+
+	// indexConstant lists a static field that has a value, or says by an attribute what it holds.
+	function indexConstant(mutates self, field objects.CliFieldRow) throws objects.CliFault
+		let held = try metadata.fieldAt(field)
+		if not held.isStatic() then return
+		if not held.isLiteral() 'valued'
+			let attributes = try CMetadataAttributes.of(metadata, owner: objects.CliOwner.field(field))
+			if not attributes.has(guidAttribute) and not attributes.has(constantAttribute) then return
+		end 'valued'
+		constantRows.add(held.name, row: field as Count)
+	end 'indexConstant'
+
+	// indexEnums lists each enum by its own name and by those of its members, which `--only=` takes as constants.
+	function indexEnums(mutates self) throws objects.CliFault
+		for at in 1 upto table.successor(metadata.typeCount()) 'types'
+			let row = cliTypeRow(at)
+			let kind = try self.kindOf(row)
+			if kind != CMetadataKind.enumeration then continue 'types'
+			enumRows.add((try metadata.typeAt(row)).name, row: at)
+			for field in metadata.fieldsOf(row) 'fields'
+				let held = try metadata.fieldAt(field)
+				if held.isLiteral() then enumRows.add(held.name, row: at)
+			end 'fields'
+		end 'types'
+	end 'indexEnums'
+
+	function wantPatterns(mutates self, written StringArray, libraries StringArray, mutates wanted CMetadataWanted) returns CMetadataOutcome throws objects.CliFault
+		if written.isEmpty() 'all'
+			for name in functionRows.names.clone() 'functions'
+				try self.wantFunction(name, libraries: libraries, wanted: wanted)
+			end 'functions'
+			return CMetadataOutcome.read
+		end 'all'
+		try self.indexEnums()
+		for pattern in written 'exact'
+			if pattern.contains("*") then continue 'exact'
+			let found = try self.requireNamed(pattern)
+			match found 'found'
+				refused(why) then return CMetadataOutcome.refused(why.clone())
+				read then break
+			end 'found'
+		end 'exact'
+		for name in functionRows.names.clone() 'functions'
+			if table.matchesAnyPattern(name, patterns: written) then try self.wantFunction(name, libraries: libraries, wanted: wanted)
+		end 'functions'
+		for name in constantRows.names 'constants'
+			if table.matchesAnyPattern(name, patterns: written) then try self.wantConstant(name, wanted: wanted)
+		end 'constants'
+		for name in enumRows.names 'enums'
+			if table.matchesAnyPattern(name, patterns: written) then try self.wantEnum(name, wanted: wanted)
+		end 'enums'
+		try self.keepUnmade(written)
+		return CMetadataOutcome.read
+	end 'wantPatterns'
+
+	// keepUnmade says of each function that a pattern gives and that the target has none of why it is not made.
+	function keepUnmade(mutates self, written StringArray) throws objects.CliFault
+		for name in functionRows.names.clone() 'functions'
+			if not table.matchesAnyPattern(name, patterns: written) then continue 'functions'
+			let taken = try self.takenFunctions(functionRows.of(name))
+			if not taken.isEmpty() then continue 'functions'
+			var processors = 0 as Count
+			for row in functionRows.of(name) 'rows'
+				let has = try self.processorsOf(objects.CliOwner.method(cliMethodRow(row)))
+				processors = processors or has
+			end 'rows'
+			unmade.push(CUnmade.make(name.clone(), why: "is only for {processorNames(processors)} in {fileName}, and the target is {types.cTarget.rawValue}"))
+		end 'functions'
+		for name in unimported 'methods'
+			if table.matchesAnyPattern(name, patterns: written) then unmade.push(CUnmade.make(name.clone(), why: "is a function that {fileName} names no library for"))
+		end 'methods'
+	end 'keepUnmade'
+
+	function wantNames(mutates self, written CMetadataNames, mutates wanted CMetadataWanted) returns CMetadataOutcome throws objects.CliFault
+		try self.indexEnums()
+		for each in written 'names'
+			try self.wantFunction(each.name, libraries: each.libraries, wanted: wanted)
+			try self.wantConstant(each.name, wanted: wanted)
+			try self.wantEnum(each.name, wanted: wanted)
+		end 'names'
+		return CMetadataOutcome.read
+	end 'wantNames'
+
+	// wantFunction takes the function of the name that the target has, or else the one that a library has by it. Where two
+	// namespaces hold one, it is that of the libraries, and where those do not tell them apart the function is contested.
+	function wantFunction(mutates self, name String, libraries StringArray, mutates wanted CMetadataWanted) throws objects.CliFault
+		var held = try self.takenFunctions(functionRows.of(name))
+		if held.isEmpty() then held = try self.takenFunctions(importedRows.of(name))
+		if held.isEmpty() then return
+		var chosen = table.itemAt(held, at: 0)
+		if held.count() > 1 'several'
+			var moduleNames = StringArray.create(0)
+			var moduleFiles = StringArray.create(0)
+			var meant = Tallies.create(0)
+			var keys = StringArray.create(0)
+			for library in libraries 'libraries'
+				keys.push(windowsLibraryKey(library))
+			end 'libraries'
+			for row in held 'held'
+				let moduleName = (try metadata.importOf(cliMethodRow(row))).moduleName.clone()
+				if keys.contains(windowsLibraryKey(moduleName)) then meant.push(row)
+				moduleNames.push("'{shownName(moduleName)}'")
+				moduleFiles.push(moduleName.clone())
+			end 'held'
+			if meant.count() == 1 then chosen = table.itemAt(meant, at: 0)
+			if meant.count() != 1 then contested.insert(chosen, value: CMetadataContest.make("is declared by two namespaces of {fileName}, of {table.joinedWords(moduleNames)}, and {untoldText(libraries)}", libraries: moduleFiles))
+		end 'several'
+		wanted.functions.push(chosen)
+	end 'wantFunction'
+
+	function takenFunctions(rows Tallies) returns Tallies throws objects.CliFault
+		var held = Tallies.create(0)
+		for row in rows 'rows'
+			let isTaken = try self.takes(objects.CliOwner.method(cliMethodRow(row)))
+			if isTaken then held.push(row)
+		end 'rows'
+		return held
+	end 'takenFunctions'
+
+	function wantConstant(name String, mutates wanted CMetadataWanted) throws objects.CliFault
+		for row in constantRows.of(name) 'constants'
+			let isTaken = try self.takes(objects.CliOwner.field(cliFieldRow(row)))
+			if not isTaken then continue 'constants'
+			wanted.constants.push(row)
+			return
+		end 'constants'
+	end 'wantConstant'
+
+	function wantEnum(name String, mutates wanted CMetadataWanted) throws objects.CliFault
+		for row in enumRows.of(name) 'enums'
+			let isTaken = try self.takes(objects.CliOwner.typeDef(cliTypeRow(row)))
+			if isTaken then wanted.enums.push(row)
+		end 'enums'
+	end 'wantEnum'
+
+	// processorsNamed are the processors that have a function, a constant or an enum of the name.
+	function processorsNamed(name String) returns Count throws objects.CliFault
+		var processors = 0 as Count
+		for row in functionRows.of(name) 'functions'
+			let has = try self.processorsOf(objects.CliOwner.method(cliMethodRow(row)))
+			processors = processors or has
+		end 'functions'
+		for row in constantRows.of(name) 'constants'
+			let has = try self.processorsOf(objects.CliOwner.field(cliFieldRow(row)))
+			processors = processors or has
+		end 'constants'
+		for row in enumRows.of(name) 'enums'
+			let has = try self.processorsOf(objects.CliOwner.typeDef(cliTypeRow(row)))
+			processors = processors or has
+		end 'enums'
+		return processors
+	end 'processorsNamed'
+
+	// requireNamed refuses a name that only other processors have, and one that is no name of the file's while a function of it
+	// has a suffix of text. Any other is left to what finds that nothing was asked by it.
+	function requireNamed(name String) returns CMetadataOutcome throws objects.CliFault
+		let processors = try self.processorsNamed(name)
+		if (processors and processor) != 0 then return CMetadataOutcome.read
+		// A function of another processor is listed with why (`keepUnmade`).
+		if not functionRows.of(name).isEmpty() then return CMetadataOutcome.read
+		if processors != 0 then return CMetadataOutcome.refused("'{shownName(name)}' is only for {processorNames(processors)} in {fileName}, and the target is {types.cTarget.rawValue}")
+		var suffixed = StringArray.create(0)
+		for suffix in textSuffixes 'suffixes'
+			let longer = "{name}{suffix}"
+			let held = try self.takenFunctions(functionRows.of(longer))
+			if not held.isEmpty() then suffixed.push("'{shownName(longer)}'")
+		end 'suffixes'
+		if suffixed.isEmpty() then return CMetadataOutcome.read
+		return CMetadataOutcome.refused("'{shownName(name)}' is no function of {fileName}, which has {table.joinedWords(suffixed)}: name one of them")
+	end 'requireNamed'
+end 'CMetadataReading'

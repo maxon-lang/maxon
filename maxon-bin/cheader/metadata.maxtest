@@ -1,0 +1,594 @@
+// What becomes of a file of .NET metadata: each rule of its conversion, over files that a test writes.
+
+test 'a struct that stands for a handle, a text or a number is what it stands for'
+	var model = handleModel()
+	model.apis()
+	model.function_("TakeAll", returns_: "void", params: ["in HWIDGET widget", "in HSMALL small", "in HBAD bad", "in NUMBER number", "in BSTR text", "in BOOL flag", "in HRESULT result", "in LPARAM param"])
+	let listing = converted(model, asked: every())
+	expectDeclared(listing, name: "TakeAll", gives: "void TakeAll(HWIDGET widget, HSMALL small, HBAD bad, NUMBER number, BSTR text, BOOL flag, HRESULT result, LPARAM param) [widget: _In_; small: _In_; bad: _In_; number: _In_; text: _In_; flag: _In_; result: _In_; param: _In_]")
+	table.assertEqStr(typedefsText(listing), expected: "HWIDGET = struct HWIDGET *\nHSMALL = struct HSMALL *\nHBAD = struct HBAD *\nNUMBER = long long\nBSTR = struct BSTR *\nBOOL = int\nHRESULT = int\nLPARAM = long long", label: "the typedefs")
+	table.assertEqStr(recordsText(listing), expected: "", label: "no handle's record is defined")
+end 'a struct that stands for a handle, a text or a number is what it stands for'
+
+test 'a text that C only reads is const, and one with a length or no one zero is an array of units'
+	var model = handleModel()
+	model.apis()
+	model.function_("ReadWide", returns_: "void", params: ["in PWSTR name", "out PWSTR buffer", "in PWSTR loose @NotNullTerminated", "in opt PWSTR list @NullNullTerminated", "in *PWSTR names", "out *PWSTR made", "in PWSTR counted @NativeArrayInfo(CountParamIndex=7)", "in u4 count", "out PWSTR kept @Const"])
+	model.function_("ReadBytes", returns_: "PSTR", params: ["in PSTR name", "out PSTR buffer @NativeArrayInfo(CountConst=8)", "in PSTR list @NullNullTerminated", "out *PSTR made"])
+	let listing = converted(model, asked: every())
+	expectDeclared(listing, name: "ReadWide", gives: "void ReadWide(const wchar_t *name, PWSTR buffer, const unsigned short *loose, const unsigned short *list, const PWSTR *names, PWSTR *made, const unsigned short *counted, unsigned int count, const wchar_t *kept) [name: _In_; buffer: _Out_; loose: _In_; list: _In_opt_; names: _In_; made: _Out_; counted: _In_reads_(count); count: _In_; kept: _Out_]")
+	expectDeclared(listing, name: "ReadBytes", gives: "PSTR ReadBytes(const char *name, PSTR buffer, const unsigned char *list, PSTR *made) [returns codePage; name: codePage _In_; buffer: codePage _Out_writes_(8); list: codePage _In_; made: codePage _Out_]")
+end 'a text that C only reads is const, and one with a length or no one zero is an array of units'
+
+test 'the direction of a parameter and whether it is optional make its words, and a pointee that is only read is const'
+	var model = handleModel()
+	model.apis()
+	model.function_("Ways", returns_: "void", params: ["in *u4 a", "in opt *u4 b", "out *u4 c", "out opt *u4 d", "in out *u4 e", "in out opt *u4 f", "opt *u4 g", "in *u4 h @Reserved", "*u4 i", "*u4 j @Const", "out **void k @ComOutPtr", "out opt **void l @ComOutPtr", "in **void m", "in u4 n"])
+	let listing = converted(model, asked: every())
+	expectDeclared(listing, name: "Ways", gives: "void Ways(const unsigned int *a, const unsigned int *b, unsigned int *c, unsigned int *d, unsigned int *e, unsigned int *f, unsigned int *g, const unsigned int *h, unsigned int *i, const unsigned int *j, void **k, void **l, void *const *m, unsigned int n) [a: _In_; b: _In_opt_; c: _Out_; d: _Out_opt_; e: _Inout_; f: _Inout_opt_; g: _Nullable; h: _Nullable; k: _Outptr_; l: _Outptr_opt_; m: _In_; n: _In_]")
+end 'the direction of a parameter and whether it is optional make its words, and a pointee that is only read is const'
+
+test 'a count says whether C reads, writes or updates its array, in elements or bytes, optional or not'
+	var model = handleModel()
+	model.apis()
+	model.function_("Counts", returns_: "void", params: ["in u4 size", "in *u4 a @NativeArrayInfo(CountParamIndex=0)", "in opt *u4 b @NativeArrayInfo(CountParamIndex=0)", "out *u1 c @MemorySize(BytesParamIndex=0)", "out opt *u1 d @MemorySize(BytesParamIndex=0)", "in out *u4 e @NativeArrayInfo(CountConst=4)", "in out opt *u4 f @NativeArrayInfo(CountConst=4)", "in opt *u1 g @MemorySize(BytesParamIndex=0)", "in out *u1 h @MemorySize(BytesParamIndex=0)", "out opt *u4 i @NativeArrayInfo(CountParamIndex=0)", "in *u1 j @MemorySize(BytesParamIndex=0)", "in out opt *u1 k @MemorySize(BytesParamIndex=0)", "in *u4 unknown @NativeArrayInfo", "in opt *u4 loose @NativeArrayInfo"])
+	let listing = converted(model, asked: every())
+	expectDeclared(listing, name: "Counts", gives: "void Counts(unsigned int size, const unsigned int *a, const unsigned int *b, unsigned char *c, unsigned char *d, unsigned int *e, unsigned int *f, const unsigned char *g, unsigned char *h, unsigned int *i, const unsigned char *j, unsigned char *k, const unsigned int *unknown, const unsigned int *loose) [size: _In_; a: _In_reads_(size); b: _In_reads_(size) _In_opt_; c: _Out_writes_bytes_(size); d: _Out_writes_bytes_(size) _Out_opt_; e: _Inout_updates_(4); f: _Inout_updates_(4) _Inout_opt_; g: _In_reads_bytes_(size) _In_opt_; h: _Inout_updates_bytes_(size); i: _Out_writes_(size) _Out_opt_; j: _In_reads_bytes_(size); k: _Inout_updates_bytes_(size) _Inout_opt_; loose: _Nullable]")
+end 'a count says whether C reads, writes or updates its array, in elements or bytes, optional or not'
+
+test 'an array that a pointer counts is as long as the number there'
+	var model = handleModel()
+	model.apis()
+	model.function_("Query", returns_: "void", params: ["out *u1 data @MemorySize(BytesParamIndex=1)", "in out *u4 size", "out *u4 rows @NativeArrayInfo(CountParamIndex=1)"])
+	expectDeclared(converted(model, asked: every()), name: "Query", gives: "void Query(unsigned char *data, unsigned int *size, unsigned int *rows) [data: _Out_writes_bytes_(*size); size: _Inout_; rows: _Out_writes_(*size)]")
+end 'an array that a pointer counts is as long as the number there'
+
+test 'a handle that C writes is written into an out pointer, and what ends a handle is said of it'
+	var model = handleModel()
+	model.apis()
+	model.function_("OpenWidget", returns_: "HWIDGET", params: ["in PWSTR name", "out *HWIDGET widget", "out opt *HWIDGET spare", "out *HWIDGET borrowed @DoNotRelease", "out *PWSTR text @FreeWith(FreeText)", "out *HSMALL small @RAIIFree(CloseOther)", "in out *HWIDGET swapped"])
+	model.function_("CloseWidget", returns_: "BOOL", params: ["in HWIDGET widget"])
+	model.function_("CloseSmall", returns_: "BOOL", params: ["in HSMALL one", "in HSMALL two"])
+	model.function_("CurrentWidget", returns_: "HWIDGET @DoNotRelease", params: StringArray.create(0))
+	model.function_("OpenSmall", returns_: "HSMALL @RAIIFree(CloseOther)", params: StringArray.create(0))
+	model.function_("MakeText", returns_: "BSTR", params: StringArray.create(0))
+	let listing = converted(model, asked: every())
+	expectDeclared(listing, name: "OpenWidget", gives: "HWIDGET OpenWidget(const wchar_t *name, HWIDGET *widget, HWIDGET *spare, HWIDGET *borrowed, PWSTR *text, HSMALL *small, HWIDGET *swapped) [returns endedBy(CloseWidget); name: _In_; widget: _Outptr_ endedBy(CloseWidget); spare: _Outptr_opt_ endedBy(CloseWidget); borrowed: _Outptr_; text: _Out_ endedBy(FreeText); small: _Outptr_ endedBy(CloseOther); swapped: _Inout_ endedBy(CloseWidget)]")
+	expectDeclared(listing, name: "CloseWidget", gives: "BOOL CloseWidget(HWIDGET widget) [widget: _In_ ends]")
+	expectDeclared(listing, name: "CloseSmall", gives: "BOOL CloseSmall(HSMALL one, HSMALL two) [one: _In_; two: _In_]")
+	expectDeclared(listing, name: "CurrentWidget", gives: "HWIDGET CurrentWidget(void)")
+	expectDeclared(listing, name: "OpenSmall", gives: "HSMALL OpenSmall(void) [returns endedBy(CloseOther)]")
+	expectDeclared(listing, name: "MakeText", gives: "BSTR MakeText(void) [returns endedBy(FreeString)]")
+end 'a handle that C writes is written into an out pointer, and what ends a handle is said of it'
+
+test 'a function says its library, whether it sets the last error and what keeps it from being called'
+	var model = handleModel()
+	model.apis()
+	model.function_("Plain", returns_: "void", params: StringArray.create(0), library: "KERNEL32.dll", flags: 0x140)
+	model.function_("Renamed=RenamedW", returns_: "void", params: StringArray.create(0))
+	model.function_("Driverless", returns_: "void", params: StringArray.create(0), library: "api-ms-none")
+	model.function_("Numbered=#3", returns_: "void", params: StringArray.create(0))
+	model.function_("Member", returns_: "void", params: StringArray.create(0), flags: 0x400)
+	let listing = converted(model, asked: every())
+	expectDeclared(listing, name: "Driverless", gives: "void Driverless(void) [! 'Driverless' is of 'api-ms-none', which is no library]")
+	expectDeclared(listing, name: "Numbered", gives: "void Numbered(void) [! 'Numbered' is imported by an ordinal, '#3', which no declaration names]")
+	let d = listing.declarations
+	var lines = StringArray.create(0)
+	for f in d.functions 'functions'
+		let facts = match f.facts 'facts'
+			noMetadata gives "none"
+			stated(library, setsLastError, _) gives "{library}{" sets the last error" if setsLastError else ""}"
+			contested(why, _) gives why.clone()
+		end 'facts'
+		let convention = d.types.signatureAt(f.signature).convention.clone()
+		lines.push("{f.name} as {f.symbol} of {facts}{"" if convention.isEmpty() else " {convention}"}")
+	end 'functions'
+	table.assertEqStr(lines.joined(separator: "\n"), expected: "Plain as Plain of KERNEL32.dll sets the last error\nRenamed as RenamedW of widgets.dll\nDriverless as Driverless of api-ms-none\nNumbered as #3 of widgets.dll\nMember as Member of widgets.dll __thiscall", label: "the functions")
+end 'a function says its library, whether it sets the last error and what keeps it from being called'
+
+test 'what a function that ends memory takes by a pointer is said to end, whichever place names it'
+	var model = handleModel()
+	_ = model.typedefStruct("LABEL", over: "*u1", marks: ["@RAIIFree(DiscardLabel)"])
+	model.apis()
+	model.function_("Give", returns_: "void", params: ["out *PWSTR name @FreeWith(Drop)", "out **void raw @FreeWith(Release)"])
+	model.function_("Drop", returns_: "void", params: ["in HWIDGET owner", "in PWSTR name", "out *u4 left"])
+	model.function_("Release", returns_: "void", params: ["in PWSTR name"])
+	model.function_("DiscardLabel", returns_: "void", params: ["in LABEL label"])
+	model.function_("Keep", returns_: "void", params: ["in PWSTR name", "in LABEL label"])
+	let listing = converted(model, asked: askedPatterns(StringArray.create(0)))
+	expectDeclared(listing, name: "Drop", gives: "void Drop(HWIDGET owner, const wchar_t *name, unsigned int *left) [owner: _In_; name: _In_ ends; left: _Out_]")
+	expectDeclared(listing, name: "Release", gives: "void Release(const wchar_t *name) [name: _In_ ends]")
+	expectDeclared(listing, name: "DiscardLabel", gives: "void DiscardLabel(const char *label) [label: codePage _In_ ends]")
+	expectDeclared(listing, name: "Keep", gives: "void Keep(const wchar_t *name, const char *label) [name: _In_; label: codePage _In_]")
+end 'what a function that ends memory takes by a pointer is said to end, whichever place names it'
+
+test 'what a function ends is known whatever else is asked for, from every place that names it'
+	var model = handleModel()
+	_ = model.typedefStruct("TAG", over: "*u1", marks: ["@RAIIFree(Untag)"])
+	model.apis()
+	model.function_("Give", returns_: "void", params: ["out *PWSTR name @FreeWith(Drop)"])
+	model.function_("Drop", returns_: "void", params: ["in PWSTR name"])
+	model.function_("Untag", returns_: "void", params: ["in PSTR text"])
+	expectDeclared(converted(model, asked: askedNames(["Drop"])), name: "Drop", gives: "void Drop(const wchar_t *name) [name: _In_ ends]")
+	expectDeclared(converted(model, asked: askedPatterns(["Untag"])), name: "Untag", gives: "void Untag(const char *text) [text: codePage _In_ ends]")
+end 'what a function ends is known whatever else is asked for, from every place that names it'
+
+test 'a handle is consumed by a function that a result, a parameter or its typedef names as ending it'
+	var model = handleModel()
+	model.apis()
+	model.function_("FindFirst", returns_: "HWIDGET @RAIIFree(FindStop)", params: StringArray.create(0))
+	model.function_("Borrow", returns_: "void", params: ["out *HWIDGET widget @FreeWith(GiveBack)"])
+	model.function_("FindStop", returns_: "void", params: ["in HWIDGET find"])
+	model.function_("GiveBack", returns_: "void", params: ["in HWIDGET widget", "in u4 count"])
+	model.function_("CloseWidget", returns_: "void", params: ["in HWIDGET first", "in HWIDGET second"])
+	let listing = converted(model, asked: askedPatterns(StringArray.create(0)))
+	expectDeclared(listing, name: "FindStop", gives: "void FindStop(HWIDGET find) [find: _In_ ends]")
+	expectDeclared(listing, name: "GiveBack", gives: "void GiveBack(HWIDGET widget, unsigned int count) [widget: _In_ ends; count: _In_]")
+	expectDeclared(listing, name: "CloseWidget", gives: "void CloseWidget(HWIDGET first, HWIDGET second) [first: _In_; second: _In_]")
+	expectDeclared(converted(model, asked: askedNames(["FindStop"])), name: "FindStop", gives: "void FindStop(HWIDGET find) [find: _In_ ends]")
+end 'a handle is consumed by a function that a result, a parameter or its typedef names as ending it'
+
+test 'a method of the Apis that no library has is said where it is asked for'
+	var model = MetadataModel.start()
+	model.apis()
+	model.unimported("Inline")
+	table.assertEqStr(unmadeText(converted(model, asked: askedPatterns(["Inline"]))), expected: "Inline: is a function that Example.winmd names no library for", label: "a whole name")
+	table.assertEqStr(unmadeText(converted(model, asked: every())), expected: "", label: "where nothing is asked for by name")
+end 'a method of the Apis that no library has is said where it is asked for'
+
+// whyNot is why the function of the name is not decided.
+function whyNot(listing HeaderWithMacros, name String) returns String
+	let f = listing.declarations.functionAt(try listing.declarations.functionNamed(name) otherwise panic("no function {name}"))
+	let why = try f.undecided.why() otherwise panic("{name} is decided")
+	return undecidedText(listing.declarations.types.undecidedAt(why))
+end 'whyNot'
+
+// takenType is whether the function type that the first parameter of the function points at is decided.
+function takenType(listing HeaderWithMacros, name String) returns CDecision
+	let d = listing.declarations.clone()
+	let f = d.functionAt(try d.functionNamed(name) otherwise panic("no function {name}"))
+	let parameter = table.itemAt(d.types.signatureAt(f.signature).parameters, at: 0)
+	let to = try d.types.pointedAt(parameter.typeId) otherwise panic("{name} takes no address")
+	let signature = try d.types.signatureOf(to) otherwise panic("{name} takes no function")
+	return d.types.signatureAt(signature).undecided.clone()
+end 'takenType'
+
+// unmadeText is what was asked for of a listing and not made, each with why.
+function unmadeText(listing HeaderWithMacros) returns String
+	var lines = StringArray.create(0)
+	for held in listing.unmade 'functions'
+		lines.push("{held.name}: {held.why}")
+	end 'functions'
+	return lines.joined(separator: "\n")
+end 'unmadeText'
+
+test 'a count of an attribute past what can be counted is an error that names its function'
+	var byIndex = MetadataModel.start()
+	byIndex.apis()
+	byIndex.function_("Bad", returns_: "void", params: ["in *u4 a @NativeArrayInfo(CountParamIndex~u8=18446744073709551615)"])
+	table.assertEqStr(refusalOf(byIndex, asked: every()), expected: "Example.winmd: 'Bad' counts by its parameter 18446744073709551615, counted from 0, and it has 1", label: "an index")
+	var byCount = MetadataModel.start()
+	byCount.apis()
+	byCount.function_("Bad", returns_: "void", params: ["in *u4 a @NativeArrayInfo(CountConst~u8=18446744073709551615)"])
+	table.assertEqStr(refusalOf(byCount, asked: every()), expected: "Example.winmd: 'Bad' counts 18446744073709551615 elements, more than any array has", label: "a count")
+end 'a count of an attribute past what can be counted is an error that names its function'
+
+test 'a function that gives an array, or takes the type of one, is not decided, and an array that C reads is const'
+	var model = MetadataModel.start()
+	_ = model.typedefStruct("QUAD", over: "u4[4]")
+	_ = model.delegate("MAKER", returns_: "u4[4]", params: StringArray.create(0))
+	model.apis()
+	model.function_("Fill", returns_: "u4[4]", params: StringArray.create(0))
+	model.function_("Give", returns_: "QUAD", params: StringArray.create(0))
+	model.function_("Take", returns_: "void", params: ["in QUAD q"])
+	model.function_("Read", returns_: "void", params: ["in u4[2] grid"])
+	model.function_("Make", returns_: "void", params: ["in MAKER maker"])
+	let listing = converted(model, asked: every())
+	table.assertEqStr(whyNot(listing, name: "Fill"), expected: "'Fill' gives an array, which no function of C does", label: "a result")
+	table.assertEqStr(whyNot(listing, name: "Give"), expected: "'Give' gives an array, which no function of C does", label: "a result of a typedef")
+	table.assertEqStr(whyNot(listing, name: "Take"), expected: "'Take' takes a `QUAD`, a type of an array, which no declaration names", label: "a parameter")
+	expectDeclared(listing, name: "Read", gives: "void Read(const unsigned int grid[2]) [grid: _In_]")
+	if not takenType(listing, name: "Make").isUndecided() then panic("a function type that gives an array is decided")
+end 'a function that gives an array, or takes the type of one, is not decided, and an array that C reads is const'
+
+test 'a variadic function ends in three dots'
+	var model = MetadataModel.start()
+	model.apis()
+	let method = model.w.method("Print", flags: 0x16, signature: objects.cliBytes([5, 1, 1, 8]))
+	_ = model.w.param("count", sequence: 1, flags: 1)
+	let module = model.w.moduleRef("widgets.dll")
+	model.w.importOf(method, flags: 0x200, name: "Print", moduleRef: module)
+	let listing = converted(model, asked: every())
+	expectDeclared(listing, name: "Print", gives: "void Print(int count, ...) [count: _In_]")
+end 'a variadic function ends in three dots'
+
+test 'a record is laid out as a header lays it out'
+	var model = handleModel()
+	_ = model.record("PAIR", fields: ["u4 first", "i8 second"])
+	_ = model.record("PACKED", fields: ["u1 first", "i8 second"], packing: 1)
+	_ = model.record("CHOICE", fields: ["u4 number at 0", "*void address at 0"], flags: 0x10)
+	_ = model.record("APART", fields: ["u4 number at 0", "u2 high at 2"], flags: 0x10)
+	_ = model.record("SIZED", fields: ["u4 first"], size: 8)
+	_ = model.record("EXACT", fields: ["u4 first"], size: 4)
+	_ = model.record("TAILED", fields: ["u4 count", "u2[1] items @FlexibleArray"])
+	_ = model.record("FLAGS", fields: ["u4 _bitfield @NativeBitfield(open,0,1)"])
+	_ = model.record("NUMBERS", fields: ["u1[3] bytes", "HWIDGET widget", "PWSTR text", "NODE_LINK link"])
+	_ = model.record("NODE_LINK", fields: ["*NUMBERS back", "f8 weight"])
+	_ = model.record("EMPTY", fields: StringArray.create(0))
+	model.apis()
+	model.function_("Records", returns_: "void", params: ["in *PAIR a", "in *PACKED b", "in *CHOICE c", "in *APART d", "in *SIZED e", "in *EXACT f", "in *TAILED g", "in *FLAGS h", "in *NUMBERS i", "in *EMPTY j"])
+	let listing = converted(model, asked: every())
+	table.assertEqStr(recordsText(listing), expected: "struct PAIR 16/8: first@0 unsigned int, second@8 long long\nstruct PACKED 9/1: first@0 unsigned char, second@1 long long\nunion CHOICE 8/8: number@0 unsigned int, address@0 void *\nstruct APART ! struct APART has 'high' at byte 2, a place of its own, which no declaration of C's gives a member\nstruct SIZED ! struct SIZED is 8 bytes long by its layout, and its fields make 4\nstruct EXACT 4/4: first@0 unsigned int\nstruct TAILED 4/4: count@0 unsigned int, items@4 unsigned short [] (tail) ! struct TAILED has an array of no elements, 'items'\nstruct FLAGS ! struct FLAGS has a bit field, 'open'\nstruct NUMBERS 40/8: bytes@0 unsigned char [3], widget@8 HWIDGET, text@16 PWSTR, link@24 struct NODE_LINK\nstruct EMPTY ! struct EMPTY has no member\nstruct NODE_LINK 16/8: back@0 struct NUMBERS *, weight@8 double", label: "the records")
+end 'a record is laid out as a header lays it out'
+
+test 'a nested type is the one of its record, and a field that is refused gives the reason that a header gives'
+	var model = handleModel()
+	let outer = model.record("OUTER", fields: ["OUTER/_Inner_e__Union Anonymous", "u4 after"])
+	let valueType = model.baseNamed("System.ValueType")
+	let inner = model.type(":_Inner_e__Union", flags: 0x10, base: valueType)
+	let small = model.field("u4 small", flags: 0x6)
+	let wide = model.field("u8 wide", flags: 0x6)
+	model.w.fieldLayout(small, offset: 0)
+	model.w.fieldLayout(wide, offset: 0)
+	model.w.nest(inner, enclosing: outer)
+	_ = model.record("BITS", fields: ["u4 _bitfield @NativeBitfield(on,0,1)"])
+	_ = model.record("HOLDER", fields: ["BITS bits"])
+	model.apis()
+	model.function_("Nested", returns_: "void", params: ["in *OUTER a", "in *HOLDER b"])
+	let listing = converted(model, asked: every())
+	table.assertEqStr(recordsText(listing), expected: "struct OUTER 16/8: Anonymous@0 union _Inner_e__Union, after@8 unsigned int\nstruct HOLDER ! struct HOLDER has 'bits', and struct BITS has a bit field, 'on'\nunion _Inner_e__Union 8/8: small@0 unsigned int, wide@0 unsigned long long\nstruct BITS ! struct BITS has a bit field, 'on'", label: "the records")
+end 'a nested type is the one of its record, and a field that is refused gives the reason that a header gives'
+
+test 'an enum has the integer of its field and every member in order'
+	var model = MetadataModel.start()
+	_ = model.enumeration("Color", element: "u4", members: ["Red 1", "Green 4294967295", "Blue 2"])
+	_ = model.enumeration("Sign", element: "i2", members: ["Below -1", "Above 1"])
+	model.apis()
+	model.function_("Paint", returns_: "Color", params: ["in Sign sign"])
+	let listing = converted(model, asked: every())
+	expectDeclared(listing, name: "Paint", gives: "enum Color Paint(enum Sign sign) [sign: _In_]")
+	table.assertEqStr(enumsText(listing), expected: "enum Sign : short = Below -1, Above 1\nenum Color : unsigned int = Red 1, Green 4294967295, Blue 2", label: "the enums")
+end 'an enum has the integer of its field and every member in order'
+
+test 'a delegate is a pointer to a function with the words of its parameters'
+	var model = handleModel()
+	_ = model.delegate("WidgetProc", returns_: "BOOL", params: ["in HWIDGET widget", "in opt *u4 data", "in WidgetProc next"], marks: ["@UnmanagedFunctionPointer(1)"])
+	_ = model.delegate("MemberProc", returns_: "void", params: StringArray.create(0), marks: ["@UnmanagedFunctionPointer(4)"])
+	model.apis()
+	model.function_("Enumerate", returns_: "void", params: ["in class:WidgetProc proc", "in class:MemberProc member"])
+	let listing = converted(model, asked: every())
+	expectDeclared(listing, name: "Enumerate", gives: "void Enumerate(WidgetProc proc, MemberProc member) [proc: _In_; member: _In_]")
+	let d = listing.declarations
+	var lines = StringArray.create(0)
+	for held in d.types.signatures 'signatures'
+		if held.parameters.count() != 3 then continue 'signatures'
+		for parameter in held.parameters 'parameters'
+			lines.push("{parameter.name} {d.types.textOf(parameter.typeId)} {wordsText(parameter.annotations)}")
+		end 'parameters'
+	end 'signatures'
+	table.assertEqStr(lines.joined(separator: "\n"), expected: "widget HWIDGET _In_\ndata const unsigned int * _In_opt_\nnext WidgetProc _In_", label: "the delegate's parameters")
+	var conventions = StringArray.create(0)
+	for held in d.types.signatures 'conventions'
+		if not held.convention.isEmpty() then conventions.push(held.convention.clone())
+	end 'conventions'
+	table.assertEqStr(conventions.joined(separator: " "), expected: "__thiscall", label: "the conventions")
+end 'a delegate is a pointer to a function with the words of its parameters'
+
+test 'System.Guid is a record, and any other type of elsewhere and a COM interface are not decided, by name'
+	var model = MetadataModel.start()
+	_ = model.interfaceType("IWidget")
+	model.apis()
+	model.function_("GetGuid", returns_: "void", params: ["out *System.Guid id"])
+	model.function_("Foreign", returns_: "void", params: ["in System.Decimal amount"])
+	model.function_("ByValue", returns_: "void", params: ["in class:IWidget widget"])
+	model.function_("Behind", returns_: "void", params: ["out *class:IWidget widget"])
+	let listing = converted(model, asked: every())
+	expectDeclared(listing, name: "GetGuid", gives: "void GetGuid(struct GUID *id) [id: _Out_]")
+	table.assertEqStr(recordsText(listing), expected: "struct GUID 16/4: Data1@0 unsigned int, Data2@4 unsigned short, Data3@6 unsigned short, Data4@8 unsigned char [8]", label: "the GUID")
+	let d = listing.declarations
+	var reasons = StringArray.create(0)
+	for name in ["Foreign", "ByValue", "Behind"] 'functions'
+		let f = d.functionAt(try d.functionNamed(name) otherwise panic("no function {name}"))
+		let parameter = table.itemAt(d.types.signatureAt(f.signature).parameters, at: 0)
+		let typeId = try d.types.pointedAt(parameter.typeId) otherwise parameter.typeId
+		let why = try d.types.undecidedOf(typeId) otherwise panic("{name} is decided")
+		reasons.push(undecidedText(d.types.undecidedAt(why)))
+	end 'functions'
+	table.assertEqStr(reasons.joined(separator: "\n"), expected: "System.Decimal is a type of the assembly mscorlib, which the file does not define\nIWidget is a COM interface, which no declaration can name\nIWidget is a COM interface, which no declaration can name", label: "the reasons")
+end 'System.Guid is a record, and any other type of elsewhere and a COM interface are not decided, by name'
+
+test 'the later of two types of one name from two namespaces is not decided'
+	var model = MetadataModel.start()
+	_ = model.record("ITEM", fields: ["u4 a"])
+	_ = model.record("Example.Others:ITEM", fields: ["u8 b"])
+	model.apis()
+	model.function_("First", returns_: "void", params: ["in *ITEM item"])
+	model.function_("Second", returns_: "void", params: ["in *Example.Others:ITEM item"])
+	let listing = converted(model, asked: every())
+	expectDeclared(listing, name: "First", gives: "void First(const struct ITEM *item) [item: _In_]")
+	expectDeclared(listing, name: "Second", gives: "void Second(const ITEM *item) [item: _In_]")
+	let d = listing.declarations
+	let f = d.functionAt(try d.functionNamed("Second") otherwise panic("no function Second"))
+	let to = try d.types.pointedAt(table.itemAt(d.types.signatureAt(f.signature).parameters, at: 0).typeId) otherwise panic("no pointer")
+	let why = try d.types.undecidedOf(to) otherwise panic("the second ITEM is decided")
+	table.assertEqStr(undecidedText(d.types.undecidedAt(why)), expected: "ITEM is a type of both Example.Things and Example.Others, and a file has one type of a name", label: "the reason")
+end 'the later of two types of one name from two namespaces is not decided'
+
+test 'a constant is its number, its text or its address, or why it is none'
+	var model = handleModel()
+	_ = model.enumeration("Color", element: "u4", members: ["Red 1"])
+	_ = model.record("KEY", fields: ["u4 a"])
+	model.apis()
+	model.constant("i4 SMALL -5")
+	model.constant("u4 BIG 4294967295")
+	model.constant("u8 HUGE 18446744073709551615")
+	model.constant("f4 HALF 1056964608")
+	model.constant("f8 ONE 4607182418800017408")
+	model.constant("string NAME widget")
+	model.constant("HBAD NOWHERE 9~4294967295")
+	model.constant("HWIDGET ROOT 8~-1")
+	model.constant("PWSTR RESOURCE 7~32769")
+	model.constant("HWIDGET HIGH 9~4294967295")
+	model.constant("HRESULT FAILED 8~-2147467259")
+	model.constant("Color DEFAULT 9~1")
+	model.constant("string PLAIN ansi @NativeEncoding(ansi)")
+	_ = model.field("KEY FIRST @Constant(text)", flags: modelStaticField)
+	_ = model.field("System.Guid CLASS @Guid(1,2,3,4,5,6,7,8,9,10,11)", flags: modelStaticField)
+	textConstantOf(model, name: "ACCENT", units: [233], marks: ["@NativeEncoding(ansi)"])
+	textConstantOf(model, name: "CUT", units: [97, 0, 98], marks: StringArray.create(0))
+	let listing = converted(model, asked: askedPatterns(["*"]))
+	for macro in listing.macros 'typed'
+		if macro.name != "FAILED" then continue 'typed'
+		for id in listing.declarations.ownTypedefs() 'typedefs'
+			let held = listing.declarations.types.typedefAt(id)
+			if held.name == "HRESULT" then Expect.equal(held.place < macro.place, expected: true, message: "the type of a constant stands before it")
+		end 'typedefs'
+	end 'typed'
+	table.assertEqStr(constantsText(listing), expected: "SMALL = -5 int\nBIG = 4294967295 unsigned int\nHUGE = 18446744073709551615 unsigned long long\nHALF = float 4602678819172646912\nONE = double 4607182418800017408\nNAME = \"widget\"\nNOWHERE = -1 of HBAD\nROOT = -1 of HWIDGET\nRESOURCE = 32769 of PWSTR\nHIGH = -1 of HWIDGET\nFAILED = -2147467259 HRESULT (int)\nDEFAULT = 1 Color (unsigned int)\nPLAIN = \"ansi\"\nFIRST = ! is a value of a record, which no constant is\nCLASS = ! is a GUID, which no constant is\nACCENT = ! is a text in the code page of the machine that is not ASCII\nCUT = ! is a text that holds a zero byte", label: "the constants")
+end 'a constant is its number, its text or its address, or why it is none'
+
+// textConstantOf writes a literal field of a text of code units.
+function textConstantOf(mutates model MetadataModel, name String, units Array with Count, marks StringArray)
+	let signature = objects.cliFieldBytes(model.spelled("string"))
+	let field = model.w.field(name, flags: 0x56, signature: signature)
+	model.w.constant(objects.cliwCoded("hasConstant", number: objects.cliwField, row: field), element: 14, value: objects.cliUnits(units))
+	model.marks("field", row: field, words: marks, from: 0)
+end 'textConstantOf'
+
+test 'a constant of a handle that a converted function names comes with it'
+	var model = handleModel()
+	model.apis()
+	model.constant("HWIDGET NO_WIDGET 8~-1")
+	model.constant("HSMALL NO_SMALL 8~-1")
+	model.constant("i4 LIMIT 3")
+	model.function_("Use", returns_: "void", params: ["out *HWIDGET widget"])
+	let listing = converted(model, asked: every())
+	table.assertEqStr(constantsText(listing), expected: "NO_WIDGET = -1 of HWIDGET", label: "with the function")
+	let named = converted(model, asked: askedNames(["LIMIT"]))
+	table.assertEqStr(constantsText(named), expected: "LIMIT = 3 int", label: "by name")
+	Expect.equal(named.declarations.functions.count(), expected: 0)
+end 'a constant of a handle that a converted function names comes with it'
+
+test 'patterns and names take the functions, the constants and the enums that they say'
+	var model = MetadataModel.start()
+	_ = model.enumeration("Shape", element: "u4", members: ["SHAPE_ROUND 1", "SHAPE_FLAT 2"])
+	model.apis()
+	model.constant("i4 WIDGET_MAX 8")
+	model.constant("i4 OTHER 9")
+	model.function_("OpenWidgetA", returns_: "void", params: StringArray.create(0))
+	model.function_("OpenWidgetW", returns_: "void", params: StringArray.create(0))
+	model.function_("CloseWidget", returns_: "void", params: StringArray.create(0))
+	model.function_("Unrelated", returns_: "void", params: StringArray.create(0))
+	let some = converted(model, asked: askedPatterns(["*Widget*", "WIDGET_*"]))
+	table.assertEqStr(namesText(some), expected: "OpenWidgetA OpenWidgetW CloseWidget | WIDGET_MAX | ", label: "patterns")
+	let members = converted(model, asked: askedPatterns(["SHAPE_*"]))
+	table.assertEqStr(namesText(members), expected: " |  | Shape", label: "an enum by a member")
+	let named = converted(model, asked: askedNames(["CloseWidget", "OTHER", "Nothing"]))
+	table.assertEqStr(namesText(named), expected: "CloseWidget | OTHER | ", label: "names")
+	let none = converted(model, asked: askedPatterns(["Nothing*"]))
+	table.assertEqStr(namesText(none), expected: " |  | ", label: "a pattern of nothing")
+	let all = converted(model, asked: every())
+	table.assertEqStr(namesText(all), expected: "OpenWidgetA OpenWidgetW CloseWidget Unrelated |  | ", label: "no pattern")
+	let refusal = "'OpenWidget' is no function of Example.winmd, which has 'OpenWidgetA' and 'OpenWidgetW': name one of them"
+	table.assertEqStr(refusalOf(model, asked: askedPatterns(["OpenWidget"])), expected: refusal, label: "a name with no suffix")
+	table.assertEqStr(refusalOf(model, asked: askedNames(["OpenWidget"])), expected: "converted", label: "no error of a check, which asks every name of a program")
+end 'patterns and names take the functions, the constants and the enums that they say'
+
+function namesText(listing HeaderWithMacros) returns String
+	var functions = StringArray.create(0)
+	for f in listing.declarations.functions 'functions'
+		functions.push(f.name.clone())
+	end 'functions'
+	var constants = StringArray.create(0)
+	for macro in listing.macros 'constants'
+		constants.push(macro.name.clone())
+	end 'constants'
+	var enums = StringArray.create(0)
+	for held in listing.declarations.types.enums 'enums'
+		enums.push(held.tag.clone())
+	end 'enums'
+	return "{functions.joined(separator: " ")} | {constants.joined(separator: " ")} | {enums.joined(separator: " ")}"
+end 'namesText'
+
+test 'of a name that each processor has once, the target takes its own'
+	var model = MetadataModel.start()
+	let older = model.record("CONTEXT", fields: ["u4 a"])
+	model.mark("type", row: older, text: "@SupportedArchitecture(1)")
+	let own = model.record("CONTEXT", fields: ["u8 b"])
+	model.mark("type", row: own, text: "@SupportedArchitecture(6)")
+	model.apis()
+	model.function_("Capture", returns_: "void", params: ["in u4 x"], marks: ["@SupportedArchitecture(1)"])
+	model.function_("Capture", returns_: "void", params: ["in *CONTEXT context"], marks: ["@SupportedArchitecture(2)"])
+	model.function_("Legacy", returns_: "void", params: StringArray.create(0), marks: ["@SupportedArchitecture(5)"])
+	model.constant("i4 OLD 1 @SupportedArchitecture(1)")
+	let listing = converted(model, asked: every())
+	expectDeclared(listing, name: "Capture", gives: "void Capture(const struct CONTEXT *context) [context: _In_]")
+	expectDeclared(listing, name: "Legacy", gives: "no function")
+	table.assertEqStr(recordsText(listing), expected: "struct CONTEXT 8/8: b@0 unsigned long long", label: "the target's CONTEXT")
+	table.assertEqStr(unmadeText(converted(model, asked: askedPatterns(["Legacy"]))), expected: "Legacy: is only for x86 and arm64 in Example.winmd, and the target is x64-windows", label: "another processor's")
+	table.assertEqStr(unmadeText(converted(model, asked: askedPatterns(["Leg*"]))), expected: "Legacy: is only for x86 and arm64 in Example.winmd, and the target is x64-windows", label: "by a pattern")
+	table.assertEqStr(refusalOf(model, asked: askedPatterns(["OLD"])), expected: "'OLD' is only for x86 in Example.winmd, and the target is x64-windows", label: "another processor's constant")
+end 'of a name that each processor has once, the target takes its own'
+
+test 'a target that is not Windows is refused'
+	var model = MetadataModel.start()
+	for cTarget in [CTarget.x64Linux, CTarget.arm64Linux, CTarget.arm64Macos] 'targets'
+		table.assertEqStr(refusalOf(model, asked: every(), cTarget: cTarget), expected: "Example.winmd is read for Windows alone, and the target is {cTarget.rawValue}", label: cTarget.rawValue)
+	end 'targets'
+end 'a target that is not Windows is refused'
+
+test 'a position of metadata names the file and what declares the thing'
+	var model = handleModel()
+	model.apis()
+	model.function_("OpenWidgetW", returns_: "void", params: ["in HWIDGET widget"])
+	let listing = converted(model, asked: every())
+	let d = listing.declarations
+	let f = d.functionAt(try d.functionNamed("OpenWidgetW") otherwise panic("no function"))
+	let position = d.positionOf(f.place)
+	table.assertEqStr(position.text(), expected: "'OpenWidgetW' of Example.winmd", label: "the function")
+	table.assertEqStr(d.positionOf(d.types.typedefAt(try d.ownTypedefs().get(0) otherwise panic("no typedef")).place).text(), expected: "'HWIDGET' of Example.winmd", label: "a typedef")
+	Expect.equal(d.isOwn(f.place) and d.isByGiven(f.place) and d.isInGiven(f.place) and d.isIn(f.place, given: 0), expected: true)
+	Expect.equal(try position.line() otherwise 0, expected: 0)
+end 'a position of metadata names the file and what declares the thing'
+
+test 'a file that says what cannot be, ends the conversion with what is wrong'
+	var counts = MetadataModel.start()
+	counts.apis()
+	counts.function_("Bad", returns_: "void", params: ["in *u4 a @NativeArrayInfo(CountParamIndex=4)"])
+	table.assertEqStr(refusalOf(counts, asked: every()), expected: "Example.winmd: 'Bad' counts by its parameter 4, counted from 0, and it has 1", label: "a count of no parameter")
+	var sequence = MetadataModel.start()
+	sequence.apis()
+	let method = sequence.w.method("Bad", flags: 0x16, signature: objects.cliBytes([0, 0, 1]))
+	_ = sequence.w.param("x", sequence: 3, flags: 1)
+	let module = sequence.w.moduleRef("widgets.dll")
+	sequence.w.importOf(method, flags: 0x100, name: "Bad", moduleRef: module)
+	table.assertEqStr(refusalOf(sequence, asked: every()), expected: "Example.winmd: 'Bad' has a row for its parameter 3, and 0 parameters", label: "a row past the signature")
+	var itself = MetadataModel.start()
+	_ = itself.record("LOOP", fields: ["LOOP again"])
+	itself.apis()
+	itself.function_("Bad", returns_: "void", params: ["in *LOOP a"])
+	table.assertEqStr(refusalOf(itself, asked: every()), expected: "Example.winmd: struct LOOP holds itself", label: "a record in itself")
+	var named = MetadataModel.start()
+	_ = named.typedefStruct("SELF", over: "SELF")
+	named.apis()
+	named.function_("Bad", returns_: "void", params: ["in SELF a"])
+	table.assertEqStr(refusalOf(named, asked: every()), expected: "Example.winmd: 'SELF' holds itself", label: "a typedef of itself")
+	var bare = MetadataModel.start()
+	let base = bare.baseNamed("System.Enum")
+	_ = bare.type("Nothing", flags: 0, base: base)
+	bare.apis()
+	bare.function_("Bad", returns_: "Nothing", params: StringArray.create(0))
+	table.assertEqStr(refusalOf(bare, asked: every()), expected: "Example.winmd: the enum 'Nothing' has no one field of an integer", label: "an enum with no field")
+end 'a file that says what cannot be, ends the conversion with what is wrong'
+
+test 'the functions and constants are those of each type that is called Apis, and of no other'
+	var model = MetadataModel.start()
+	model.apis()
+	model.function_("First", returns_: "void", params: StringArray.create(0))
+	model.apis("Example.Others")
+	model.function_("Second", returns_: "void", params: StringArray.create(0))
+	model.constant("i4 SECOND 2")
+	let base = 0 as Count
+	_ = model.type("Helpers", flags: 0, base: base)
+	model.function_("Hidden", returns_: "void", params: StringArray.create(0))
+	model.constant("i4 HIDDEN 3")
+	let listing = converted(model, asked: askedPatterns(["*"]))
+	table.assertEqStr(namesText(listing), expected: "First Second | SECOND | ", label: "the Apis")
+end 'the functions and constants are those of each type that is called Apis, and of no other'
+
+test 'a struct marked MetadataTypedef is a typedef too, and what it names may be a struct of the file'
+	var model = MetadataModel.start()
+	let base = model.baseNamed("System.ValueType")
+	let row = model.type("ALIAS", flags: 0x8, base: base)
+	_ = model.field("PAIR Value", flags: 0x6)
+	model.mark("type", row: row, text: "@MetadataTypedef")
+	_ = model.record("PAIR", fields: ["u4 a"])
+	model.apis()
+	model.function_("Take", returns_: "void", params: ["in *ALIAS value"])
+	let listing = converted(model, asked: every())
+	expectDeclared(listing, name: "Take", gives: "void Take(const ALIAS *value) [value: _In_]")
+	table.assertEqStr(typedefsText(listing), expected: "ALIAS = struct PAIR", label: "the typedef")
+	table.assertEqStr(recordsText(listing), expected: "struct PAIR 4/4: a@0 unsigned int", label: "the record")
+end 'a struct marked MetadataTypedef is a typedef too, and what it names may be a struct of the file'
+
+test 'nesting and sizes that no compiler would take end the conversion or leave the record undecided'
+	var deep = MetadataModel.start()
+	var fields = StringArray.create(0)
+	for at in 0 upto 300 'records'
+		fields.push("R{at + 1} inner")
+	end 'records'
+	for at in 0 upto 300 'chain'
+		_ = deep.record("R{at}", fields: [table.itemAt(fields, at: at).clone()])
+	end 'chain'
+	_ = deep.record("R300", fields: ["u4 a"])
+	deep.apis()
+	deep.function_("Bad", returns_: "void", params: ["in *R0 a"])
+	table.assertEqStr(refusalOf(deep, asked: every()), expected: "Example.winmd: 'R256' stands in types more than 256 deep", label: "a chain of records")
+	var huge = MetadataModel.start()
+	_ = huge.record("BLOCK", fields: ["u1[500000000] bytes"])
+	_ = huge.record("MANY", fields: ["BLOCK[500000000] blocks"])
+	_ = huge.record("MOST", fields: ["MANY[500000000] many"])
+	huge.apis()
+	huge.function_("Big", returns_: "void", params: ["in *MOST a"])
+	let listing = converted(huge, asked: every())
+	Expect.equal(recordsText(listing).contains("struct MOST ! struct MOST has 'many', an array larger than any that the reader measures"), expected: true, message: recordsText(listing))
+end 'nesting and sizes that no compiler would take end the conversion or leave the record undecided'
+
+test 'a name that two namespaces hold is the one of the library that is given, and of none where that does not settle it'
+	var model = MetadataModel.start()
+	model.apis()
+	model.function_("Twice", returns_: "void", params: StringArray.create(0), library: "first.dll")
+	model.function_("Doubled", returns_: "void", params: StringArray.create(0), library: "first.dll")
+	model.constant("i4 SAME 1")
+	model.constant("i4 SPLIT 1")
+	model.apis("Example.Others")
+	model.function_("Twice", returns_: "void", params: ["in u4 a"], library: "SECOND.dll")
+	model.function_("Doubled", returns_: "void", params: StringArray.create(0), library: "FIRST")
+	model.constant("i4 SAME 1")
+	model.constant("i4 SPLIT 2")
+	let second = converted(model, asked: CMetadataAsked.patterns(["Twice"], libraries: ["second"]))
+	expectDeclared(second, name: "Twice", gives: "void Twice(unsigned int a) [a: _In_]")
+	let unsaid = "is declared by two namespaces of Example.winmd, of 'first.dll' and 'SECOND.dll', and no library is given to tell which is meant"
+	expectContested(converted(model, asked: askedPatterns(["Twice"])), name: "Twice", why: unsaid)
+	let neither = "is declared by two namespaces of Example.winmd, of 'first.dll' and 'SECOND.dll', and 'third.dll' does not tell which is meant"
+	expectContested(converted(model, asked: namesOf(["Twice"], libraries: ["third.dll"])), name: "Twice", why: neither)
+	let both = "is declared by two namespaces of Example.winmd, of 'first.dll' and 'FIRST', and 'first.dll' does not tell which is meant"
+	expectContested(converted(model, asked: CMetadataAsked.patterns(["Doubled"], libraries: ["first.dll"])), name: "Doubled", why: both)
+	table.assertEqStr(constantsText(converted(model, asked: askedPatterns(["S*"]))), expected: "SAME = 1 int\nSPLIT = ! is declared by two namespaces of Example.winmd with two values", label: "the constants")
+end 'a name that two namespaces hold is the one of the library that is given, and of none where that does not settle it'
+
+// expectContested holds that no declaration is to be written of a function, for the reason why.
+function expectContested(listing HeaderWithMacros, name String, why String)
+	let f = listing.declarations.functionAt(try listing.declarations.functionNamed(name) otherwise panic("no function {name}"))
+	match f.facts 'facts'
+		contested(said, _) then table.assertEqStr(said, expected: why, label: name)
+		noMetadata or
+		stated then panic("{name} is not contested")
+	end 'facts'
+end 'expectContested'
+
+test 'a function is found by the name that its library has it by, and one of the code page says its form of UTF-16'
+	var model = handleModel()
+	model.apis()
+	model.function_("Renamed=RenamedImport", returns_: "void", params: StringArray.create(0))
+	model.function_("SayA", returns_: "void", params: ["in PSTR text"])
+	model.function_("SayW", returns_: "void", params: ["in PWSTR text"])
+	model.function_("LoneA", returns_: "void", params: ["in PSTR text"])
+	let listing = converted(model, asked: askedNames(["RenamedImport", "SayA", "LoneA"]))
+	var forms = StringArray.create(0)
+	for f in listing.declarations.functions 'functions'
+		match f.facts 'facts'
+			stated(_, _, wideForm) then forms.push("{f.name} as {f.symbol}{wideFormText(wideForm)}")
+			noMetadata or
+			contested then panic("{f.name} has no facts")
+		end 'facts'
+	end 'functions'
+	table.assertEqStr(forms.joined(separator: "\n"), expected: "Renamed as RenamedImport\nSayA as SayA, SayW in UTF-16\nLoneA as LoneA", label: "the functions")
+end 'a function is found by the name that its library has it by, and one of the code page says its form of UTF-16'
+
+function wideFormText(form CWideForm) returns String
+	return match form 'form'
+		unnamed gives ""
+		named(name) gives ", {name} in UTF-16"
+	end 'form'
+end 'wideFormText'

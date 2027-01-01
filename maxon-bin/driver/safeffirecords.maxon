@@ -18,6 +18,11 @@ type GeneratedRecords
 		return Self{tests: tests, differences: differences, failures: failures}
 	end 'made'
 
+	// unlooked is a run with no library's file, which holds no record to anything and says so of a file of tests.
+	static function unlooked() returns Self
+		return Self.made(safeffigen.LayoutTests.unread("no library was looked into"), differences: "", failures: StringArray.create(0))
+	end 'unlooked'
+
 	// uncompared is a run that could not compare the records, with why.
 	static function uncompared(consumes why String) returns Self
 		let line = "{why}\n"
@@ -354,10 +359,14 @@ end 'compiledAlone'
 // comparedRecords is what the debug information of the library says of the records among wanted, which the run of plan writes.
 // written is the text that the declarations will hold, in which each line of a difference is placed, at path.
 function comparedRecords(plan DeclarationsPlan, wanted StringArray, written String, path String, options Options) returns GeneratedRecords
+	match plan.reading.library 'library'
+		file then break
+		stated then return GeneratedRecords.unlooked()
+	end 'library'
 	var request = requestOf(plan.line, reading: plan.reading)
 	request.standsInMarks = true
 	var alone as safeffigen.ForeignFile
-	match consumes safeffigen.generate(plan.reading.listing.clone(), library: readLibrary(plan.line, reading: plan.reading), request: request, bare: plan.bare.program) 'generated'
+	match consumes safeffigen.generate(plan.reading.listing.clone(), library: readLibrary(plan.reading), request: request, bare: plan.bare.program) 'generated'
 		written(file) then alone = file
 		refused(why) then return GeneratedRecords.uncompared("the records are not compared with the debug information: {why}")
 	end 'generated'
@@ -365,7 +374,7 @@ function comparedRecords(plan DeclarationsPlan, wanted StringArray, written Stri
 	let p = compiledAlone(path, text: alone.text.clone(), options: options, errs: errs)
 	if errs.count() > 0 then return GeneratedRecords.uncompared("the records are not compared with the debug information: the declarations do not compile by themselves: {table.itemAt(errs, at: 0).message}")
 	let declared = foreignLibraryTypes(p)
-	let findings = lookedUp(declaredLibraryTypes(p, types: declared), search: entrySearch(plan.line, library: plan.reading.library, options: options), disk: LibraryDisk.new())
+	let findings = entryFindings(declaredLibraryTypes(p, types: declared), plan: plan, options: options)
 	var places = cheader.HeaderPlaces.none()
 	places.add(plan.reading.listing.declarations)
 	var check = LayoutCheck.of(options.target, headers: places)
@@ -728,7 +737,7 @@ function testedFrom(d cheader.CDebugTypes, found RecordMatch, library String, p 
 	end 'fields'
 	var definedAt = ""
 	if let position = try d.placeOf(held.place) 'placed'
-		definedAt = " ({ast.lastComponent(position.file)}:{position.line})"
+		definedAt = " ({position.textIn(ast.lastComponent(position.file))})"
 	end 'placed'
 	let alignment = safeffigen.RecordAlignment.bytes(held.alignment) if held.isAlignmentKnown and not found.isAlignmentOpen else safeffigen.RecordAlignment.unknown
 	let offsets = records.offsetsOf(p, t: records.typeNamed(found.name), d: d, record: found.record)

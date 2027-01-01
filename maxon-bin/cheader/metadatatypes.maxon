@@ -1,0 +1,910 @@
+// The types of metadata as CTypes: each is converted where something that is converted first names it, once. A record that is
+// held by value is laid out then, and one that only a pointer leads to after what named it, so that a record may point back.
+
+// CMetadataNamed is what a type of the file was converted to.
+union CMetadataNamed implements Cloneable
+	// converting is a typedef whose field is being converted, which nothing below it may name.
+	converting
+	typedef(id CTypedefId)
+	record(id CRecordId)
+	enumeration(id CEnumId)
+	undecided(why CUndecidedId)
+end 'CMetadataNamed'
+
+// CMetadataShape is what a struct of one field that stands for a type of C is.
+enum CMetadataShape
+	handle
+	// wideText is a pointer to UTF-16, and codeText one to bytes of the code page of the machine.
+	wideText
+	codeText
+	other
+end 'CMetadataShape'
+
+// CMetadataTypedef is what the words of a parameter read of a typedef: its shape, and the function that ends what is of it.
+// CMetadataContest is why no one function of a name is meant, and the file names of the libraries of those of the name.
+type CMetadataContest implements Cloneable
+	var why as String
+	var libraries as StringArray
+
+	static function make(consumes why String, consumes libraries StringArray) returns CMetadataContest
+		return CMetadataContest{why: why, libraries: libraries}
+	end 'make'
+end 'CMetadataContest'
+
+// CMetadataUsable is a handle's record, and the name of the handle that C takes it for too.
+type CMetadataUsable
+	var record as Count
+	var other as String
+
+	static function make(record Count, consumes other String) returns CMetadataUsable
+		return CMetadataUsable{record: record, other: other}
+	end 'make'
+end 'CMetadataUsable'
+
+typealias CMetadataUsables = Array with CMetadataUsable
+
+type CMetadataTypedef implements Cloneable
+	var shape as CMetadataShape
+	var ender as CMetadataText
+
+	static function make(shape CMetadataShape, consumes ender CMetadataText) returns CMetadataTypedef
+		return CMetadataTypedef{shape: shape, ender: ender}
+	end 'make'
+end 'CMetadataTypedef'
+
+// CMetadataFill is how far a record is laid out, and for one that is, how many records deep it is.
+union CMetadataFill implements Cloneable
+	waiting(row objects.CliTypeRow)
+	filling
+	filled(depth Count)
+end 'CMetadataFill'
+
+// CMetadataPending is what was named and is still to be completed.
+union CMetadataPending implements Cloneable
+	record(id CRecordId)
+	delegate(signature CSignatureId, row objects.CliTypeRow, place Place)
+end 'CMetadataPending'
+
+typealias CMetadataPendings = Array with CMetadataPending
+
+// CMetadataWithin is the record whose fields are being converted, which the types nested in it are sought in.
+union CMetadataWithin
+	file
+	record(row objects.CliTypeRow)
+end 'CMetadataWithin'
+
+// CMetadataVariant is the type of a name that the target has, or the processors that have the name.
+union CMetadataVariant
+	taken(row objects.CliTypeRow)
+	elsewhere(processors Count)
+end 'CMetadataVariant'
+
+// CMetadataKind is what a type of the file is, by its flags and by what it extends.
+enum CMetadataKind
+	structure
+	enumeration
+	delegate
+	comInterface
+	other
+end 'CMetadataKind'
+
+// CMetadataMade is a type that is made once and that no type of the file is.
+union CMetadataMade
+	unmade
+	made(id Count)
+end 'CMetadataMade'
+
+// What baseNameOf gives for a type that extends none.
+let unnamedBase = ""
+
+// CMetadataReading is a conversion: the file, what was made of it, and what is still to be completed.
+type CMetadataReading
+	var metadata as objects.CliMetadata
+	var fileName as String
+	var processor as Count
+	var types as CTypes
+	// places holds the name of what declares each thing that has a place, one a line, which starts at each of lineStarts.
+	var places as ByteArray
+	var lineStarts as LineStarts
+	var functionRows as CMetadataRows
+	var constantRows as CMetadataRows
+	var enumRows as CMetadataRows
+	// named is by the rows of types, typedefs by the numbers of typedefs and fills by those of records.
+	var named as table.IntMap with CMetadataNamed
+	var typedefs as table.IntMap with CMetadataTypedef
+	var fills as table.IntMap with CMetadataFill
+	// holders is the namespace of the type of each name that was converted, of those that no type encloses.
+	var holders as table.StringMap with String
+	var pending as CMetadataPendings
+	// nesting is how many types are being converted that each holds the next.
+	var nesting as Count
+	var wideCharacter as CMetadataMade
+	var guid as CMetadataMade
+	var enumTypedefs as table.IntMap with Count
+	// handles are the typedefs of handles that a converted function names.
+	var handles as table.IntMap with bool
+	// importedRows are the functions that a library has by another name than theirs, by that name, and contested those that
+	// two namespaces hold, each by its row with why no declaration is written of it.
+	var importedRows as CMetadataRows
+	var contested as table.IntMap with CMetadataContest
+	// handleRecords are the records of the handles by their names, and usable those of the handles that the file says C takes
+	// for another too, by the other's name.
+	var handleRecords as table.StringMap with Count
+	var usable as CMetadataUsables
+	// unimported are the methods of the Apis that no library has, and unmade what was asked for and is not made.
+	var unimported as StringArray
+	var unmade as CUnmadeFunctions
+	var functions as CFunctions
+	var givenNames as CGivenNames
+	var functionIds as CNameIds
+	var macros as COwnMacros
+
+	static function start(consumes metadata objects.CliMetadata, consumes fileName String, cTarget CTarget, processor Count) returns CMetadataReading
+		return CMetadataReading{metadata: metadata, fileName: fileName, processor: processor, types: CTypes.new(cTarget), places: ByteArray.create(0), lineStarts: LineStarts.create(0), functionRows: CMetadataRows.none(), constantRows: CMetadataRows.none(), enumRows: CMetadataRows.none(), named: table.IntMap.new(), typedefs: table.IntMap.new(), fills: table.IntMap.new(), holders: table.StringMap.new(), pending: CMetadataPendings.create(0), nesting: 0, wideCharacter: CMetadataMade.unmade, guid: CMetadataMade.unmade, enumTypedefs: table.IntMap.new(), handles: table.IntMap.new(), importedRows: CMetadataRows.none(), contested: table.IntMap.new(), handleRecords: table.StringMap.new(), usable: CMetadataUsables.create(0), unimported: StringArray.create(0), unmade: CUnmadeFunctions.create(0), functions: CFunctions.create(0), givenNames: CGivenNames.new(), functionIds: CNameIds.new(), macros: COwnMacros.create(0)}
+	end 'start'
+
+	function finished(mutates self) returns HeaderWithMacros
+		let cTarget = types.cTarget
+		let unit = HeaderUnit.ofNames(cTarget, path: fileName.clone(), names: exchange(places, value: ByteArray.create(0)), lineStarts: exchange(lineStarts, value: LineStarts.create(0)))
+		let declarations = HeaderDeclarations.converted(unit, types: exchange(types, value: CTypes.new(cTarget)), functions: exchange(functions, value: CFunctions.create(0)), givenNames: exchange(givenNames, value: CGivenNames.new()), functionIds: exchange(functionIds, value: CNameIds.new()), usableAs: self.usableRecords())
+		return HeaderWithMacros.make(declarations, macros: exchange(macros, value: COwnMacros.create(0)), unmade: exchange(unmade, value: CUnmadeFunctions.create(0)))
+	end 'finished'
+
+	// place is a new one, whose position names what declares it.
+	function place(mutates self, name String) returns Place
+		let start = places.count()
+		lineStarts.push(start)
+		places.appendString(shownName(name))
+		places.push('\n')
+		return try table.successor(start) as Place otherwise panic("cheader: more names of metadata than places")
+	end 'place'
+
+	function enter(mutates self, name String) throws objects.CliFault
+		if nesting >= mostNesting then throw objects.CliFault.unread("'{shownName(name)}' stands in types more than {mostNesting} deep")
+		nesting = table.successor(nesting)
+	end 'enter'
+
+	function leave(mutates self)
+		nesting = table.predecessor(nesting)
+	end 'leave'
+end 'CMetadataReading'
+
+// The types that signatures spell.
+extension CMetadataReading
+	function undecidedType(mutates self, kind CUndecidedKind, subject String, why String, place Place) returns CTypeId
+		let reason = types.note(kind, subject: subject, why: why, place: place)
+		return types.pushNode(CTypeForm.undecided(reason))
+	end 'undecidedType'
+
+	function noMaxonType(mutates self, subject String, place Place) returns CTypeId
+		return self.undecidedType(CUndecidedKind.noMaxonType, subject: subject, why: "", place: place)
+	end 'noMaxonType'
+
+	function numberType(mutates self, integer CInteger) returns CTypeId
+		return types.pushNode(CTypeForm.integer(integer))
+	end 'numberType'
+
+	function pointerTo(mutates self, to CTypeId) returns CTypeId
+		return types.pushNode(CTypeForm.pointer(to))
+	end 'pointerTo'
+
+	function pointerToUnit(mutates self, integer CInteger, isRead bool) returns CTypeId
+		var unit = self.numberType(integer)
+		if isRead then unit = self.constOf(unit)
+		return self.pointerTo(unit)
+	end 'pointerToUnit'
+
+	// constOf is the type as one that C only reads.
+	function constOf(mutates self, id CTypeId) returns CTypeId
+		let held = types.node(id).clone()
+		var qualifiers = held.qualifiers.clone()
+		qualifiers.isConst = true
+		return types.pushNode(held.form.clone(), qualifiers: qualifiers)
+	end 'constOf'
+
+	function typeOf(mutates self, spelled objects.CliTypes, at objects.CliTypeAt, within CMetadataWithin, place Place) returns CTypeId throws objects.CliFault
+		let form = table.itemAt(spelled, at: at as Count).clone()
+		match form 'form'
+			nothing then return types.pushNode(CTypeForm.void)
+			boolean then return self.numberType(CInteger.boolean)
+			character then return self.wideCharacterType()
+			integer(bytes, isSigned) then return self.numberType(integerOfWidth(bytes, isSigned: isSigned))
+			real(isSingle) then return types.pushNode(CTypeForm.float32 if isSingle else CTypeForm.float64)
+			nativeInteger(isSigned) then return self.numberType(integerOfWidth(target.u64FieldBytes, isSigned: isSigned))
+			text then return self.noMaxonType("System.String", place: place)
+			pointer(to) then return try self.pointerType(spelled, to: to, within: within, place: place)
+			valueType(token) then return try self.namedTypeOf(token, within: within, place: place)
+			classType(token) then return try self.namedTypeOf(token, within: within, place: place)
+			array(element, rank, sizes, lowerBounds) then return try self.arrayType(spelled, element: element, rank: rank, sizes: sizes, lowerBounds: lowerBounds, within: within, place: place)
+			unread(why) then return self.noMaxonType(why, place: place)
+		end 'form'
+	end 'typeOf'
+
+	function pointerType(mutates self, spelled objects.CliTypes, to objects.CliTypeAt, within CMetadataWithin, place Place) returns CTypeId throws objects.CliFault
+		let behind = try self.typeOf(spelled, at: to, within: within, place: place)
+		return self.pointerTo(behind)
+	end 'pointerType'
+
+	// arrayType is an array of one written length, which alone C has.
+	function arrayType(mutates self, spelled objects.CliTypes, element objects.CliTypeAt, rank Count, sizes objects.CliSizes, lowerBounds objects.CliLowerBounds, within CMetadataWithin, place Place) returns CTypeId throws objects.CliFault
+		let each = try self.typeOf(spelled, at: element, within: within, place: place)
+		if rank != 1 or sizes.count() != 1 then return self.noMaxonType("an array of another shape than one written length", place: place)
+		for bound in lowerBounds 'bounds'
+			if bound != 0 then return self.noMaxonType("an array that does not count from 0", place: place)
+		end 'bounds'
+		return types.pushNode(CTypeForm.array(each, length: CArrayLength.exactly(table.itemAt(sizes, at: 0))))
+	end 'arrayType'
+
+	function namedTypeOf(mutates self, token objects.CliTypeToken, within CMetadataWithin, place Place) returns CTypeId throws objects.CliFault
+		match token 'token'
+			typeDef(row) then return try self.chosenType(objects.CliTypeRows from [row], within: within, place: place)
+			typeRef(row) then return try self.referencedType(row, within: within, place: place)
+			typeSpec then return self.noMaxonType("a generic type", place: place)
+		end 'token'
+	end 'namedTypeOf'
+
+	function referencedType(mutates self, row objects.CliTypeRefRow, within CMetadataWithin, place Place) returns CTypeId throws objects.CliFault
+		let resolved = try metadata.resolveTypeRef(row)
+		match resolved 'resolved'
+			defined(rows) then return try self.chosenType(rows, within: within, place: place)
+			otherAssembly(assembly) then return try self.foreignType(row, holder: "the assembly {assembly}", place: place)
+			otherModule(moduleName) then return try self.foreignType(row, holder: "the module {moduleName}", place: place)
+			exported then return try self.foreignType(row, holder: "another file, which exports it", place: place)
+		end 'resolved'
+	end 'referencedType'
+
+	// foreignType is a type that the file names and does not define, of which System.Guid alone is known.
+	function foreignType(mutates self, row objects.CliTypeRefRow, holder String, place Place) returns CTypeId throws objects.CliFault
+		let reference = try metadata.typeRefAt(row)
+		if reference.namespace == "System" and reference.name == "Guid" then return try self.guidType()
+		var subject = reference.name.clone()
+		if not reference.namespace.isEmpty() then subject = "{reference.namespace}.{reference.name}"
+		return self.undecidedType(CUndecidedKind.contents, subject: subject, why: "is a type of {holder}, which the file does not define", place: place)
+	end 'foreignType'
+
+	// firstCandidate is the first type of a name, or the first one that the record being converted encloses.
+	function firstCandidate(candidates objects.CliTypeRows, within CMetadataWithin) returns objects.CliTypeRow
+		match within 'within'
+			record(holder) then return self.nestedIn(holder, candidates: candidates)
+			file then return table.itemAt(candidates, at: 0)
+		end 'within'
+	end 'firstCandidate'
+
+	function nestedIn(holder objects.CliTypeRow, candidates objects.CliTypeRows) returns objects.CliTypeRow
+		for candidate in candidates 'candidates'
+			let outer = try metadata.enclosingTypeOf(candidate) otherwise continue 'candidates'
+			if outer == holder then return candidate
+		end 'candidates'
+		return table.itemAt(candidates, at: 0)
+	end 'nestedIn'
+
+	// chosenType is the type of those of a name that the target has.
+	function chosenType(mutates self, candidates objects.CliTypeRows, within CMetadataWithin, place Place) returns CTypeId throws objects.CliFault
+		let first = self.firstCandidate(candidates, within: within)
+		let variant = try self.variantOf(first, within: within)
+		match variant 'variant'
+			taken(row) then return try self.rowType(row)
+			elsewhere(processors) then return self.undecidedType(CUndecidedKind.contents, subject: shownName((try metadata.typeAt(first)).name), why: "is only for {processorNames(processors)}", place: place)
+		end 'variant'
+	end 'chosenType'
+
+	// variantOf is the type of the name of row that the target has.
+	function variantOf(mutates self, row objects.CliTypeRow, within CMetadataWithin) returns CMetadataVariant throws objects.CliFault
+		let definition = try metadata.typeAt(row)
+		var siblings = metadata.typesNamed(definition.namespace, name: definition.name)
+		if self.isNested(row) 'nested'
+			let outer = try metadata.enclosingTypeOf(row) otherwise panic("cheader: a nested type that nothing encloses")
+			let holder = try self.holderOf(outer, within: within, name: definition.name)
+			match holder 'holder'
+				taken(chosen) then siblings = try self.nestedSiblings(chosen, definition: definition)
+				elsewhere(processors) then return CMetadataVariant.elsewhere(processors)
+			end 'holder'
+		end 'nested'
+		var processors = 0 as Count
+		for sibling in siblings 'siblings'
+			let has = try self.processorsOf(objects.CliOwner.typeDef(sibling))
+			if (has and processor) != 0 then return CMetadataVariant.taken(sibling)
+			processors = processors or has
+		end 'siblings'
+		return CMetadataVariant.elsewhere(processors)
+	end 'variantOf'
+
+	// variantNamed is the type of the file that the target has of what a token names: none for one of elsewhere or a generic one.
+	function variantNamed(mutates self, token objects.CliTypeToken) returns CMetadataVariant throws objects.CliFault
+		match token 'token'
+			typeDef(row) then return try self.variantOf(row, within: CMetadataWithin.file)
+			typeRef(row) then return try self.variantReferenced(row)
+			typeSpec then return CMetadataVariant.elsewhere(0)
+		end 'token'
+	end 'variantNamed'
+
+	function variantReferenced(mutates self, row objects.CliTypeRefRow) returns CMetadataVariant throws objects.CliFault
+		let resolved = try metadata.resolveTypeRef(row)
+		match resolved 'resolved'
+			defined(found) then return try self.variantOf(table.itemAt(found, at: 0), within: CMetadataWithin.file)
+			otherAssembly or
+			otherModule or
+			exported then return CMetadataVariant.elsewhere(0)
+		end 'resolved'
+	end 'variantReferenced'
+
+	// holderOf is the type that a nested one is sought in: the record that is being converted where that encloses it by name,
+	// and else what the target has of the one that does.
+	function holderOf(mutates self, outer objects.CliTypeRow, within CMetadataWithin, name String) returns CMetadataVariant throws objects.CliFault
+		let enclosing = try self.sameNamedWithin(outer, within: within)
+		match enclosing 'enclosing'
+			record(converting) then return CMetadataVariant.taken(converting)
+			file then break
+		end 'enclosing'
+		try self.enter(name)
+		let found = try self.variantOf(outer, within: CMetadataWithin.file)
+		self.leave()
+		return found
+	end 'holderOf'
+
+	// sameNamedWithin is the record that is being converted where that has the name of outer, and else the file.
+	function sameNamedWithin(outer objects.CliTypeRow, within CMetadataWithin) returns CMetadataWithin throws objects.CliFault
+		match within 'within'
+			record(converting) then return try self.namedAlike(converting, outer: outer)
+			file then return CMetadataWithin.file
+		end 'within'
+	end 'sameNamedWithin'
+
+	function namedAlike(converting objects.CliTypeRow, outer objects.CliTypeRow) returns CMetadataWithin throws objects.CliFault
+		let isAlike = try self.isSameName(converting, other: outer)
+		if not isAlike then return CMetadataWithin.file
+		return CMetadataWithin.record(converting)
+	end 'namedAlike'
+
+	function nestedSiblings(row objects.CliTypeRow, definition objects.CliTypeDef) returns objects.CliTypeRows throws objects.CliFault
+		var siblings = objects.CliTypeRows.create(0)
+		for nested in metadata.nestedTypesOf(row) 'nested'
+			let held = try metadata.typeAt(nested)
+			if held.name == definition.name and held.namespace == definition.namespace then siblings.push(nested)
+		end 'nested'
+		return siblings
+	end 'nestedSiblings'
+
+	function isSameName(row objects.CliTypeRow, other objects.CliTypeRow) returns bool throws objects.CliFault
+		let name = (try metadata.typeAt(row)).name.clone()
+		return name == (try metadata.typeAt(other)).name
+	end 'isSameName'
+
+	function isNested(row objects.CliTypeRow) returns bool
+		return try (metadata.enclosingTypeOf(row) != row) otherwise false
+	end 'isNested'
+
+	// wideCharacterType is the target's `wchar_t`.
+	function wideCharacterType(mutates self) returns CTypeId
+		match wideCharacter 'made'
+			made(id) then return types.pushNode(CTypeForm.typedef(try id as CTypedefId otherwise panic("cheader: a typedef past its range")))
+			unmade then return self.makeWideCharacter()
+		end 'made'
+	end 'wideCharacterType'
+
+	function makeWideCharacter(mutates self) returns CTypeId
+		let name = CWideCharacter.wcharT.rawValue
+		let behind = self.numberType(CInteger.unsignedShort)
+		let place = self.place(name)
+		let id = types.pushTypedef(CTypedef.make(name.clone(), typeId: behind, place: place, alignment: CAlignment.natural))
+		wideCharacter = CMetadataMade.made(id as Count)
+		return types.pushNode(CTypeForm.typedef(id))
+	end 'makeWideCharacter'
+
+	// guidType is the record that System.Guid is, which C calls GUID.
+	function guidType(mutates self) returns CTypeId throws objects.CliFault
+		match guid 'made'
+			made(id) then return types.pushNode(CTypeForm.record(try id as CRecordId otherwise panic("cheader: a record past its range")))
+			unmade then return try self.makeGuid()
+		end 'made'
+	end 'guidType'
+
+	function makeGuid(mutates self) returns CTypeId throws objects.CliFault
+		let name = "GUID"
+		let place = self.place(name)
+		if holders.has(name) then return self.clashingType(name, namespace: "System", place: place)
+		holders.insert(name.clone(), value: "System")
+		let id = types.pushRecord(CRecord.named(name.clone(), isUnion: false, place: place))
+		guid = CMetadataMade.made(id as Count)
+		var members = CMembers.create(0)
+		members.push(CMember.make("Data1", typeId: self.numberType(CInteger.unsignedInt), place: place))
+		members.push(CMember.make("Data2", typeId: self.numberType(CInteger.unsignedShort), place: place))
+		members.push(CMember.make("Data3", typeId: self.numberType(CInteger.unsignedShort), place: place))
+		let byte = self.numberType(CInteger.unsignedChar)
+		members.push(CMember.make("Data4", typeId: types.pushNode(CTypeForm.array(byte, length: CArrayLength.exactly(8))), place: place))
+		try self.layOutMembers(id, members: members, packing: CPacking.target, statedSize: 0, fault: CBlame.clean)
+		return types.pushNode(CTypeForm.record(id))
+	end 'makeGuid'
+
+	function clashingType(mutates self, name String, namespace String, place Place) returns CTypeId
+		let other = holders.getOr(name, fallback: "").clone()
+		return self.undecidedType(CUndecidedKind.contents, subject: shownName(name), why: "is a type of both {other} and {namespace}, and a file has one type of a name", place: place)
+	end 'clashingType'
+end 'CMetadataReading'
+
+function integerOfWidth(bytes target.FieldBytes, isSigned bool) returns CInteger
+	return match bytes 'bytes'
+		1 gives CInteger.signedChar if isSigned else CInteger.unsignedChar
+		2 gives CInteger.signedShort if isSigned else CInteger.unsignedShort
+		4 gives CInteger.signedInt if isSigned else CInteger.unsignedInt
+		8 gives CInteger.signedLongLong if isSigned else CInteger.unsignedLongLong
+		default panic("cheader: a number of {bytes} bytes in metadata")
+	end 'bytes'
+end 'integerOfWidth'
+
+// The types that the file defines.
+extension CMetadataReading
+	function kindOf(row objects.CliTypeRow) returns CMetadataKind throws objects.CliFault
+		if (try metadata.typeAt(row)).isInterface() then return CMetadataKind.comInterface
+		let base = try self.baseNameOf(row)
+		if base == "System.ValueType" then return CMetadataKind.structure
+		if base == "System.Enum" then return CMetadataKind.enumeration
+		if base == "System.MulticastDelegate" then return CMetadataKind.delegate
+		return CMetadataKind.other
+	end 'kindOf'
+
+	// baseNameOf is the name, with its namespace, of the type that a type extends, or unnamedBase.
+	function baseNameOf(row objects.CliTypeRow) returns String throws objects.CliFault
+		let base = try metadata.baseTypeOf(row) otherwise return unnamedBase
+		match base 'base'
+			typeRef(reference) then return try self.referenceName(reference)
+			typeDef(definition) then return try self.definitionName(definition)
+			typeSpec then return unnamedBase
+		end 'base'
+	end 'baseNameOf'
+
+	function referenceName(row objects.CliTypeRefRow) returns String throws objects.CliFault
+		let held = try metadata.typeRefAt(row)
+		return "{held.namespace}.{held.name}"
+	end 'referenceName'
+
+	function definitionName(row objects.CliTypeRow) returns String throws objects.CliFault
+		let held = try metadata.typeAt(row)
+		return "{held.namespace}.{held.name}"
+	end 'definitionName'
+
+	function instanceFieldsOf(row objects.CliTypeRow) returns objects.CliFieldRows throws objects.CliFault
+		var found = objects.CliFieldRows.create(0)
+		for field in metadata.fieldsOf(row) 'fields'
+			let held = try metadata.fieldAt(field)
+			if not held.isStatic() then found.push(field)
+		end 'fields'
+		return found
+	end 'instanceFieldsOf'
+
+	// isTypedefStruct is whether a struct is one field that stands for a type of C.
+	function isTypedefStruct(row objects.CliTypeRow) returns bool throws objects.CliFault
+		let kind = try self.kindOf(row)
+		if kind != CMetadataKind.structure then return false
+		let attributes = try CMetadataAttributes.of(metadata, owner: objects.CliOwner.typeDef(row))
+		if not attributes.has(nativeTypedefAttribute) and not attributes.has(metadataTypedefAttribute) then return false
+		return (try self.instanceFieldsOf(row)).count() == 1
+	end 'isTypedefStruct'
+
+	// typedefShape is the shape of a struct that isTypedefStruct.
+	function typedefShape(row objects.CliTypeRow) returns CMetadataShape throws objects.CliFault
+		let attributes = try CMetadataAttributes.of(metadata, owner: objects.CliOwner.typeDef(row))
+		let ender = try attributes.text(metadata, name: raiiFreeAttribute)
+		let isEnded = match ender 'ender'
+			stated gives true
+			unstated gives false
+		end 'ender'
+		let signature = try metadata.fieldTypeOf(table.itemAt(try self.instanceFieldsOf(row), at: 0))
+		match table.itemAt(signature.types, at: signature.root as Count) 'field'
+			pointer(to) then return pointerShape(table.itemAt(signature.types, at: to as Count), isEnded: isEnded)
+			nativeInteger then return CMetadataShape.handle if isEnded or attributes.has(invalidHandleAttribute) else CMetadataShape.other
+			nothing or
+			boolean or
+			character or
+			integer or
+			real or
+			text or
+			valueType or
+			classType or
+			array or
+			unread then return CMetadataShape.other
+		end 'field'
+	end 'typedefShape'
+
+	// rowType is a type that names what the type of a row is, which is converted the first time.
+	function rowType(mutates self, row objects.CliTypeRow) returns CTypeId throws objects.CliFault
+		if named.has(row as Count) then return try self.convertedType(row)
+		let definition = try metadata.typeAt(row)
+		let place = self.place(definition.name)
+		if not self.isNested(row) 'top'
+			if holders.has(definition.name) and holders.getOr(definition.name, fallback: "") != definition.namespace 'clash'
+				let clashing = self.clashingType(definition.name, namespace: definition.namespace, place: place)
+				let why = try types.undecidedOf(clashing) otherwise panic("cheader: a clash with no reason")
+				named.insert(row as Count, value: CMetadataNamed.undecided(why))
+				return clashing
+			end 'clash'
+			holders.insert(definition.name.clone(), value: definition.namespace.clone())
+		end 'top'
+		let kind = try self.kindOf(row)
+		match kind 'kind'
+			structure then return try self.structureType(row, definition: definition, place: place)
+			enumeration then return try self.enumType(row, name: definition.name, place: place)
+			delegate then return self.delegateType(row, name: definition.name, place: place)
+			comInterface then return self.unknownRow(row, name: definition.name, why: "is a COM interface, which no declaration can name", place: place)
+			other then return self.unknownRow(row, name: definition.name, why: "is a class, which no declaration can name", place: place)
+		end 'kind'
+	end 'rowType'
+
+	// convertedType is a type that names what a row was converted to.
+	function convertedType(mutates self, row objects.CliTypeRow) returns CTypeId throws objects.CliFault
+		let held = named.expect(row as Count, what: "cheader: a converted type").clone()
+		match held 'held'
+			converting then throw objects.CliFault.unread("'{shownName((try metadata.typeAt(row)).name)}' holds itself")
+			typedef(id) then return types.pushNode(CTypeForm.typedef(id))
+			record(id) then return types.pushNode(CTypeForm.record(id))
+			enumeration(id) then return types.pushNode(CTypeForm.enumeration(id))
+			undecided(why) then return types.pushNode(CTypeForm.undecided(why))
+		end 'held'
+	end 'convertedType'
+
+	function unknownRow(mutates self, row objects.CliTypeRow, name String, why String, place Place) returns CTypeId
+		let reason = types.note(CUndecidedKind.contents, subject: shownName(name), why: why, place: place)
+		named.insert(row as Count, value: CMetadataNamed.undecided(reason))
+		return types.pushNode(CTypeForm.undecided(reason))
+	end 'unknownRow'
+
+	function structureType(mutates self, row objects.CliTypeRow, definition objects.CliTypeDef, place Place) returns CTypeId throws objects.CliFault
+		let isTypedef = try self.isTypedefStruct(row)
+		if isTypedef then return try self.typedefStruct(row, name: definition.name, place: place)
+		return try self.declareRecord(row, definition: definition, place: place)
+	end 'structureType'
+
+	function typedefStruct(mutates self, row objects.CliTypeRow, name String, place Place) returns CTypeId throws objects.CliFault
+		named.insert(row as Count, value: CMetadataNamed.converting)
+		try self.enter(name)
+		let shape = try self.typedefShape(row)
+		let typeId = try self.typedefTarget(row, shape: shape, name: name, place: place)
+		self.leave()
+		let attributes = try CMetadataAttributes.of(metadata, owner: objects.CliOwner.typeDef(row))
+		let ender = try attributes.text(metadata, name: raiiFreeAttribute)
+		let id = types.pushTypedef(CTypedef.make(name.clone(), typeId: typeId, place: place, alignment: CAlignment.natural))
+		typedefs.insert(id as Count, value: CMetadataTypedef.make(shape, ender: ender.clone()))
+		if shape == CMetadataShape.handle then try self.keepUsable(attributes, typeId: typeId, name: name)
+		named.insert(row as Count, value: CMetadataNamed.typedef(id))
+		return types.pushNode(CTypeForm.typedef(id))
+	end 'typedefStruct'
+
+	// typedefTarget is the type that a typedef of a shape is a name of. A handle's is a pointer to a record of the name that is
+	// never defined.
+	function typedefTarget(mutates self, row objects.CliTypeRow, shape CMetadataShape, name String, place Place) returns CTypeId throws objects.CliFault
+		match shape 'shape'
+			handle then return self.handleType(name, place: place)
+			wideText then return self.pointerToWide()
+			codeText then return self.pointerToUnit(CInteger.plainChar, isRead: false)
+			other then return try self.fieldTypeIn(table.itemAt(try self.instanceFieldsOf(row), at: 0), within: CMetadataWithin.file, place: place)
+		end 'shape'
+	end 'typedefTarget'
+
+	// keepUsable keeps what the file says of a handle that C takes for another.
+	function keepUsable(mutates self, attributes CMetadataAttributes, typeId CTypeId, name String) throws objects.CliFault
+		let to = try types.pointedAt(typeId) otherwise return
+		let record = try types.recordOf(to) otherwise return
+		handleRecords.insert(name.clone(), value: record as Count)
+		let other = try attributes.text(metadata, name: alsoUsableAttribute)
+		match other 'said'
+			stated(value) then usable.push(CMetadataUsable.make(record as Count, other: value.clone()))
+			unstated then break
+		end 'said'
+	end 'keepUsable'
+
+	// usableRecords are the pairs of handles that were both converted.
+	function usableRecords() returns CUsableRecords
+		var pairs = CUsableRecords.new()
+		for held in usable 'handles'
+			if handleRecords.has(held.other) then pairs.insert(held.record, value: handleRecords.getOr(held.other, fallback: 0))
+		end 'handles'
+		return pairs
+	end 'usableRecords'
+
+	function handleType(mutates self, name String, place Place) returns CTypeId
+		let record = types.pushRecord(CRecord.named(name.clone(), isUnion: false, place: place))
+		let behind = types.pushNode(CTypeForm.record(record))
+		return self.pointerTo(behind)
+	end 'handleType'
+
+	function pointerToWide(mutates self) returns CTypeId
+		let unit = self.wideCharacterType()
+		return self.pointerTo(unit)
+	end 'pointerToWide'
+
+	function fieldTypeIn(mutates self, field objects.CliFieldRow, within CMetadataWithin, place Place) returns CTypeId throws objects.CliFault
+		let signature = try metadata.fieldTypeOf(field)
+		return try self.typeOf(signature.types, at: signature.root, within: within, place: place)
+	end 'fieldTypeIn'
+
+	// underlyingOf is the integer type of an enum, which its one field that is no static one has.
+	function underlyingOf(row objects.CliTypeRow, name String) returns CInteger throws objects.CliFault
+		let held = try self.instanceFieldsOf(row)
+		if held.count() != 1 then throw noInteger(name)
+		let signature = try metadata.fieldTypeOf(table.itemAt(held, at: 0))
+		match table.itemAt(signature.types, at: signature.root as Count) 'underlying'
+			integer(bytes, isSigned) then return integerOfWidth(bytes, isSigned: isSigned)
+			nothing or
+			boolean or
+			character or
+			real or
+			nativeInteger or
+			text or
+			pointer or
+			valueType or
+			classType or
+			array or
+			unread then throw noInteger(name)
+		end 'underlying'
+	end 'underlyingOf'
+
+	function enumType(mutates self, row objects.CliTypeRow, name String, place Place) returns CTypeId throws objects.CliFault
+		var made = CEnum.named(name.clone(), place: place)
+		made.isDefined = true
+		made.integer = try self.underlyingOf(row, name: name)
+		let isSigned = made.integer.isSigned(types.cTarget)
+		for field in metadata.fieldsOf(row) 'fields'
+			let member = try metadata.fieldAt(field)
+			if not member.isLiteral() then continue 'fields'
+			let value = try self.memberValue(field, name: member.name)
+			made.enumerators.push(CEnumerator.make(member.name.clone(), value: wideValue(value, isSigned: isSigned), place: place))
+		end 'fields'
+		let id = types.pushEnum(made)
+		named.insert(row as Count, value: CMetadataNamed.enumeration(id))
+		return types.pushNode(CTypeForm.enumeration(id))
+	end 'enumType'
+
+	function memberValue(field objects.CliFieldRow, name String) returns Count throws objects.CliFault
+		let owner = objects.CliOwner.field(field)
+		if not metadata.hasConstant(owner) then throw objects.CliFault.unread("'{shownName(name)}' of an enum has no value")
+		let value = try metadata.constantOf(owner)
+		match value 'value'
+			integer(bits, _, _) then return bits
+			boolean or
+			character or
+			real or
+			text or
+			nullReference or
+			unread then throw objects.CliFault.unread("'{shownName(name)}' of an enum has a value that is no number")
+		end 'value'
+	end 'memberValue'
+
+	// delegateType is a typedef of a pointer to a function, whose signature is completed later: one may name itself.
+	function delegateType(mutates self, row objects.CliTypeRow, name String, place Place) returns CTypeId
+		let nothing = types.pushNode(CTypeForm.void)
+		let signature = types.pushSignature(CSignature.make(nothing, parameters: CParameters.create(0), isVariadic: false, hasPrototype: true))
+		let body = types.pushNode(CTypeForm.function(signature))
+		let address = self.pointerTo(body)
+		let id = types.pushTypedef(CTypedef.make(name.clone(), typeId: address, place: place, alignment: CAlignment.natural))
+		named.insert(row as Count, value: CMetadataNamed.typedef(id))
+		pending.push(CMetadataPending.delegate(signature, row: row, place: place))
+		return types.pushNode(CTypeForm.typedef(id))
+	end 'delegateType'
+
+	function declareRecord(mutates self, row objects.CliTypeRow, definition objects.CliTypeDef, place Place) returns CTypeId throws objects.CliFault
+		let isUnion = try self.isUnionLayout(row, definition: definition)
+		let id = types.pushRecord(CRecord.named(definition.name.clone(), isUnion: isUnion, place: place))
+		named.insert(row as Count, value: CMetadataNamed.record(id))
+		fills.insert(id as Count, value: CMetadataFill.waiting(row))
+		pending.push(CMetadataPending.record(id))
+		return types.pushNode(CTypeForm.record(id))
+	end 'declareRecord'
+
+	// isUnionLayout is whether each field of an explicit layout stands at the start.
+	function isUnionLayout(row objects.CliTypeRow, definition objects.CliTypeDef) returns bool throws objects.CliFault
+		if not definition.isExplicitLayout() then return false
+		for field in try self.instanceFieldsOf(row) 'fields'
+			let offset = try self.offsetOf(field)
+			if offset != 0 then return false
+		end 'fields'
+		return true
+	end 'isUnionLayout'
+
+	// offsetOf is where a field of an explicit layout stands, which the format has each of them say.
+	function offsetOf(field objects.CliFieldRow) returns Count throws objects.CliFault
+		let offset = try metadata.offsetOf(field) otherwise 'unsaid'
+			throw objects.CliFault.unread("'{shownName((try metadata.fieldAt(field)).name)}' of a type of an explicit layout says no offset")
+		end 'unsaid'
+		return offset
+	end 'offsetOf'
+end 'CMetadataReading'
+
+// pointerShape is the shape of a typedef struct over a pointer to behind.
+function pointerShape(behind objects.CliType, isEnded bool) returns CMetadataShape
+	return match behind 'behind'
+		nothing gives CMetadataShape.handle
+		character gives CMetadataShape.handle if isEnded else CMetadataShape.wideText
+		integer(bytes, _) gives CMetadataShape.codeText if bytes == 1 else CMetadataShape.other
+		boolean or
+		real or
+		nativeInteger or
+		text or
+		pointer or
+		valueType or
+		classType or
+		array or
+		unread gives CMetadataShape.other
+	end 'behind'
+end 'pointerShape'
+
+function noInteger(name String) returns objects.CliFault
+	return objects.CliFault.unread("the enum '{shownName(name)}' has no one field of an integer")
+end 'noInteger'
+
+// The layouts of records.
+extension CMetadataReading
+	function completePending(mutates self) throws objects.CliFault
+		var at = 0 as Count
+		while at < pending.count() 'pending'
+			let held = table.itemAt(pending, at: at).clone()
+			match held 'held'
+				record(id) then try self.fill(id)
+				delegate(signature, row, place) then try self.completeDelegate(signature, row: row, place: place)
+			end 'held'
+			at = table.successor(at)
+		end 'pending'
+	end 'completePending'
+
+	// fill lays a record out, unless it is laid out or is one that the file defines no fields of.
+	function fill(mutates self, id CRecordId) throws objects.CliFault
+		if not fills.has(id as Count) then return
+		let held = fills.expect(id as Count, what: "cheader: a record that is filled").clone()
+		match held 'held'
+			filled then return
+			filling then throw objects.CliFault.unread("{types.recordText(id)} holds itself")
+			waiting(row) then try self.fillWaiting(id, row: row)
+		end 'held'
+	end 'fill'
+
+	function fillWaiting(mutates self, id CRecordId, row objects.CliTypeRow) throws objects.CliFault
+		fills.insert(id as Count, value: CMetadataFill.filling)
+		try self.enter(types.recordAt(id).tag.clone())
+		try self.layOut(id, row: row)
+		self.leave()
+	end 'fillWaiting'
+
+	// fillHeld lays out the record that a value of the type holds, which its own layout takes.
+	function fillHeld(mutates self, typeId CTypeId) throws objects.CliFault
+		let record = try types.recordWithin(typeId) otherwise return
+		try self.fill(record)
+	end 'fillHeld'
+
+	function layOut(mutates self, id CRecordId, row objects.CliTypeRow) throws objects.CliFault
+		let place = types.recordAt(id).place
+		var members = CMembers.create(0)
+		var fault = CBlame.clean
+		let definition = try metadata.typeAt(row)
+		let isOffset = definition.isExplicitLayout() and not types.recordAt(id).isUnion
+		for field in try self.instanceFieldsOf(row) 'fields'
+			let held = try metadata.fieldAt(field)
+			let attributes = try CMetadataAttributes.of(metadata, owner: objects.CliOwner.field(field))
+			let bits = try attributes.text(metadata, name: bitfieldAttribute)
+			match bits 'bits'
+				stated(name) then blame(fault, why: "has a bit field, '{shownName(name)}'", place: place)
+				unstated then break
+			end 'bits'
+			if isOffset then try self.blameOffset(field, name: held.name, fault: fault, place: place)
+			var typeId = try self.fieldTypeIn(field, within: CMetadataWithin.record(row), place: place)
+			try self.fillHeld(typeId)
+			if attributes.has(flexibleAttribute) then typeId = try self.flexibleTail(typeId, name: held.name, record: id)
+			members.push(CMember.make(held.name.clone(), typeId: typeId, place: place))
+		end 'fields'
+		var packing = CPacking.target
+		var statedSize = 0 as Count
+		if let layout = try metadata.layoutOf(row) 'stated'
+			statedSize = layout.classSize
+			packing = packingOf(layout.packingSize)
+		end 'stated'
+		try self.layOutMembers(id, members: members, packing: packing, statedSize: statedSize, fault: fault)
+	end 'layOut'
+
+	// blameOffset makes a record undecided whose layout gives a field a place that no member of C has.
+	function blameOffset(field objects.CliFieldRow, name String, mutates fault CBlame, place Place) throws objects.CliFault
+		let offset = try self.offsetOf(field)
+		if offset != 0 then blame(fault, why: "has '{shownName(name)}' at byte {offset}, a place of its own, which no declaration of C's gives a member", place: place)
+	end 'blameOffset'
+
+	// flexibleTail is an array of no written length of the elements of the array that the file writes for it.
+	function flexibleTail(mutates self, typeId CTypeId, name String, record CRecordId) returns CTypeId throws objects.CliFault
+		let element = try types.elementOf(typeId) otherwise 'scalar'
+			throw objects.CliFault.unread("'{shownName(name)}' of {types.recordText(record)} is a flexible array, and no array")
+		end 'scalar'
+		return types.pushNode(CTypeForm.array(element, length: CArrayLength.unwritten))
+	end 'flexibleTail'
+
+	// layOutMembers gives a record its members as a header's are laid out, or the reason why its layout is not known.
+	function layOutMembers(mutates self, id CRecordId, members CMembers, packing CPacking, statedSize Count, fault CBlame) throws objects.CliFault
+		var held = types.recordAt(id).clone()
+		held.isDefined = true
+		var names = CMemberNames.create(0)
+		var depth = 0 as Count
+		for member in members 'names'
+			names.push(CMemberName.named(member.name.clone()))
+			depth = max(depth, self.depthOf(member.typeId))
+		end 'names'
+		held.memberNames = names
+		// What reads a record walks into the records that it holds, so how deep one stands is bounded.
+		if depth >= mostNesting then throw objects.CliFault.unread("{types.recordText(id)} stands in records more than {mostNesting} deep")
+		fills.insert(id as Count, value: CMetadataFill.filled(table.successor(depth)))
+		var layout = CLayout.start(held.isUnion, cTarget: types.cTarget, packing: packing, isPacked: false)
+		try types.placeMembers(layout, members: members, statedSize: statedSize, fault: fault, place: held.place) otherwise (undecided) 'undecided'
+			held.undecided = types.recordReason(id, fault: undecided)
+			table.setItemAt(types.records, at: id as Count, value: held)
+			return
+		end 'undecided'
+		types.storeLaidOut(id, held: held, layout: layout)
+	end 'layOutMembers'
+
+	// depthOf is how many records deep a value of the type is.
+	function depthOf(typeId CTypeId) returns Count
+		let record = try types.recordWithin(typeId) otherwise return 0
+		if not fills.has(record as Count) then return 0
+		let held = fills.expect(record as Count, what: "cheader: the depth of a record").clone()
+		return match held 'held'
+			filled(depth) gives depth
+			waiting or
+			filling gives 0
+		end 'held'
+	end 'depthOf'
+
+	function completeDelegate(mutates self, signature CSignatureId, row objects.CliTypeRow, place Place) throws objects.CliFault
+		let definition = try metadata.typeAt(row)
+		let method = try self.invokeOf(row, name: definition.name)
+		let spelled = try metadata.signatureOf(method)
+		let passing = try self.passingOf(method, signature: spelled, name: definition.name, place: place)
+		var made = passing.signature(spelled)
+		if not passing.faults.isEmpty() then made.undecided = self.faulted(passing, name: definition.name, place: place)
+		let attributes = try CMetadataAttributes.of(metadata, owner: objects.CliOwner.typeDef(row))
+		let convention = try attributes.number(metadata, name: conventionAttribute)
+		match convention 'convention'
+			stated(value) then made.convention = delegateConventionName(value)
+			unstated then break
+		end 'convention'
+		table.setItemAt(types.signatures, at: signature as Count, value: made)
+	end 'completeDelegate'
+
+	function invokeOf(row objects.CliTypeRow, name String) returns objects.CliMethodRow throws objects.CliFault
+		for method in metadata.methodsOf(row) 'methods'
+			let held = try metadata.methodAt(method)
+			if held.name == "Invoke" then return method
+		end 'methods'
+		throw objects.CliFault.unread("the delegate '{shownName(name)}' has no method Invoke")
+	end 'invokeOf'
+end 'CMetadataReading'
+
+// packingOf is the packing that a layout states, where none of 1 to 16 packs nothing.
+function packingOf(stated Count) returns CPacking
+	let most = try stated as PackAlignment otherwise return CPacking.target
+	return CPacking.packed(most)
+end 'packingOf'
+
+// The number of System.Runtime.InteropServices.CallingConvention that a call on each target of metadata makes otherwise.
+let thisCallConvention = 4 as Count
+
+let thisCallName = "__thiscall"
+
+function delegateConventionName(convention Count) returns String
+	return thisCallName if convention == thisCallConvention else ""
+end 'delegateConventionName'
+
+// wideValue is the value of the bits of a number that a sign reads.
+function wideValue(bits Count, isSigned bool) returns ast.I128
+	return ast.I128.make(bits, hi: -1 if isSigned and (bits shr 63) != 0 else 0)
+end 'wideValue'
+
+extension CTypes
+	// placeMembers lays out a record of the members, or throws why its layout is not known. statedSize is the size that a
+	// source states, or 0.
+	function placeMembers(mutates layout CLayout, members CMembers, statedSize Count, fault CBlame, place Place) throws CFault
+		try fault.check()
+		if members.isEmpty() then throw CFault.because("has no member", at: place)
+		for (at, member) in members.enumerated() 'members'
+			let isLast = table.successor(at as Count) == members.count()
+			try self.requireMember(member, isUnion: layout.isUnion, isFirst: at == 0, isLast: isLast)
+			if self.hasLength(member.typeId) and not self.hasSize(member.typeId) then throw CFault.because("has {member.shown()}, an array larger than any that the reader measures", at: member.place)
+			try self.placeMember(layout, member: member, kept: 1, isLast: isLast)
+		end 'members'
+		try layout.finish(CAlignment.natural, place: place)
+		if statedSize != 0 and statedSize != layout.size then throw CFault.because("is {statedSize} bytes long by its layout, and its fields make {layout.size}", at: place)
+	end 'placeMembers'
+end 'CTypes'

@@ -1,0 +1,135 @@
+// Damaged copies of a file of .NET metadata: whatever a copy holds, reading all of it ends in what the file says or in a
+// refusal that names its part and the offset. Each kind of damage falls on one part of the file, and is shown to reach the
+// reader of that part by refusals that name it.
+
+// CliWalk reads everything that the reader says of a file, and counts what it is given.
+type CliWalk
+	var seen as Count
+
+	static function none() returns CliWalk
+		return CliWalk{seen: 0}
+	end 'none'
+
+	function note(mutates self, count Count)
+		seen = target.sum(seen, b: count)
+	end 'note'
+
+	function owner(mutates self, m CliMetadata, owner CliOwner) throws CliFault
+		if m.hasConstant(owner) 'constant'
+			let value = try m.constantOf(owner)
+			self.note(cliValueText(value).byteLength())
+		end 'constant'
+		for attribute in try m.attributesOf(owner) 'attributes'
+			self.note(attribute.name.byteLength() + 1)
+			self.note(cliArgumentCount(try m.argumentsOf(attribute)))
+		end 'attributes'
+	end 'owner'
+
+	function type(mutates self, m CliMetadata, row CliTypeRow) throws CliFault
+		let header = try m.typeAt(row)
+		self.note(header.name.byteLength() + 1)
+		self.base(m, row: row)
+		self.note(m.nestedTypesOf(row).count())
+		self.note(cliEnclosingText(m, row: row).byteLength())
+		self.note(cliLayoutText(m, row: row).byteLength())
+		self.note(m.typesNamed(header.namespace, name: header.name).count())
+		try self.owner(m, owner: CliOwner.typeDef(row))
+		for field in m.fieldsOf(row) 'fields'
+			self.note((try m.fieldAt(field)).name.byteLength() + 1)
+			self.note((try m.fieldTypeOf(field)).types.count())
+			self.note(cliOffsetText(m, row: field).byteLength())
+			try self.owner(m, owner: CliOwner.field(field))
+		end 'fields'
+		for method in m.methodsOf(row) 'methods'
+			try self.method(m, row: method)
+		end 'methods'
+	end 'type'
+
+	function base(mutates self, m CliMetadata, row CliTypeRow)
+		let base = try m.baseTypeOf(row) otherwise return
+		self.note(cliTokenWalked(base))
+	end 'base'
+
+	function method(mutates self, m CliMetadata, row CliMethodRow) throws CliFault
+		self.note((try m.methodAt(row)).name.byteLength() + 1)
+		self.note(m.typeOfMethod(row) as Count)
+		let signature = try m.signatureOf(row)
+		self.note(signature.types.count())
+		if m.hasImport(row) then self.note((try m.importOf(row)).name.byteLength())
+		try self.owner(m, owner: CliOwner.method(row))
+		for param in m.paramsOf(row) 'params'
+			self.note((try m.paramAt(param)).name.byteLength() + 1)
+			try self.owner(m, owner: CliOwner.param(param))
+		end 'params'
+	end 'method'
+
+	function file(mutates self, m CliMetadata) throws CliFault
+		// The references first: a changed name of a type of this file is missed here before an attribute's enum is.
+		for row in 1 upto table.successor(m.tables.count(CliTable.typeRef)) 'references'
+			let reference = try row as CliTypeRefRow otherwise panic("damage test: no reference {row}")
+			self.note((try m.typeRefAt(reference)).name.byteLength())
+			self.note(cliResolvedCount(try m.resolveTypeRef(reference)))
+		end 'references'
+		for row in 1 upto table.successor(m.typeCount()) 'types'
+			try self.type(m, row: cliTypeRowOf(row))
+		end 'types'
+	end 'file'
+end 'CliWalk'
+
+function cliArgumentCount(arguments CliArguments) returns Count
+	return match arguments 'arguments'
+		read(fixed, named) gives fixed.count() + named.count()
+		unread(form) gives form.byteLength()
+	end 'arguments'
+end 'cliArgumentCount'
+
+function cliResolvedCount(resolved CliResolved) returns Count
+	return match resolved 'resolved'
+		defined(types) gives types.count()
+		otherAssembly(assembly) gives assembly.byteLength()
+		otherModule(moduleName) gives moduleName.byteLength()
+		exported gives 1
+	end 'resolved'
+end 'cliResolvedCount'
+
+function cliTokenWalked(token CliTypeToken) returns Count
+	return match token 'token'
+		typeDef(row) gives row as Count
+		typeRef(row) gives row as Count
+		typeSpec(row) gives row as Count
+	end 'token'
+end 'cliTokenWalked'
+
+// cliReadCopy reads all of a copy, which gives more than its bytes allow where a count was believed.
+function cliReadCopy(file ByteArray) returns CvCopyOutcome
+	var m = try CliMetadata.open(file.clone()) otherwise (fault) 'open'
+		return CvCopyOutcome.refused("{fault.describe()}")
+	end 'open'
+	var walk = CliWalk.none()
+	try walk.file(m) otherwise (fault) 'walk'
+		return CvCopyOutcome.refused("{fault.describe()}")
+	end 'walk'
+	return CvCopyOutcome.read(walk.seen > target.product(file.count(), b: 64))
+end 'cliReadCopy'
+
+// The bytes at the end of the heap of strings, which hold the NUL that ends its last name and the padding after it.
+let cliHeapTailBytes = 4 as Count
+
+test 'every damaged copy of a file of metadata ends in what it says or a refusal, each of its parts reached'
+	var w = CliwWriter.new("Example")
+	_ = cliShapesIn(w)
+	_ = cliMarkedIn(w)
+	_ = w.type("Example.Shapes", name: "Last", flags: 0, base: 0)
+	let written = w.written()
+	let file = written.bytes.clone()
+	var parts = CvDamageParts.create(0)
+	for part in written.parts 'parts'
+		// A name that is changed is still a name, so only damage to the heap's last NUL is sure to be refused there.
+		let isHeap = part.said == "#Strings"
+		parts.push(CvDamagePart.make(part.said.clone(), said: "" if isHeap else part.said.clone(), spans: cvOneSpan(file, start: part.start, length: part.length)))
+		if not isHeap then continue 'parts'
+		let tail = try target.sum(part.start, b: part.length) - cliHeapTailBytes otherwise panic("damage test: a heap of no bytes")
+		parts.push(CvDamagePart.make("the end of #Strings", said: "with no end: a name of the stream #Strings", spans: cvOneSpan(file, start: tail, length: cliHeapTailBytes)))
+	end 'parts'
+	try cvExpectDamageHeld(file, parts: parts, reading: CvReading.metadata)
+end 'every damaged copy of a file of metadata ends in what it says or a refusal, each of its parts reached'

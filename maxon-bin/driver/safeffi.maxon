@@ -1,6 +1,6 @@
 // `maxon safeffi check`: each `foreign function` of the program's foreign types is looked up in the files of the libraries that
-// its type names, and of those that they re-export or need. A library is read, never loaded or run. With `--header=` each is
-// compared with its declaration in C headers too, and the records that it passes always with the library's own debug information.
+// its type names, and of those that they re-export or need. A library is read, never loaded or run. With `--header=` or
+// `--metadata=` each is compared with its declaration there too, and the records that it passes always with the library's own debug information.
 
 // safeffiCommand is `safeffi <check|generate>`. rest holds the command's name, then its words and the options that the driver
 // leaves it, and output is what `--output=` names, "" where the command line has none.
@@ -42,6 +42,7 @@ function safeffiCheck(paths StringArray, flags StringArray, output String, optio
 			json = true
 		end 'json'
 	end 'flags'
+	if headers.isOfTwoSources() then return refusedSafeffiLine(commandline.safeffiCheckVerb, reason: "{commandline.metadataFlag} and {commandline.headerFlag} are not given together: each function is compared with one declaration of it")
 	try headers.stray() otherwise (fault) 'stray'
 		match fault 'fault'
 			stray(option) then return refusedSafeffiLine(commandline.safeffiCheckVerb, reason: "{option}: {commandline.includeFlag} and {commandline.safeffiDefineFlag} are for the headers of {commandline.headerFlag}, and none is given")
@@ -53,10 +54,10 @@ function safeffiCheck(paths StringArray, flags StringArray, output String, optio
 	end 'program'
 end 'safeffiCheck'
 
-// checkedNamedProgram is `safeffi check` of the program at place. The headers of a command line stand alone; with none, the
-// entries of the project file that describes the program are compared as well.
+// checkedNamedProgram is `safeffi check` of the program at place. The headers or the metadata of a command line stand alone;
+// with neither, the entries of the project file that describes the program are compared as well.
 function checkedNamedProgram(place ProgramPlace, subject String, named StringArray, headers HeaderRequest, json bool, options Options) returns ExitCode
-	if headers.headers.isEmpty() and reportsDeclarations(place, options: place.settled(options)) then return checkedBesideEntries(place, subject: subject, named: named, json: json, options: options)
+	if not headers.isAsked() and reportsDeclarations(place, options: place.settled(options)) then return checkedBesideEntries(place, subject: subject, named: named, json: json, options: options)
 	return checkedForeignFunctions(place, subject: subject, named: named, headers: headers, json: json, options: options)
 end 'checkedNamedProgram'
 
@@ -268,7 +269,7 @@ function checkedForeignFunctions(place ProgramPlace, subject String, named Strin
 	let compiled = declarationsOptions(place, options: options)
 	var errs = diag.ErrorList.create(0)
 	let p = compiledDeclarations(place, files: project.SourceFiles.disk(), options: compiled, errs: errs)
-	let checked = comparedDirectory(p, errors: errs, named: named, headers: headers, target: compiled.target, options: options, kept: KeptBare.unheld)
+	let checked = comparedDirectory(p, errors: errs, libraries: AskedLibraries.named(named.clone()), headers: headers, target: compiled.target, options: options, kept: KeptBare.unheld)
 	var layouts = LayoutReport.none()
 	match checked 'checked'
 		compared(findings, read) then layouts = programLayouts(p, findings: findings, options: compiled, headers: read.places)
@@ -340,21 +341,30 @@ function compiledDeclarations(place ProgramPlace, consumes files project.SourceF
 	return p
 end 'compiledDeclarations'
 
+// AskedLibraries is where a check looks for the functions: in the files of named and where this host looks, or nowhere.
+union AskedLibraries
+	named(files StringArray)
+	unlooked
+end 'AskedLibraries'
+
 // checkedDirectory is checkedForeignFunctions of the program that files gives, as data.
-function checkedDirectory(place ProgramPlace, consumes files project.SourceFiles, named StringArray, headers HeaderRequest, options Options, kept KeptBare = KeptBare.unheld) returns CheckedDirectory
+function checkedDirectory(place ProgramPlace, consumes files project.SourceFiles, libraries AskedLibraries, headers HeaderRequest, options Options, kept KeptBare = KeptBare.unheld) returns CheckedDirectory
 	let checked = declarationsOptions(place, options: options)
 	var errs = diag.ErrorList.create(0)
 	let p = compiledDeclarations(place, files: files, options: checked, errs: errs)
-	return comparedDirectory(p, errors: errs, named: named, headers: headers, target: checked.target, options: options, kept: kept)
+	return comparedDirectory(p, errors: errs, libraries: libraries, headers: headers, target: checked.target, options: options, kept: kept)
 end 'checkedDirectory'
 
 // comparedDirectory is checkedDirectory of p, a compile that found the errors.
-function comparedDirectory(p ast.Project, consumes errors diag.ErrorList, named StringArray, headers HeaderRequest, target ast.Target, options Options, kept KeptBare) returns CheckedDirectory
+function comparedDirectory(p ast.Project, consumes errors diag.ErrorList, libraries AskedLibraries, headers HeaderRequest, target ast.Target, options Options, kept KeptBare) returns CheckedDirectory
 	if errors.count() > 0 then return CheckedDirectory.uncompiled(errors)
 	let declared = foreignLibraryTypes(p)
 	if declared.isEmpty() then return CheckedDirectory.noForeignType
 	let types = declaredLibraryTypes(p, types: declared)
-	let findings = lookedUpOnHost(types, named: named, target: target)
+	let findings = match libraries 'libraries'
+		named(files) gives lookedUpOnHost(types, named: files, target: target)
+		unlooked gives LibraryFindings.noneLookedUp(target.clone())
+	end 'libraries'
 	let headersReport = headerReport(p, types: declared, request: headers, target: target, options: options, path: table.itemAt(types, at: 0).declared.at.file, kept: kept)
 	return CheckedDirectory.compared(findings, headers: headersReport)
 end 'comparedDirectory'
@@ -1256,19 +1266,14 @@ function spelledAsDirectory(joined String, dir String, separator String) returns
 	return joined.replace(separator, with: portableSeparator)
 end 'spelledAsDirectory'
 
-let windowsLibraryExtension = ".dll"
-
 let windowsOtherSeparator = "\\"
 
 let driveMark = 58 as Byte
 
-// askedNameOf is the name that the loader of a system opens for the declared one. Windows' LoadLibraryExW gives a name with no
-// extension `.dll`, and takes the dot off a name that ends in one in its place.
+// askedNameOf is the name that the loader of a system opens for the declared one.
 function askedNameOf(declared String, system ast.TargetSystem) returns String
 	if system != ast.TargetSystem.windows then return declared.clone()
-	if declared.endsWith(".") then return declared.sliceBytes(0, endPos: table.predecessor(declared.byteLength())).clone()
-	if fileNameOf(declared, system: system).contains(".") then return declared.clone()
-	return "{declared}{windowsLibraryExtension}"
+	return cheader.windowsOpenedName(declared)
 end 'askedNameOf'
 
 // fileNameOf is the last name of path, which `\` parts too where the system is Windows.
@@ -2072,6 +2077,11 @@ type LibraryFindings
 	static function make(consumes target ast.Target, consumes reports LibraryReports, consumes types TypeFindings, consumes optionErrors StringArray, consumes asked cheader.AskedPaths) returns Self
 		return Self{target: target, reports: reports, types: types, optionErrors: optionErrors, asked: asked}
 	end 'make'
+
+	// noneLookedUp is what is found where no library is looked into, which says nothing of any function.
+	static function noneLookedUp(consumes target ast.Target) returns Self
+		return Self.make(target, reports: LibraryReports.create(0), types: TypeFindings.create(0), optionErrors: StringArray.create(0), asked: cheader.AskedPaths.create(0))
+	end 'noneLookedUp'
 
 	// complete is whether every library was read, every function found and no `--library=` file is in error.
 	function complete() returns bool

@@ -1,0 +1,239 @@
+// What the attributes of metadata say that C has no word for, each found by its namespace and its name.
+
+// The namespace of the attributes that the metadata of Windows defines for itself.
+let metadataNamespace = "Windows.Win32.Foundation.Metadata"
+
+// The namespace of .NET's own attributes, where the one of a delegate's convention is.
+let interopNamespace = "System.Runtime.InteropServices"
+
+let attributeSuffix = "Attribute"
+
+let nativeTypedefAttribute = "NativeTypedef"
+
+let metadataTypedefAttribute = "MetadataTypedef"
+
+let raiiFreeAttribute = "RAIIFree"
+
+let freeWithAttribute = "FreeWith"
+
+let alsoUsableAttribute = "AlsoUsableFor"
+
+let invalidHandleAttribute = "InvalidHandleValue"
+
+let doNotReleaseAttribute = "DoNotRelease"
+
+let architectureAttribute = "SupportedArchitecture"
+
+let arrayAttribute = "NativeArrayInfo"
+
+let memorySizeAttribute = "MemorySize"
+
+let constAttribute = "Const"
+
+let reservedAttribute = "Reserved"
+
+let comOutAttribute = "ComOutPtr"
+
+let notTerminatedAttribute = "NotNullTerminated"
+
+let doublyTerminatedAttribute = "NullNullTerminated"
+
+let flexibleAttribute = "FlexibleArray"
+
+let bitfieldAttribute = "NativeBitfield"
+
+let constantAttribute = "Constant"
+
+let guidAttribute = "Guid"
+
+let encodingAttribute = "NativeEncoding"
+
+let conventionAttribute = "UnmanagedFunctionPointer"
+
+// CMetadataArguments are those of an attribute, or that the owner has none by the name.
+union CMetadataArguments
+	absent
+	given(fixed objects.CliValues, named objects.CliNamedArguments)
+end 'CMetadataArguments'
+
+// CMetadataText is the text that an attribute gives, or that the owner has no such attribute.
+union CMetadataText implements Cloneable
+	unstated
+	stated(text String)
+end 'CMetadataText'
+
+// CMetadataNumber is a whole number that an attribute gives, or that it gives none.
+union CMetadataNumber
+	unstated
+	stated(value Count)
+end 'CMetadataNumber'
+
+// CMetadataAttributes are the attributes of one owner.
+type CMetadataAttributes
+	var attributes as objects.CliAttributes
+
+	static function none() returns CMetadataAttributes
+		return CMetadataAttributes{attributes: objects.CliAttributes.create(0)}
+	end 'none'
+
+	static function of(metadata objects.CliMetadata, owner objects.CliOwner) returns CMetadataAttributes throws objects.CliFault
+		return CMetadataAttributes{attributes: try metadata.attributesOf(owner)}
+	end 'of'
+
+	// holding are attributes that were found apart from their owners.
+	static function holding(consumes attributes objects.CliAttributes) returns CMetadataAttributes
+		return CMetadataAttributes{attributes: attributes}
+	end 'holding'
+
+	function find(name String) returns objects.CliAttribute throws Miss
+		for attribute in attributes 'attributes'
+			if isNamed(attribute, name: name) then return attribute.clone()
+		end 'attributes'
+		throw Miss.notFound
+	end 'find'
+
+	function has(name String) returns bool
+		for attribute in attributes 'attributes'
+			if isNamed(attribute, name: name) then return true
+		end 'attributes'
+		return false
+	end 'has'
+
+	function arguments(metadata objects.CliMetadata, name String) returns CMetadataArguments throws objects.CliFault
+		let attribute = try self.find(name) otherwise return CMetadataArguments.absent
+		return match consumes try metadata.argumentsOf(attribute) 'written'
+			read(fixed, named) gives CMetadataArguments.given(fixed, named: named)
+			unread(form) throws objects.CliFault.unread("its attribute {name} has {form}, which is not read")
+		end 'written'
+	end 'arguments'
+
+	// text is the first argument of an attribute, which is a string.
+	function text(metadata objects.CliMetadata, name String) returns CMetadataText throws objects.CliFault
+		let said = try self.arguments(metadata, name: name)
+		match said 'said'
+			absent then return CMetadataText.unstated
+			given(fixed, _) then return CMetadataText.stated(try textValue(fixed, at: 0, name: name))
+		end 'said'
+	end 'text'
+
+	// number is the first argument of an attribute, which is a whole number.
+	function number(metadata objects.CliMetadata, name String) returns CMetadataNumber throws objects.CliFault
+		let said = try self.arguments(metadata, name: name)
+		match said 'said'
+			absent then return CMetadataNumber.unstated
+			given(fixed, _) then return CMetadataNumber.stated(try wholeValue(try argumentAt(fixed, at: 0, name: name), name: name))
+		end 'said'
+	end 'number'
+
+	// field is a whole number that a named argument of an attribute gives.
+	function field(metadata objects.CliMetadata, name String, member String) returns CMetadataNumber throws objects.CliFault
+		let said = try self.arguments(metadata, name: name)
+		match said 'said'
+			absent then return CMetadataNumber.unstated
+			given(_, named) then return try namedNumber(named, member: member, name: name)
+		end 'said'
+	end 'field'
+
+	// processors are the bits of the processors that have the owner.
+	function processors(metadata objects.CliMetadata) returns Count throws objects.CliFault
+		return match try self.number(metadata, name: architectureAttribute) 'flags'
+			unstated gives everyProcessor
+			stated(value) gives value
+		end 'flags'
+	end 'processors'
+end 'CMetadataAttributes'
+
+// CMetadataEnder is a function that a place of the file says ends a value of it.
+type CMetadataEnder
+	var name as String
+	var place as objects.CliOwner
+
+	static function make(consumes name String, consumes place objects.CliOwner) returns CMetadataEnder
+		return CMetadataEnder{name: name, place: place}
+	end 'make'
+end 'CMetadataEnder'
+
+typealias CMetadataEnders = Array with CMetadataEnder
+
+// endersOf are the functions that any place of the file says end what is there, whichever of them is asked for.
+function endersOf(metadata objects.CliMetadata) returns CMetadataEnders throws objects.CliFault
+	let named = [raiiFreeAttribute, freeWithAttribute]
+	var types = StringArray.create(0)
+	for name in named 'names'
+		types.push("{name}{attributeSuffix}")
+	end 'names'
+	var enders = CMetadataEnders.create(0)
+	for found in try metadata.attributesNamed(metadataNamespace, names: types) 'found'
+		let place = try metadata.ownerOfAttribute(found) otherwise continue 'found'
+		var one = objects.CliAttributes.create(0)
+		one.push(found.clone())
+		let attribute = CMetadataAttributes.holding(one)
+		for name in named 'read'
+			match try attribute.text(metadata, name: name) 'said'
+				stated(ending) then enders.push(CMetadataEnder.make(ending.clone(), place: place.clone()))
+				unstated then break
+			end 'said'
+		end 'read'
+	end 'found'
+	return enders
+end 'endersOf'
+
+// isNamed is whether an attribute is the one of a name.
+function isNamed(attribute objects.CliAttribute, name String) returns bool
+	if attribute.name != "{name}{attributeSuffix}" then return false
+	return attribute.namespace == metadataNamespace or (name == conventionAttribute and attribute.namespace == interopNamespace)
+end 'isNamed'
+
+function namedNumber(named objects.CliNamedArguments, member String, name String) returns CMetadataNumber throws objects.CliFault
+	for argument in named 'named'
+		if argument.name == member then return CMetadataNumber.stated(try wholeValue(argument.value, name: name))
+	end 'named'
+	return CMetadataNumber.unstated
+end 'namedNumber'
+
+function argumentAt(fixed objects.CliValues, at Count, name String) returns objects.CliValue throws objects.CliFault
+	let value = try fixed.get(at) otherwise throw objects.CliFault.unread("its attribute {name} has too few arguments")
+	return value.clone()
+end 'argumentAt'
+
+function textValue(fixed objects.CliValues, at Count, name String) returns String throws objects.CliFault
+	return match try argumentAt(fixed, at: at, name: name) 'value'
+		text(value) gives value.clone()
+		boolean or
+		character or
+		integer or
+		real or
+		nullReference or
+		unread throws objects.CliFault.unread("its attribute {name} has an argument that is no text")
+	end 'value'
+end 'textValue'
+
+// wholeValue is a number that no attribute here gives below zero.
+function wholeValue(value objects.CliValue, name String) returns Count throws objects.CliFault
+	return match value 'value'
+		integer(bits, _, isSigned) gives try wholeBits(bits, isSigned: isSigned, name: name)
+		boolean or
+		character or
+		real or
+		text or
+		nullReference or
+		unread throws objects.CliFault.unread("its attribute {name} has an argument that is no whole number")
+	end 'value'
+end 'wholeValue'
+
+function wholeBits(bits Count, isSigned bool, name String) returns Count throws objects.CliFault
+	if isSigned and (bits shr 63) != 0 then throw objects.CliFault.unread("its attribute {name} has an argument below zero")
+	return bits
+end 'wholeBits'
+
+extension CMetadataReading
+	function processorsOf(owner objects.CliOwner) returns Count throws objects.CliFault
+		let attributes = try CMetadataAttributes.of(metadata, owner: owner)
+		return try attributes.processors(metadata)
+	end 'processorsOf'
+
+	// takes is whether the target's processor has the owner.
+	function takes(owner objects.CliOwner) returns bool throws objects.CliFault
+		return ((try self.processorsOf(owner)) and processor) != 0
+	end 'takes'
+end 'CMetadataReading'

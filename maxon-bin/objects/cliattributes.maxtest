@@ -1,0 +1,266 @@
+// The constants of .NET metadata, and its attributes with their arguments.
+
+// cliSignedText writes a number as its type has it: bits of a signed one are its two's complement.
+function cliSignedText(bits Count, isSigned bool) returns String
+	if not isSigned or (bits shr 63) == 0 then return "{bits}"
+	let magnitude = target.sum(0xFFFFFFFFFFFFFFFF - bits, b: 1)
+	return "-{magnitude}"
+end 'cliSignedText'
+
+function cliValueText(value CliValue) returns String
+	return match value 'value'
+		boolean(held) gives "bool {held}"
+		character(unit) gives "char {unit}"
+		integer(bits, bytes, isSigned) gives "{"int" if isSigned else "uint"}{bytes} {cliSignedText(bits, isSigned: isSigned)}"
+		real(bits, isSingle) gives "{"float4" if isSingle else "float8"} bits {bits}"
+		text(held) gives "text {held}"
+		nullReference gives "null"
+		unread(form) gives "unread {form}"
+	end 'value'
+end 'cliValueText'
+
+function cliConstantOf(m CliMetadata, owner CliOwner) returns CliValue
+	return try m.constantOf(owner) otherwise (fault) 'refused'
+		return CliValue.unread(fault.describe())
+	end 'refused'
+end 'cliConstantOf'
+
+function cliArgumentsText(m CliMetadata, attribute CliAttribute) returns String
+	let arguments = try m.argumentsOf(attribute) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	var parts = StringArray.create(0)
+	match arguments 'arguments'
+		read(fixed, named) then cliListArguments(parts, fixed: fixed, named: named)
+		unread(form) then return "unread {form}"
+	end 'arguments'
+	return parts.joined(separator: ", ")
+end 'cliArgumentsText'
+
+function cliListArguments(mutates parts StringArray, fixed CliValues, named CliNamedArguments)
+	for value in fixed 'fixed'
+		parts.push(cliValueText(value))
+	end 'fixed'
+	for argument in named 'named'
+		parts.push("{"field" if argument.isField else "property"} {argument.name} = {cliValueText(argument.value)}")
+	end 'named'
+end 'cliListArguments'
+
+// cliAttributesText writes the attributes of an owner, one a line.
+function cliAttributesText(m CliMetadata, owner CliOwner) returns String
+	let attributes = try m.attributesOf(owner) otherwise (fault) 'refused'
+		return fault.describe()
+	end 'refused'
+	var lines = StringArray.create(0)
+	for attribute in attributes 'attributes'
+		lines.push("{attribute.namespace}.{attribute.name}({cliArgumentsText(m, attribute: attribute)})")
+	end 'attributes'
+	return lines.joined(separator: "\n")
+end 'cliAttributesText'
+
+// CliBlob is the bytes of a value of an attribute.
+type CliBlob
+	var bytes as ByteArray
+
+	static function start() returns CliBlob
+		var bytes = ByteArray.create(0)
+		target.pushU16(bytes, v: 1)
+		return CliBlob{bytes: bytes}
+	end 'start'
+
+	function number(mutates self, width Count, value Count)
+		let at = bytes.count()
+		target.pushZeros(bytes, n: width)
+		target.writeLittle(bytes, at: at, width: width, value: value)
+	end 'number'
+
+	function text(mutates self, value String)
+		cliwCompressed(bytes, value: value.byteLength())
+		bytes.appendString(value)
+	end 'text'
+
+	// named starts a named argument: a field or a property, and the byte of its type.
+	function named(mutates self, member Count, element Count)
+		self.number(1, value: member)
+		self.number(1, value: element)
+	end 'named'
+end 'CliBlob'
+
+let cliNamedFieldByte = 0x53 as Count
+
+let cliNamedPropertyByte = 0x54 as Count
+
+let cliEnumByte = 0x55 as Count
+
+// cliConstantField writes a field of a type of an element, and its constant.
+function cliConstantField(mutates w CliwWriter, name String, spelled Count, element Count, value ByteArray) returns Count
+	let field = w.field(name, flags: 0x56, signature: cliFieldBytes(cliBytes([spelled])))
+	w.constant(cliwCoded("hasConstant", number: cliwField, row: field), element: element, value: value.clone())
+	return field
+end 'cliConstantField'
+
+test 'a constant of every type is read by its width and sign'
+	var w = CliwWriter.new("Example")
+	_ = w.type("Example.Shapes", name: "Apis", flags: 0, base: 0)
+	let elements = [0x02 as Count, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D]
+	let values = [cliBytes([1]), cliUnits([0x263A]), cliBytes([0xFF]), cliBytes([0xFF]), cliBytes([0, 0x80]), cliBytes([0, 0x80]), cliBytes([0xFB, 0xFF, 0xFF, 0xFF]), cliBytes([0xFF, 0xFF, 0xFF, 0xFF]), cliBytes([0, 0, 0, 0, 0, 0, 0, 0x80]), cliBytes([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]), cliBytes([0, 0, 0xC0, 0x3F]), cliBytes([0, 0, 0, 0, 0, 0, 0xF8, 0x3F])]
+	var fields = Array.create(0) as Array with Count
+	for (at, element) in elements.enumerated() 'constants'
+		fields.push(cliConstantField(w, name: "c{at}", spelled: element, element: element, value: table.itemAt(values, at: at as Count)))
+	end 'constants'
+	// "a", then U+1F600 as its pair of surrogates.
+	let title = cliConstantField(w, name: "Title", spelled: 0x0E, element: 0x0E, value: cliUnits([0x61, 0xD83D, 0xDE00]))
+	let empty = cliConstantField(w, name: "Empty", spelled: 0x0E, element: 0x0E, value: ByteArray.create(0))
+	let lone = cliConstantField(w, name: "Lone", spelled: 0x0E, element: 0x0E, value: cliUnits([0xDC00]))
+	let unpaired = cliConstantField(w, name: "Unpaired", spelled: 0x0E, element: 0x0E, value: cliUnits([0xD800, 0x61]))
+	let nothing = cliConstantField(w, name: "Nothing", spelled: 0x1C, element: 0x12, value: cliBytes([0, 0, 0, 0]))
+	_ = w.method("Make", flags: 0x16, signature: cliBytes([0, 0, 0x01]))
+	let param = w.param("size", sequence: 1, flags: 0x1000)
+	w.constant(cliwCoded("hasConstant", number: cliwParam, row: param), element: 0x08, value: cliBytes([9, 0, 0, 0]))
+	for row in [title, empty, lone, unpaired, nothing] 'others'
+		fields.push(row)
+	end 'others'
+	let m = cliOpened(w.written().bytes)
+	var read = StringArray.create(0)
+	for field in fields 'read'
+		read.push(cliValueText(cliConstantOf(m, owner: CliOwner.field(cliFieldRowOf(field)))))
+	end 'read'
+	read.push(cliValueText(cliConstantOf(m, owner: CliOwner.param(cliParamRowOf(param)))))
+	let pair = String.from(cliBytes([0x61, 0xF0, 0x9F, 0x98, 0x80]))
+	let half = "unread a string with half a surrogate pair"
+	let expected = ["bool true", "char 9786", "int1 -1", "uint1 255", "int2 -32768", "uint2 32768", "int4 -5", "uint4 4294967295", "int8 -9223372036854775808", "uint8 18446744073709551615", "float4 bits 1069547520", "float8 bits 4609434218613702656", "text {pair}", "text ", half.clone(), half.clone(), "null", "int4 9"]
+	try Expect.equal(read.joined(separator: "\n"), expected: expected.joined(separator: "\n"))
+end 'a constant of every type is read by its width and sign'
+
+// CliMarked is a file whose type, field, method and parameter have attributes.
+type CliMarked
+	var marked as Count
+	var field as Count
+	var method as Count
+	var param as Count
+
+	static function make(marked Count, field Count, method Count, param Count) returns CliMarked
+		return CliMarked{marked: marked, field: field, method: method, param: param}
+	end 'make'
+end 'CliMarked'
+
+// cliAttributeBy writes an attribute whose constructor is a reference.
+function cliAttributeBy(mutates w CliwWriter, parent Count, reference Count, value ByteArray)
+	w.attribute(parent, constructor: cliwCoded("customAttributeType", number: cliwMemberRef, row: reference), value: value.clone())
+end 'cliAttributeBy'
+
+// cliMarkedIn writes a type that attributes mark: ones of another assembly's types, by references to their constructors,
+// and one of a type of this file, by its constructor's method or by a reference to it.
+function cliMarkedIn(mutates w CliwWriter) returns CliMarked
+	let runtime = w.assembly("Example.Marks")
+	let mark = w.typeRef(runtime, namespace: "Example.Marks", name: "MarkAttribute")
+	let foreign = w.typeRef(runtime, namespace: "Example.Marks", name: "Style")
+	let systemType = w.typeRef(runtime, namespace: "System", name: "Type")
+	let colorRef = w.typeRef(CliwWriter.here(), namespace: "Example.Shapes", name: "Color")
+	let byte = cliFieldBytes(cliBytes([cliTestU1 as Count]))
+	let short = cliFieldBytes(cliBytes([0x06]))
+	let color = w.type("Example.Shapes", name: "Color", flags: 0, base: 0)
+	_ = w.field("value__", flags: 0x6, signature: byte)
+	let outer = w.type("Example.Shapes", name: "Outer", flags: 0, base: 0)
+	let kind = w.type("", name: "Kind", flags: 0, base: 0)
+	_ = w.field("value__", flags: 0x6, signature: short)
+	w.nest(kind, enclosing: outer)
+	let shape = w.type("Example.Shapes", name: "ShapeAttribute", flags: 0, base: 0)
+	let own = w.method(".ctor", flags: 0x1806, signature: cliConstructor([cliValueTypeBytes(cliwCoded("typeDefOrRef", number: cliwTypeDef, row: color)), cliBytes([cliTestBoolean as Count]), cliBytes([cliTestChar as Count])]))
+	let marked = w.type("Example.Shapes", name: "Widget", flags: 0, base: 0)
+	let field = w.field("width", flags: 0x6, signature: byte)
+	let method = w.method("Make", flags: 0x16, signature: cliBytes([0, 1, 0x01, 0x08]))
+	let param = w.param("size", sequence: 1, flags: 0x1)
+	let markClass = cliwCoded("memberRefParent", number: cliwTypeRef, row: mark)
+	let text = w.memberRef(markClass, name: ".ctor", signature: cliConstructor([cliBytes([cliTestString as Count]), cliBytes([cliTestString as Count]), cliBytes([cliTestI4 as Count]), cliBytes([0x0A])]))
+	let styled = w.memberRef(markClass, name: ".ctor", signature: cliConstructor([cliValueTypeBytes(cliwCoded("typeDefOrRef", number: cliwTypeRef, row: foreign)), cliValueTypeBytes(cliwCoded("typeDefOrRef", number: cliwTypeRef, row: colorRef))]))
+	let bare = w.memberRef(markClass, name: ".ctor", signature: cliConstructor(ByteArrays.create(0)))
+	let typed = w.memberRef(markClass, name: ".ctor", signature: cliConstructor([cliBytes([cliTestI4 as Count]), cliBytes([0x12, cliwCoded("typeDefOrRef", number: cliwTypeRef, row: systemType)])]))
+	let listed = w.memberRef(markClass, name: ".ctor", signature: cliConstructor([cliBytes([0x1D, cliTestI4 as Count])]))
+	let boxed = w.memberRef(markClass, name: ".ctor", signature: cliConstructor([cliBytes([0x1C])]))
+	let local = w.memberRef(cliwCoded("memberRefParent", number: cliwTypeDef, row: shape), name: ".ctor", signature: cliConstructor([cliBytes([cliTestI4 as Count])]))
+	let onType = cliwCoded("hasCustomAttribute", number: cliwTypeDef, row: marked)
+	let onField = cliwCoded("hasCustomAttribute", number: cliwField, row: field)
+	let onMethod = cliwCoded("hasCustomAttribute", number: cliwMethodDef, row: method)
+	let onParam = cliwCoded("hasCustomAttribute", number: cliwParam, row: param)
+	var strings = CliBlob.start()
+	strings.text("Widget")
+	strings.number(1, value: 0xFF)
+	strings.number(4, value: 0xFFFFFFFE)
+	strings.number(8, value: 0x100000000)
+	strings.number(2, value: 0)
+	cliAttributeBy(w, parent: onType, reference: text, value: strings.bytes)
+	var enums = CliBlob.start()
+	enums.number(1, value: 200)
+	enums.number(1, value: 1)
+	enums.number(2, value: 0x41)
+	enums.number(2, value: 0)
+	w.attribute(onType, constructor: cliwCoded("customAttributeType", number: cliwMethodDef, row: own), value: enums.bytes.clone())
+	var styles = CliBlob.start()
+	styles.number(4, value: 3)
+	styles.number(1, value: 7)
+	styles.number(2, value: 0)
+	cliAttributeBy(w, parent: onField, reference: styled, value: styles.bytes)
+	cliAttributeBy(w, parent: onField, reference: bare, value: ByteArray.create(0))
+	var named = CliBlob.start()
+	named.number(2, value: 8)
+	named.named(cliNamedFieldByte, element: cliTestI4 as Count)
+	named.text("Size")
+	named.number(4, value: 16)
+	named.named(cliNamedPropertyByte, element: cliTestString as Count)
+	named.text("Note")
+	named.text("")
+	named.named(cliNamedPropertyByte, element: cliTestBoolean as Count)
+	named.text("Set")
+	named.number(1, value: 0)
+	named.named(cliNamedFieldByte, element: cliEnumByte)
+	named.text("Example.Shapes.Color")
+	named.text("Fill")
+	named.number(1, value: 9)
+	named.named(cliNamedFieldByte, element: cliEnumByte)
+	named.text("Example.Shapes.Outer+Kind, Example, Version=1.0.0.0")
+	named.text("Kind")
+	named.number(2, value: 0xFFFF)
+	named.named(cliNamedFieldByte, element: cliEnumByte)
+	named.text("Example.Shapes.Color, Example.Other")
+	named.text("Other")
+	named.number(4, value: 9)
+	named.named(cliNamedFieldByte, element: cliEnumByte)
+	named.text("Example.Marks.Style")
+	named.text("Style")
+	named.number(4, value: 2)
+	named.named(cliNamedFieldByte, element: cliTestChar as Count)
+	named.text("Mark")
+	named.number(2, value: 0x21)
+	cliAttributeBy(w, parent: onMethod, reference: bare, value: named.bytes)
+	var number = CliBlob.start()
+	number.number(4, value: 5)
+	number.number(2, value: 0)
+	cliAttributeBy(w, parent: onParam, reference: local, value: number.bytes)
+	var nulls = CliBlob.start()
+	nulls.number(4, value: 5)
+	cliAttributeBy(w, parent: onParam, reference: typed, value: nulls.bytes)
+	cliAttributeBy(w, parent: onParam, reference: listed, value: nulls.bytes)
+	cliAttributeBy(w, parent: onParam, reference: boxed, value: nulls.bytes)
+	var vector = CliBlob.start()
+	vector.number(2, value: 1)
+	vector.named(cliNamedFieldByte, element: 0x1D)
+	cliAttributeBy(w, parent: onParam, reference: bare, value: vector.bytes)
+	return CliMarked.make(marked, field: field, method: method, param: param)
+end 'cliMarkedIn'
+
+test 'an attribute says its type and its arguments, of an enum of this file by its integer'
+	var w = CliwWriter.new("Example")
+	let marked = cliMarkedIn(w)
+	let m = cliOpened(w.written().bytes)
+	let onType = cliAttributesText(m, owner: CliOwner.typeDef(cliTypeRowOf(marked.marked)))
+	try Expect.equal(onType, expected: "Example.Marks.MarkAttribute(text Widget, null, int4 -2, int8 4294967296)\nExample.Shapes.ShapeAttribute(uint1 200, bool true, char 65)")
+	let onField = cliAttributesText(m, owner: CliOwner.field(cliFieldRowOf(marked.field)))
+	try Expect.equal(onField, expected: "Example.Marks.MarkAttribute(int4 3, uint1 7)\nExample.Marks.MarkAttribute()")
+	let onMethod = cliAttributesText(m, owner: CliOwner.method(cliMethodRowOf(marked.method)))
+	try Expect.equal(onMethod, expected: "Example.Marks.MarkAttribute(field Size = int4 16, property Note = text , property Set = bool false, field Fill = uint1 9, field Kind = int2 -1, field Other = int4 9, field Style = int4 2, field Mark = char 33)")
+	let onParam = cliAttributesText(m, owner: CliOwner.param(cliParamRowOf(marked.param)))
+	let expected = ["Example.Shapes.ShapeAttribute(int4 5)", "Example.Marks.MarkAttribute(unread an argument of a class, as System.Type)", "Example.Marks.MarkAttribute(unread an array of the runtime (SZARRAY))", "Example.Marks.MarkAttribute(unread an object of the runtime)", "Example.Marks.MarkAttribute(unread an array argument)"]
+	try Expect.equal(onParam, expected: expected.joined(separator: "\n"))
+	try Expect.equal(cliAttributesText(m, owner: CliOwner.typeDef(1)), expected: "")
+end 'an attribute says its type and its arguments, of an enum of this file by its integer'

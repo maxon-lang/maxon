@@ -1,0 +1,507 @@
+// The constants and the custom attributes of .NET metadata (ECMA-335, partition II, 22.9, 22.10 and 23.3).
+
+// CliValue is the value of a constant or of an argument of an attribute.
+export union CliValue
+	boolean(value bool)
+	// A code unit of UTF-16.
+	character(unit Count)
+	// A signed number's bits are its two's complement in 64.
+	integer(bits Count, bytes target.FieldBytes, isSigned bool)
+	// The bits of a float of IEEE 754.
+	real(bits Count, isSingle bool)
+	text(value String)
+	nullReference
+	unread(form String)
+end 'CliValue'
+
+export typealias CliValues = Array with CliValue
+
+// CliOwner is what a constant or an attribute is on.
+export union CliOwner
+	typeDef(row CliTypeRow)
+	field(row CliFieldRow)
+	method(row CliMethodRow)
+	param(row CliParamRow)
+end 'CliOwner'
+
+// CliAttribute is an attribute by the type that it is, and where its constructor's signature and its value are.
+export type CliAttribute
+	export let namespace as String
+	export let name as String
+	var row as Count
+	var signature as Count
+	var value as Count
+
+	static function make(consumes namespace String, consumes name String, row Count, signature Count, value Count) returns CliAttribute
+		return CliAttribute{namespace: namespace, name: name, row: row, signature: signature, value: value}
+	end 'make'
+end 'CliAttribute'
+
+export typealias CliAttributes = Array with CliAttribute
+
+export type CliNamedArgument
+	export let name as String
+	let isField as bool
+	export let value as CliValue
+
+	static function make(consumes name String, isField bool, consumes value CliValue) returns CliNamedArgument
+		return CliNamedArgument{name: name, isField: isField, value: value}
+	end 'make'
+end 'CliNamedArgument'
+
+export typealias CliNamedArguments = Array with CliNamedArgument
+
+// CliArguments are the arguments of an attribute, or the form of one that keeps them all from being read.
+export union CliArguments
+	read(fixed CliValues, named CliNamedArguments)
+	unread(form String)
+end 'CliArguments'
+
+let cliMostValueBytes = 65536 as Count
+
+let cliAttributeProlog = 1 as Count
+
+// The byte of a string of an attribute that says it is null.
+let cliNullText = 0xFF as Count
+
+// The integer of an enum that another file defines, which is C#'s where an enum says none.
+let cliForeignEnumType = CliType.integer(target.u32FieldBytes, isSigned: true)
+
+// The code units of UTF-16 that pair up to one code point.
+let cliHighSurrogates = 0xD800 as Count
+
+let cliLowSurrogates = 0xDC00 as Count
+
+let cliSurrogatesEnd = 0xE000 as Count
+
+let cliSupplementaryPlanes = 0x10000 as Count
+
+// cliScalarBytes is how many bytes a value of a number's type takes.
+function cliScalarBytes(kind CliType) returns target.FieldBytes throws Miss
+	return match kind 'kind'
+		boolean gives target.u8FieldBytes
+		character gives target.u16FieldBytes
+		integer(bytes, _) gives bytes
+		real(isSingle) gives target.u32FieldBytes if isSingle else target.u64FieldBytes
+		nothing or
+		nativeInteger or
+		text or
+		pointer or
+		valueType or
+		classType or
+		array or
+		unread throws Miss.notFound
+	end 'kind'
+end 'cliScalarBytes'
+
+// cliScalar reads a value of a number's type.
+function cliScalar(file ByteArray, mutates cursor CliCursor, kind CliType) returns CliValue throws target.FieldError
+	let width = try cliScalarBytes(kind) otherwise panic("objects: a value of a type that is no number's")
+	let bits = try cursor.number(file, width: width)
+	return match kind 'kind'
+		boolean gives CliValue.boolean(bits != 0)
+		character gives CliValue.character(bits)
+		integer(bytes, isSigned) gives CliValue.integer(target.signExtended(bits, bits: target.product(bytes as Count, b: target.bitsPerByte)) if isSigned else bits, bytes: bytes, isSigned: isSigned)
+		real(isSingle) gives CliValue.real(bits, isSingle: isSingle)
+		nothing or
+		nativeInteger or
+		text or
+		pointer or
+		valueType or
+		classType or
+		array or
+		unread gives panic("objects: a value of a type that is no number's")
+	end 'kind'
+end 'cliScalar'
+
+// cliUtf16Value is the string of UTF-16 code units, the low byte first, which half a surrogate pair is no text of.
+function cliUtf16Value(file ByteArray, mutates cursor CliCursor) returns CliValue throws target.FieldError
+	var out = ByteArray.create(0)
+	while not cursor.atEnd() 'units'
+		var code = try cursor.number(file, width: target.u16FieldBytes)
+		if code >= cliHighSurrogates and code < cliSurrogatesEnd 'surrogate'
+			if code >= cliLowSurrogates or cursor.atEnd() then return CliValue.unread("a string with half a surrogate pair")
+			let low = try cursor.number(file, width: target.u16FieldBytes)
+			if low < cliLowSurrogates or low >= cliSurrogatesEnd then return CliValue.unread("a string with half a surrogate pair")
+			let high = code - cliHighSurrogates
+			let rest = low - cliLowSurrogates
+			code = target.sum(cliSupplementaryPlanes, b: target.sum(target.product(high, b: cliLowSurrogates - cliHighSurrogates), b: rest))
+		end 'surrogate'
+		utf8AppendCodepoint(try code as Codepoint otherwise panic("objects: a code point past Unicode's"), out: out)
+	end 'units'
+	return CliValue.text(String.from(out))
+end 'cliUtf16Value'
+
+// cliSerialText is a SerString (II.23.3): a length and UTF-8, or the byte that says null.
+function cliSerialText(file ByteArray, mutates cursor CliCursor) returns CliValue throws target.FieldError
+	if (try cursor.peek(file)) == cliNullText 'null'
+		_ = try cursor.byte(file)
+		return CliValue.nullReference
+	end 'null'
+	let length = try cursor.compressed(file)
+	return CliValue.text(String.from(spanBytes(file, span: try cursor.take(length))))
+end 'cliSerialText'
+
+// cliNameText is a SerString that names something, which is never null.
+function cliNameText(file ByteArray, mutates cursor CliCursor) returns String throws target.FieldError
+	let at = cursor.offset()
+	let read = try cliSerialText(file, cursor: cursor)
+	match read 'read'
+		text(value) then return value.clone()
+		nullReference then throw target.FieldError.impossible("a name of an attribute's value in the stream #Blob that is null", at: at)
+		boolean or
+		character or
+		integer or
+		real or
+		unread then panic("objects: a string that is no string")
+	end 'read'
+end 'cliNameText'
+
+// cliArgument reads the value of an argument of a type that the reader reads, and is unread for any other.
+function cliArgument(file ByteArray, mutates cursor CliCursor, kind CliType) returns CliValue throws target.FieldError
+	return match kind 'kind'
+		boolean or
+		character or
+		integer or
+		real gives try cliScalar(file, cursor: cursor, kind: kind)
+		text gives try cliSerialText(file, cursor: cursor)
+		unread(form) gives CliValue.unread(form.clone())
+		nothing or
+		nativeInteger or
+		pointer or
+		valueType or
+		classType or
+		array gives panic("objects: an argument whose type was not looked at")
+	end 'kind'
+end 'cliArgument'
+
+function cliConstantCursor(file ByteArray, heap target.FileSpan, offset Count) returns CliCursor throws target.FieldError
+	return CliCursor.over(try cliBlobAt(file, heap: heap, offset: offset, most: cliMostValueBytes), what: "a value in the stream #Blob")
+end 'cliConstantCursor'
+
+// cliConstantKey is what Constant names an owner by, and fails for one that the table has no tag for.
+function cliConstantKey(owner CliOwner) returns Count throws Miss
+	return match owner 'owner'
+		field(row) gives cliCodedOf(CliCoded.hasConstant, named: CliTable.field, row: row as Count)
+		param(row) gives cliCodedOf(CliCoded.hasConstant, named: CliTable.param, row: row as Count)
+		typeDef or
+		method throws Miss.notFound
+	end 'owner'
+end 'cliConstantKey'
+
+extension CliMetadata
+	export function hasConstant(owner CliOwner) returns bool
+		let key = try cliConstantKey(owner) otherwise return false
+		return tables.hasKey(file, of: CliTable.constant, column: cliConstantParentColumn, key: key)
+	end 'hasConstant'
+
+	// constantOf is the constant of an owner that hasConstant.
+	export function constantOf(owner CliOwner) returns CliValue throws CliFault
+		let key = try cliConstantKey(owner) otherwise panic("objects: the constant of an owner that can have none")
+		let row = try tables.rowOfKey(file, of: CliTable.constant, column: cliConstantParentColumn, key: key) otherwise panic("objects: the constant of an owner that has none")
+		return try self.constantAt(row) otherwise (fault) 'constant'
+			throw CliFault.damaged(fault, part: CliTable.constant.rowPart(row))
+		end 'constant'
+	end 'constantOf'
+
+	function constantAt(row Count) returns CliValue throws target.FieldError
+		let typeAt = tables.offsetOf(CliTable.constant, row: row, column: cliConstantTypeColumn)
+		let code = self.cell(CliTable.constant, row: row, column: cliConstantTypeColumn)
+		let element = try CliElement.fromRawValue(code) otherwise throw target.FieldError.impossible("the type of a constant", at: typeAt)
+		var cursor = try cliConstantCursor(file, heap: streams.blobs, offset: self.cell(CliTable.constant, row: row, column: cliConstantValueColumn))
+		var value = CliValue.nullReference
+		if element == CliElement.text 'text'
+			value = try cliUtf16Value(file, cursor: cursor)
+		end 'text' else if element == CliElement.classType 'null'
+			// A null reference is written as a number of four bytes that is zero.
+			if (try cursor.number(file, width: target.u32FieldBytes)) != 0 then throw cursor.impossible()
+		end 'null' else 'number'
+			let kind = try cliPrimitiveOf(element) otherwise throw target.FieldError.impossible("the type of a constant", at: typeAt)
+			value = try cliScalar(file, cursor: cursor, kind: kind)
+		end 'number'
+		if not cursor.atEnd() and not cliIsUnread(value) then throw cursor.impossible()
+		return value
+	end 'constantAt'
+
+	// attributesOf are the attributes of an owner, in the order of the table.
+	export function attributesOf(owner CliOwner) returns CliAttributes throws CliFault
+		let key = match owner 'owner'
+			typeDef(row) gives cliCodedOf(CliCoded.hasCustomAttribute, named: CliTable.typeDef, row: row as Count)
+			field(row) gives cliCodedOf(CliCoded.hasCustomAttribute, named: CliTable.field, row: row as Count)
+			method(row) gives cliCodedOf(CliCoded.hasCustomAttribute, named: CliTable.methodDef, row: row as Count)
+			param(row) gives cliCodedOf(CliCoded.hasCustomAttribute, named: CliTable.param, row: row as Count)
+		end 'owner'
+		var found = CliAttributes.create(0)
+		var at = tables.firstAtLeast(file, of: CliTable.customAttribute, column: cliAttributeParentColumn, key: key)
+		while at <= tables.count(CliTable.customAttribute) and self.cell(CliTable.customAttribute, row: at, column: cliAttributeParentColumn) == key 'rows'
+			found.push(try self.attributeAt(at))
+			at = table.successor(at)
+		end 'rows'
+		return found
+	end 'attributesOf'
+
+	// attributesNamed are the attributes of the whole file whose type has the namespace and one of the names, in the order of
+	// the table. An attribute of any other is passed over by its constructor, which alone is read, and once for each.
+	export function attributesNamed(namespace String, names StringArray) returns CliAttributes throws CliFault
+		var wanted = table.IntMap.new() as table.IntMap with bool
+		var found = CliAttributes.create(0)
+		for row in 1 upto table.successor(tables.count(CliTable.customAttribute)) 'rows'
+			let constructor = self.cell(CliTable.customAttribute, row: row, column: cliAttributeTypeColumn)
+			if not wanted.has(constructor) 'unmet'
+				let attribute = try self.attributeAt(row)
+				wanted.insert(constructor, value: attribute.namespace == namespace and names.contains(attribute.name))
+			end 'unmet'
+			if wanted.getOr(constructor, fallback: false) then found.push(try self.attributeAt(row))
+		end 'rows'
+		return found
+	end 'attributesNamed'
+
+	// ownerOfAttribute is what an attribute of the file is on, where that is a type, a field, a method or a parameter.
+	export function ownerOfAttribute(attribute CliAttribute) returns CliOwner throws Miss
+		let parent = self.cell(CliTable.customAttribute, row: attribute.row, column: cliAttributeParentColumn)
+		let coded = try cliCodedRowOf(CliCoded.hasCustomAttribute, value: parent) otherwise throw Miss.notFound
+		if coded.table == CliTable.typeDef then return CliOwner.typeDef(try coded.row as CliTypeRow otherwise throw Miss.notFound)
+		if coded.table == CliTable.field then return CliOwner.field(try coded.row as CliFieldRow otherwise throw Miss.notFound)
+		if coded.table == CliTable.methodDef then return CliOwner.method(try coded.row as CliMethodRow otherwise throw Miss.notFound)
+		if coded.table == CliTable.param then return CliOwner.param(try coded.row as CliParamRow otherwise throw Miss.notFound)
+		throw Miss.notFound
+	end 'ownerOfAttribute'
+
+	// attributeAt names an attribute by its constructor: a method of this file, or a reference to one.
+	function attributeAt(row Count) returns CliAttribute throws CliFault
+		let coded = self.cell(CliTable.customAttribute, row: row, column: cliAttributeTypeColumn)
+		let constructor = try cliCodedRowOf(CliCoded.customAttributeType, value: coded) otherwise panic("objects: a constructor that was not checked")
+		let value = self.cell(CliTable.customAttribute, row: row, column: cliAttributeValueColumn)
+		var named as CliCodedRow
+		var signature as Count
+		if constructor.table == CliTable.methodDef 'own'
+			let method = try constructor.row as CliMethodRow otherwise panic("objects: a constructor that names no row")
+			named = CliCodedRow.make(CliTable.typeDef, row: self.typeOfMethod(method) as Count)
+			signature = self.cell(CliTable.methodDef, row: constructor.row, column: cliMethodSignatureColumn)
+		end 'own' else 'reference'
+			let parent = self.cell(CliTable.memberRef, row: constructor.row, column: cliMemberRefClassColumn)
+			named = try cliCodedRowOf(CliCoded.memberRefParent, value: parent) otherwise panic("objects: a member's class that was not checked")
+			signature = self.cell(CliTable.memberRef, row: constructor.row, column: cliMemberRefSignatureColumn)
+		end 'reference'
+		let owner = try self.attributeClassOf(named, memberRef: constructor.row)
+		return CliAttribute.make(owner.namespace.clone(), name: owner.name.clone(), row: row, signature: signature, value: value)
+	end 'attributeAt'
+
+	// attributeClassOf is the name of the type whose constructor an attribute names, which is no member of a module or of a
+	// method.
+	function attributeClassOf(named CliCodedRow, memberRef Count) returns CliTypeRef throws CliFault
+		if named.table == CliTable.typeRef then return try self.typeRefAt(try named.row as CliTypeRefRow otherwise panic("objects: a class that names no row"))
+		if named.table == CliTable.typeDef 'definition'
+			let owner = try self.typeAt(try named.row as CliTypeRow otherwise panic("objects: a class that names no row"))
+			return CliTypeRef.make(owner.namespace.clone(), name: owner.name.clone())
+		end 'definition'
+		if named.table == CliTable.typeSpec then throw CliFault.unread("it has an attribute of a generic type, which Maxon does not read")
+		throw tables.damagedAt(CliTable.memberRef, row: memberRef, column: cliMemberRefClassColumn, why: "an attribute whose constructor is a member of the {named.table.name} table")
+	end 'attributeClassOf'
+
+	export function argumentsOf(attribute CliAttribute) returns CliArguments throws CliFault
+		let row = attribute.row
+		let constructor = try self.methodSignatureAt(attribute.signature) otherwise (fault) 'signature'
+			throw cliAttributeFault(fault, row: row)
+		end 'signature'
+		var kinds = CliTypes.create(0)
+		for at in constructor.parameters 'parameters'
+			kinds.push(try self.argumentTypeOf(table.itemAt(constructor.types, at: at as Count)))
+		end 'parameters'
+		var cursor = try cliConstantCursor(file, heap: streams.blobs, offset: attribute.value) otherwise (fault) 'value'
+			throw cliAttributeFault(fault, row: row)
+		end 'value'
+		// An attribute with no arguments may have no value at all.
+		if cursor.atEnd() and kinds.isEmpty() then return CliArguments.read(CliValues.create(0), named: CliNamedArguments.create(0))
+		var fixed = CliValues.create(0)
+		try self.readFixed(cursor, kinds: kinds, into: fixed) otherwise (fault) 'fixed'
+			throw cliAttributeFault(fault, row: row)
+		end 'fixed'
+		if not fixed.isEmpty() 'last'
+			match table.itemAt(fixed, at: table.predecessor(fixed.count())) 'value'
+				unread(form) then return CliArguments.unread(form.clone())
+				boolean or
+				character or
+				integer or
+				real or
+				text or
+				nullReference then break
+			end 'value'
+		end 'last'
+		return try self.namedArguments(cursor, fixed: fixed, row: row)
+	end 'argumentsOf'
+
+	// readFixed reads the constructor's arguments, up to the first that is unread, after which none can be found.
+	function readFixed(mutates cursor CliCursor, kinds CliTypes, mutates into CliValues) throws target.FieldError
+		if (try cursor.number(file, width: target.u16FieldBytes)) != cliAttributeProlog then throw cursor.impossible()
+		for kind in kinds 'arguments'
+			let value = try cliArgument(file, cursor: cursor, kind: kind)
+			let stops = cliIsUnread(value)
+			into.push(value)
+			if stops then return
+		end 'arguments'
+	end 'readFixed'
+
+	function namedArguments(mutates cursor CliCursor, consumes fixed CliValues, row Count) returns CliArguments throws CliFault
+		var named = CliNamedArguments.create(0)
+		let count = try cursor.number(file, width: target.u16FieldBytes) otherwise (fault) 'count'
+			throw cliAttributeFault(fault, row: row)
+		end 'count'
+		for _ in 0 upto count 'named'
+			var isField = false
+			var kind = try self.namedType(cursor, isField: isField, row: row)
+			// A type that is unread may spell more before the argument's name, which is then found by nothing.
+			match kind 'kind'
+				unread(form) then return CliArguments.unread(form.clone())
+				nothing or
+				boolean or
+				character or
+				integer or
+				real or
+				nativeInteger or
+				text or
+				pointer or
+				valueType or
+				classType or
+				array then break
+			end 'kind'
+			let name = try cliNameText(file, cursor: cursor) otherwise (fault) 'name'
+				throw cliAttributeFault(fault, row: row)
+			end 'name'
+			let value = try cliArgument(file, cursor: cursor, kind: kind) otherwise (fault) 'value'
+				throw cliAttributeFault(fault, row: row)
+			end 'value'
+			named.push(CliNamedArgument.make(name, isField: isField, value: value))
+		end 'named'
+		if not cursor.atEnd() then throw cliAttributeFault(cursor.impossible(), row: row)
+		return CliArguments.read(fixed, named: named)
+	end 'namedArguments'
+
+	// namedType reads what a named argument is, a field or a property, and its type.
+	function namedType(mutates cursor CliCursor, mutates isField bool, row Count) returns CliType throws CliFault
+		let element = try self.namedElements(cursor, isField: isField) otherwise (fault) 'element'
+			throw cliAttributeFault(fault, row: row)
+		end 'element'
+		if element == CliElement.text then return CliType.text
+		if element == CliElement.enumeration 'enumeration'
+			let enumName = try cliNameText(file, cursor: cursor) otherwise (fault) 'name'
+				throw cliAttributeFault(fault, row: row)
+			end 'name'
+			return try self.enumTypeNamed(enumName)
+		end 'enumeration'
+		if element == CliElement.vector then return CliType.unread("an array argument")
+		if element == CliElement.systemType then return CliType.unread("a System.Type argument")
+		if element == CliElement.boxed then return CliType.unread("a boxed argument")
+		return try cliPrimitiveOf(element) otherwise throw cliAttributeFault(cursor.impossible(), row: row)
+	end 'namedType'
+
+	function namedElements(mutates cursor CliCursor, mutates isField bool) returns CliElement throws target.FieldError
+		let member = try cliElementAt(file, cursor: cursor)
+		if member != CliElement.namedField and member != CliElement.namedProperty then throw cursor.impossible()
+		isField = member == CliElement.namedField
+		return try cliElementAt(file, cursor: cursor)
+	end 'namedElements'
+
+	// argumentTypeOf is the type that the value of a constructor's parameter is written in: a number's, text, or unread.
+	function argumentTypeOf(parameter CliType) returns CliType throws CliFault
+		return match parameter 'parameter'
+			boolean or
+			character or
+			integer or
+			real or
+			text or
+			unread gives parameter.clone()
+			valueType(token) gives try self.enumTypeOf(token)
+			classType gives CliType.unread("an argument of a class, as System.Type")
+			array gives CliType.unread("an array argument")
+			nothing or
+			nativeInteger or
+			pointer gives CliType.unread("an argument of a type that no attribute has")
+		end 'parameter'
+	end 'argumentTypeOf'
+
+	// enumTypeOf is the integer of an enum that a signature names.
+	function enumTypeOf(token CliTypeToken) returns CliType throws CliFault
+		return match token 'token'
+			typeDef(row) gives try self.underlyingTypeOf(row)
+			typeRef(row) gives try self.referencedEnumType(row)
+			typeSpec gives CliType.unread("an argument of a generic type")
+		end 'token'
+	end 'enumTypeOf'
+
+	function referencedEnumType(row CliTypeRefRow) returns CliType throws CliFault
+		return match try self.resolveTypeRef(row) 'resolved'
+			defined(types) gives try self.underlyingTypeOf(table.itemAt(types, at: 0))
+			otherAssembly or
+			otherModule or
+			exported gives cliForeignEnumType.clone()
+		end 'resolved'
+	end 'referencedEnumType'
+
+	// enumTypeNamed is the integer of an enum that a named argument names: Namespace.Name, +Nested for each type nested in
+	// it, and the assembly after a comma.
+	function enumTypeNamed(qualified String) returns CliType throws CliFault
+		let parts = qualified.split(",")
+		if parts.count() > 1 'qualified'
+			var assembly = table.itemAt(parts, at: 1).clone()
+			if assembly.startsWith(" ") then assembly = assembly.sliceBytes(1, endPos: assembly.byteLength()).clone()
+			if not (try self.isOwnAssembly(assembly)) then return cliForeignEnumType.clone()
+		end 'qualified'
+		let names = table.itemAt(parts, at: 0).split("+")
+		var path = table.itemAt(names, at: 0).split(".")
+		let name = try path.pop() otherwise panic("objects: a split that gives no part")
+		var found = self.typesNamed(path.joined(separator: "."), name: name)
+		for at in 1 upto names.count() 'nested'
+			found = self.nestedNamed(found, namespace: "", name: table.itemAt(names, at: at))
+		end 'nested'
+		if found.isEmpty() then return cliForeignEnumType.clone()
+		return try self.underlyingTypeOf(table.itemAt(found, at: 0))
+	end 'enumTypeNamed'
+
+	function isOwnAssembly(assembly String) returns bool throws CliFault
+		if tables.count(CliTable.assembly) == 0 then return false
+		return (try self.textCell(CliTable.assembly, row: 1, column: cliAssemblyNameColumn)) == assembly
+	end 'isOwnAssembly'
+
+	// underlyingTypeOf is the type of the field of an enum of this file that holds its value.
+	function underlyingTypeOf(row CliTypeRow) returns CliType throws CliFault
+		if not instanceFields.has(row as Count) then throw self.noEnum(row)
+		let slot = try instanceFields.find(row as Count) otherwise panic("objects: a field that the map has")
+		let signature = try self.fieldTypeOf(try instanceFields.valueAt(slot) as CliFieldRow otherwise panic("objects: a field past a token's"))
+		let held = table.itemAt(signature.types, at: signature.root as Count).clone()
+		return match held 'held'
+			boolean or
+			character or
+			integer gives held.clone()
+			nothing or
+			real or
+			nativeInteger or
+			text or
+			pointer or
+			valueType or
+			classType or
+			array or
+			unread throws self.noEnum(row)
+		end 'held'
+	end 'underlyingTypeOf'
+
+	function noEnum(row CliTypeRow) returns CliFault
+		return tables.damagedAt(CliTable.typeDef, row: row as Count, column: cliTypeDefFieldsColumn, why: "a type of an attribute's argument that has no field of an integer, as an enum has")
+	end 'noEnum'
+end 'CliMetadata'
+
+function cliAttributeFault(fault target.FieldError, row Count) returns CliFault
+	return CliFault.damaged(fault.clone(), part: CliTable.customAttribute.rowPart(row))
+end 'cliAttributeFault'
+
+function cliIsUnread(value CliValue) returns bool
+	return match value 'value'
+		unread gives true
+		boolean or
+		character or
+		integer or
+		real or
+		text or
+		nullReference gives false
+	end 'value'
+end 'cliIsUnread'

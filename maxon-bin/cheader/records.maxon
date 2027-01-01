@@ -109,14 +109,11 @@ extension CParser
 
 	// newTagged is the number of a record or an enum that nothing defines yet.
 	function newTagged(mutates self, kind CWord, tag String, place Place) returns Count
-		if kind == CWord.enumWord 'enumeration'
-			types.enums.push(CEnum.named(tag.clone(), place: place))
-			return table.predecessor(types.enums.count())
-		end 'enumeration'
-		types.records.push(CRecord.named(tag.clone(), isUnion: kind == CWord.unionWord, place: place))
+		if kind == CWord.enumWord then return types.pushEnum(CEnum.named(tag.clone(), place: place)) as Count
+		let id = types.pushRecord(CRecord.named(tag.clone(), isUnion: kind == CWord.unionWord, place: place))
 		recordDepths.push(0)
 		required.push(1)
-		return table.predecessor(types.records.count())
+		return id as Count
 	end 'newTagged'
 
 	// readRecord reads from `struct` or `union` to the end of its type.
@@ -151,7 +148,7 @@ extension CParser
 	function blameRecord(mutates self, id CRecordId, fault CFault)
 		if types.recordAt(id).undecided.isUndecided() then return
 		var held = types.recordAt(id).clone()
-		held.undecided = CDecision.undecided(self.note(CUndecidedKind.contents, subject: types.recordText(id), why: fault.why(), place: fault.place()))
+		held.undecided = types.recordReason(id, fault: fault)
 		table.setItemAt(types.records, at: id as Count, value: held)
 	end 'blameRecord'
 
@@ -361,15 +358,8 @@ extension CParser
 			self.blameRecord(id, fault: fault.clone())
 			return
 		end 'undecided'
-		held.size = layout.size
-		held.alignment = layout.alignment
-		held.fields = layout.fields.clone()
-		held.tail = layout.tail.clone()
-		try layout.byValue.check() otherwise (fault) 'byValue'
-			held.byValue = CDecision.undecided(self.note(CUndecidedKind.contents, subject: types.recordText(id), why: fault.why(), place: fault.place()))
-		end 'byValue'
 		table.setItemAt(required, at: id as Count, value: wordOf(layout.required))
-		table.setItemAt(types.records, at: id as Count, value: held)
+		types.storeLaidOut(id, held: held, layout: layout)
 	end 'layOut'
 
 	// placeMembers lays out a record, or throws why its layout is not known.
@@ -420,18 +410,7 @@ extension CParser
 		let shown = member.shown()
 		try types.requireMember(member, isUnion: layout.isUnion, isFirst: isFirst, isLast: isLast)
 		if self.hasUnsureElements(member.typeId) then throw CFault.because("has {shown}, which {unsureElements}", at: member.place)
-		try types.requireByValue(member) otherwise (fault) 'byValue'
-			blameWith(layout.byValue, fault: fault.clone())
-		end 'byValue'
-		let alignment = try types.alignmentOf(member.typeId) otherwise panic("cheader: a member that is defined has no alignment")
-		let isTail = types.isWithoutElements(member.typeId)
-		let isOpen = isTail and not types.hasLength(member.typeId)
-		let size = 0 as Count if isOpen else (try types.sizeOf(member.typeId) otherwise panic("cheader: CTypes.sizeOf found nothing"))
-		let kept = self.requiredOf(member.typeId)
-		if (layout.isPacked or member.isPacked) and kept > 1 then throw CFault.because("is packed and has {shown}, whose type has an alignment of its own", at: member.place)
-		// cl and clang for its target do not lay out one place for such a tail.
-		if isTail and unit.cTarget.isCl() and layout.packing.isPacked() then throw CFault.because("has an array of no elements, {shown}, under a #pragma pack", at: member.place)
-		try layout.add(member, bytes: size, natural: alignment, kept: kept, isTail: isTail and isLast)
+		try types.placeMember(layout, member: member, kept: self.requiredOf(member.typeId), isLast: isLast)
 	end 'addMember'
 
 	// hasUnsureElements is whether gcc and clang differ in the alignment of an array of the type. A typedef may give elements one, or
@@ -498,6 +477,36 @@ extension CParser
 end 'CParser'
 
 extension CTypes
+	// placeMember gives a member that requireMember takes its place in the record. kept is the alignment that the type has by an
+	// attribute.
+	function placeMember(mutates layout CLayout, member CMember, kept Count, isLast bool) throws CFault
+		let shown = member.shown()
+		try self.requireByValue(member) otherwise (fault) 'byValue'
+			blameWith(layout.byValue, fault: fault.clone())
+		end 'byValue'
+		let alignment = try self.alignmentOf(member.typeId) otherwise panic("cheader: a member that is defined has no alignment")
+		let isTail = self.isWithoutElements(member.typeId)
+		let isOpen = isTail and not self.hasLength(member.typeId)
+		let size = 0 as Count if isOpen else (try self.sizeOf(member.typeId) otherwise panic("cheader: CTypes.sizeOf found nothing"))
+		if (layout.isPacked or member.isPacked) and kept > 1 then throw CFault.because("is packed and has {shown}, whose type has an alignment of its own", at: member.place)
+		// cl and clang for its target do not lay out one place for such a tail.
+		if isTail and cTarget.isCl() and layout.packing.isPacked() then throw CFault.because("has an array of no elements, {shown}, under a #pragma pack", at: member.place)
+		try layout.add(member, bytes: size, natural: alignment, kept: kept, isTail: isTail and isLast)
+	end 'placeMember'
+
+	// storeLaidOut keeps a record with the size, the alignment and the fields of its layout.
+	function storeLaidOut(mutates self, id CRecordId, consumes held CRecord, layout CLayout)
+		var laid = held
+		laid.size = layout.size
+		laid.alignment = layout.alignment
+		laid.fields = layout.fields.clone()
+		laid.tail = layout.tail.clone()
+		try layout.byValue.check() otherwise (fault) 'byValue'
+			laid.byValue = self.recordReason(id, fault: fault)
+		end 'byValue'
+		table.setItemAt(records, at: id as Count, value: laid)
+	end 'storeLaidOut'
+
 	// requireMember throws why a record is not decided that has such a member, whatever its layout is.
 	function requireMember(member CMember, isUnion bool, isFirst bool, isLast bool) throws CFault
 		let shown = member.shown()

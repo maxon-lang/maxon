@@ -1,9 +1,37 @@
 // The declarations of a C library: which functions, types and constants of its header are written, their order, and the file.
 
+// DeclarationsSource is what the declarations are read from: a header of C, or a file of metadata with the libraries that
+// say which of its functions are declared. name is the file's, without its directory.
+export union DeclarationsSource implements Cloneable
+	header(name String)
+	metadata(name String, libraries MetadataLibraries)
+
+	function isMetadata() returns bool
+		return match self 'source'
+			header gives false
+			metadata gives true
+		end 'source'
+	end 'isMetadata'
+
+	function shown() returns String
+		return match self 'source'
+			header(name) gives cheader.shownName(name)
+			metadata(name, _) gives cheader.shownName(name)
+		end 'source'
+	end 'shown'
+end 'DeclarationsSource'
+
+// MetadataLibraries is where the libraries of metadata's functions are: in the file that is given, whose exports they are, or in
+// the metadata itself, which statedLibrary reads them from.
+export enum MetadataLibraries
+	given
+	stated
+end 'MetadataLibraries'
+
 // GenerationRequest is what a command line, or a foreign library's entry, asks.
 export type GenerationRequest implements Cloneable
-	// header and libraryFile are the names of the files, without their directories: the text is the same wherever they are.
-	let header as String
+	// The names of the files are without their directories: the text is the same wherever they are.
+	export var source as DeclarationsSource
 	let libraryFile as String
 	// libraryPath is the path from the file that is written to the library, by which a static library is named.
 	export var libraryPath as String
@@ -24,12 +52,13 @@ export type GenerationRequest implements Cloneable
 	// standsInMarks is that of a text that is compiled and never written to a file: each mark has a choice in its place.
 	export var standsInMarks as bool
 
+	// make asks for the declarations of a header, whose source a caller replaces for another.
 	export static function make(consumes header String, consumes libraryFile String, consumes typeName String, asker cheader.Asker) returns GenerationRequest
-		return GenerationRequest{header: header, libraryFile: libraryFile.clone(), libraryPath: libraryFile, typeName: typeName, defines: StringArray.create(0), only: StringArray.create(0), hints: FunctionHints.create(0), asker: asker, sharing: SharingEntries.create(0), isForSharedFile: false, standsInMarks: false}
+		return GenerationRequest{source: DeclarationsSource.header(header), libraryFile: libraryFile.clone(), libraryPath: libraryFile, typeName: typeName, defines: StringArray.create(0), only: StringArray.create(0), hints: FunctionHints.create(0), asker: asker, sharing: SharingEntries.create(0), isForSharedFile: false, standsInMarks: false}
 	end 'make'
 
 	export function wants(name String) returns bool
-		return matchesOnly(only, name: name)
+		return table.matchesAnyPattern(name, patterns: only)
 	end 'wants'
 
 	// wantsFunction is whether a function is to be declared: one that `only:` gives, or that a hint speaks of.
@@ -37,15 +66,6 @@ export type GenerationRequest implements Cloneable
 		return self.wants(name) or hintsSpeakOf(hints, name: name)
 	end 'wantsFunction'
 end 'GenerationRequest'
-
-// matchesOnly is whether an `only:` asks for a name: one with no pattern asks for all.
-function matchesOnly(only StringArray, name String) returns bool
-	if only.isEmpty() then return true
-	for pattern in only 'patterns'
-		if table.matchesPattern(name, pattern: pattern) then return true
-	end 'patterns'
-	return false
-end 'matchesOnly'
 
 // PreparedWriter is a writer that has found and named what a run is of, or why nothing is written.
 union PreparedWriter
@@ -67,6 +87,7 @@ function namingWriter(consumes listing cheader.HeaderWithMacros, request Generat
 	everything.hints = FunctionHints.create(0)
 	everything.sharing = SharingEntries.create(0)
 	var writer = Writer.of(listing, request: everything, found: found, others: TargetLibraries.create(0), present: DirectoryDeclarations.none(), isAdding: false, bare: bare)
+	writer.isNaming = true
 	writer.find()
 	return writer
 end 'namingWriter'
@@ -94,9 +115,10 @@ function preparedWriter(consumes listing cheader.HeaderWithMacros, library objec
 		others.push(TargetLibrary.make(other.cTarget, only: other.only, libraryFile: named.fileName, found: theirs))
 	end 'sharing'
 	var naming = namingWriter(listing.clone(), request: request, bare: bare)
-	try requireMatched(listing.declarations, request: request, naming: naming) otherwise (unmatched) 'unmatched'
+	try requireMatched(listing, request: request, naming: naming, found: found) otherwise (unmatched) 'unmatched'
 		return match unmatched 'which'
-			pattern(written) gives PreparedWriter.refused("'{written}' matches no function and no constant that the library's own headers declare")
+			pattern(written) gives PreparedWriter.refused("'{written}' matches no function and no constant that {declarersText(request.source)}")
+			elsewhere(written, libraries, given) gives PreparedWriter.refused("'{written}' matches only functions of other libraries than {given}: of {libraries}")
 		end 'which'
 	end 'unmatched'
 	var writer = Writer.of(listing, request: request, found: found, others: others, present: present, isAdding: isAdding, bare: bare)
@@ -106,7 +128,7 @@ function preparedWriter(consumes listing cheader.HeaderWithMacros, library objec
 		end 'why'
 	end 'hinted'
 	writer.find()
-	if request.only.isEmpty() and not isAdding then writer.findUnwritten()
+	if request.only.isEmpty() and not isAdding and not request.source.isMetadata() then writer.findUnwritten()
 	if not writer.nameItems(naming, bare: bare) then return PreparedWriter.refused("the header has a type or a constant '{request.typeName}' of its own: give the foreign type another name")
 	try writer.prepareMethods(bare) otherwise (refusal) 'unwritable'
 		return match refusal 'why'
@@ -122,6 +144,14 @@ function preparedWriter(consumes listing cheader.HeaderWithMacros, library objec
 	end 'new'
 	return PreparedWriter.ready(writer)
 end 'preparedWriter'
+
+// declarersText says what declares the names that a pattern of `only:` is matched against.
+function declarersText(source DeclarationsSource) returns String
+	return match source 'source'
+		header gives "the library's own headers declare"
+		metadata(name, _) gives "{cheader.shownName(name)} has"
+	end 'source'
+end 'declarersText'
 
 // generate writes the declarations of what the headers of listing declare and the library exports. bare is a program that declares
 // nothing, for the target, parsed with the library and its names indexed: no name of the file may take the place of one that such a
@@ -155,17 +185,30 @@ end 'additionsOf'
 // Unmatched is a pattern of an `only:` that gives no name of the library's.
 union Unmatched implements Error
 	pattern(written String)
+	// elsewhere is one whose functions are all of other libraries than the one given.
+	elsewhere(written String, libraries String, given String)
 end 'Unmatched'
 
-function requireMatched(d cheader.HeaderDeclarations, request GenerationRequest, naming Writer) throws Unmatched
+function requireMatched(listing cheader.HeaderWithMacros, request GenerationRequest, naming Writer, found FoundLibrary) throws Unmatched
 	for pattern in request.only 'patterns'
 		var isMatched = naming.givesConstant(pattern)
-		for f in d.functions 'functions'
-			if not table.matchesPattern(f.name, pattern: pattern) or not d.isOwn(f.place) then continue 'functions'
+		var others = StringArray.create(0)
+		for held in listing.unmade 'unmade'
+			isMatched = isMatched or table.matchesPattern(held.name, pattern: pattern)
+		end 'unmade'
+		for f in listing.declarations.functions 'functions'
+			if not table.matchesPattern(f.name, pattern: pattern) or not listing.declarations.isOwn(f.place) then continue 'functions'
+			// A whole name that is of another library has its own line.
+			if pattern.contains("*") and isElsewhere(f, found: found) 'another'
+				addLibraries(others, of: f)
+				continue 'functions'
+			end 'another'
 			isMatched = true
 			break 'functions'
 		end 'functions'
-		if not isMatched then throw Unmatched.pattern(pattern.clone())
+		if isMatched then continue 'patterns'
+		if others.isEmpty() then throw Unmatched.pattern(pattern.clone())
+		throw Unmatched.elsewhere(pattern.clone(), libraries: quotedLibraries(others), given: givenLibrariesText(found))
 	end 'patterns'
 end 'requireMatched'
 

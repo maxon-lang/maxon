@@ -1,0 +1,222 @@
+// widgets.winmd for x64-windows, written by Maxon.
+//
+// DecidePointer, DecideOwner, DecideCallback and DecideType name no type: replace each by one of the choices that its line in
+// the comment above it gives, which `|` separates. The file does not compile before.
+//
+// What a choice means, where `T` stands for a type:
+// - `ForeignMaybeNull with T`: the same, or null
+// - `mutates T`: one that C writes, and may read
+// - `Array with T`: many that C reads
+// - `mutates Array with T`: many that C writes, of the size that C may write
+// - `String`: a text up to its zero, lent for the call
+// - a result `String`: a text that C keeps, copied for you
+// - a result `ForeignMaybeNull with String`: the same, or null
+// - a result that is a `foreign pointer`: yours to end
+// - a result `ForeignMaybeNull with` a `foreign pointer`: yours to end, or null
+// - `ForeignPointer`: the address as it is, which C may keep, and no more; nothing ends it for you
+// - a function type of this file: C calls it during this call only
+// - `ForeignPointer` for a function: C keeps it, or it may be null or a constant of C's: `keep(f).pointer()`, `ForeignPointer.none` or `ForeignPointer.constant(n)`
+//
+// Every choice of a parameter but `ForeignPointer` and a foreign pointer gives C a copy, at an address that is good for the
+// call alone. Where C keeps that address after the call, compares it with one that it was given before, or reads past what
+// the type holds, choose `ForeignPointer` and give it memory of C's.
+
+let widgetsLibrary = ["WIDGETS.dll", "stores.dll", "views.dll"]
+
+foreign pointer HANDLE
+
+foreign pointer HTIMER
+
+foreign pointer HSTORE
+
+foreign pointer HWINDOW
+
+typealias WIDGET_ACCESS = int(0 to u32.max) implements CUint
+
+let WIDGET_READ = 2147483648 as WIDGET_ACCESS
+
+let WIDGET_WRITE = 1073741824 as WIDGET_ACCESS
+
+typealias WIDGET_SHARE = int(0 to u32.max) implements CUint
+
+let WIDGET_SHARE_READ = 1 as WIDGET_SHARE
+
+let WIDGET_SHARE_WRITE = 2 as WIDGET_SHARE
+
+typealias WIDGET_CREATION = int(0 to u32.max) implements CUint
+
+let CREATE_NEW = 1 as WIDGET_CREATION
+
+let OPEN_EXISTING = 3 as WIDGET_CREATION
+
+typealias BOOL = int(i32.min to i32.max) implements CInt
+
+typealias STORE_ACCESS = int(0 to u32.max) implements CUint
+
+let STORE_READ = 131097 as STORE_ACCESS
+
+let STORE_WRITE = 131078 as STORE_ACCESS
+
+typealias STORE_ERROR = int(0 to u32.max) implements CUint
+
+let STORE_SUCCESS = 0 as STORE_ERROR
+
+let STORE_NOT_FOUND = 2 as STORE_ERROR
+
+typealias LPARAM = int(i64.min to i64.max) implements CInt64
+
+typealias MESSAGE_STYLE = int(0 to u32.max) implements CUint
+
+let MESSAGE_OK = 0 as MESSAGE_STYLE
+
+let MESSAGE_YESNO = 4 as MESSAGE_STYLE
+
+typealias MESSAGE_RESULT = int(i32.min to i32.max) implements CInt
+
+let ANSWER_OK = 1 as MESSAGE_RESULT
+
+let ANSWER_YES = 6 as MESSAGE_RESULT
+
+let WIDGET_WAIT_FOREVER = 4294967295 as CUint
+
+let WIDGET_SUFFIX = ".widget"
+
+let NO_WIDGET = ForeignPointer.constant(-1)
+
+let STORE_OF_THE_MACHINE = ForeignPointer.constant(-2147483646)
+
+// struct GUARD, 24 bytes
+type GUARD
+	var length as CUint
+	var descriptor as ForeignPointer
+	var inherit as BOOL
+
+	static function create() returns Self
+		return Self{length: 0, descriptor: ForeignPointer.none, inherit: 0}
+	end 'create'
+end 'GUARD'
+
+// struct GUID, 16 bytes
+type GUID
+	var Data1 as CUint
+	var Data2 as CUint16
+	var Data3 as CUint16
+	var Data4 as FixedArray with 8 CUint8
+
+	static function create() returns Self
+		return Self{Data1: 0, Data2: 0, Data3: 0, Data4: FixedArray.create()}
+	end 'create'
+end 'GUID'
+
+// const unsigned int grid[2] of SetGrid, 8 bytes
+type SetGrid_grid
+	var values as FixedArray with 2 CUint
+
+	static function create() returns Self
+		return Self{values: FixedArray.create()}
+	end 'create'
+end 'SetGrid_grid'
+
+// struct VIEW_NOTE, 16 bytes
+type VIEW_NOTE
+	var title as ForeignPointer
+	var size as CUint
+
+	static function create() returns Self
+		return Self{title: ForeignPointer.none, size: 0}
+	end 'create'
+end 'VIEW_NOTE'
+
+// BOOL (*WIDGETENUMPROC)(HWINDOW window, LPARAM param)
+typealias WIDGETENUMPROC = function(mutates Widgets, HWINDOW, LPARAM) returns BOOL
+
+// BOOL (*NAMEENUMPROC)(const char *name)
+// name: in the code page of the machine, and `String` is UTF-8, so it is right for ASCII alone
+// name: String | ForeignMaybeNull with String | ForeignPointer
+typealias NAMEENUMPROC = function(mutates Widgets, DecidePointer) returns BOOL
+
+foreign type Widgets has library widgetsLibrary
+	// HANDLE OpenWidgetW(const wchar_t *lpName, enum WIDGET_ACCESS access, enum WIDGET_SHARE share, const struct GUARD *guard, enum WIDGET_CREATION creation, unsigned int flags, HANDLE template);
+	// sets the last error: lastError().windowsError
+	// the result: CloseWidget ends one that is yours
+	// the result: HANDLE | ForeignMaybeNull with HANDLE | ForeignPointer
+	foreign function OpenWidgetW(lpName WideText, access WIDGET_ACCESS, share WIDGET_SHARE, guard ForeignMaybeNull with GUARD, creation WIDGET_CREATION, flags CUint, template ForeignMaybeNull with HANDLE) returns DecideOwner
+	// HANDLE OpenWidgetA(const char *lpName, enum WIDGET_ACCESS access, enum WIDGET_SHARE share, const struct GUARD *guard, enum WIDGET_CREATION creation, unsigned int flags, HANDLE template);
+	// sets the last error: lastError().windowsError
+	// lpName: in the code page of the machine, and `String` is UTF-8, so it is right for ASCII alone; `OpenWidgetW` takes UTF-16
+	// lpName: String | Array with CInt8 | ForeignPointer
+	// the result: CloseWidget ends one that is yours
+	// the result: HANDLE | ForeignMaybeNull with HANDLE | ForeignPointer
+	foreign function OpenWidgetA(lpName DecidePointer, access WIDGET_ACCESS, share WIDGET_SHARE, guard ForeignMaybeNull with GUARD, creation WIDGET_CREATION, flags CUint, template ForeignMaybeNull with HANDLE) returns DecideOwner
+	// BOOL ReadWidget(HANDLE widget, unsigned char *buffer, unsigned int count, unsigned int *read, struct PENDING *pending);
+	// sets the last error: lastError().windowsError
+	// read: mutates CUint | mutates Array with CUint | Array with CUint | ForeignPointer
+	// pending: the address of `struct PENDING`
+	foreign function ReadWidget(widget HANDLE, mutates buffer Array with CUint8, count CUint, read DecidePointer, pending ForeignPointer) returns BOOL
+	// BOOL WriteWidget(HANDLE widget, const unsigned char *buffer, unsigned int count);
+	// sets the last error: lastError().windowsError
+	foreign function WriteWidget(widget HANDLE, buffer Array with CUint8, count CUint) returns BOOL
+	// BOOL CloseWidget(HANDLE object);
+	// sets the last error: lastError().windowsError
+	foreign function CloseWidget(consumes object HANDLE) returns BOOL
+	// HANDLE FindFirstWidget(const wchar_t *name);
+	// sets the last error: lastError().windowsError
+	// the result: FindWidgetClose ends one that is yours
+	// the result: HANDLE | ForeignMaybeNull with HANDLE | ForeignPointer
+	foreign function FindFirstWidget(name WideText) returns DecideOwner
+	// BOOL FindWidgetClose(HANDLE find);
+	// sets the last error: lastError().windowsError
+	foreign function FindWidgetClose(consumes find HANDLE) returns BOOL
+	// HTIMER StartTimer(void);
+	// sets the last error: lastError().windowsError
+	// the result: DropTimer ends one that is yours
+	// the result: HTIMER | ForeignMaybeNull with HTIMER | ForeignPointer
+	foreign function StartTimer() returns DecideOwner
+	// BOOL DropTimer(HTIMER timer);
+	// sets the last error: lastError().windowsError
+	foreign function DropTimer(consumes timer ForeignMaybeNull with HTIMER) returns BOOL
+	// long long GetWidgetSlot(HANDLE widget, int index);
+	foreign function GetWidgetSlot(widget HANDLE, index CInt) returns CInt64
+	// void GetWidgetClass(struct GUID *id);
+	foreign function GetWidgetClass(mutates id GUID)
+	// void SetGrid(const unsigned int grid[2]);
+	foreign function SetGrid(grid SetGrid_grid)
+	// BOOL LockWidget(HANDLE widget);
+	foreign function LockWidget(widget HANDLE) returns BOOL
+	// enum STORE_ERROR OpenStoreW(HSTORE store, const wchar_t *path, unsigned int options, enum STORE_ACCESS access, HSTORE *opened);
+	// opened: CloseStore ends one that is yours
+	foreign function OpenStoreW(store HSTORE, path ForeignMaybeNull with WideText, options CUint, access STORE_ACCESS, mutates opened ForeignPointer) returns STORE_ERROR
+	// enum STORE_ERROR CloseStore(HSTORE store);
+	foreign function CloseStore(consumes store HSTORE) returns STORE_ERROR
+	// enum STORE_ERROR QueryStoreText(HSTORE store, PWSTR *text);
+	// text: FreeStoreText ends one that is yours
+	// text: mutates ForeignPointer | Array with ForeignPointer | mutates Array with ForeignPointer | ForeignPointer
+	foreign function QueryStoreText(store HSTORE, text DecidePointer) returns STORE_ERROR
+	// void FreeStoreText(const void *text);
+	foreign function FreeStoreText(text ForeignPointer)
+	// void DiscardLabel(const char *label);
+	foreign function DiscardLabel(label ForeignPointer)
+	// BOOL EnumWidgetWindows(WIDGETENUMPROC callback, LPARAM param);
+	// sets the last error: lastError().windowsError
+	// callback: WIDGETENUMPROC | ForeignPointer
+	foreign function EnumWidgetWindows(callback DecideCallback, param LPARAM) returns BOOL
+	// enum MESSAGE_RESULT ShowMessageW(HWINDOW owner, const wchar_t *text, const wchar_t *caption, enum MESSAGE_STYLE style);
+	// sets the last error: lastError().windowsError
+	foreign function ShowMessageW(owner ForeignMaybeNull with HWINDOW, text ForeignMaybeNull with WideText, caption ForeignMaybeNull with WideText, style MESSAGE_STYLE) returns MESSAGE_RESULT
+	// enum MESSAGE_RESULT ShowMessageA(HWINDOW owner, const char *text, const char *caption, enum MESSAGE_STYLE style);
+	// sets the last error: lastError().windowsError
+	// text: in the code page of the machine, and `String` is UTF-8, so it is right for ASCII alone; `ShowMessageW` takes UTF-16
+	// text: String | ForeignMaybeNull with String | Array with CInt8 | ForeignPointer
+	// caption: in the code page of the machine, and `String` is UTF-8, so it is right for ASCII alone; `ShowMessageW` takes UTF-16
+	// caption: String | ForeignMaybeNull with String | Array with CInt8 | ForeignPointer
+	foreign function ShowMessageA(owner ForeignMaybeNull with HWINDOW, text DecidePointer, caption DecidePointer, style MESSAGE_STYLE) returns MESSAGE_RESULT
+	// BOOL EnumViewNames(NAMEENUMPROC callback, const struct VIEW_NOTE *note);
+	// callback: NAMEENUMPROC | ForeignPointer
+	foreign function EnumViewNames(callback DecideCallback, note VIEW_NOTE) returns BOOL
+	// int GetViewTitleA(HWINDOW view, PSTR title, int count);
+	foreign function GetViewTitleA(view HWINDOW, mutates title Array with CUint8, count CInt) returns CInt
+	// PSTR DescribeViewA(HWINDOW view, const unsigned int *sizes, unsigned int count);
+	// the result: in the code page of the machine, and `String` is UTF-8, so it is right for ASCII alone
+	// the result: String | ForeignMaybeNull with String | ForeignPointer
+	foreign function DescribeViewA(view HWINDOW, sizes Array with CUint, count CUint) returns DecideOwner
+end 'Widgets'

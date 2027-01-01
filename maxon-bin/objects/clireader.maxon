@@ -1,0 +1,503 @@
+// A file of .NET metadata, opened: what its tables say of types and their members, by name and by row. A row is numbered
+// from 1, as a token names it. The tables are checked as the file is opened, so that only a name, a signature or a value
+// can be found damaged afterwards.
+
+export typealias CliTypeRow = int(1 to 0x00FFFFFF)
+
+export typealias CliFieldRow = int(1 to 0x00FFFFFF)
+
+export typealias CliMethodRow = int(1 to 0x00FFFFFF)
+
+export typealias CliParamRow = int(1 to 0x00FFFFFF)
+
+export typealias CliTypeRefRow = int(1 to 0x00FFFFFF)
+
+export typealias CliTypeSpecRow = int(1 to 0x00FFFFFF)
+
+export typealias CliTypeRows = Array with CliTypeRow
+
+export typealias CliFieldRows = Array with CliFieldRow
+
+export typealias CliMethodRows = Array with CliMethodRow
+
+export typealias CliParamRows = Array with CliParamRow
+
+// How far types nest in each other at most, which also ends a walk of types that hold themselves.
+let cliMostNestedTypes = 32 as Count
+
+// TypeAttributes (II.23.1.15).
+let cliLayoutMask = 0x18 as Count
+
+let cliExplicitLayout = 0x10 as Count
+
+let cliInterfaceFlag = 0x20 as Count
+
+// FieldAttributes (II.23.1.5).
+let cliStaticField = 0x10 as Count
+
+let cliLiteralField = 0x40 as Count
+
+// ParamAttributes (II.23.1.13).
+let cliParamIn = 0x01 as Count
+
+let cliParamOut = 0x02 as Count
+
+let cliParamOptional = 0x10 as Count
+
+// PInvokeAttributes (II.23.1.8).
+let cliSupportsLastError = 0x40 as Count
+
+// CliTypeToken is a type that a signature or a table names: one of this file's, one by name, or one by a signature.
+export union CliTypeToken
+	typeDef(row CliTypeRow)
+	typeRef(row CliTypeRefRow)
+	typeSpec(row CliTypeSpecRow)
+end 'CliTypeToken'
+
+// CliResolved is where a type that is named is defined.
+export union CliResolved
+	// The types of this file by that name: one for each processor, where processors differ.
+	defined(types CliTypeRows)
+	otherAssembly(assembly String)
+	otherModule(moduleName String)
+	// The table of exported types says where.
+	exported
+end 'CliResolved'
+
+export type CliTypeDef
+	export let namespace as String
+	export let name as String
+	let flags as Count
+
+	static function make(consumes namespace String, consumes name String, flags Count) returns CliTypeDef
+		return CliTypeDef{namespace: namespace, name: name, flags: flags}
+	end 'make'
+
+	export function isInterface() returns bool
+		return (flags and cliInterfaceFlag) != 0
+	end 'isInterface'
+
+	// isExplicitLayout is whether each field says where it stands, as the fields of a union do.
+	export function isExplicitLayout() returns bool
+		return (flags and cliLayoutMask) == cliExplicitLayout
+	end 'isExplicitLayout'
+end 'CliTypeDef'
+
+export type CliTypeRef
+	export let namespace as String
+	export let name as String
+
+	static function make(consumes namespace String, consumes name String) returns CliTypeRef
+		return CliTypeRef{namespace: namespace, name: name}
+	end 'make'
+end 'CliTypeRef'
+
+export type CliField
+	export let name as String
+	let flags as Count
+
+	static function make(consumes name String, flags Count) returns CliField
+		return CliField{name: name, flags: flags}
+	end 'make'
+
+	export function isStatic() returns bool
+		return (flags and cliStaticField) != 0
+	end 'isStatic'
+
+	// isLiteral is whether the field is a constant, whose value the table of constants has.
+	export function isLiteral() returns bool
+		return (flags and cliLiteralField) != 0
+	end 'isLiteral'
+end 'CliField'
+
+export type CliMethod
+	export let name as String
+	let flags as Count
+
+	static function make(consumes name String, flags Count) returns CliMethod
+		return CliMethod{name: name, flags: flags}
+	end 'make'
+end 'CliMethod'
+
+// CliParam is a row for a parameter: sequence 0 is the result, and 1 the first parameter of the signature.
+export type CliParam
+	export let name as String
+	export let sequence as Count
+	let flags as Count
+
+	static function make(consumes name String, sequence Count, flags Count) returns CliParam
+		return CliParam{name: name, sequence: sequence, flags: flags}
+	end 'make'
+
+	export function isIn() returns bool
+		return (flags and cliParamIn) != 0
+	end 'isIn'
+
+	export function isOut() returns bool
+		return (flags and cliParamOut) != 0
+	end 'isOut'
+
+	export function isOptional() returns bool
+		return (flags and cliParamOptional) != 0
+	end 'isOptional'
+end 'CliParam'
+
+// CliImport is the function of a DLL that a method stands for.
+export type CliImport
+	export let name as String
+	export let moduleName as String
+	export let flags as Count
+
+	static function make(consumes name String, consumes moduleName String, flags Count) returns CliImport
+		return CliImport{name: name, moduleName: moduleName, flags: flags}
+	end 'make'
+
+	export function setsLastError() returns bool
+		return (flags and cliSupportsLastError) != 0
+	end 'setsLastError'
+end 'CliImport'
+
+// CliLayout is the packing and the size that a type states, each zero where it states none.
+export type CliLayout
+	export let packingSize as Count
+	export let classSize as Count
+
+	static function make(packingSize Count, classSize Count) returns CliLayout
+		return CliLayout{packingSize: packingSize, classSize: classSize}
+	end 'make'
+end 'CliLayout'
+
+// CliNameIndex is the rows of a table by a key of their names, each key's in the order of the table.
+type CliNameIndex
+	var groups as table.StringMap with Count
+	var rows as table.Csr
+
+	static function empty() returns CliNameIndex
+		return CliNameIndex{groups: table.StringMap.new(), rows: table.Csr.new()}
+	end 'empty'
+
+	// of is the index of a table whose row n has the key at n - 1.
+	static function of(keys ast.StringList) returns CliNameIndex
+		var index = CliNameIndex.empty()
+		var sources = Array.create(0) as Array with Count
+		var listed = Array.create(0) as Array with Count
+		var count = 0 as Count
+		for (at, key) in keys.enumerated() 'keys'
+			if let slot = try index.groups.find(key) 'met'
+				sources.push(index.groups.valueAt(slot))
+			end 'met' else 'new'
+				index.groups.insert(key.clone(), value: count)
+				sources.push(count)
+				count = table.successor(count)
+			end 'new'
+			listed.push(table.successor(at as Count))
+		end 'keys'
+		index.rows.build(sources, targets: listed, nodes: count)
+		return index
+	end 'of'
+
+	function named(key String) returns Array with Count
+		var found = Array.create(0) as Array with Count
+		let slot = try groups.find(key) otherwise return found
+		rows.pushRow(groups.valueAt(slot), out: found)
+		return found
+	end 'named'
+end 'CliNameIndex'
+
+// cliTypeKey is the key of a type by what encloses it, a top-level one by the row 0. No name holds a NUL.
+function cliTypeKey(enclosing Count, namespace String, name String) returns String
+	return "{enclosing}\0{namespace}\0{name}"
+end 'cliTypeKey'
+
+// CliMetadata is a file of .NET metadata.
+export type CliMetadata
+	var file as ByteArray
+	var streams as CliStreams
+	var tables as CliTables
+	var typeNames as CliNameIndex
+	// The types that NestedClass nests in each type, by the row of the type that encloses.
+	var nestings as table.Csr
+	// The first field that is no static one of each type that has one, which of an enum says its integer type.
+	var instanceFields as table.IntMap with Count
+
+	export static function open(consumes bytes ByteArray) returns CliMetadata throws CliFault
+		let streams = try cliStreamsOf(bytes)
+		let tables = try cliTablesOf(bytes, stream: streams.tables) otherwise (fault) 'tables'
+			throw CliFault.damaged(fault, part: cliTablesPart)
+		end 'tables'
+		for named in cliReadTables 'read'
+			try cliCheckCells(bytes, tables: tables, streams: streams, named: named)
+		end 'read'
+		for order in cliOrders 'orders'
+			try cliCheckOrder(bytes, tables: tables, order: order)
+		end 'orders'
+		var metadata = CliMetadata{file: bytes, streams: streams, tables: tables, typeNames: CliNameIndex.empty(), nestings: table.Csr.new(), instanceFields: table.IntMap.new()}
+		try metadata.checkNesting()
+		metadata.indexNestings()
+		metadata.indexInstanceFields()
+		try metadata.indexTypes()
+		return metadata
+	end 'open'
+
+	function cell(of CliTable, row Count, column Count) returns Count
+		return tables.cell(file, of: of, row: row, column: column)
+	end 'cell'
+
+	function textCell(of CliTable, row Count, column Count) returns String throws CliFault
+		let offset = self.cell(of, row: row, column: column)
+		return try cliTextAt(file, heap: streams.strings, offset: offset) otherwise (fault) 'name'
+			throw CliFault.damaged(fault, part: of.rowPart(row))
+		end 'name'
+	end 'textCell'
+
+	// enclosingRow is the type that a type is nested in, zero for a top-level one.
+	function enclosingRow(row Count) returns Count
+		let found = try tables.rowOfKey(file, of: CliTable.nestedClass, column: cliNestedClassNestedColumn, key: row) otherwise return 0
+		return self.cell(CliTable.nestedClass, row: found, column: cliNestedClassEnclosingColumn)
+	end 'enclosingRow'
+
+	function checkNesting() throws CliFault
+		for row in 1 upto table.successor(tables.count(CliTable.nestedClass)) 'rows'
+			var at = self.cell(CliTable.nestedClass, row: row, column: cliNestedClassEnclosingColumn)
+			var depth = 1 as Count
+			while at != 0 'outwards'
+				if depth > cliMostNestedTypes 'deep'
+					throw tables.damagedAt(CliTable.nestedClass, row: row, column: cliNestedClassNestedColumn, why: "a type nested in more than {cliMostNestedTypes} types, or in itself")
+				end 'deep'
+				at = self.enclosingRow(at)
+				depth = table.successor(depth)
+			end 'outwards'
+		end 'rows'
+	end 'checkNesting'
+
+	function indexNestings(mutates self)
+		var sources = Array.create(0) as Array with Count
+		var listed = Array.create(0) as Array with Count
+		for row in 1 upto table.successor(tables.count(CliTable.nestedClass)) 'rows'
+			sources.push(self.cell(CliTable.nestedClass, row: row, column: cliNestedClassEnclosingColumn))
+			listed.push(self.cell(CliTable.nestedClass, row: row, column: cliNestedClassNestedColumn))
+		end 'rows'
+		nestings.build(sources, targets: listed, nodes: table.successor(tables.count(CliTable.typeDef)))
+	end 'indexNestings'
+
+	function indexInstanceFields(mutates self)
+		for row in 1 upto table.successor(tables.count(CliTable.typeDef)) 'types'
+			let (first, finish) = self.runOf(CliTable.typeDef, row: row, column: cliTypeDefFieldsColumn, owned: CliTable.field)
+			for field in first upto finish 'fields'
+				if (self.cell(CliTable.field, row: field, column: cliFieldFlagsColumn) and cliStaticField) != 0 then continue 'fields'
+				instanceFields.insert(row, value: field)
+				break 'fields'
+			end 'fields'
+		end 'types'
+	end 'indexInstanceFields'
+
+	function indexTypes(mutates self) throws CliFault
+		var keys = ast.StringList.create(0)
+		for row in 1 upto table.successor(tables.count(CliTable.typeDef)) 'rows'
+			let namespace = try self.textCell(CliTable.typeDef, row: row, column: cliTypeDefNamespaceColumn)
+			let name = try self.textCell(CliTable.typeDef, row: row, column: cliTypeDefNameColumn)
+			keys.push(cliTypeKey(self.enclosingRow(row), namespace: namespace, name: name))
+		end 'rows'
+		typeNames = CliNameIndex.of(keys)
+	end 'indexTypes'
+
+	// runOf is the rows of a table that a row owns: from its column's row to the next owner's, or to the table's end.
+	function runOf(of CliTable, row Count, column Count, owned CliTable) returns (Count, Count)
+		let first = self.cell(of, row: row, column: column)
+		if row == tables.count(of) then return (first, table.successor(tables.count(owned)))
+		return (first, self.cell(of, row: table.successor(row), column: column))
+	end 'runOf'
+
+	// ownerOf is the row whose run holds a row that is owned: the last whose run starts at it or before.
+	function ownerOf(of CliTable, column Count, owned Count) returns Count
+		let after = tables.firstAtLeast(file, of: of, column: column, key: table.successor(owned))
+		return table.predecessor(after)
+	end 'ownerOf'
+
+	export function typeCount() returns Count
+		return tables.count(CliTable.typeDef)
+	end 'typeCount'
+
+	// typesNamed are the top-level types of a name, in the order of the table: none, or one for each processor.
+	export function typesNamed(namespace String, name String) returns CliTypeRows
+		return cliTypeRowsOf(typeNames.named(cliTypeKey(0, namespace: namespace, name: name)))
+	end 'typesNamed'
+
+	// nestedNamed are the types of a name that are nested in some types.
+	function nestedNamed(outer CliTypeRows, namespace String, name String) returns CliTypeRows
+		var inner = Array.create(0) as Array with Count
+		for enclosing in outer 'outer'
+			for nested in typeNames.named(cliTypeKey(enclosing as Count, namespace: namespace, name: name)) 'nested'
+				inner.push(nested)
+			end 'nested'
+		end 'outer'
+		return cliTypeRowsOf(inner)
+	end 'nestedNamed'
+
+	export function typeAt(row CliTypeRow) returns CliTypeDef throws CliFault
+		let namespace = try self.textCell(CliTable.typeDef, row: row as Count, column: cliTypeDefNamespaceColumn)
+		let name = try self.textCell(CliTable.typeDef, row: row as Count, column: cliTypeDefNameColumn)
+		return CliTypeDef.make(namespace, name: name, flags: self.cell(CliTable.typeDef, row: row as Count, column: cliTypeDefFlagsColumn))
+	end 'typeAt'
+
+	export function baseTypeOf(row CliTypeRow) returns CliTypeToken throws Miss
+		let base = self.cell(CliTable.typeDef, row: row as Count, column: cliTypeDefExtendsColumn)
+		let named = try cliCodedRowOf(CliCoded.typeDefOrRef, value: base) otherwise panic("objects: a base type that was not checked")
+		if named.row == 0 then throw Miss.notFound
+		return cliTokenOf(base)
+	end 'baseTypeOf'
+
+	export function enclosingTypeOf(row CliTypeRow) returns CliTypeRow throws Miss
+		let enclosing = self.enclosingRow(row as Count)
+		if enclosing == 0 then throw Miss.notFound
+		return try enclosing as CliTypeRow otherwise panic("objects: a row past a token's")
+	end 'enclosingTypeOf'
+
+	export function nestedTypesOf(row CliTypeRow) returns CliTypeRows
+		var found = Array.create(0) as Array with Count
+		nestings.pushRow(row as Count, out: found)
+		return cliTypeRowsOf(found)
+	end 'nestedTypesOf'
+
+	export function fieldsOf(row CliTypeRow) returns CliFieldRows
+		let (first, finish) = self.runOf(CliTable.typeDef, row: row as Count, column: cliTypeDefFieldsColumn, owned: CliTable.field)
+		var rows = CliFieldRows.create(0)
+		for field in first upto finish 'fields'
+			rows.push(try field as CliFieldRow otherwise panic("objects: a row past a token's"))
+		end 'fields'
+		return rows
+	end 'fieldsOf'
+
+	export function methodsOf(row CliTypeRow) returns CliMethodRows
+		let (first, finish) = self.runOf(CliTable.typeDef, row: row as Count, column: cliTypeDefMethodsColumn, owned: CliTable.methodDef)
+		var rows = CliMethodRows.create(0)
+		for method in first upto finish 'methods'
+			rows.push(try method as CliMethodRow otherwise panic("objects: a row past a token's"))
+		end 'methods'
+		return rows
+	end 'methodsOf'
+
+	export function paramsOf(row CliMethodRow) returns CliParamRows
+		let (first, finish) = self.runOf(CliTable.methodDef, row: row as Count, column: cliMethodParamsColumn, owned: CliTable.param)
+		var rows = CliParamRows.create(0)
+		for param in first upto finish 'params'
+			rows.push(try param as CliParamRow otherwise panic("objects: a row past a token's"))
+		end 'params'
+		return rows
+	end 'paramsOf'
+
+	function typeOfMethod(row CliMethodRow) returns CliTypeRow
+		let owner = self.ownerOf(CliTable.typeDef, column: cliTypeDefMethodsColumn, owned: row as Count)
+		return try owner as CliTypeRow otherwise panic("objects: a method that no type owns")
+	end 'typeOfMethod'
+
+	// methodOfParam is the method that a parameter's row belongs to.
+	export function methodOfParam(row CliParamRow) returns CliMethodRow throws Miss
+		let owner = self.ownerOf(CliTable.methodDef, column: cliMethodParamsColumn, owned: row as Count)
+		return try owner as CliMethodRow otherwise throw Miss.notFound
+	end 'methodOfParam'
+
+	export function fieldAt(row CliFieldRow) returns CliField throws CliFault
+		let name = try self.textCell(CliTable.field, row: row as Count, column: cliFieldNameColumn)
+		return CliField.make(name, flags: self.cell(CliTable.field, row: row as Count, column: cliFieldFlagsColumn))
+	end 'fieldAt'
+
+	export function methodAt(row CliMethodRow) returns CliMethod throws CliFault
+		let name = try self.textCell(CliTable.methodDef, row: row as Count, column: cliMethodNameColumn)
+		let flags = self.cell(CliTable.methodDef, row: row as Count, column: cliMethodFlagsColumn)
+		return CliMethod.make(name, flags: flags)
+	end 'methodAt'
+
+	export function paramAt(row CliParamRow) returns CliParam throws CliFault
+		let name = try self.textCell(CliTable.param, row: row as Count, column: cliParamNameColumn)
+		let sequence = self.cell(CliTable.param, row: row as Count, column: cliParamSequenceColumn)
+		return CliParam.make(name, sequence: sequence, flags: self.cell(CliTable.param, row: row as Count, column: cliParamFlagsColumn))
+	end 'paramAt'
+
+	export function typeRefAt(row CliTypeRefRow) returns CliTypeRef throws CliFault
+		let namespace = try self.textCell(CliTable.typeRef, row: row as Count, column: cliTypeRefNamespaceColumn)
+		let name = try self.textCell(CliTable.typeRef, row: row as Count, column: cliTypeRefNameColumn)
+		return CliTypeRef.make(namespace, name: name)
+	end 'typeRefAt'
+
+	function scopeOf(row CliTypeRefRow) returns CliCodedRow
+		let scope = self.cell(CliTable.typeRef, row: row as Count, column: cliTypeRefScopeColumn)
+		return try cliCodedRowOf(CliCoded.resolutionScope, value: scope) otherwise panic("objects: a scope that was not checked")
+	end 'scopeOf'
+
+	// resolveTypeRef finds where a type that is named is: in this file, by the scopes that enclose its name, or elsewhere.
+	export function resolveTypeRef(row CliTypeRefRow) returns CliResolved throws CliFault
+		var enclosed = Array.create(0) as Array with CliTypeRefRow
+		var at = row
+		var scope = self.scopeOf(at)
+		while scope.table == CliTable.typeRef and scope.row != 0 'outwards'
+			if enclosed.count() >= cliMostNestedTypes 'deep'
+				throw tables.damagedAt(CliTable.typeRef, row: row as Count, column: cliTypeRefScopeColumn, why: "a type named within more than {cliMostNestedTypes} types, or within itself")
+			end 'deep'
+			enclosed.push(at)
+			at = try scope.row as CliTypeRefRow otherwise panic("objects: a row past a token's")
+			scope = self.scopeOf(at)
+		end 'outwards'
+		if scope.row == 0 then return CliResolved.exported
+		if scope.table == CliTable.moduleRef then return CliResolved.otherModule(try self.textCell(CliTable.moduleRef, row: scope.row, column: cliModuleRefNameColumn))
+		if scope.table == CliTable.assemblyRef then return CliResolved.otherAssembly(try self.textCell(CliTable.assemblyRef, row: scope.row, column: cliAssemblyRefNameColumn))
+		if scope.table != CliTable.module then panic("objects: a scope of the {scope.table.name} table")
+		let outermost = try self.typeRefAt(at)
+		var found = self.typesNamed(outermost.namespace, name: outermost.name)
+		var left = enclosed.count()
+		while left > 0 and not found.isEmpty() 'inwards'
+			left = left - 1
+			let named = try self.typeRefAt(table.itemAt(enclosed, at: left))
+			found = self.nestedNamed(found, namespace: named.namespace, name: named.name)
+		end 'inwards'
+		if found.isEmpty() then throw tables.damagedAt(CliTable.typeRef, row: row as Count, column: cliTypeRefNameColumn, why: "a type of this file that it does not define")
+		return CliResolved.defined(found)
+	end 'resolveTypeRef'
+
+	export function layoutOf(row CliTypeRow) returns CliLayout throws Miss
+		let found = try tables.rowOfKey(file, of: CliTable.classLayout, column: cliClassLayoutParentColumn, key: row as Count)
+		let packing = self.cell(CliTable.classLayout, row: found, column: cliClassLayoutPackingColumn)
+		return CliLayout.make(packing, classSize: self.cell(CliTable.classLayout, row: found, column: cliClassLayoutSizeColumn))
+	end 'layoutOf'
+
+	// offsetOf is where a field stands in its type, where the type says so.
+	export function offsetOf(row CliFieldRow) returns Count throws Miss
+		let found = try tables.rowOfKey(file, of: CliTable.fieldLayout, column: cliFieldLayoutFieldColumn, key: row as Count)
+		return self.cell(CliTable.fieldLayout, row: found, column: cliFieldLayoutOffsetColumn)
+	end 'offsetOf'
+
+	export function hasImport(row CliMethodRow) returns bool
+		return tables.hasKey(file, of: CliTable.implMap, column: cliImplMapMemberColumn, key: cliImportKey(row))
+	end 'hasImport'
+
+	// importOf is the function of a DLL that a method with hasImport stands for.
+	export function importOf(row CliMethodRow) returns CliImport throws CliFault
+		let found = try tables.rowOfKey(file, of: CliTable.implMap, column: cliImplMapMemberColumn, key: cliImportKey(row)) otherwise panic("objects: the import of a method that has none")
+		let name = try self.textCell(CliTable.implMap, row: found, column: cliImplMapNameColumn)
+		let scope = self.cell(CliTable.implMap, row: found, column: cliImplMapScopeColumn)
+		let moduleName = try self.textCell(CliTable.moduleRef, row: scope, column: cliModuleRefNameColumn)
+		return CliImport.make(name, moduleName: moduleName, flags: self.cell(CliTable.implMap, row: found, column: cliImplMapFlagsColumn))
+	end 'importOf'
+end 'CliMetadata'
+
+function cliTypeRowsOf(found Array with Count) returns CliTypeRows
+	var rows = CliTypeRows.create(0)
+	for row in found 'rows'
+		rows.push(try row as CliTypeRow otherwise panic("objects: a row past a token's"))
+	end 'rows'
+	return rows
+end 'cliTypeRowsOf'
+
+// cliImportKey is what ImplMap names a method by.
+function cliImportKey(row CliMethodRow) returns Count
+	return cliCodedOf(CliCoded.memberForwarded, named: CliTable.methodDef, row: row as Count)
+end 'cliImportKey'
+
+// cliTokenOf is the type that a checked value of a coded index TypeDefOrRef names.
+function cliTokenOf(value Count) returns CliTypeToken
+	let named = try cliCodedRowOf(CliCoded.typeDefOrRef, value: value) otherwise panic("objects: a type that was not checked")
+	if named.table == CliTable.typeDef then return CliTypeToken.typeDef(try named.row as CliTypeRow otherwise panic("objects: a type that names no row"))
+	if named.table == CliTable.typeRef then return CliTypeToken.typeRef(try named.row as CliTypeRefRow otherwise panic("objects: a type that names no row"))
+	if named.table == CliTable.typeSpec then return CliTypeToken.typeSpec(try named.row as CliTypeSpecRow otherwise panic("objects: a type that names no row"))
+	panic("objects: a type of the {named.table.name} table")
+end 'cliTokenOf'

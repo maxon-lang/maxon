@@ -257,7 +257,7 @@ end 'recordKind'
 function definitionKey(kind String, tag String, alias String, at HeaderPosition) returns String throws Miss
 	let name = alias.clone() if tag.isEmpty() else tag.clone()
 	if name.isEmpty() then throw Miss.notFound
-	return headerPlaceKey(kind, name: name, file: at.file, line: at.line)
+	return headerPlaceKey(kind, name: name, file: at.file, line: try at.line())
 end 'definitionKey'
 
 function headerPlaceKey(kind String, name String, file String, line Count) returns String
@@ -387,15 +387,14 @@ export type CDebugTypes implements CPlacedTypes
 		return try table.successor(positions.count()) as Place otherwise panic("cheader: more places of debug information than types")
 	end 'positioned'
 
-	function note(mutates self, kind CUndecidedKind, subject String, consumes why String, place Place) returns CUndecidedId
-		types.undecideds.push(CUndecided.make(kind, subject: table.shownText(subject, most: mostReasonBytes), why: why, place: place))
-		return try table.predecessor(types.undecideds.count()) as CUndecidedId otherwise panic("cheader: more reasons than types")
-	end 'note'
-
+	// newType is pushNode for a form that self makes, which is made before the table is reached.
 	function newType(mutates self, consumes form CTypeForm, qualifiers CQualifiers = CQualifiers.none()) returns CTypeId
-		types.nodes.push(CTypeNode.make(form, qualifiers: qualifiers))
-		return try table.predecessor(types.nodes.count()) as CTypeId otherwise panic("cheader: more types of debug information than are told apart")
+		return types.pushNode(form, qualifiers: qualifiers)
 	end 'newType'
+
+	function note(mutates self, kind CUndecidedKind, subject String, consumes why String, place Place) returns CUndecidedId
+		return types.pushUndecided(CUndecided.make(kind, subject: table.shownText(subject, most: mostReasonBytes), why: why, place: place))
+	end 'note'
 
 	// unknownType is a type that Maxon has none for, by what it is.
 	function unknownType(mutates self, subject String) returns CTypeForm
@@ -403,9 +402,8 @@ export type CDebugTypes implements CPlacedTypes
 	end 'unknownType'
 
 	function newRecord(mutates self, consumes record CRecord, consumes fill RecordFill) returns CRecordId
-		types.records.push(record)
 		fills.push(fill)
-		return try table.predecessor(types.records.count()) as CRecordId otherwise panic("cheader: more records of debug information than are told apart")
+		return types.pushRecord(record)
 	end 'newRecord'
 end 'CDebugTypes'
 
@@ -541,8 +539,7 @@ extension CDebugTypes
 	function typedefId(mutates self, id objects.DebugTypedefID) returns CTypedefId
 		let held = debug.typedefAt(id).clone()
 		let made = CTypedef.make(debug.nameText(held.name), typeId: self.namedType(held.to, alias: held.name), place: self.placed(held.place, fallback: unknownPlace), alignment: askedAlignment(held.alignment))
-		types.typedefs.push(made)
-		return try table.predecessor(types.typedefs.count()) as CTypedefId otherwise panic("cheader: more typedefs of debug information than are told apart")
+		return types.pushTypedef(made)
 	end 'typedefId'
 
 	// namedType is the type that a typedef names, which a record or an enum with no tag goes by.
@@ -571,8 +568,7 @@ extension CDebugTypes
 			let typeId = self.typeId(parameter.typeId)
 			parameters.push(CParameter.make(debug.nameText(parameter.name), typeId: typeId, written: typeId, writtenCount: CWrittenCount.unstated, place: unknownPlace, annotations: CAnnotations.create(0)))
 		end 'parameters'
-		types.signatures.push(CSignature.make(result, parameters: parameters, isVariadic: held.isVariadic, hasPrototype: true))
-		return try table.predecessor(types.signatures.count()) as CSignatureId otherwise panic("cheader: more function types of debug information than are told apart")
+		return types.pushSignature(CSignature.make(result, parameters: parameters, isVariadic: held.isVariadic, hasPrototype: true))
 	end 'signatureId'
 end 'CDebugTypes'
 
@@ -970,8 +966,7 @@ extension CDebugTypes
 				made.undecided = CDecision.undecided(self.note(CUndecidedKind.contents, subject: taggedText("enum", tag: made.tag, alias: made.alias), why: "has {held.bytes} bytes, as no integer has", place: made.place))
 			end 'none'
 		end 'integer'
-		types.enums.push(made)
-		return CTypeForm.enumeration(try table.predecessor(types.enums.count()) as CEnumId otherwise panic("cheader: more enums of debug information than are told apart"))
+		return CTypeForm.enumeration(types.pushEnum(made))
 	end 'enumForm'
 end 'CDebugTypes'
 

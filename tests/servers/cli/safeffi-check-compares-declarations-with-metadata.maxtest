@@ -1,0 +1,122 @@
+// `safeffi check --metadata=` compares the foreign functions and the constants of a program with what Windows' metadata has of
+// their names, as `--header=` compares them with a header.
+
+let MetadataCheckCaseDirName = "cli-safeffi-check-compares-declarations-with-metadata"
+
+let MetadataCheckLibraries = ["widgets.dll", "stores.dll"]
+
+// The declarations of two functions as the metadata has them, and of one of each constant.
+let MetadataAgreeing = ["let ucrt = \"widgets.dll\"", "let WIDGET_WAIT_FOREVER = 4294967295 as CUint", "typealias Flag = int(i32.min to i32.max) implements CInt", "foreign pointer Widget", "foreign type Widgets has library ucrt", "\tforeign function CloseWidget(consumes object Widget) returns Flag", "\tforeign function GetWidgetSlot(widget Widget, index CInt) returns CInt64", "end 'Widgets'", ""]
+
+// A constant of another value, a parameter of another type, a function that the metadata does not have and one of another type
+// whose library tells which of two functions of a name is meant.
+let MetadataDiffering = ["let WIDGET_WAIT_FOREVER = 0 as CUint", "typealias Flag = int(i32.min to i32.max) implements CInt", "typealias StoreError = int(0 to u32.max) implements CUint", "foreign pointer Widget", "foreign pointer Store", "foreign type Widgets has library \"widgets.dll\"", "\tforeign function CloseWidget(object CInt) returns Flag", "\tforeign function OpenNothing() returns Flag", "end 'Widgets'", "foreign type Stores has library \"stores.dll\"", "\tforeign function FlushStore(store Store) returns StoreError", "end 'Stores'", ""]
+
+let EndedCopySaid = "C ends what it points at, and would end a copy of Maxon's; write a ForeignPointer"
+
+// Two functions that end memory, each handed a copy, and then the address, with one that ends a handle which is only lent. That\n// `FreeStoreText` ends memory is said of a parameter of a function that the program does not declare.
+let MetadataLendingEnders = ["foreign type Stores has library \"stores.dll\"", "\tforeign function DiscardLabel(label String)", "\tforeign function FreeStoreText(text WideText)", "end 'Stores'", ""]
+
+let MetadataPassingEnders = ["typealias StoreError = int(0 to u32.max) implements CUint", "foreign pointer Store", "foreign type Stores has library \"stores.dll\"", "\tforeign function DiscardLabel(label ForeignPointer)", "\tforeign function FreeStoreText(text ForeignPointer)", "\tforeign function CloseStore(store Store) returns StoreError", "end 'Stores'", ""]
+
+// A function and a constant for a name that only the forms ending in `A` and `W` have, and for one that x86 alone has.
+let MetadataUnnamed = ["let OpenWidget = 1 as CUint", "let OldWidget = 2 as CUint", "typealias Flag = int(i32.min to i32.max) implements CInt", "foreign pointer Widget", "foreign type Widgets has library \"widgets.dll\"", "\tforeign function CloseWidget(consumes object Widget) returns Flag", "\tforeign function OpenWidget() returns Flag", "\tforeign function OldWidget()", "end 'Widgets'", ""]
+
+function metadataCheckCase(name String, declarations StringArray) returns SafeffiCase
+	var lines = declarations.clone()
+	lines.append(["function main() returns ExitCode", "\treturn 0", "end 'main'", ""])
+	return metadataCase("{MetadataCheckCaseDirName}-{name}", libraries: MetadataCheckLibraries, files: [harness.TreeFile.make(SafeffiProgramName, content: harness.sourceText(lines))])
+end 'metadataCheckCase'
+
+// checkedWithMetadata is `safeffi check` of the program with the metadata and the libraries beside the tree.
+function checkedWithMetadata(checking SafeffiCase, more StringArray) returns MxCollectedOutput
+	var flags = [MetadataBeside.clone()]
+	for library in MetadataCheckLibraries 'libraries'
+		flags.push(librarySpelledBeside(library))
+	end 'libraries'
+	flags.append(more.clone())
+	return checking.run(flags)
+end 'checkedWithMetadata'
+
+test 'safeffi check --metadata= agrees with declarations that are what the metadata says'
+	let checking = metadataCheckCase("agreeing", declarations: MetadataAgreeing)
+	let checked = harness.spawnCompiler([SafeffiCommandWord, SafeffiVerb, SafeffiProgramName, X64WindowsFlag, MetadataBeside.clone(), librarySpelledBeside("widgets.dll")], staged: checking.treeCase.tree)
+	let said = toldPaths(checked.stdout)
+	try Expect.isTrue(checked.status.exitedWith(0), message: "`maxon safeffi check` {checked.status.description()}:\n{checked.stdout}{checked.stderr}")
+	try Expect.contains(said, needle: "widgets.dll (../widgets.dll): 2 of 2 functions found\n", message: said)
+	try Expect.contains(said, needle: "\n../widgets.winmd read for x64-windows, its records laid out as cl ", message: said)
+	try Expect.contains(said, needle: " lays them out\n2 agree; 1 constant agrees\n", message: said)
+	checking.discard()
+end 'safeffi check --metadata= agrees with declarations that are what the metadata says'
+
+test 'safeffi check --metadata= says each declaration that differs, and each that the metadata does not have'
+	let checking = metadataCheckCase("differing", declarations: MetadataDiffering)
+	let checked = checkedWithMetadata(checking, more: StringArray.create(0))
+	let said = toldPaths(checked.stdout)
+	try Expect.isTrue(checked.status.exitedWith(1), message: "`maxon safeffi check` {checked.status.description()}:\n{checked.stdout}{checked.stderr}")
+	try Expect.contains(said, needle: "'CloseWidget' differs from 'CloseWidget' of widgets.winmd: parameter 1 'object' is CInt here and HANDLE (struct HANDLE *) there: C takes an address\n", message: said)
+	try Expect.contains(said, needle: "'OpenNothing' is not in the metadata\n", message: said)
+	try Expect.contains(said, needle: "'WIDGET_WAIT_FOREVER' differs from 'WIDGET_WAIT_FOREVER' of widgets.winmd: it is 0 here and 4294967295 there\n", message: said)
+	try Expect.contains(said, needle: "\n1 agrees; 1 differs; 1 not in the metadata; 1 constant differs\n", message: said)
+	let document = toldPaths(checkedWithMetadata(checking, more: [JsonOutputFlag.clone()]).stdout)
+	try Expect.contains(document, needle: "\"headerStatus\":\"differs\",\"header\":\"widgets.winmd\"", message: document)
+	try Expect.contains(document, needle: "\"headers\":\{\"compiler\":\"cl ", message: document)
+	checking.discard()
+end 'safeffi check --metadata= says each declaration that differs, and each that the metadata does not have'
+
+test 'safeffi check --metadata= is not given with --header=, and refuses a file that it cannot read'
+	let checking = metadataCheckCase("refused", declarations: MetadataAgreeing)
+	let both = checking.run([MetadataBeside.clone(), "--header=widgets.h"])
+	checking.expect(both, exitCode: 1, stdout: "", stderr: "error: safeffi check: --metadata= and --header= are not given together: each function is compared with one declaration of it\n", what: "`maxon safeffi check` with --metadata= and --header=")
+	let absent = checking.run(["--metadata=../none.winmd", librarySpelledBeside("widgets.dll")])
+	try Expect.isTrue(absent.status.exitedWith(1), message: "`maxon safeffi check` {absent.status.description()}:\n{absent.stdout}{absent.stderr}")
+	try Expect.equal(toldPaths(absent.stderr), expected: "error: safeffi check: --metadata=../none.winmd: there is no file at that path\n")
+	checking.discard()
+end 'safeffi check --metadata= is not given with --header=, and refuses a file that it cannot read'
+
+test 'safeffi check --metadata= agrees with what generate --metadata= writes, once its marks are settled'
+	let checking = metadataCase("{MetadataCheckCaseDirName}-written", libraries: MetadataLibraries, files: [harness.TreeFile.make(SafeffiProgramName, content: safeffiProgram(StringArray.create(0))), harness.TreeFile.make("decls.maxon", content: harness.fileText(harness.checkoutFile(MetadataGolden)))])
+	try settleMetadata(checking)
+	var arguments = [SafeffiCommandWord, SafeffiVerb, "decls.maxon", X64WindowsFlag, MetadataBeside.clone()]
+	for library in MetadataLibraries 'libraries'
+		arguments.push(librarySpelledBeside(library))
+	end 'libraries'
+	let checked = harness.spawnCompiler(arguments, staged: checking.treeCase.tree)
+	let said = toldPaths(checked.stdout)
+	try Expect.contains(said, needle: "\n1 missing\n../widgets.winmd read for x64-windows, its records laid out as cl ", message: "the check of the written file:\n{checked.stdout}{checked.stderr}")
+	try Expect.contains(said, needle: " lays them out\n24 agree; 18 constants agree; 7 enum types agree\n", message: "the written file is not what the metadata says:\n{checked.stdout}{checked.stderr}")
+	try Expect.contains(said, needle: "decls.maxon:185:2: WIDGETS.dll, stores.dll and views.dll have no 'LockWidget'\n", message: "the function that no library has:\n{checked.stdout}")
+	checking.discard()
+end 'safeffi check --metadata= agrees with what generate --metadata= writes, once its marks are settled'
+
+// What C ends is handed to it as the address that it gave: a copy that Maxon makes for the call is not C's to end. A handle
+// that is only lent is the author's to end where C does not.
+test 'safeffi check --metadata= says that a copy is no argument of a function that ends what it points at'
+	let lending = metadataCheckCase("lending", declarations: MetadataLendingEnders)
+	let checked = checkedWithMetadata(lending, more: StringArray.create(0))
+	let said = toldPaths(checked.stdout)
+	try Expect.isTrue(checked.status.exitedWith(1), message: "`maxon safeffi check` {checked.status.description()}:\n{checked.stdout}{checked.stderr}")
+	try Expect.contains(said, needle: "'DiscardLabel' differs from 'DiscardLabel' of widgets.winmd: parameter 1 'label' is String here and const char * there: {EndedCopySaid}\n", message: said)
+	try Expect.contains(said, needle: "'FreeStoreText' differs from 'FreeStoreText' of widgets.winmd: parameter 1 'text' is WideText here and const void * there: {EndedCopySaid}\n", message: said)
+	try Expect.contains(said, needle: "\n2 differ\n", message: said)
+	let document = toldPaths(checkedWithMetadata(lending, more: [JsonOutputFlag.clone()]).stdout)
+	try Expect.contains(document, needle: "{EndedCopySaid}\"", message: document)
+	lending.discard()
+	let passing = metadataCheckCase("passing", declarations: MetadataPassingEnders)
+	let agreed = checkedWithMetadata(passing, more: StringArray.create(0))
+	try Expect.contains(toldPaths(agreed.stdout), needle: "\n3 agree\n", message: "the check of what is an address:\n{agreed.stdout}{agreed.stderr}")
+	passing.discard()
+end 'safeffi check --metadata= says that a copy is no argument of a function that ends what it points at'
+
+// A program's own names may be those that the metadata has for another processor, or has only in the forms that end in `A`
+// and `W`. Neither is an error of a check, which asks for everything that a program declares.
+test 'safeffi check --metadata= takes a name that the metadata does not have for the target as one that it does not have'
+	let checking = metadataCheckCase("unnamed", declarations: MetadataUnnamed)
+	let checked = checking.run([MetadataBeside.clone(), librarySpelledBeside("widgets.dll")])
+	let said = toldPaths(checked.stdout)
+	try Expect.equal(toldPaths(checked.stderr), expected: "")
+	try Expect.contains(said, needle: "'OpenWidget' is not in the metadata\n", message: said)
+	try Expect.contains(said, needle: "'OldWidget' is not in the metadata\n", message: said)
+	try Expect.contains(said, needle: "\n1 agrees; 2 not in the metadata\n", message: said)
+	checking.discard()
+end 'safeffi check --metadata= takes a name that the metadata does not have for the target as one that it does not have'

@@ -23,13 +23,16 @@ extension Shapes
 				ender gives self.enderPart(id, reach: reach)
 			end 'part'
 			part.name = name
+			remarkEnder(part, said: self.parameterSaid(id, at: at))
 			parts.push(part)
 		end 'parameters'
 		let result = d.types.signatureAt(f.signature).result
 		self.see(result, reach: reach)
 		var given = ForeignResult.unreturned
 		if not d.types.isVoid(result) 'given'
-			given = ForeignResult.returned(namedPart(try self.functionResult(id, nulls: declaring.nulls, reach: reach)))
+			var part = namedPart(try self.functionResult(id, nulls: declaring.nulls, reach: reach))
+			remarkEnder(part, said: self.resultSaid(id))
+			given = ForeignResult.returned(part)
 		end 'given'
 		var written = ForeignFunction.make(declaring.name.clone(), parameters: parts, result: given)
 		written.symbol = f.symbol.clone()
@@ -138,11 +141,18 @@ extension Shapes
 			let written = table.itemAt(names, at: at as Count).clone()
 			forms.push(try self.fieldForm(field.typeId, made: MadeName.inItem(item.key, part: fieldName(field, at: at as Count), within: d.types.recordText(id), isNamed: not field.name.isEmpty()), reach: reach))
 			let to = try d.types.pointedAt(field.typeId) otherwise continue 'fields'
-			if self.isPlainChar(to.clone()) then notes.assumptions.push(ForeignNote.ofPart(name, part: written, text: "a text; where C only reads the record, `{textText}` is valid"))
+			if self.isPlainChar(to.clone()) then notes.assumptions.push(ForeignNote.ofPart(name, part: written, text: self.fieldTextAssumption()))
 			if d.types.isFunction(to) then notes.assumptions.push(ForeignNote.ofPart(name, part: written, text: "a function: `keep(f).pointer()`, `ForeignPointer.none` or `ForeignPointer.constant(n)`"))
 		end 'fields'
 		return self.recordBlock(self.recordComment(item, id: id), size: held.size, name: name, names: names, forms: forms)
 	end 'recordDeclaration'
+
+	// fieldTextAssumption is what is said of a field that points at characters. Metadata's are in the code page of the machine,
+	// its other texts being of UTF-16.
+	function fieldTextAssumption() returns String
+		if readsMetadata then return "a text in the code page of the machine; `{textText}` is UTF-8, right for ASCII alone, where C only reads the record"
+		return "a text; where C only reads the record, `{textText}` is valid"
+	end 'fieldTextAssumption'
 
 	// recordBlock is a `type` of the file: its fields, and the factory that gives it with every field zero. names are those of the
 	// fields and, after them, the factory's, and size is C's `sizeof` of what it holds on the target, which a file of several
@@ -254,6 +264,13 @@ extension Shapes
 		return reach.has(ItemKey.of(ItemKind.foreignPointer, number: record as Count))
 	end 'namesWrittenPointer'
 end 'Shapes'
+
+// remarkEnder says of a handle that C gives which function ends it.
+function remarkEnder(mutates part ForeignPart, said Said)
+	if let ender = try said.ender() 'ended'
+		part.remarks.push("{ender} ends one that is yours")
+	end 'ended'
+end 'remarkEnder'
 
 // namedResult is a result by the name that a sentence calls it.
 function namedResult(consumes result ForeignResult) returns ForeignResult

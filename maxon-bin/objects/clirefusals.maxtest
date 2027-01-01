@@ -1,0 +1,334 @@
+// Every refusal of the reader of .NET metadata: each damaged or unread file ends in an error that names the part, the row
+// where there is one, and the offset.
+
+// cliRefusal is why a file is not opened, and empty for one that is.
+function cliRefusal(file ByteArray) returns String
+	_ = try CliMetadata.open(file.clone()) otherwise (fault) 'refused'
+		return "{fault.describe()}"
+	end 'refused'
+	return ""
+end 'cliRefusal'
+
+function cliRefusalOfWritten(w CliwWriter) returns String
+	return cliRefusal(w.written().bytes)
+end 'cliRefusalOfWritten'
+
+// cliExpectRefused holds a refusal to the part that it names, what it says of it, and an offset.
+function cliExpectRefused(refusal String, part String, why String) throws TestFailure
+	try Expect.contains(refusal, needle: "{part}: at offset ")
+	try Expect.contains(refusal, needle: why)
+end 'cliExpectRefused'
+
+// cliPartStart is where a part of a written file starts.
+function cliPartStart(file CliwFile, said String) returns Count
+	let at = try file.parts.findFirstWhere(function(held CliwPart) gives held.said == said) otherwise panic("test: no part {said}")
+	return table.itemAt(file.parts, at: at as Count).start
+end 'cliPartStart'
+
+// cliPatched is a written file with a number changed, at an offset into a part.
+function cliPatched(file CliwFile, said String, at Count, width Count, value Count) returns ByteArray
+	var copy = file.bytes.clone()
+	target.writeLittle(copy, at: target.sum(cliPartStart(file, said: said), b: at), width: width, value: value)
+	return copy
+end 'cliPatched'
+
+// cliSmall is a file with a type of a field and a method.
+function cliSmall() returns CliwWriter
+	var w = CliwWriter.new("Example")
+	cliMemberedType(w, name: "Widget")
+	_ = w.param("size", sequence: 1, flags: 0x1)
+	return w
+end 'cliSmall'
+
+// cliMemberedType adds a type of a field and of a method of one parameter.
+function cliMemberedType(mutates w CliwWriter, name String)
+	_ = w.type("Example.Shapes", name: name, flags: 0, base: 0)
+	_ = w.field("width", flags: 0x6, signature: cliFieldBytes(cliBytes([cliTestI4 as Count])))
+	_ = w.method("Make", flags: 0x16, signature: cliBytes([0, 1, 0x01, 0x08]))
+end 'cliMemberedType'
+
+test 'a file that is not .NET metadata is said to be unread'
+	try Expect.contains(cliRefusal("not a program".toByteArray()), needle: "does not start as a file of Windows does")
+	try Expect.contains(cliRefusal(ByteArray.create(0)), needle: "does not start as a file of Windows does")
+	var w = cliSmall()
+	let file = w.written()
+	var dos = file.bytes.clone()
+	target.writeLittle(dos, at: 64, width: 4, value: 0)
+	try Expect.contains(cliRefusal(dos), needle: "it is a DOS program")
+	w.clrHeader = false
+	try Expect.contains(cliRefusalOfWritten(w), needle: "it has no CLI header")
+	w.clrHeader = true
+	w.tablesName = "#-"
+	try Expect.contains(cliRefusalOfWritten(w), needle: "it has the stream #-, of tables that are not compressed, which Maxon does not read")
+end 'a file that is not .NET metadata is said to be unread'
+
+test 'damage to the container is refused by its part'
+	var w = cliSmall()
+	let file = w.written()
+	try Expect.equal(cliRefusal(file.bytes), expected: "")
+	// The optional header's magic number, and the CLI header's address of the metadata.
+	try cliExpectRefused(cliRefusal(cliPatched(file, said: "the PE image", at: 88, width: 2, value: 7)), part: "the PE image", why: "the magic number")
+	try cliExpectRefused(cliRefusal(cliPatched(file, said: "the CLI header", at: 8, width: 4, value: 0x900000)), part: "the CLI header", why: "no section holds")
+	try cliExpectRefused(cliRefusal(cliPatched(file, said: "the CLI header", at: 12, width: 4, value: 0x900000)), part: "the CLI header", why: "the metadata")
+	try cliExpectRefused(cliRefusal(cliPatched(file, said: "the metadata root", at: 0, width: 1, value: 0)), part: "the metadata root", why: "the signature of the metadata")
+	try cliExpectRefused(cliRefusal(cliPatched(file, said: "the metadata root", at: 12, width: 4, value: 0xFFFFFFFF)), part: "the metadata root", why: "the version")
+	try cliExpectRefused(cliRefusal(cliPatched(file, said: "the metadata root", at: 30, width: 2, value: 0xFFFF)), part: "the metadata root", why: "a stream of the metadata")
+	// The first stream's size.
+	try cliExpectRefused(cliRefusal(cliPatched(file, said: "the metadata root", at: 36, width: 4, value: 0x100000)), part: "the metadata root", why: "a stream of the metadata")
+	w.tablesName = "#Blob"
+	try cliExpectRefused(cliRefusalOfWritten(w), part: "the metadata root", why: "a second stream of one name")
+	w.tablesName = "#X"
+	try cliExpectRefused(cliRefusalOfWritten(w), part: "the metadata root", why: "metadata without the stream #~")
+end 'damage to the container is refused by its part'
+
+test 'a file cut short anywhere is refused'
+	var w = cliSmall()
+	let file = w.written()
+	var answered = StringArray.create(0)
+	for length in 0 upto file.bytes.count() 'cuts'
+		var copy = file.bytes.clone()
+		copy.truncate(length)
+		if cliRefusal(copy).isEmpty() then answered.push("{length}")
+	end 'cuts'
+	try Expect.equal(answered.joined(separator: " "), expected: "")
+end 'a file cut short anywhere is refused'
+
+test 'a table that the standard does not define, and rows past the stream, are refused'
+	var w = cliSmall()
+	w.extraValid = 0x8
+	try cliExpectRefused(cliRefusalOfWritten(w), part: "the stream #~", why: "a table 3, which the standard does not define")
+	w.extraValid = 0x200000000000
+	try cliExpectRefused(cliRefusalOfWritten(w), part: "the stream #~", why: "a table 45, which the standard does not define")
+	w.extraValid = 0
+	w.extraHeapSizes = 0x40
+	try cliExpectRefused(cliRefusalOfWritten(w), part: "the stream #~", why: "the sizes of the heaps")
+	w.extraHeapSizes = 0
+	let file = w.written()
+	// The count of the rows of the first table, the module.
+	try cliExpectRefused(cliRefusal(cliPatched(file, said: "#~", at: 24, width: 4, value: 0x00FFFFFF)), part: "the stream #~", why: "the rows of the module table")
+	try cliExpectRefused(cliRefusal(cliPatched(file, said: "#~", at: 24, width: 4, value: 0x01000000)), part: "the stream #~", why: "a count of the rows of the module table, at most as many as a token can name")
+	try cliExpectRefused(cliRefusal(cliPatched(file, said: "#~", at: 28, width: 4, value: 0xFFFFFF)), part: "the stream #~", why: "the rows of the typeDef table")
+end 'a table that the standard does not define, and rows past the stream, are refused'
+
+// cliExpectRow holds the small file with a row added to a table to a refusal of that row.
+function cliExpectRow(number Count, cells CliwRow, why String) throws TestFailure
+	var w = cliSmall()
+	let row = w.row(number, cells: cells.clone())
+	let named = try CliTable.fromRawValue(number) otherwise panic("test: no table {number}")
+	try cliExpectRefused(cliRefusalOfWritten(w), part: named.rowPart(row), why: why)
+end 'cliExpectRow'
+
+test 'an index that names no row is refused by its table and row'
+	try cliExpectRow(cliwNestedClass, cells: [9, 1], why: "an index past the typeDef table")
+	try cliExpectRow(cliwNestedClass, cells: [2, 0], why: "an index past the typeDef table")
+	try cliExpectRow(cliwClassLayout, cells: [1, 1, 0], why: "an index past the typeDef table")
+	try cliExpectRow(cliwFieldLayout, cells: [0, 2], why: "an index past the field table")
+	try cliExpectRow(cliwImplMap, cells: [0, cliwCoded("memberForwarded", number: cliwMethodDef, row: 1), 0, 1], why: "an index past the moduleRef table")
+	try cliExpectRow(cliwConstant, cells: [8, cliwCoded("hasConstant", number: cliwParam, row: 5), 0], why: "a coded index hasConstant past the param table")
+	// A tag of 3 names none of the three tables of HasConstant, and one of 0 none of a constructor's.
+	try cliExpectRow(cliwConstant, cells: [8, 4 + 3, 0], why: "a coded index hasConstant whose tag stands for no table")
+	try cliExpectRow(cliwCustomAttribute, cells: [cliwCoded("hasCustomAttribute", number: cliwTypeDef, row: 2), 8, 0], why: "a coded index customAttributeType whose tag stands for no table")
+	try cliExpectRow(cliwMemberRef, cells: [0, 0, 0], why: "a coded index memberRefParent that names no row")
+	try cliExpectRow(cliwTypeRef, cells: [cliwCoded("resolutionScope", number: cliwAssemblyRef, row: 7), 0, 0], why: "a coded index resolutionScope past the assemblyRef table")
+	try cliExpectRow(cliwTypeDef, cells: [0, 0, 0, cliwCoded("typeDefOrRef", number: cliwTypeRef, row: 50), 2, 2], why: "a coded index typeDefOrRef past the typeRef table")
+end 'an index that names no row is refused by its table and row'
+
+test 'an index past a heap is refused by its table and row'
+	try cliExpectRow(cliwTypeRef, cells: [0, 0x9999, 0], why: "a name past the stream #Strings")
+	try cliExpectRow(cliwModuleRef, cells: [0x9999], why: "a name past the stream #Strings")
+	try cliExpectRow(cliwModule, cells: [0, 0, 2, 0, 0], why: "an index past the stream #GUID")
+	try cliExpectRow(cliwMemberRef, cells: [cliwCoded("memberRefParent", number: cliwTypeDef, row: 2), 0, 0x9999], why: "a blob past the stream #Blob")
+end 'an index past a heap is refused by its table and row'
+
+test 'a run of members that is out of order, past its table or misses the first row is refused'
+	// The fields and the methods that a type's row starts: past the end, before the row before, and from the second on.
+	try cliExpectRow(cliwTypeDef, cells: [0, 0, 0, 0, 3, 2], why: "a run of the field table that is out of order or past it")
+	try cliExpectRow(cliwTypeDef, cells: [0, 0, 0, 0, 1, 0], why: "a run of the methodDef table that is out of order or past it")
+	try cliExpectRow(cliwMethodDef, cells: [0, 0, 0, 0, 0, 3], why: "a run of the param table that is out of order or past it")
+	var late = CliwWriter.bare()
+	_ = late.row(cliwTypeDef, cells: [0, 0, 0, 0, 2, 1])
+	_ = late.field("width", flags: 0x6, signature: cliFieldBytes(cliBytes([cliTestI4 as Count])))
+	try cliExpectRefused(cliRefusalOfWritten(late), part: "row 1 of the typeDef table", why: "a first run that leaves rows of the field table to no row")
+	var ownerless = CliwWriter.bare()
+	_ = ownerless.field("width", flags: 0x6, signature: cliFieldBytes(cliBytes([cliTestI4 as Count])))
+	try cliExpectRefused(cliRefusalOfWritten(ownerless), part: "row 1 of the field table", why: "rows of the field table that no row of the typeDef table owns")
+end 'a run of members that is out of order, past its table or misses the first row is refused'
+
+// cliExpectUnsorted holds two rows of a sorted table that a test gives the wrong way round to a refusal of the second.
+function cliExpectUnsorted(number Count, first CliwRow, second CliwRow) throws TestFailure
+	var w = cliSmall()
+	cliMemberedType(w, name: "Other")
+	_ = w.moduleRef("SHAPES.dll")
+	_ = w.row(number, cells: first.clone())
+	_ = w.row(number, cells: second.clone())
+	w.sorts = false
+	let named = try CliTable.fromRawValue(number) otherwise panic("test: no table {number}")
+	try cliExpectRefused(cliRefusalOfWritten(w), part: named.rowPart(2), why: "a row out of the order in which the standard has the {named.name} table")
+end 'cliExpectUnsorted'
+
+test 'a table that the standard sorts and that is not in order is refused'
+	let field = cliwCoded("hasConstant", number: cliwField, row: 1)
+	let other = cliwCoded("hasConstant", number: cliwField, row: 2)
+	try cliExpectUnsorted(cliwConstant, first: [8, other, 0], second: [8, field, 0])
+	try cliExpectUnsorted(cliwConstant, first: [8, field, 0], second: [8, field, 0])
+	let constructor = cliwCoded("customAttributeType", number: cliwMethodDef, row: 1)
+	let onOther = cliwCoded("hasCustomAttribute", number: cliwTypeDef, row: 3)
+	let onWidget = cliwCoded("hasCustomAttribute", number: cliwTypeDef, row: 2)
+	try cliExpectUnsorted(cliwCustomAttribute, first: [onOther, constructor, 0], second: [onWidget, constructor, 0])
+	try cliExpectUnsorted(cliwClassLayout, first: [1, 1, 3], second: [1, 1, 2])
+	try cliExpectUnsorted(cliwClassLayout, first: [1, 1, 2], second: [1, 1, 2])
+	try cliExpectUnsorted(cliwFieldLayout, first: [0, 2], second: [0, 1])
+	let method = cliwCoded("memberForwarded", number: cliwMethodDef, row: 1)
+	let later = cliwCoded("memberForwarded", number: cliwMethodDef, row: 2)
+	try cliExpectUnsorted(cliwImplMap, first: [0, later, 0, 1], second: [0, method, 0, 1])
+	try cliExpectUnsorted(cliwNestedClass, first: [3, 1], second: [2, 1])
+	try cliExpectUnsorted(cliwNestedClass, first: [3, 1], second: [3, 2])
+end 'a table that the standard sorts and that is not in order is refused'
+
+test 'types that hold themselves are refused'
+	var nested = cliSmall()
+	let other = nested.type("", name: "Other", flags: 0, base: 0)
+	nested.nest(2, enclosing: other)
+	nested.nest(other, enclosing: 2)
+	try cliExpectRefused(cliRefusalOfWritten(nested), part: "row 1 of the nestedClass table", why: "a type nested in more than 32 types, or in itself")
+	var named = cliSmall()
+	let own = named.typeRef(cliwCoded("resolutionScope", number: cliwTypeRef, row: 1), namespace: "", name: "Self")
+	let missing = named.typeRef(cliwCoded("resolutionScope", number: cliwModule, row: 1), namespace: "Example.Shapes", name: "Missing")
+	let widget = named.typeRef(cliwCoded("resolutionScope", number: cliwModule, row: 1), namespace: "Example.Shapes", name: "Widget")
+	let absent = named.typeRef(cliwCoded("resolutionScope", number: cliwTypeRef, row: widget), namespace: "", name: "Missing")
+	let m = cliOpened(named.written().bytes)
+	try cliExpectRefused(cliResolvedText(m, row: own), part: "row {own} of the typeRef table", why: "a type named within more than 32 types, or within itself")
+	try cliExpectRefused(cliResolvedText(m, row: missing), part: "row {missing} of the typeRef table", why: "a type of this file that it does not define")
+	try cliExpectRefused(cliResolvedText(m, row: absent), part: "row {absent} of the typeRef table", why: "a type of this file that it does not define")
+end 'types that hold themselves are refused'
+
+test 'a name that does not end within its heap, or within the longest name, is refused'
+	var w = cliSmall()
+	var long = "n"
+	for _ in 0 upto 11 'doubled'
+		long = "{long}{long}"
+	end 'doubled'
+	let longest = long.sliceBytes(0, endPos: 1024)
+	let widest = w.type("Example.Shapes", name: longest, flags: 0, base: 0)
+	let m = cliOpened(w.written().bytes)
+	let header = try m.typeAt(cliTypeRowOf(widest)) otherwise panic("test: the longest name")
+	try Expect.equal(header.name.byteLength(), expected: 1024)
+	_ = w.type("Example.Shapes", name: long.sliceBytes(0, endPos: 1025), flags: 0, base: 0)
+	try cliExpectRefused(cliRefusalOfWritten(w), part: "row {widest + 1} of the typeDef table", why: "with no end: a name of the stream #Strings")
+	// The heap's last name, without its NUL and the padding after it.
+	var cut = cliSmall()
+	_ = cut.moduleRef("unended.dll")
+	var file = cut.written()
+	var at = cliPartStart(file, said: "#Strings")
+	for part in file.parts 'parts'
+		if part.said == "#Strings" then at = target.sum(part.start, b: part.length)
+	end 'parts'
+	var back = 1 as Count
+	while (try file.bytes.get(try at - back otherwise panic("test: a heap of zeros")) otherwise panic("test: a byte of the heap")) == 0 'zeros'
+		try file.bytes.set(try at - back otherwise panic("test: a heap of zeros"), value: 0x61) otherwise panic("test: a byte of the heap")
+		back = target.sum(back, b: 1)
+	end 'zeros'
+	let late = cliOpened(file.bytes)
+	try Expect.contains(cliFieldText(late, row: 1), needle: "int4")
+end 'a name that does not end within its heap, or within the longest name, is refused'
+
+// cliExpectFieldRefused holds a field of a signature's bytes to a refusal of the field's row.
+function cliExpectFieldRefused(signature ByteArray, why String) throws TestFailure
+	var w = cliSmall()
+	let field = w.field("f", flags: 0x6, signature: signature.clone())
+	let m = cliOpened(w.written().bytes)
+	try cliExpectRefused(cliFieldText(m, row: field), part: "row {field} of the field table", why: why)
+end 'cliExpectFieldRefused'
+
+test 'a damaged signature is refused by the row that has it'
+	try cliExpectFieldRefused(ByteArray.create(0), why: "a signature in the stream #Blob")
+	try cliExpectFieldRefused(cliBytes([0x07, 0x08]), why: "a signature in the stream #Blob")
+	try cliExpectFieldRefused(cliBytes([0x06]), why: "a signature in the stream #Blob")
+	try cliExpectFieldRefused(cliBytes([0x06, 0x08, 0x08]), why: "a signature in the stream #Blob")
+	try cliExpectFieldRefused(cliBytes([0x06, 0x17]), why: "an element type 23 in the stream #Blob")
+	try cliExpectFieldRefused(cliBytes([0x06, 0x50]), why: "an element type systemType where the stream #Blob has a type")
+	try cliExpectFieldRefused(cliBytes([0x06, 0x01]), why: "VOID where the stream #Blob has a value")
+	try cliExpectFieldRefused(cliBytes([0x06, 0x11, 2 * 4 + 3]), why: "a coded index typeDefOrRef whose tag stands for no table")
+	try cliExpectFieldRefused(cliBytes([0x06, 0x11, 20 * 4]), why: "a coded index typeDefOrRef past the typeDef table")
+	try cliExpectFieldRefused(cliBytes([0x06, 0x11, 0]), why: "a coded index typeDefOrRef that names no row")
+	try cliExpectFieldRefused(cliBytes([0x06, 0x11, 0xFF]), why: "a signature in the stream #Blob")
+	try cliExpectFieldRefused(cliBytes([0x06, 0x14, 0x08, 0, 0, 0]), why: "a signature in the stream #Blob")
+	try cliExpectFieldRefused(cliBytes([0x06, 0x14, 0x08, 1, 2, 4, 4, 0]), why: "a signature in the stream #Blob")
+	try cliExpectFieldRefused(cliBytes([0x06, 0x14, 0x08, 1, 0, 2, 0, 0]), why: "a signature in the stream #Blob")
+	var long = cliBytes([0x06])
+	for _ in 0 upto 2100 'modifiers'
+		long.append(cliBytes([0x20, 5]))
+	end 'modifiers'
+	long.push(cliTestI4 as Byte)
+	try cliExpectFieldRefused(long, why: "a blob of the stream #Blob that is longer than 4096 bytes")
+	var w = cliSmall()
+	let odd = w.method("odd", flags: 0x16, signature: cliBytes([0x07, 0, 0x01]))
+	let short = w.method("short", flags: 0x16, signature: cliBytes([0x00, 0x7F, 0x01]))
+	let sentinel = w.method("sentinel", flags: 0x16, signature: cliBytes([0x05, 1, 0x01, 0x41, 0x08]))
+	let m = cliOpened(w.written().bytes)
+	try cliExpectRefused(cliMethodText(m, row: odd), part: "row {odd} of the methodDef table", why: "a signature in the stream #Blob")
+	try cliExpectRefused(cliMethodText(m, row: short), part: "row {short} of the methodDef table", why: "a signature in the stream #Blob")
+	try cliExpectRefused(cliMethodText(m, row: sentinel), part: "row {sentinel} of the methodDef table", why: "an element type sentinel")
+end 'a damaged signature is refused by the row that has it'
+
+// cliExpectConstant holds a constant of a type and a value to a refusal of its row.
+function cliExpectConstant(element Count, value ByteArray, why String) throws TestFailure
+	var w = cliSmall()
+	w.constant(cliwCoded("hasConstant", number: cliwField, row: 1), element: element, value: value.clone())
+	let m = cliOpened(w.written().bytes)
+	try cliExpectRefused(cliValueText(cliConstantOf(m, owner: CliOwner.field(1))), part: "row 1 of the constant table", why: why)
+end 'cliExpectConstant'
+
+test 'a damaged constant is refused by its row'
+	try cliExpectConstant(0x0F, value: cliBytes([0]), why: "the type of a constant")
+	try cliExpectConstant(0x108, value: cliBytes([0, 0, 0, 0]), why: "the type of a constant")
+	try cliExpectConstant(0x08, value: cliBytes([0, 0]), why: "a value in the stream #Blob")
+	try cliExpectConstant(0x08, value: cliBytes([0, 0, 0, 0, 0]), why: "a value in the stream #Blob")
+	try cliExpectConstant(0x0E, value: cliBytes([0x61, 0, 0x62]), why: "a value in the stream #Blob")
+	try cliExpectConstant(0x12, value: cliBytes([1, 0, 0, 0]), why: "a value in the stream #Blob")
+end 'a damaged constant is refused by its row'
+
+// cliExpectAttribute writes an attribute of a constructor's parameters and a value on a type, and holds its reading to a
+// refusal of a part.
+function cliExpectAttribute(parameters ByteArrays, value ByteArray, part String, why String) throws TestFailure
+	var w = cliSmall()
+	let enumless = w.type("Example.Shapes", name: "Enumless", flags: 0, base: 0)
+	let mark = w.typeRef(0, namespace: "Example.Marks", name: "Mark")
+	let constructor = w.memberRef(cliwCoded("memberRefParent", number: cliwTypeRef, row: mark), name: ".ctor", signature: cliConstructor(parameters.clone()))
+	w.attribute(cliwCoded("hasCustomAttribute", number: cliwTypeDef, row: enumless), constructor: cliwCoded("customAttributeType", number: cliwMemberRef, row: constructor), value: value.clone())
+	let m = cliOpened(w.written().bytes)
+	try cliExpectRefused(cliAttributesText(m, owner: CliOwner.typeDef(cliTypeRowOf(enumless))), part: part, why: why)
+end 'cliExpectAttribute'
+
+test 'a damaged attribute is refused by its row'
+	let part = "row 1 of the customAttribute table"
+	let number = [cliBytes([cliTestI4 as Count])]
+	let none = ByteArrays.create(0)
+	let value = "a value in the stream #Blob"
+	try cliExpectAttribute(number, value: ByteArray.create(0), part: part, why: value)
+	try cliExpectAttribute(number, value: cliBytes([2, 0, 0, 0, 0, 0, 0, 0]), part: part, why: value)
+	try cliExpectAttribute(number, value: cliBytes([1, 0, 0, 0]), part: part, why: value)
+	try cliExpectAttribute(none, value: cliBytes([1, 0, 0, 0, 7]), part: part, why: value)
+	try cliExpectAttribute(none, value: cliBytes([1, 0, 0xFF, 0xFF]), part: part, why: value)
+	try cliExpectAttribute(none, value: cliBytes([1, 0, 1, 0, 0x52]), part: part, why: "an element type 82 in the stream #Blob")
+	try cliExpectAttribute(none, value: cliBytes([1, 0, 1, 0, 0x53, 0x0F]), part: part, why: value)
+	try cliExpectAttribute(none, value: cliBytes([1, 0, 1, 0, 0x53, 0x08, 0xFF]), part: part, why: "a name of an attribute's value in the stream #Blob that is null")
+	try cliExpectAttribute(none, value: cliBytes([1, 0, 1, 0, 0x53, 0x55, 0xFF]), part: part, why: "a name of an attribute's value in the stream #Blob that is null")
+	try cliExpectAttribute([cliBytes([cliTestString as Count])], value: cliBytes([1, 0, 0x40, 0x61, 0, 0]), part: part, why: value)
+	// A type of this file that is an argument's is an enum, whose field says its integer.
+	let enumless = [cliValueTypeBytes(cliwCoded("typeDefOrRef", number: cliwTypeDef, row: 3))]
+	try cliExpectAttribute(enumless, value: cliBytes([1, 0, 0, 0]), part: "row 3 of the typeDef table", why: "that has no field of an integer")
+end 'a damaged attribute is refused by its row'
+
+test 'an attribute of a generic type is unread, and one of a member of no type is refused'
+	var w = cliSmall()
+	w.filler(cliwTypeSpec, count: 1)
+	let library = w.moduleRef("kinds.netmodule")
+	let generic = w.memberRef(cliwCoded("memberRefParent", number: cliwTypeSpec, row: 1), name: ".ctor", signature: cliConstructor(ByteArrays.create(0)))
+	let global = w.memberRef(cliwCoded("memberRefParent", number: cliwModuleRef, row: library), name: ".ctor", signature: cliConstructor(ByteArrays.create(0)))
+	w.attribute(cliwCoded("hasCustomAttribute", number: cliwTypeDef, row: 2), constructor: cliwCoded("customAttributeType", number: cliwMemberRef, row: generic), value: ByteArray.create(0))
+	w.attribute(cliwCoded("hasCustomAttribute", number: cliwMethodDef, row: 1), constructor: cliwCoded("customAttributeType", number: cliwMemberRef, row: global), value: ByteArray.create(0))
+	let m = cliOpened(w.written().bytes)
+	try Expect.equal(cliAttributesText(m, owner: CliOwner.typeDef(2)), expected: "it has an attribute of a generic type, which Maxon does not read")
+	try cliExpectRefused(cliAttributesText(m, owner: CliOwner.method(1)), part: "row {global} of the memberRef table", why: "an attribute whose constructor is a member of the moduleRef table")
+end 'an attribute of a generic type is unread, and one of a member of no type is refused'

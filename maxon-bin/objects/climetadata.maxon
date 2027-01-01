@@ -1,0 +1,279 @@
+// The container of .NET metadata (ECMA-335, partition II, 24 and 25), which a .NET assembly and a .winmd file are: the PE
+// image, its CLI header, the metadata root with its streams, and the reads of the heaps. Every offset and count is held to
+// what contains it, so that a damaged file ends in a CliFault.
+
+// CliFault is why metadata is not read: it is damaged, in a part of it at an offset of the file, or it has a form that is
+// not read.
+export union CliFault implements Error
+	damaged(fault target.FieldError, part String)
+	unread(reason String)
+
+	export function describe() returns String
+		return match self 'fault'
+			damaged(fault, part) gives "{part}: {fault.describe()}"
+			unread(reason) gives reason.clone()
+		end 'fault'
+	end 'describe'
+end 'CliFault'
+
+let cliImagePart = "the PE image"
+
+let cliHeaderPart = "the CLI header"
+
+let cliRootPart = "the metadata root"
+
+let cliTablesPart = "the stream #~"
+
+let cliHeaderBytes = 72 as Count
+
+// Where the CLI header has the address and the size of the metadata.
+let cliMetadataAddressAt = 8 as Count
+
+let cliMetadataSizeAt = 12 as Count
+
+// "BSJB".
+let cliRootSignature = 0x424A5342 as Count
+
+// Where the root has the length of its version's text, which follows it.
+let cliVersionLengthAt = 12 as Count
+
+let cliVersionAt = 16 as Count
+
+// The flags and the count of the streams, after the version's text.
+let cliStreamCountAt = 2 as Count
+
+let cliStreamHeadersAt = 4 as Count
+
+// A stream's header is its offset and size, and then its name.
+let cliStreamSizeAt = 4 as Count
+
+let cliStreamNameAt = 8 as Count
+
+// A stream's name is at most this long with its NUL, and padded to a multiple of cliStreamNamePadding.
+let cliMostStreamNameBytes = 32 as Count
+
+let cliStreamNamePadding = 4 as Count
+
+// The runtime's bound on a name (MAX_CLASS_NAME), by which the work on a file stays in proportion to its rows.
+let cliMostNameBytes = 1024 as Count
+
+// A blob's length starts with one, two or four bytes, which the high bits of the first tell apart.
+let cliOneByteMark = 0x80 as Count
+
+let cliTwoByteMask = 0xC0 as Count
+
+let cliFourByteMask = 0xE0 as Count
+
+// CliStreams are where the streams are that the reader reads, a heap that the file does not have being empty.
+type CliStreams
+	var tables as target.FileSpan
+	var strings as target.FileSpan
+	var guids as target.FileSpan
+	var blobs as target.FileSpan
+
+	static function make(consumes tables target.FileSpan, consumes strings target.FileSpan, consumes guids target.FileSpan, consumes blobs target.FileSpan) returns CliStreams
+		return CliStreams{tables: tables, strings: strings, guids: guids, blobs: blobs}
+	end 'make'
+end 'CliStreams'
+
+// CliStreamFound is a stream by its name, or that the file has none of it.
+union CliStreamFound
+	absent
+	held(span target.FileSpan)
+end 'CliStreamFound'
+
+function cliStreamsOf(file ByteArray) returns CliStreams throws CliFault
+	let root = try cliRootOf(file)
+	var found as table.StringMap with target.FileSpan
+	found = table.StringMap.new()
+	try cliReadStreams(file, root: root, found: found) otherwise (fault) 'root'
+		throw CliFault.damaged(fault, part: cliRootPart)
+	end 'root'
+	if found.has("#-") then throw CliFault.unread("it has the stream #-, of tables that are not compressed, which Maxon does not read")
+	var tables as target.FileSpan
+	match cliStreamNamed(found, name: "#~") 'tables'
+		held(span) then tables = span.clone()
+		absent then throw CliFault.damaged(target.FieldError.impossible("metadata without the stream #~", at: root.start), part: cliRootPart)
+	end 'tables'
+	let strings = cliHeapNamed(found, name: "#Strings", root: root)
+	let guids = cliHeapNamed(found, name: "#GUID", root: root)
+	let blobs = cliHeapNamed(found, name: "#Blob", root: root)
+	return CliStreams.make(tables, strings: strings, guids: guids, blobs: blobs)
+end 'cliStreamsOf'
+
+function cliStreamNamed(found table.StringMap with target.FileSpan, name String) returns CliStreamFound
+	let slot = try found.find(name) otherwise return CliStreamFound.absent
+	return CliStreamFound.held(found.valueAt(slot).clone())
+end 'cliStreamNamed'
+
+function cliHeapNamed(found table.StringMap with target.FileSpan, name String, root target.FileSpan) returns target.FileSpan
+	return match cliStreamNamed(found, name: name) 'heap'
+		held(span) gives span.clone()
+		absent gives try target.spanWithin(root, at: 0, length: 0, what: "a heap") otherwise panic("objects: an empty span of a span")
+	end 'heap'
+end 'cliHeapNamed'
+
+// cliRootOf is the metadata that the CLI header of a PE file gives.
+function cliRootOf(file ByteArray) returns target.FileSpan throws CliFault
+	if file.count() < 2 or target.readLittle(file, at: 0, width: 2) != target.peDosMagic 'magic'
+		throw CliFault.unread("it does not start as a file of Windows does, and Maxon does not read it as .NET metadata")
+	end 'magic'
+	var read = try peImageOf(file) otherwise (fault) 'image'
+		throw CliFault.damaged(fault, part: cliImagePart)
+	end 'image'
+	match consumes read 'headers'
+		windows(image) then return try cliRootIn(file, image: image)
+		dosProgram then throw CliFault.unread("it is a DOS program, which Maxon does not read as .NET metadata")
+	end 'headers'
+end 'cliRootOf'
+
+function cliRootIn(file ByteArray, image PeImage) returns target.FileSpan throws CliFault
+	let directory = try peDirectoryOf(file, image: image, index: peClrDirectory) otherwise (fault) 'directory'
+		throw CliFault.damaged(fault, part: cliImagePart)
+	end 'directory'
+	if directory.address == 0 then throw CliFault.unread("it has no CLI header, so it is no .NET file and Maxon does not read it")
+	let header = try cliHeaderOf(file, image: image, address: directory.address) otherwise (fault) 'header'
+		throw CliFault.damaged(fault, part: cliHeaderPart)
+	end 'header'
+	return try cliMetadataOf(file, image: image, header: header) otherwise (fault) 'metadata'
+		throw CliFault.damaged(fault, part: cliHeaderPart)
+	end 'metadata'
+end 'cliRootIn'
+
+function cliHeaderOf(file ByteArray, image PeImage, address Count) returns target.FileSpan throws target.FieldError
+	let what = "the CLI header"
+	return try target.spanWithin(try peSpanAt(file, image: image, address: address, what: what), at: 0, length: cliHeaderBytes, what: what)
+end 'cliHeaderOf'
+
+function cliMetadataOf(file ByteArray, image PeImage, header target.FileSpan) returns target.FileSpan throws target.FieldError
+	let what = "the metadata"
+	let address = try littleWithin(file, span: header, at: cliMetadataAddressAt, width: target.u32FieldBytes, what: what)
+	let size = try littleWithin(file, span: header, at: cliMetadataSizeAt, width: target.u32FieldBytes, what: what)
+	return try target.spanWithin(try peSpanAt(file, image: image, address: address, what: what), at: 0, length: size, what: what)
+end 'cliMetadataOf'
+
+// cliReadStreams adds to found the streams that the root lists, by name.
+function cliReadStreams(file ByteArray, root target.FileSpan, mutates found table.StringMap with target.FileSpan) throws target.FieldError
+	if (try littleWithin(file, span: root, at: 0, width: target.u32FieldBytes, what: "the signature of the metadata")) != cliRootSignature then throw target.FieldError.impossible("the signature of the metadata", at: root.start)
+	let versionBytes = try littleWithin(file, span: root, at: cliVersionLengthAt, width: target.u32FieldBytes, what: "the length of the version")
+	let flagsAt = try target.pastOffset(cliVersionAt, bytes: versionBytes, what: "the version")
+	let rest = try spanFrom(root, at: flagsAt, what: "the version")
+	let count = try littleWithin(file, span: rest, at: cliStreamCountAt, width: target.u16FieldBytes, what: "the count of the streams")
+	var at = cliStreamHeadersAt
+	for _ in 0 upto count 'streams'
+		let what = "the header of a stream"
+		let header = try spanFrom(rest, at: at, what: what)
+		let offset = try littleWithin(file, span: header, at: 0, width: target.u32FieldBytes, what: what)
+		let size = try littleWithin(file, span: header, at: cliStreamSizeAt, width: target.u32FieldBytes, what: what)
+		let nameAt = try target.pastOffset(header.start, bytes: cliStreamNameAt, what: what)
+		var bound = try target.pastOffset(nameAt, bytes: cliMostStreamNameBytes, what: what)
+		if bound > header.finish() then bound = header.finish()
+		let name = try target.readText(file, at: nameAt, bound: bound, what: "the name of a stream")
+		if found.has(name) then throw target.FieldError.impossible("a second stream of one name", at: header.start)
+		found.insert(name.clone(), value: try target.spanWithin(root, at: offset, length: size, what: "a stream of the metadata"))
+		let padded = target.alignDown(target.sum(name.byteLength(), b: cliStreamNamePadding), alignment: cliStreamNamePadding)
+		at = target.sum(at, b: target.sum(cliStreamNameAt, b: padded))
+	end 'streams'
+end 'cliReadStreams'
+
+// cliTextAt is the text at an offset of the heap of strings.
+function cliTextAt(file ByteArray, heap target.FileSpan, offset Count) returns String throws target.FieldError
+	// No text is made for a name that is read: one is made for each of the many thousands that a file has.
+	let what = "a name of the stream #Strings, which ends within its heap and the longest name"
+	let held = try spanFrom(heap, at: offset, what: what)
+	var bound = held.finish()
+	if held.length > cliMostNameBytes then bound = target.sum(held.start, b: target.sum(cliMostNameBytes, b: 1))
+	return try target.readText(file, at: held.start, bound: bound, what: what)
+end 'cliTextAt'
+
+// cliBlobAt is the bytes of the blob at an offset of the heap of blobs, no more than a most.
+function cliBlobAt(file ByteArray, heap target.FileSpan, offset Count, most Count) returns target.FileSpan throws target.FieldError
+	let what = "a blob of the stream #Blob"
+	var cursor = CliCursor.over(try spanFrom(heap, at: offset, what: what), what: what)
+	let length = try cursor.compressed(file)
+	if length > most then throw target.FieldError.impossible("a blob of the stream #Blob that is longer than {most} bytes", at: cursor.offset())
+	return try cursor.take(length)
+end 'cliBlobAt'
+
+// CliCursor reads on through a span of the file, which it names in what it throws.
+type CliCursor
+	var span as target.FileSpan
+	var at as Count
+	var what as String
+
+	static function over(consumes span target.FileSpan, consumes what String) returns CliCursor
+		return CliCursor{span: span, at: 0, what: what}
+	end 'over'
+
+	// offset is the place in the file that is read next.
+	function offset() returns Count
+		return target.sum(span.start, b: at)
+	end 'offset'
+
+	function atEnd() returns bool
+		return at >= span.length
+	end 'atEnd'
+
+	function impossible() returns target.FieldError
+		return target.FieldError.impossible(what.clone(), at: self.offset())
+	end 'impossible'
+
+	function number(mutates self, file ByteArray, width target.FieldBytes) returns Count throws target.FieldError
+		let value = try littleWithin(file, span: span, at: at, width: width, what: what)
+		at = target.sum(at, b: width as Count)
+		return value
+	end 'number'
+
+	function byte(mutates self, file ByteArray) returns Count throws target.FieldError
+		return try self.number(file, width: target.u8FieldBytes)
+	end 'byte'
+
+	// peek is the next byte, which is read again.
+	function peek(file ByteArray) returns Count throws target.FieldError
+		return try littleWithin(file, span: span, at: at, width: target.u8FieldBytes, what: what)
+	end 'peek'
+
+	function take(mutates self, length Count) returns target.FileSpan throws target.FieldError
+		let taken = try target.spanWithin(span, at: at, length: length, what: what)
+		at = target.sum(at, b: length)
+		return taken
+	end 'take'
+
+	// compressed is an unsigned number of one, two or four bytes, the high one first (II.23.2).
+	function compressed(mutates self, file ByteArray) returns Count throws target.FieldError
+		let (value, _) = try self.compressedWithBits(file)
+		return value
+	end 'compressed'
+
+	// compressedSigned is a signed number, whose sign is the lowest bit of its compressed form.
+	function compressedSigned(mutates self, file ByteArray) returns CliSignedNumber throws target.FieldError
+		let (value, bits) = try self.compressedWithBits(file)
+		let half = value shr 1
+		if (value and 1) == 0 then return try half as CliSignedNumber otherwise panic("objects: a number of fewer than 29 bits")
+		let weight = try (1 as Count) shl table.predecessor(bits) otherwise panic("objects: a number wider than a word")
+		let low = try half as CliSignedNumber otherwise panic("objects: a number of fewer than 29 bits")
+		let high = try weight as CliSignedNumber otherwise panic("objects: a weight of fewer than 29 bits")
+		return low - high
+	end 'compressedSigned'
+
+	// compressedWithBits is a compressed number and the bits that its form holds.
+	function compressedWithBits(mutates self, file ByteArray) returns (Count, Count) throws target.FieldError
+		let first = try self.byte(file)
+		if (first and cliOneByteMark) == 0 then return (first, 7)
+		if (first and cliTwoByteMask) == cliOneByteMark then return (try self.joined(file, high: first and 0x3F, more: 1), 14)
+		if (first and cliFourByteMask) == cliTwoByteMask then return (try self.joined(file, high: first and 0x1F, more: 3), 29)
+		throw self.impossible()
+	end 'compressedWithBits'
+
+	function joined(mutates self, file ByteArray, high Count, more Count) returns Count throws target.FieldError
+		var value = high
+		for _ in 0 upto more 'bytes'
+			let next = try self.byte(file)
+			value = (try value shl target.bitsPerByte otherwise panic("objects: a number of four bytes")) or next
+		end 'bytes'
+		return value
+	end 'joined'
+end 'CliCursor'
+
+// A signed number of a signature, which has at most 29 bits.
+export typealias CliSignedNumber = int(i32.min to i32.max)

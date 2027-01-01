@@ -123,8 +123,11 @@ end 'compilerKey'
 // commands that build one project spell its paths apart, by the directory that each read the project file from.
 function entryKey(line GenerationLine, target ast.Target, from FilePath) returns table.Digest throws Miss
 	var anchored = line.clone()
-	anchored.header = try anchoredPath(line.header, from: from) otherwise throw Miss.notFound
-	anchored.library = try anchoredPath(line.library, from: from) otherwise throw Miss.notFound
+	anchored.source = try anchoredPath(line.source, from: from) otherwise throw Miss.notFound
+	match line.library 'library'
+		file(path) then anchored.library = LineLibrary.file(try anchoredPath(path, from: from) otherwise throw Miss.notFound)
+		stated then break
+	end 'library'
 	anchored.output = try anchoredPath(line.output, from: from) otherwise throw Miss.notFound
 	var headers = StringArray.create(0)
 	for header in line.headers.headers 'headers'
@@ -723,7 +726,8 @@ type AskedPlan
 	function comparedAnew(program ComparedProgram, options Options) returns ComparedAnew
 		let checked = comparedEntry(program, plan: plan, options: options)
 		var notices = foreignNotices(checked, program: program)
-		addUncoveredNotices(notices, program: program, library: plan.reading.library, search: entrySearch(plan.line, library: plan.reading.library, options: options))
+		let library = plan.reading.entryLibrary()
+		addUncoveredNotices(notices, program: program, library: library, search: entrySearch(plan.line, library: library, options: options))
 		let lines = try noticeLines(notices, program: program) otherwise panic("driver: a new notice refers to no declaration")
 		let read = try keptPaths(self.comparisonPaths(checked), from: asked.from) otherwise return ComparedAnew.make(checked, notices: lines, asked: ReadingPaths.untracked)
 		if let made = try self.agreementFrom(checked, program: program, read: read, notices: notices, options: options) 'made'
@@ -793,7 +797,9 @@ end 'keptPaths'
 function directoryOfNotices(line GenerationLine, notices ForeignNotices, from FilePath) returns String throws Miss
 	if notices.isEmpty() then throw Miss.notFound
 	var written = line.headers.headers.clone()
-	written.push(line.library.clone())
+	if let library = try line.library.path() 'file'
+		written.push(library.clone())
+	end 'file'
 	for directory in line.headers.directories 'directories'
 		written.push(directory.clone())
 	end 'directories'

@@ -30,6 +30,56 @@ type FoundLibrary implements Cloneable
 	end 'isOwn'
 end 'FoundLibrary'
 
+// StatedLibrary is the libraries that metadata names for its functions, as one that imports them all.
+export union StatedLibrary
+	imports(file objects.LibraryFile)
+	// unnamed is that no function of the reading has a library, with why where one was contested.
+	unnamed(why String)
+end 'StatedLibrary'
+
+// statedLibrary is the library of listing, which metadata of Windows was read into: an import library of each DLL that a
+// function names, each once without regard to case, as first spelled, with the names that its functions have there.
+export function statedLibrary(listing cheader.HeaderWithMacros) returns StatedLibrary
+	var keys = table.StringMap.new() as table.StringMap with Count
+	var spelled = StringArray.create(0)
+	var exports = SymbolLists.create(0)
+	var contest = ""
+	for f in listing.declarations.functions 'functions'
+		match f.facts 'facts'
+			stated(library, _, _) then addExport(library, symbol: f.symbol, keys: keys, spelled: spelled, exports: exports)
+			contested(why, _) then contest = "'{cheader.shownName(f.name)}' {why}"
+			noMetadata then panic("safeffigen: a function of metadata with no facts")
+		end 'facts'
+	end 'functions'
+	if spelled.isEmpty() then return StatedLibrary.unnamed(contest)
+	let windows = ast.Target.windowsX64()
+	var images = objects.LibraryImages.create(0)
+	for (at, name) in spelled.enumerated() 'libraries'
+		images.push(objects.LibraryImage.make(objects.LibraryProcessor.targeted(windows.arch), system: objects.LibrarySystem.targeted(windows.system), ownName: objects.OwnName.named(name.clone()), names: table.itemAt(exports, at: at as Count).clone(), reexports: ast.StringList.create(0), needs: ast.StringList.create(0), loads: objects.ImageLoads.none()))
+	end 'libraries'
+	return StatedLibrary.imports(objects.LibraryFile.make(objects.LibraryFormat.archive, processors: objects.LibraryProcessors from [objects.LibraryProcessor.targeted(windows.arch)], images: images))
+end 'statedLibrary'
+
+typealias SymbolLists = Array with ast.StringList
+
+// addExport lists a symbol under its library, which spelled and exports have at one place for each key of keys.
+function addExport(library String, symbol String, mutates keys table.StringMap with Count, mutates spelled StringArray, mutates exports SymbolLists)
+	let key = cheader.windowsLibraryKey(library)
+	if not keys.has(key) 'new'
+		keys.insert(key.clone(), value: spelled.count())
+		spelled.push(library.clone())
+		exports.push(ast.StringList.create(0))
+	end 'new'
+	(try exports.get(keys.getOr(key, fallback: 0)) otherwise panic("safeffigen: a library past the last one")).push(symbol.clone())
+end 'addExport'
+
+// libraryNamesOf are the names that `has library` may take of a library's file, none where the file gives no library for the
+// target, which the writer refuses.
+export function libraryNamesOf(file objects.LibraryFile, fileName String, path String, target String) returns StringArray throws Miss
+	let found = try libraryFor(file, fileName: fileName, path: path, target: target) otherwise throw Miss.notFound
+	return found.names.clone()
+end 'libraryNamesOf'
+
 // libraryValueText is the constant that `has library` takes: a name, or one for each of the libraries that an import library is of,
 // in the order in which the symbols first need them.
 function libraryValueText(found FoundLibrary, symbols StringArray) returns String

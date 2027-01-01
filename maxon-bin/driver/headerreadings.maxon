@@ -195,9 +195,11 @@ type HeaderAnswers
 	var constants as ConstantAnswers
 	// unusedHeaders are the given headers that declare nothing that is compared, as they were given.
 	var unusedHeaders as StringArray
+	// source is what they were compared with.
+	var source as ComparedSource
 
 	static function new() returns HeaderAnswers
-		return HeaderAnswers{types: HeaderTypeAnswers.create(0), constants: ConstantAnswers.create(0), unusedHeaders: StringArray.create(0)}
+		return HeaderAnswers{types: HeaderTypeAnswers.create(0), constants: ConstantAnswers.create(0), unusedHeaders: StringArray.create(0), source: ComparedSource.header}
 	end 'new'
 
 	// countOf is how many constants or enum types have the status.
@@ -305,14 +307,13 @@ function headerLookup(name String, d cheader.HeaderDeclarations, functions Funct
 	return HeaderLookup.macro(place.clone())
 end 'headerLookup'
 
-let inNoGivenHeader = "is in no given header"
-
-// absentText is why the headers do not have a foreign function.
-function absentText(lookup HeaderLookup, d cheader.HeaderDeclarations) returns String
+// absentText is why the headers, or the metadata, do not have a foreign function.
+function absentText(lookup HeaderLookup, d cheader.HeaderDeclarations, source ComparedSource) returns String
+	let absent = "is {source.absentWords()}"
 	return match lookup 'lookup'
-		renamed(id) gives "{inNoGivenHeader}, where a program finds it as '{d.functionAt(id).symbol}' ({d.positionOf(d.functionAt(id).place).text()})"
-		macro(place) gives "{inNoGivenHeader}, where it is a macro ({place.text()})"
-		nowhere gives inNoGivenHeader
+		renamed(id) gives "{absent}, where a program finds it as '{d.functionAt(id).symbol}' ({d.positionOf(d.functionAt(id).place).text()})"
+		macro(place) gives "{absent}, where it is a macro ({place.text()})"
+		nowhere gives absent
 		found gives panic("driver: a function that a header has is told as absent")
 	end 'lookup'
 end 'absentText'
@@ -330,19 +331,20 @@ end 'AskedFunction'
 typealias AskedFunctions = Array with AskedFunction
 
 // headerAnswers is programAnswers of the foreign types of p, which compiled with no error.
-function headerAnswers(p ast.Project, types ast.TypeIDList, consumes listing cheader.HeaderWithMacros, headers StringArray, bare ast.Project) returns HeaderAnswers
-	return programAnswers(ComparedProgram.of(p, types: types, defines: projectfile.Defines.create(0)), listing: listing, headers: headers, bare: bare)
+function headerAnswers(p ast.Project, types ast.TypeIDList, consumes listing cheader.HeaderWithMacros, headers StringArray, bare ast.Project, source ComparedSource = ComparedSource.header) returns HeaderAnswers
+	return programAnswers(ComparedProgram.of(p, types: types, defines: projectfile.Defines.create(0)), listing: listing, headers: headers, bare: bare, source: source)
 end 'headerAnswers'
 
 // programAnswers compares each `foreign function` of the program, and each constant beside them, with what the headers declare. The
-// headers were read for the program's target, headers are the ones that were read, as they were given, and bare is a program that
-// declares nothing.
-function programAnswers(program ComparedProgram, consumes listing cheader.HeaderWithMacros, headers StringArray, bare ast.Project) returns HeaderAnswers
+// headers were read for the program's target, headers are the ones that were read, as they were given, bare is a program that
+// declares nothing, and source what the listing was read from.
+function programAnswers(program ComparedProgram, consumes listing cheader.HeaderWithMacros, headers StringArray, bare ast.Project, source ComparedSource = ComparedSource.header) returns HeaderAnswers
 	let declarations = listing.declarations.clone()
 	let functions = functionsBySymbol(declarations)
 	if declarations.cTarget != cheader.cTargetOf(program.target) then panic("driver: headers of another target than the program's")
 	var run = HeaderRun.of(program)
 	var answers = HeaderAnswers.new()
+	answers.source = source
 	var met = CFunctionIds.create(0)
 	for here in program.types 'types'
 		var asked = AskedFunctions.create(0)
@@ -355,7 +357,7 @@ function programAnswers(program ComparedProgram, consumes listing cheader.Header
 			end 'met'
 			asked.push(AskedFunction.make(declared.clone(), lookup: lookup))
 		end 'functions'
-		if answer.isCompared then answer.functions = functionAnswers(asked, run: run, d: declarations)
+		if answer.isCompared then answer.functions = functionAnswers(asked, run: run, d: declarations, source: source)
 		answers.types.push(answer)
 	end 'types'
 	var typeNames = ast.StringList.create(0)
@@ -364,7 +366,7 @@ function programAnswers(program ComparedProgram, consumes listing cheader.Header
 	end 'named'
 	let constants = safeffigen.headerConstants(listing, typeNames: typeNames, bare: bare)
 	let numbers = try ast.PointerNumbers.bounded(ast.writtenNumberBounds(bare)) otherwise ast.PointerNumbers.nullOnly
-	answers.constants = constantAnswers(program, constants: constants, d: declarations, numbers: numbers)
+	answers.constants = constantAnswers(program, constants: constants, d: declarations, numbers: numbers, source: source)
 	var places = cheader.CPlaces.create(0)
 	for id in met 'met'
 		places.push(declarations.functionAt(id).place)
@@ -385,14 +387,14 @@ end 'programAnswers'
 
 typealias CFunctionIds = Array with cheader.CFunctionId
 
-function functionAnswers(asked AskedFunctions, mutates run HeaderRun, d cheader.HeaderDeclarations) returns HeaderAnswerList
+function functionAnswers(asked AskedFunctions, mutates run HeaderRun, d cheader.HeaderDeclarations, source ComparedSource) returns HeaderAnswerList
 	var answers = HeaderAnswerList.create(0)
 	for held in asked 'functions'
 		match held.lookup 'lookup'
 			found(id) then answers.push(comparedAnswer(held.here, there: d.functionAt(id), run: run, d: d))
-			renamed(id) then answers.push(absentAnswer(held, d: d, place: HeaderSite.located(d.positionOf(d.functionAt(id).place))))
-			macro(place) then answers.push(absentAnswer(held, d: d, place: HeaderSite.located(place.clone())))
-			nowhere then answers.push(absentAnswer(held, d: d, place: HeaderSite.unplaced))
+			renamed(id) then answers.push(absentAnswer(held, d: d, place: HeaderSite.located(d.positionOf(d.functionAt(id).place)), source: source))
+			macro(place) then answers.push(absentAnswer(held, d: d, place: HeaderSite.located(place.clone()), source: source))
+			nowhere then answers.push(absentAnswer(held, d: d, place: HeaderSite.unplaced, source: source))
 		end 'lookup'
 	end 'functions'
 	return answers
@@ -417,9 +419,9 @@ function namesOfBoth(here Crossings, d cheader.HeaderDeclarations, there cheader
 	return names
 end 'namesOfBoth'
 
-function absentAnswer(asked AskedFunction, d cheader.HeaderDeclarations, consumes place HeaderSite) returns HeaderAnswer
+function absentAnswer(asked AskedFunction, d cheader.HeaderDeclarations, consumes place HeaderSite, source ComparedSource) returns HeaderAnswer
 	var answer = HeaderAnswer.make(asked.here.declared.clone(), status: HeaderStatus.inNoHeader, header: HeaderSite.unplaced)
-	answer.findings.push(HeaderFinding.make(HeaderFindingKind.absent, text: absentText(asked.lookup, d: d), place: place))
+	answer.findings.push(HeaderFinding.make(HeaderFindingKind.absent, text: absentText(asked.lookup, d: d, source: source), place: place))
 	return answer
 end 'absentAnswer'
 
