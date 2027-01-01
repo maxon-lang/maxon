@@ -2561,6 +2561,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 12:14:46 | 2a3f7832 | A bit pattern that a loop may step past its width keeps no bound of the loop | 521541 | 9208 | 8008 | 6620 | 22684224 | 1496.9 | 1516.3 | eric-pc x64-windows | Lint +1.9% since 1a23d782, Instructions +1.08% | 4415 | 128759 | 1.2 | 1.8 | 1.2 | 28481 | — | 247209043584 (index 88.410189, e9dc14e9) |
 | 2027-01-01 12:18:54 | 7fbe626b | The bodies of closures and behaviours get the promotions that follow inlining (#440) | 521641 | 10544 | 8450 | 6665 | 22705152 | 1497.9 | 1516.7 | eric-pc x64-windows | Lint +4.2%, Instructions +1.26% since 2a3f7832 | 4433 | 128759 | 8.8 | 1.8 | 0.2 | 29132 | — | 245373644012 (index 88.562641, e9dc14e9) |
 | 2027-01-01 12:40:52 | a6cc0ab1 | The test of a later target names the checksum module among those that are checked again | 522482 | 9079 | 8590 | 6754 | 22739456 | 1508.8 | 1526.1 | eric-pc x64-windows | Lint +3.3% since 7fbe626b, Instructions +1.23% since 2a3f7832 | 4447 | 128760 | 3.6 | 2.4 | 1.2 | 28929 | — | 247682836204 (index 88.537676, e9dc14e9) |
+| 2027-01-01 12:53:48 | 1a1863e4 | Each arm of a value writes the place that the whole is for (#1261) | 523161 | 8862 | 8175 | 6816 | 22762816 | 1521.6 | 1541.2 | eric-pc x64-windows | Lint +1.6% since 7fbe626b, Instructions +0.84% since 2a3f7832 | 4495 | 128760 | 3.7 | 1.9 | 2.2 | 28485 | — | 246550190238 (index 88.192796, e9dc14e9) |
 
 ## Accepted rises
 
@@ -4323,6 +4324,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 12:14:46 | 2a3f7832 | eric-pc x64-windows | 6 | 42555252 | 10395.5 | 17687 | 1268.3 | 1.994 | 2.29 | 1.84 | — | 27733810 | 1.998 |
 | 2027-01-01 12:18:54 | 7fbe626b | eric-pc x64-windows | 6 | 42556028 | 10395.7 | 17953 | 1262.9 | 1.994 | 2.15 | 1.82 | — | 27733810 | 1.998 |
 | 2027-01-01 12:40:52 | a6cc0ab1 | eric-pc x64-windows | 6 | 45947679 | 10511.9 | 18140 | 1267.3 | 1.995 | 2.42 | 1.88 | — | 30845695 | 1.999 |
+| 2027-01-01 12:53:48 | 1a1863e4 | eric-pc x64-windows | 6 | 45996127 | 10535.2 | 17937 | 1271.7 | 1.995 | 2.22 | 1.83 | — | 30845695 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
