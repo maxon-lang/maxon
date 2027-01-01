@@ -100,8 +100,7 @@ export type Fold
 	var paramGone as Array with bool
 	var queuedParam as Array with bool
 	// The worklist is queue[head] up to queue[tail]; dying, walk and marks are stacks of the heights dyingTop, walkTop and
-	// marksTop, and order is orderCount long. They, like every array kept by register, instruction, block or parameter,
-	// only grow: each function overwrites what it uses, since an array that shrinks pays a removal for each element.
+	// marksTop, and order is orderCount long. They only grow: each function overwrites what it uses.
 	var queue as Array with Count
 	var head as Count
 	var tail as Count
@@ -199,21 +198,20 @@ export type Fold
 		blocks = f.blocks.count()
 		landings.begin(blocks)
 		let nInstrs = f.instrs.count()
-		regCount = 0
-		self.growRegs(f)
+		self.beginRegs(f)
 		useCount = 0
-		zeroFlags(dead, n: nInstrs)
-		zeroCounts(instrBlock, n: nInstrs)
-		zeroFlags(queuedInstr, n: nInstrs)
-		zeroCounts(chainFirst, n: sum(blocks, b: nInstrs))
-		zeroCounts(chainLast, n: sum(blocks, b: nInstrs))
-		zeroCounts(chainNext, n: nInstrs)
-		zeroFlags(blockDead, n: blocks)
-		zeroCounts(livePreds, n: blocks)
-		zeroFlags(queuedTerm, n: blocks)
-		zeroCounts(paramBlock, n: f.blockParams.count())
-		zeroFlags(paramGone, n: f.blockParams.count())
-		zeroFlags(queuedParam, n: f.blockParams.count())
+		ir.resetFlags(dead, n: nInstrs)
+		table.resetCounts(instrBlock, n: nInstrs)
+		ir.resetFlags(queuedInstr, n: nInstrs)
+		table.resetCounts(chainFirst, n: sum(blocks, b: nInstrs))
+		table.resetCounts(chainLast, n: sum(blocks, b: nInstrs))
+		table.resetCounts(chainNext, n: nInstrs)
+		ir.resetFlags(blockDead, n: blocks)
+		table.resetCounts(livePreds, n: blocks)
+		ir.resetFlags(queuedTerm, n: blocks)
+		table.resetCounts(paramBlock, n: f.blockParams.count())
+		ir.resetFlags(paramGone, n: f.blockParams.count())
+		ir.resetFlags(queuedParam, n: f.blockParams.count())
 		indexed = false
 		lostWork.clear()
 		head = 0
@@ -236,6 +234,7 @@ export type Fold
 				let r = ir.regIndex(f.blockParamAt(e))
 				try paramOf.set(r, value: table.successor(e)) otherwise panic("paramOf: index out of range")
 				try defs.defined.set(r, value: true) otherwise panic("Defs.defined: an index past the end")
+				try defs.instr.set(r, value: ir.noDef) otherwise panic("Defs.instr: an index past the end")
 			end 'params'
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 				try instrBlock.set(k, value: b) otherwise panic("instrBlock: index out of range")
@@ -460,29 +459,33 @@ export type Fold
 	end 'find'
 
 	function renameInstr(mutates self, mutates f ir.IrFunction, k Count)
-		self.findReads(f, k: k)
-		f.renameReadsAt(k, names: repl)
+		if self.findReads(f, k: k) then f.renameReadsAt(k, names: repl)
 	end 'renameInstr'
 
-	// findReads leaves in regs the registers that the instruction k reads, each as what it is read as (find).
-	function findReads(mutates self, f ir.IrFunction, k Count)
+	// findReads leaves in regs the registers that the instruction k reads, each as what it is read as (find), and gives whether
+	// one is read as another.
+	function findReads(mutates self, f ir.IrFunction, k Count) returns bool
 		regs.clear()
 		ir.instrReads(f, x: f.instrAt(k), out: regs)
-		self.findRegs()
+		return self.findRegs()
 	end 'findReads'
 
-	function findRegs(mutates self)
+	function findRegs(mutates self) returns bool
+		var renames = false
 		for i in 0 upto regs.count() 'reads'
 			let operand = try regs.get(i) otherwise panic("regs: index out of range")
 			let found = self.find(operand)
+			if found == operand then continue 'reads'
 			try regs.set(i, value: found) otherwise panic("regs: index out of range")
+			renames = true
 		end 'reads'
+		return renames
 	end 'findRegs'
 
 	function renameTerm(mutates self, mutates f ir.IrFunction, b Count)
 		regs.clear()
 		ir.termReads(f, t: f.blockAt(b).term, out: regs)
-		self.findRegs()
+		if not self.findRegs() then return
 		(try f.blocks.get(b) otherwise panic("IrFunction.blocks: an index past the end")).term.renameReads(f.args, cases: f.cases, names: repl)
 	end 'renameTerm'
 
@@ -1034,6 +1037,27 @@ export type Fold
 		self.push(item(k, kind: itemInstr))
 	end 'applyRules'
 
+	// beginRegs gives every register of f its place in every array kept by register, each list filled whole: f can number many
+	// times the registers that it reads.
+	function beginRegs(mutates self, f ir.IrFunction)
+		regCount = f.regs.count()
+		repl.clear()
+		repl.reserve(regCount)
+		for r in 0 upto regCount 'own'
+			repl.push(ir.regOf(r))
+		end 'own'
+		ir.resetFlags(known, n: regCount)
+		value.clear()
+		value.resize(regCount)
+		table.resetCounts(useHead, n: regCount)
+		table.resetCounts(useTail, n: regCount)
+		table.resetCounts(paramOf, n: regCount)
+		ir.resetFlags(defs.defined, n: regCount)
+		ir.resetIndexes(defs.instr, n: regCount)
+		ir.resetFlags(defs.lowWord, n: regCount)
+		ir.resetFlags(lost, n: regCount)
+	end 'beginRegs'
+
 	// growRegs gives the registers a rule made their place in every array kept by register.
 	function growRegs(mutates self, f ir.IrFunction)
 		while regCount < f.regs.count() 'grow'
@@ -1203,7 +1227,7 @@ export type Fold
 	// loseWritten loses what the instruction k writes, where it stands and reads r.
 	function loseWritten(mutates self, f ir.IrFunction, k Count, r ir.Reg)
 		if self.instrGone(k) then return
-		self.findReads(f, k: k)
+		_ = self.findReads(f, k: k)
 		if not regs.contains(r) then return
 		regs.clear()
 		ir.instrWrites(f.instrAt(k), out: regs)
@@ -1316,7 +1340,7 @@ export type Fold
 
 	// instrReadsOf is how many operands of the instruction k are read as r.
 	function instrReadsOf(mutates self, f ir.IrFunction, k Count, r ir.Reg) returns Count
-		self.findReads(f, k: k)
+		_ = self.findReads(f, k: k)
 		var reads = 0 as Count
 		for i in 0 upto regs.count() 'regs'
 			if regs.get(i) == r then reads = table.successor(reads)
@@ -1415,7 +1439,7 @@ export type Fold
 	// killUnreached kills the blocks that the walk from the entry does not reach but that an edge from a block as dead
 	// still enters, as a loop that nothing enters does, and says whether it killed any.
 	function killUnreached(mutates self, mutates f ir.IrFunction) returns bool
-		zeroFlags(reached, n: blocks)
+		ir.resetFlags(reached, n: blocks)
 		try reached.set(0, value: true) otherwise panic("reached: index out of range")
 		put(walk, at: 0, v: 0)
 		walkTop = 1
@@ -1473,8 +1497,8 @@ export type Fold
 	// terminator, back through what defines each register read, and through a parameter to the arguments that the edges
 	// into its block pass it.
 	function markLive(mutates self, f ir.IrFunction)
-		zeroFlags(regLive, n: f.regs.count())
-		zeroFlags(liveInstr, n: f.instrs.count())
+		ir.resetFlags(regLive, n: f.regs.count())
+		ir.resetFlags(liveInstr, n: f.instrs.count())
 		marksTop = 0
 		for b in 0 upto blocks 'blocks'
 			if (try blockDead.get(b) otherwise panic("blockDead: index out of range")) then continue 'blocks'
@@ -1526,7 +1550,7 @@ export type Fold
 	// edge, an instruction's failure and both sides of a branch included, and gives the entry one more, so the entry, a loop
 	// header and the target of a failure are never absorbed.
 	function findAbsorbed(mutates self, f ir.IrFunction) returns Count
-		zeroFlags(absorbed, n: blocks)
+		ir.resetFlags(absorbed, n: blocks)
 		var count = 0 as Count
 		for p in 0 upto blocks 'preds'
 			if (try blockDead.get(p) otherwise panic("blockDead: index out of range")) or f.blockAt(p).term.kind != ir.TermKind.termJump then continue 'preds'
@@ -1802,19 +1826,6 @@ function unaryValue(x ir.Instr, a ir.Word) returns ir.Word
 	if x.op == ir.Opcode.opTrailingZeros then return ir.evalTrailingZeros(a)
 	panic("opt: an instruction that is no operation of one operand is folded as one")
 end 'unaryValue'
-
-// zeroCounts makes the first n elements of a 0, growing it to n if it is shorter.
-function zeroCounts(mutates a Array with Count, n Count)
-	for i in 0 upto n 'each'
-		put(a, at: i, v: 0)
-	end 'each'
-end 'zeroCounts'
-
-function zeroFlags(mutates a Array with bool, n Count)
-	for i in 0 upto n 'each'
-		put(a, at: i, v: false)
-	end 'each'
-end 'zeroFlags'
 
 // markOnce marks i in flags and pushes it on stack, top high, unless flags marks it already.
 function markOnce(mutates flags Array with bool, mutates stack Array with Count, mutates top Count, i Count)

@@ -15,6 +15,10 @@ let bothBits = 3 as Count
 
 let walkStates = 4 as Count
 
+// maxWalkedAlone is the most branches offered whose values are walked with no look at the components first: finding those takes
+// more than that many walks.
+let maxWalkedAlone = 8 as Count
+
 // FlowKind is how a value gets to a register or a slot that is made of it.
 enum FlowKind
 	// operation is arithmetic, or a read of a slot.
@@ -29,11 +33,11 @@ end 'FlowKind'
 
 // ChoiceFacts is what the pass knows of a function that it asks about loops and guards, found the first time it asks.
 type ChoiceFacts
-	export var built as bool
-	export var flow as ir.Flow
-	export var loops as ir.GraphLoops
-	// By instruction: its segment.
-	export var segOf as Array with Count
+	// The blocks of the function, whose edges begin finds, and their loops.
+	export var blocks as ir.Graph
+	var loops as ir.GraphLoops
+	var looped as bool
+	var built as bool
 	export var given as EdgeArgs
 	var edges as ir.SuccessorVisitor
 	var regs as ir.RegList
@@ -54,7 +58,7 @@ type ChoiceFacts
 	var taken as Array with bool
 	var onCondition as table.Csr
 	// By node, its strongly connected component with every one of those branches converted, and by component whether a
-	// load lies within it.
+	// load lies within it: of a function of more than maxWalkedAlone such branches.
 	var componentOf as table.Places
 	var loading as Array with bool
 	// By node, the states that the walk met it in, a bit for each, of those in met.
@@ -63,25 +67,32 @@ type ChoiceFacts
 	var work as Array with Count
 
 	static function new() returns ChoiceFacts
-		return ChoiceFacts{built: false, flow: ir.Flow.new(), loops: ir.GraphLoops.new(), segOf: Array.create(0), given: EdgeArgs.new(), edges: ir.SuccessorVisitor.new(), regs: ir.RegList.create(0), written: ir.RegList.create(0), graphed: false, flowFrom: Array.create(0), flowTo: Array.create(0), flowReadIn: Array.create(0), flowDefinedIn: Array.create(0), flowKind: Array.create(0), leaving: table.Csr.new(), conditions: Array.create(0), changed: table.Csr.new(), taken: Array.create(0), onCondition: table.Csr.new(), componentOf: Array.create(0), loading: Array.create(0), seen: Array.create(0), met: Array.create(0), work: Array.create(0)}
+		return ChoiceFacts{blocks: ir.Graph.new(), loops: ir.GraphLoops.new(), looped: false, built: false, given: EdgeArgs.new(), edges: ir.SuccessorVisitor.new(), regs: ir.RegList.create(0), written: ir.RegList.create(0), graphed: false, flowFrom: Array.create(0), flowTo: Array.create(0), flowReadIn: Array.create(0), flowDefinedIn: Array.create(0), flowKind: Array.create(0), leaving: table.Csr.new(), conditions: Array.create(0), changed: table.Csr.new(), taken: Array.create(0), onCondition: table.Csr.new(), componentOf: Array.create(0), loading: Array.create(0), seen: Array.create(0), met: Array.create(0), work: Array.create(0)}
 	end 'new'
 
-	// forget drops the function it knew.
-	function forget(mutates self)
+	// begin drops the function it knew for f.
+	function begin(mutates self, f ir.IrFunction)
+		ir.addBlockEdges(blocks, f: f, edges: edges)
+		looped = false
 		built = false
 		graphed = false
 		conditions.clear()
 		changed.openRows()
 		taken.clear()
-	end 'forget'
+	end 'begin'
 
-	// build finds the facts of f, which nothing has edited, unless it has them.
+	// findLoops finds the loops of f, unless it has them.
+	function findLoops(mutates self, f ir.IrFunction)
+		if looped then return
+		looped = true
+		blocks.build(f.blocks.count())
+		loops.find(blocks)
+	end 'findLoops'
+
+	// build finds the parameters and the edges of f, which nothing has edited, unless it has them.
 	function build(mutates self, f ir.IrFunction)
 		if built then return
 		built = true
-		flow.build(f)
-		loops.find(flow.graph)
-		segmentsByInstr(flow, count: f.instrs.count(), segmentOf: segOf)
 		given.find(f)
 	end 'build'
 
@@ -103,23 +114,18 @@ type ChoiceFacts
 		return table.itemAt(taken, at: choice)
 	end 'isTaken'
 
-	// blockEnd is the segment that block b ends with.
-	function blockEnd(b Count) returns Count
-		return table.predecessor(flow.segBaseAt(table.successor(b)))
-	end 'blockEnd'
-
 	function inLoop(loop Count, b Count) returns bool
-		return loops.holds(loop, node: flow.segBaseAt(b))
+		return loops.holds(loop, node: b)
 	end 'inLoop'
 
 	// header is the block that the back edges of the loop enter.
 	function header(loop Count) returns Count
-		return flow.segBlockAt(loops.headerAt(loop))
+		return loops.headerAt(loop)
 	end 'header'
 
 	// innermostLoop is the innermost loop that holds block b.
 	function innermostLoop(b Count) returns Count throws Miss
-		let l = loops.loopOfAt(flow.segBaseAt(b))
+		let l = loops.loopOfAt(b)
 		if l == ir.noLoop then throw Miss.notFound
 		return l as Count
 	end 'innermostLoop'
@@ -130,7 +136,8 @@ type ChoiceFacts
 		return l as Count
 	end 'outerLoop'
 
-	// graph finds where the values of f go, and the components that hold them, unless it has them.
+	// graph finds where the values of f go in its loops, which findLoops found, and the components that hold them where many
+	// branches ask, unless it has them.
 	function graph(mutates self, f ir.IrFunction)
 		if graphed then return
 		graphed = true
@@ -142,6 +149,7 @@ type ChoiceFacts
 		flowKind.clear()
 		let nodes = sum(f.regs.count(), b: f.slots.count())
 		for b in 0 upto f.blocks.count() 'blocks'
+			if loops.loopOfAt(b) == ir.noLoop then continue 'blocks'
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 				self.addInstrFlows(f, b: b, k: k)
 			end 'instrs'
@@ -157,7 +165,11 @@ type ChoiceFacts
 		onCondition.buildIndexes(conditions, nodes: nodes)
 		table.resetCounts(seen, n: nodes)
 		met.clear()
-		self.condense(nodes)
+		if conditions.count() > maxWalkedAlone 'many'
+			self.condense(nodes)
+		end 'many' else 'few'
+			componentOf.clear()
+		end 'few'
 	end 'graph'
 
 	// addInstrFlows adds the ways from what instruction k of block b reads to what is made of it. A call makes its results and
@@ -237,7 +249,7 @@ type ChoiceFacts
 		var waits = false
 		for at in changed.rowStart(choice) upto changed.rowEnd(choice) 'values'
 			let value = changed.entryAt(at)
-			if table.itemAt(loading, at: table.itemAt(componentOf, at: value)) and self.comesBack(loop, start: value) 'back'
+			if (componentOf.isEmpty() or table.itemAt(loading, at: table.itemAt(componentOf, at: value))) and self.comesBack(loop, start: value) 'back'
 				waits = true
 				break 'values'
 			end 'back'
@@ -289,7 +301,8 @@ type ChoiceFacts
 
 	// step goes to the node to, defined in the block definedIn, and is whether that closes the way asked for.
 	function step(mutates self, loop Count, start Count, to Count, definedIn Count, state Count) returns bool
-		if table.itemAt(componentOf, at: to) != table.itemAt(componentOf, at: start) or not self.inLoop(loop, b: definedIn) then return false
+		if not self.inLoop(loop, b: definedIn) then return false
+		if not componentOf.isEmpty() and table.itemAt(componentOf, at: to) != table.itemAt(componentOf, at: start) then return false
 		if to == start and state == bothBits then return true
 		self.reach(to, state: state)
 		return false

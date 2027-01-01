@@ -2901,8 +2901,8 @@ a line that starts with `&&` or `=>` goes on with the rule before it, and `//` s
 not have, gives an operation the wrong number or kind of operands, names a variable that its pattern does not bind, or can
 never fire because an earlier rule with no condition matches everything it matches (with the swaps of commutative
 operations). It writes `maxon-bin/opt/rewrite_gen.maxon`: `rewriteInstr(fn, at, defs, out)` dispatches on the opcode to a
-function per operation that has rules, which tries them in the order of the file, each a function of flat `if`s that
-returns at the first thing that does not match. It reads the operands in place through the generated getters and the
+function per operation that has rules, which tries those of the instruction's case (a `bin`'s operator, a `cmp`'s) and those
+that name none, in the order of the file, each a function of flat `if`s that returns at the first thing that does not match. It reads the operands in place through the generated getters and the
 defining instruction of a register from `defs` (the `ir.Defs` of the function's `ir.Flow`), allocates nothing until a rule fires, and leaves the result
 in a reused `opt.Rewrite`; the fold pass (`opt.Fold`) applies it to each instruction it visits. A test of the compiler runs it on instructions built by
 hand (`maxon-bin/opt/opt.maxtest`).
@@ -6862,10 +6862,11 @@ what a later pass such as reference counting or an optimization changes.
       followed, since what a load aliases is unknown, and following it would keep a partition that swaps its elements as it
       counts in a branch. The one exception is a search interval: the loop carries two values, one way of the branch
       changes only the first and the other only the second, and a test that leaves the loop compares the two, as in a binary
-      search or a search from both ends. A branch is walked only where a value it chooses shares a strongly connected
-      component with a load, found once a turn with every candidate taken for a `select`, so the walks cost each candidate
-      at most its component's ways in the loop: linear in the function but for many candidates inside one such component,
-      where it is their number times the component's size, for each loop around them.
+      search or a search from both ends. Of a function of more than 8 candidates a branch is walked only
+      where a value it chooses shares a strongly connected component with a load, found once a turn with every candidate
+      taken for a `select`, so the walks cost each candidate at most its component's ways in the loop: linear in the
+      function but for many candidates inside one such component, where it is their number times the component's size, for
+      each loop around them.
 
     A value that one way updates (`n = n op x`, `op` of `+ - or xor`) and the other passes on is made on both ways with
     an amount that is `x` where the branch took that way and 0 where it did not, chosen by a `select`, or, for an amount of
@@ -6874,12 +6875,13 @@ what a later pass such as reference counting or an optimization changes.
     where the branch did. A check of the type's range after the update tests the value before it where the amount is 0:
     the branch stays where the IR does not show that value to pass (`selectranges.maxon`), which it does for a constant,
     a value that a guard at least as strict passed on every way there, a `select` of two such and a block parameter that
-    every edge into its block gives one.
+    every edge into its block gives one. What one update was told of a register and a guard answers those after it.
 
     The selects stand right after their compare, which is written again there when anything but constants would be
     between them, so two of them and the block's branch share its flags. A branch around a converted one meets the rule
-    once the fold has merged the jump that the inner conversion left, so the pass and the fold take turns until none
-    converts, and a jump threading and a fold follow in a function that changed. A side that counts (a `tally`, see
+    once the fold has merged the jump that the inner conversion left, so the pass and the fold take turns while the
+    fold leaves a candidate beside those refused, and a jump threading follows in a function that changed, with a fold where
+    it moved an edge. A side that counts (a `tally`, see
     "Coverage") stays, holding its counters alone, with the branch to it, since a count runs only where the side ran; what
     it computed is made on both ways as above. A line whose code all became part of a choice has no code of its own, so
     a breakpoint on it does not bind.

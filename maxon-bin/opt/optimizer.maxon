@@ -470,7 +470,8 @@ end 'brokenRuleText'
 // fewer branches than it found, and the threading that forwards the blocks a turn emptied waits for the last one.
 function convertBranches(mutates o Optimizer, mutates f ir.IrFunction, p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.FuncTable, leaves Leaves)
 	var converted = false
-	while true 'turns'
+	var found = o.converter.finds(f)
+	while found 'turns'
 		ir.floatRegisters(p, tt: tt, reads: p.types, ft: ft, funcReads: funcReads, f: f, shown: o.floats)
 		if o.verifies then o.keptFailures.learn(f)
 		if not o.converter.plan(f, floats: o.floats) then break 'turns'
@@ -485,9 +486,17 @@ function convertBranches(mutates o Optimizer, mutates f ir.IrFunction, p ast.Pro
 		end 'failures'
 		o.fold.foldFunction(f, raises: true)
 		o.checked(f, phase: OptPhase.fold)
+		found = o.converter.findsMore(f)
 	end 'turns'
 	o.lap(OptPhase.conversion)
-	if converted then threadAndFold(o, f: f, raises: true)
+	if not converted then return
+	// The last turn's fold leaves nothing for another but what a moved edge gives it.
+	if o.threader.thread(f) 'threaded'
+		o.checked(f, phase: OptPhase.threading)
+		o.fold.foldFunction(f, raises: true)
+		o.checked(f, phase: OptPhase.fold)
+	end 'threaded'
+	o.lap(OptPhase.threading)
 end 'convertBranches'
 
 // refine runs the passes that come after leaf inlining on f and the bodies of its closures and behaviours. A function

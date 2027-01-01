@@ -177,6 +177,64 @@ test 'a guarded update converts only where the value it changes is shown to pass
 	end 'values'
 end 'a guarded update converts only where the value it changes is shown to pass the guard'
 
+// guardedUpdates is a loop whose body makes count updates of what it carries, one after another, each adding 1 on one way and
+// checking that the sum is at most guardedMost. What it carries starts as a constant that passes, where shown, or else as a
+// parameter.
+function guardedUpdates(mutates p ast.Project, count Count, shown bool) returns ir.IrFunction
+	var b = ir.BpFn.ofTwoWords(p)
+	let entry = b.block()
+	let header = b.block()
+	let exit = b.block()
+	let outOfRange = b.block()
+	let x = b.loadedParam(entry, param: 0)
+	let y = b.loadedParam(entry, param: 1)
+	let start = b.konst(entry, value: 3) if shown else x
+	b.jumpTo(entry, target: header, args: ir.regs1(start))
+	var n = b.param(header)
+	var at = header
+	for _ in 0 upto count 'updates'
+		let side = b.block()
+		let join = b.block()
+		let below = b.cmp(at, op: ir.CmpOp.cmpLt, left: x, right: y)
+		b.branchWith(at, cond: below, ifTrue: side, trueArgs: ir.RegList.create(0), ifFalse: join, falseArgs: ir.regs1(n))
+		let one = b.konst(side, value: 1)
+		let more = b.bin(side, op: ir.BinOp.binAdd, left: n, right: one, fail: ir.noBlock)
+		b.b.emit(side, i: ir.newGuard(more, kind: ir.GuardKind.guardSignedAtMost, bound: guardedMost, fail: outOfRange))
+		b.jumpTo(side, target: join, args: ir.regs1(more))
+		n = b.param(join)
+		at = join
+	end 'updates'
+	let again = b.cmp(at, op: ir.CmpOp.cmpLt, left: y, right: x)
+	b.branchWith(at, cond: again, ifTrue: header, trueArgs: ir.regs1(n), ifFalse: exit, falseArgs: ir.RegList.create(0))
+	b.returnsConstant(exit, value: 1)
+	b.returnsConstant(outOfRange, value: 0)
+	return b.b.finish()
+end 'guardedUpdates'
+
+// proofSteps is how many questions the pass asks about the guards of guardedUpdates, which it converts where shown alone.
+function proofSteps(count Count, shown bool) returns Count
+	var p = ir.irProject()
+	var f = guardedUpdates(p, count: count, shown: shown)
+	ir.expectVerified("updates", p: p, f: f, optimized: false)
+	var converter = Converter.new()
+	_ = converter.convert(f, floats: Array.create(0))
+	if converter.converted != (count if shown else 0) then panic("select: {converter.converted} of {count} updates are converted, whose first value is shown to pass: {shown}")
+	ir.expectVerified("converted updates", p: p, f: f, optimized: false)
+	return converter.proofs.steps
+end 'proofSteps'
+
+// Each update is asked about the value that the ones before it make, and what one of them was told answers the next: the value
+// comes back round the loop, so an answer holds only once the whole cycle passes.
+test 'the questions about the guards of many updates of one value grow with the updates'
+	let most = 8 as Count
+	for shown in [true, false] 'starts'
+		for count in [50, 200] as Array with Count 'counts'
+			let steps = proofSteps(count, shown: shown)
+			if steps > count * most then panic("select: {steps} questions for {count} updates, whose first value is shown to pass: {shown}")
+		end 'counts'
+	end 'starts'
+end 'the questions about the guards of many updates of one value grow with the updates'
+
 // expectLast holds the last instructions of block b of f to being of the operations of ops, in their order.
 function expectLast(f ir.IrFunction, b Count, ops Array with ir.Opcode, label String)
 	let endAt = f.blockAt(b).endAt

@@ -113,6 +113,7 @@ export type Converter
 	// block gains defines registers that nothing else names (KeptFailures).
 	var movedFrom as ir.RegList
 	var movedTo as ir.RegList
+	// renames is, by register of the function, where the conversion being applied has it.
 	var renames as ir.RegList
 	var facts as ChoiceFacts
 	var proofs as GuardProofs
@@ -120,33 +121,51 @@ export type Converter
 	// What anchors.joinPaths is given, which makes no constant known, and what it gives back.
 	var defs as ir.Defs
 	var differing as ir.RegList
-	// The conversions that plan found.
+	// refused is how many of those that finds found the last plan refused.
+	var refused as Count
+	// The conversions that finds found, or those of them that plan did.
 	var plans as Conversions
 
 	export static function new() returns Converter
-		return Converter{converted: 0, losesCounters: false, editor: Editor.new(), entries: Array.create(0), definedAt: Array.create(0), reads: Array.create(0), regs: ir.RegList.create(0), nodes: Array.create(0), amounts: ir.RegList.create(0), passed: ir.RegList.create(0), movedFrom: ir.RegList.create(0), movedTo: ir.RegList.create(0), renames: ir.RegList.create(0), facts: ChoiceFacts.new(), proofs: GuardProofs.new(), anchors: ir.PastAnchors.new(), defs: ir.Defs.new(), differing: ir.RegList.create(0), plans: Conversions.create(0)}
+		return Converter{converted: 0, losesCounters: false, editor: Editor.new(), entries: Array.create(0), definedAt: Array.create(0), reads: Array.create(0), regs: ir.RegList.create(0), nodes: Array.create(0), amounts: ir.RegList.create(0), passed: ir.RegList.create(0), movedFrom: ir.RegList.create(0), movedTo: ir.RegList.create(0), renames: ir.RegList.create(0), facts: ChoiceFacts.new(), proofs: GuardProofs.new(), anchors: ir.PastAnchors.new(), defs: ir.Defs.new(), differing: ir.RegList.create(0), refused: 0, plans: Conversions.create(0)}
 	end 'new'
 
 	// convert converts the branches of f that may be, and gives whether it converted any. floats flags the registers that
 	// hold floats, which no choice is made of (ir.floatRegisters); one past its end holds none. f is in SSA form.
 	export function convert(mutates self, mutates f ir.IrFunction, floats Array with bool) returns bool
-		if not self.plan(f, floats: floats) then return false
+		if not self.finds(f) or not self.plan(f, floats: floats) then return false
 		self.convertPlanned(f)
 		return true
 	end 'convert'
 
-	// plan finds the branches of f that convertPlanned converts, as convert does, and gives whether there is one. f stays as it
-	// is, so that a caller can keep it as it was before it converts.
-	export function plan(mutates self, f ir.IrFunction, floats Array with bool) returns bool
-		self.survey(f)
+	// finds looks for branches of f that may be converted by what their sides alone show, for plan to judge, and gives whether
+	// there is one: most functions have none, and need nothing else found of them.
+	export function finds(mutates self, f ir.IrFunction) returns bool
 		plans.clear()
 		for p in 0 upto f.blocks.count() 'blocks'
 			if f.blockAt(p).term.kind != ir.TermKind.termBranch then continue 'blocks'
-			let plan = try self.shapeOf(f, p: p) otherwise continue 'blocks'
-			if not self.allows(f, plan: plan, floats: floats) then continue 'blocks'
-			facts.offer(ir.branchCond(f.blockAt(p).term), values: self.chosenBy(f, plan: plan))
-			plans.push(plan)
+			plans.push(try conversionOf(f, p: p) otherwise continue 'blocks')
 		end 'blocks'
+		return not plans.isEmpty()
+	end 'finds'
+
+	// findsMore is finds of f once the last plan is converted and f folded, and is whether there is a branch beside those that
+	// plan refused, which it would refuse again.
+	export function findsMore(mutates self, f ir.IrFunction) returns bool
+		return self.finds(f) and plans.count() > refused
+	end 'findsMore'
+
+	// plan finds the branches of f, in which finds found some, that convertPlanned converts, as convert does, and gives whether
+	// there is one. f stays as it is, so that a caller can keep it as it was before it converts.
+	export function plan(mutates self, f ir.IrFunction, floats Array with bool) returns bool
+		let candidates = plans.count()
+		self.survey(f)
+		var found = exchange(plans, value: Conversions.create(0))
+		for plan in found.drain() 'found'
+			if not self.entersSidesAlone(plan) or not self.allows(f, plan: plan, floats: floats) then continue 'found'
+			facts.offer(ir.branchCond(f.blockAt(plan.p).term), values: self.chosenBy(f, plan: plan))
+			plans.push(plan)
+		end 'found'
 		// Every one is offered before the first is asked about, since a loop is asked about them all taken together.
 		var offered = exchange(plans, value: Conversions.create(0))
 		var choice = 0 as Count
@@ -157,12 +176,15 @@ export type Converter
 			end 'take'
 			choice = table.successor(choice)
 		end 'asked'
+		refused = try candidates - plans.count() otherwise panic("opt: more conversions than candidates")
 		return not plans.isEmpty()
 	end 'plan'
 
 	// convertPlanned converts the branches that the last plan, of f as it still is, found.
 	export function convertPlanned(mutates self, mutates f ir.IrFunction)
 		editor.begin(f)
+		renames.clear()
+		movedFrom.clear()
 		if f.keepsSpans then anchors.begin(f)
 		for plan in exchange(plans, value: Conversions.create(0)) 'converted'
 			_ = self.classify(f, plan: plan)
@@ -174,55 +196,30 @@ export type Converter
 
 	// survey counts the edges into each block of f and the reads of each register, and finds what defines each.
 	function survey(mutates self, f ir.IrFunction)
-		table.resetCounts(entries, n: f.blocks.count())
 		table.resetCounts(definedAt, n: f.regs.count())
 		ir.countReads(f, counts: reads, scratch: regs)
-		facts.forget()
+		facts.begin(f)
+		facts.blocks.countInto(entries, nodes: f.blocks.count())
 		proofs.reset()
-		nodes.clear()
-		amounts.clear()
-		for _ in 0 upto f.instrs.count() 'instrs'
+		for _ in nodes.count() upto f.instrs.count() 'instrs'
 			nodes.push(SideNode.constant)
 			amounts.push(ir.noReg)
 		end 'instrs'
-		var edges = ir.SuccessorVisitor.new()
 		for b in 0 upto f.blocks.count() 'blocks'
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'own'
-				let fail = ir.failTarget(f.instrAt(k))
-				if fail != ir.noBlock then table.countUp(entries, at: ir.blockIndex(fail))
 				if f.instrAt(k).dst != ir.noReg then table.setItemAt(definedAt, at: ir.regIndex(f.instrAt(k).dst), value: table.successor(k))
 			end 'own'
-			ir.visitBlock(edges, f: f, b: b)
-			for e in 0 upto edges.out.count() 'edges'
-				table.countUp(entries, at: ir.blockIndex(edges.outAt(e)))
-			end 'edges'
 		end 'blocks'
 	end 'survey'
 
-	// shapeOf is the conversion of the branch that ends block p, where its ways meet at once: each side a block that only
-	// it enters, which jumps to the other side's target or to where the other side's block jumps.
-	function shapeOf(f ir.IrFunction, p Count) returns Conversion throws Miss
-		let t = f.blockAt(p).term.clone()
-		let taken = ir.blockIndex(ir.branchIfTrue(t))
-		let other = ir.blockIndex(ir.branchIfFalse(t))
-		if taken == other then throw Miss.notFound
-		let takenSide = self.isSide(f, p: p, b: taken)
-		let otherSide = self.isSide(f, p: p, b: other)
-		if takenSide and otherSide and jumpsTo(f, b: taken) == jumpsTo(f, b: other) 'diamond'
-			return Conversion.make(p, join: jumpsTo(f, b: taken), holds: throughSide(f, b: taken), fails: throughSide(f, b: other))
-		end 'diamond'
-		if takenSide and jumpsTo(f, b: taken) == other 'takenOnly'
-			return Conversion.make(p, join: other, holds: throughSide(f, b: taken), fails: Way.straight(ir.branchFalseArgsStart(t)))
-		end 'takenOnly'
-		if otherSide and jumpsTo(f, b: other) == taken 'otherOnly'
-			return Conversion.make(p, join: taken, holds: Way.straight(ir.branchTrueArgsStart(t)), fails: throughSide(f, b: other))
-		end 'otherOnly'
-		throw Miss.notFound
-	end 'shapeOf'
-
-	function isSide(f ir.IrFunction, p Count, b Count) returns bool
-		return b != p and table.itemAt(entries, at: b) == 1 and f.blockAt(b).paramCount == 0 and f.blockAt(b).term.kind == ir.TermKind.termJump
-	end 'isSide'
+	// entersSidesAlone is whether nothing but the branch of plan enters its sides.
+	function entersSidesAlone(plan Conversion) returns bool
+		for whereHeld in bothWays 'ways'
+			let s = try plan.way(whereHeld).side() otherwise continue 'ways'
+			if table.itemAt(entries, at: s) != 1 then return false
+		end 'ways'
+		return true
+	end 'entersSidesAlone'
 
 	// allows is whether the branch of plan may be converted, whatever loops hold it.
 	function allows(mutates self, f ir.IrFunction, plan Conversion, floats Array with bool) returns bool
@@ -356,24 +353,10 @@ export type Converter
 		return op == ir.Opcode.opConst or op == ir.Opcode.opLoadParam
 	end 'isMadeAnywhere'
 
-	// isCheap is whether x cannot fail and takes one cycle.
+	// isCheap is whether x cannot fail and takes one cycle, which a shift does by a constant.
 	function isCheap(f ir.IrFunction, x ir.Instr) returns bool
-		if ir.instrCanFail(x) then return false
-		if x.op == ir.Opcode.opNeg or x.op == ir.Opcode.opNot or x.op == ir.Opcode.opComplement or x.op == ir.Opcode.opCmp then return true
-		if x.op != ir.Opcode.opBin then return false
-		return match ir.binOp(x) 'op'
-			binAdd or
-			binSub or
-			binAnd or
-			binOr or
-			binXor gives true
-			binShl or
-			binShr gives self.isConstant(f, r: ir.binRight(x))
-			binMul or
-			binDiv or
-			binMod or
-			binMulHi gives false
-		end 'op'
+		if ir.instrCanFail(x) or not isQuick(x) then return false
+		return x.op != ir.Opcode.opBin or not ir.isShiftOp(ir.binOp(x)) or self.isConstant(f, r: ir.binRight(x))
 	end 'isCheap'
 
 	function isConstant(f ir.IrFunction, r ir.Reg) returns bool
@@ -409,7 +392,7 @@ export type Converter
 				let x = f.instrAt(k).clone()
 				let update = table.predecessor(table.itemAt(definedAt, at: ir.regIndex(ir.guardSrc(x))))
 				facts.build(f)
-				if not proofs.passes(f, facts: facts, definedAt: definedAt, r: ir.binLeft(f.instrAt(update)), kind: ir.guardKind(x), bound: ir.guardBound(x), seg: facts.blockEnd(plan.p)) then return false
+				if not proofs.passes(f, facts: facts, definedAt: definedAt, r: ir.binLeft(f.instrAt(update)), kind: ir.guardKind(x), bound: ir.guardBound(x), b: plan.p) then return false
 			end 'guards'
 		end 'ways'
 		return true
@@ -418,7 +401,7 @@ export type Converter
 	// loopsAllow is whether, in no loop around plan, a value that it would choose would wait for itself through a load, or
 	// the loop where one would is one whose search interval the branch narrows. choice is plan's place among those offered.
 	function loopsAllow(mutates self, f ir.IrFunction, plan Conversion, choice Count) returns bool
-		facts.build(f)
+		facts.findLoops(f)
 		var loop = try facts.innermostLoop(plan.p) otherwise return true
 		while true 'loops'
 			if facts.waitsForItself(f, loop: loop, choice: choice) and not self.narrowsInterval(f, plan: plan, loop: loop) then return false
@@ -454,6 +437,9 @@ export type Converter
 		let cond = ir.branchCond(f.blockAt(p).term)
 		var parted = false
 		var counted = false
+		for r in movedFrom 'named'
+			table.setItemAt(renames, at: ir.regIndex(r), value: r)
+		end 'named'
 		movedFrom.clear()
 		movedTo.clear()
 		for whereHeld in bothWays 'ways'
@@ -581,8 +567,7 @@ export type Converter
 
 	// nameMoved makes what a conversion appended to block p read the registers of what it moved where they are now.
 	function nameMoved(mutates self, mutates f ir.IrFunction, p Count)
-		renames.clear()
-		for i in 0 upto f.regs.count() 'registers'
+		for i in renames.count() upto f.regs.count() 'registers'
 			renames.push(ir.regOf(i))
 		end 'registers'
 		for i in 0 upto movedFrom.count() 'moved'
@@ -660,6 +645,53 @@ export type Converter
 		return editor.appendCmpConst(f, b: p, op: op, left: cond, v: 0, unsigned: true)
 	end 'maskOf'
 end 'Converter'
+
+// conversionOf is the conversion of the branch that ends block p, where its ways meet at once: each side a block like one of a
+// converted branch (isSide), which jumps to the other side's target or to where the other side's block jumps.
+function conversionOf(f ir.IrFunction, p Count) returns Conversion throws Miss
+	let (taken, other) = try parting(f.blockAt(p).term)
+	let takenSide = isSide(f, p: p, b: taken)
+	let otherSide = isSide(f, p: p, b: other)
+	if takenSide and otherSide and jumpsTo(f, b: taken) == jumpsTo(f, b: other) 'diamond'
+		return Conversion.make(p, join: jumpsTo(f, b: taken), holds: throughSide(f, b: taken), fails: throughSide(f, b: other))
+	end 'diamond'
+	if takenSide and jumpsTo(f, b: taken) == other 'takenOnly'
+		return Conversion.make(p, join: other, holds: throughSide(f, b: taken), fails: Way.straight(ir.branchFalseArgsStart(f.blockAt(p).term)))
+	end 'takenOnly'
+	if otherSide and jumpsTo(f, b: other) == taken 'otherOnly'
+		return Conversion.make(p, join: taken, holds: Way.straight(ir.branchTrueArgsStart(f.blockAt(p).term)), fails: throughSide(f, b: other))
+	end 'otherOnly'
+	throw Miss.notFound
+end 'conversionOf'
+
+// isSide is whether block b may be a side of the branch that ends block p, by what it holds alone.
+function isSide(f ir.IrFunction, p Count, b Count) returns bool
+	if b == p or f.blockAt(b).paramCount != 0 or f.blockAt(b).term.kind != ir.TermKind.termJump then return false
+	for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+		let op = f.instrAt(k).op
+		if op != ir.Opcode.opConst and op != ir.Opcode.opGuard and op != ir.Opcode.opLoadParam and not isQuick(f.instrAt(k)) and not ir.isCounter(f.instrAt(k)) then return false
+	end 'instrs'
+	return true
+end 'isSide'
+
+// isQuick is whether x is an operation that takes one cycle where its amount is a constant.
+function isQuick(x ir.Instr) returns bool
+	if x.op == ir.Opcode.opNeg or x.op == ir.Opcode.opNot or x.op == ir.Opcode.opComplement or x.op == ir.Opcode.opCmp then return true
+	if x.op != ir.Opcode.opBin then return false
+	return match ir.binOp(x) 'op'
+		binAdd or
+		binSub or
+		binAnd or
+		binOr or
+		binXor or
+		binShl or
+		binShr gives true
+		binMul or
+		binDiv or
+		binMod or
+		binMulHi gives false
+	end 'op'
+end 'isQuick'
 
 function jumpsTo(f ir.IrFunction, b Count) returns Count
 	return ir.blockIndex(ir.jumpTarget(f.blockAt(b).term))
