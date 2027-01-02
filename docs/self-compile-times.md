@@ -2633,6 +2633,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-02 11:48:59 | 1a7d632a | A bitwise operator right of an `and` or an `or` knows what the left operand proves | 531573 | 9408 | 9002 | 7041 | 23140288 | 1544.4 | 1563.8 | eric-pc x64-windows | Cached +6.4% since 0a53bf7c, Peak MB +3.2% since 10187c16, Lint +4.7% since 6eb6fc85, Instructions +2.58% since a6e5f010 | 4745 | 129244 | 4.5 | 6.1 | 2.9 | 27994 | — | 254810774415 (index 89.718124, a6e5f010) |
 | 2027-01-02 11:54:43 | 1349485a | Distinguish missing registers in optimization and debug records | 531641 | 10055 | 9038 | 7212 | 23142208 | 1546.5 | 1566.8 | eric-pc x64-windows | busy machine | 4660 | 129244 | 12.5 | 3.7 | 1.2 | 27744 | — | 254777706781 (index 90.125216, a6e5f010) |
 | 2027-01-02 12:12:57 | 608038a3 | A test that never holds judges the code after a return, in any order of its comparisons | 531659 | 9084 | 8799 | 8374 | 23146496 | 1547.9 | 1577.3 | eric-pc x64-windows | busy machine | 4711 | 129244 | 68.4 | 5.3 | 4.4 | 30772 | — | 256826864082 (index 88.804144, a6e5f010) |
+| 2027-01-02 12:25:52 | 1d83f8db | What the review of the work on many joins found is mended, and the optimization log has its figures | 531701 | 9182 | 8827 | 7294 | 23148992 | 1524.8 | 1548.8 | eric-pc x64-windows | C2 +5.8%, Lint +2.3% since 6eb6fc85, Instructions +2.71% since a6e5f010 | 4598 | 129244 | 2.4 | 1.1 | 0.4 | 27363 | — | 253349596326 (index 89.832654, a6e5f010) |
 
 ## Accepted rises
 
@@ -4468,6 +4469,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-02 11:48:59 | 1a7d632a | eric-pc x64-windows | 6 | 52745324 | 10993.2 | 18953 | 1304.4 | 1.997 | 2.48 | 1.88 | — | 36668391 | 1.999 |
 | 2027-01-02 11:54:43 | 1349485a | eric-pc x64-windows | 6 | 52712496 | 10985.2 | 19015 | 1305.9 | 1.997 | 2.23 | 1.85 | — | 36668391 | 1.999 |
 | 2027-01-02 12:12:57 | 608038a3 | eric-pc x64-windows | 6 | 52712496 | 10985.2 | 20312 | 1301.5 | 1.997 | 2.24 | 1.85 | — | 36668391 | 1.999 |
+| 2027-01-02 12:25:52 | 1d83f8db | eric-pc x64-windows | 6 | 52424319 | 10968.2 | 18625 | 1307.6 | 1.997 | 2.33 | 1.87 | — | 36379298 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
