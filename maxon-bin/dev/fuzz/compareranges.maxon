@@ -116,6 +116,7 @@ enum RelatedStatement implements DrawnStatement
 	drain
 	advance
 	contradiction
+	masked
 
 	function weight() returns Count
 		return match self 'statement'
@@ -140,7 +141,8 @@ enum RelatedStatement implements DrawnStatement
 			elementChange or
 			boxItems or
 			search or
-			contradiction gives 1
+			contradiction or
+			masked gives 1
 		end 'statement'
 	end 'weight'
 
@@ -167,7 +169,8 @@ enum RelatedStatement implements DrawnStatement
 			call or
 			clauseCall or
 			guard or
-			cases gives false
+			cases or
+			masked gives false
 		end 'statement'
 	end 'nests'
 end 'RelatedStatement'
@@ -1402,6 +1405,24 @@ type RelatedWriter
 		self.closeWhen(outer, atoms: atoms)
 	end 'advance'
 
+	// maskedTest writes an `and` or an `or` whose right operand is an `or` or an `xor` of a Num and a mask, which the left one
+	// bounds where it lets the right one run.
+	function maskedTest(mutates self)
+		let name = self.boundedName()
+		let runs = RelatedAtom.make(RelatedOperand.place(name), relation: RelatedRelation.below, right: RelatedOperand.number(self.drawnConstant()))
+		let either = self.even()
+		let left = runs.denied() if either else runs.clone()
+		let word = kwOr if either else kwAnd
+		let mask = self.smallOffset()
+		let exclusive = self.even()
+		let operator = kwXor if exclusive else kwOr
+		let facts = [RelatedFact.apart(RelatedOperand.number(relatedMaskedMost), right: RelatedOperand.place(name), gap: 0)] as RelatedFacts
+		var operation = RelatedOperation.make("{self.nameOf(name)} {operator} {mask}", facts: facts, compute: RelatedCompute.masked(RelatedOperand.place(name), mask: mask, exclusive: exclusive))
+		operation.runs.push(runs)
+		let head = "{printCall}\"{openBrace}{self.nameOf(name)} {left.relation.spelled()} {self.textOf(left.right)} {word} ("
+		self.addSlot(RelatedSlot.make(head, inner: RelatedInner.none, outer: operation, after: "", tail: ") > {self.drawnConstant()}{closeBrace}\\n\"{printClose}", result: RelatedResult.dropped))
+	end 'maskedTest'
+
 	// contradiction writes a test that no run can meet for how two names compare, of names that more is known of, which
 	// its branch reads: a test of one name above another, or, half the time, a loop from the name up to itself, which no value
 	// meets by itself. The names are new, so that nothing but what is written here is known of them.
@@ -1486,6 +1507,7 @@ type RelatedWriter
 			drain then try self.drain()
 			advance then try self.advance()
 			contradiction then self.contradiction()
+			masked then self.maskedTest()
 		end 'kind'
 	end 'writeStatement'
 

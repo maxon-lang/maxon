@@ -89,14 +89,14 @@ function rangeNarrow(mutates r Ranges, p ast.Project, ms ast.ModuleState, mutate
 	let bare = unwrapNeedless(r, ms: ms, e: c)
 	let k = ms.tree().kindOf(bare)
 	if k == ast.NodeKind.unaryExpr 'unary'
-		if ast.unaryExprOp(ms.tree(), id: bare) == "not" and typeOf(r, e: bare) == p.builtins.boolTy 'not'
+		if ast.isBoolConnective(p, op: ast.unaryExprOp(ms.tree(), id: bare), t: typeOf(r, e: bare)) 'not'
 			rangeNarrow(r, p: p, ms: ms, st: st, from: from, c: ast.unaryExprE(ms.tree(), id: bare), truth: not truth, since: since, again: again)
 		end 'not'
 		return
 	end 'unary'
-	if k == ast.NodeKind.binaryExpr and typeOf(r, e: bare) == p.builtins.boolTy 'logical'
-		let op = ast.binaryExprOp(ms.tree(), id: bare)
-		if (op == "and" and truth) or (op == "or" and not truth) 'both'
+	if k == ast.NodeKind.binaryExpr and ast.isBoolConnective(p, op: ast.binaryExprOp(ms.tree(), id: bare), t: typeOf(r, e: bare)) 'logical'
+		// A true 'and' and a false 'or' say both operands.
+		if (ast.binaryExprOp(ms.tree(), id: bare) == "and") == truth 'both'
 			rangeNarrow(r, p: p, ms: ms, st: st, from: from, c: ast.binaryExprL(ms.tree(), id: bare), truth: truth, since: since, again: again)
 			rangeNarrow(r, p: p, ms: ms, st: st, from: from, c: ast.binaryExprR(ms.tree(), id: bare), truth: truth, since: since, again: again)
 			return
@@ -1488,8 +1488,9 @@ function rangeBinaryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e 
 end 'rangeBinaryExpr'
 
 // judgesNothing is whether the walk of the expression e judges nothing and writes nothing, whatever is known: a literal, a local, a
-// constant or a field, and a comparison, an 'and', an 'or' or a 'not' of such. The right operand of an 'and' or an 'or' that is one
-// is walked without what the left one proves, which a chain would work out anew at each link, over all the links before it.
+// constant or a field, a comparison of such, and an 'and', an 'or' or a 'not' of bools of such. The right operand of an 'and' or an
+// 'or' of bools that is one is walked without what the left one proves, which a chain would work out anew at each link, over all the
+// links before it.
 function judgesNothing(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
 	let bare = unwrapNeedless(r, ms: ms, e: e)
 	if r.typing.calls.has(bare as Count) or r.typing.hooks.has(bare as Count) then return false
@@ -1502,10 +1503,10 @@ function judgesNothing(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID
 	if let q = try rangePlaceOf(r, p: p, ms: ms, e: bare) 'place'
 		return not q.crossesElement()
 	end 'place'
-	if k == ast.NodeKind.unaryExpr then return ast.unaryExprOp(ms.tree(), id: bare) == "not" and judgesNothing(r, p: p, ms: ms, e: ast.unaryExprE(ms.tree(), id: bare))
+	if k == ast.NodeKind.unaryExpr then return ast.isBoolConnective(p, op: ast.unaryExprOp(ms.tree(), id: bare), t: typeOf(r, e: bare)) and judgesNothing(r, p: p, ms: ms, e: ast.unaryExprE(ms.tree(), id: bare))
 	if k != ast.NodeKind.binaryExpr then return false
 	let op = ast.binaryExprOp(ms.tree(), id: bare)
-	if not (ast.isComparisonOp(op) or op == "and" or op == "or") then return false
+	if not (ast.isComparisonOp(op) or ast.isBoolConnective(p, op: op, t: typeOf(r, e: bare))) then return false
 	let left = ast.binaryExprL(ms.tree(), id: bare)
 	let right = ast.binaryExprR(ms.tree(), id: bare)
 	// A comparison in unsigned words is judged by what is known of a side that may be negative (rangeRequireWord).
@@ -1526,7 +1527,7 @@ function rangeOperator(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 	let op = ast.binaryExprOp(ms.tree(), id: e)
 	let left = ast.binaryExprL(ms.tree(), id: e)
 	let right = ast.binaryExprR(ms.tree(), id: e)
-	if (op == "and" or op == "or") and typeOf(r, e: e) == p.builtins.boolTy 'logical'
+	if ast.isBoolConnective(p, op: op, t: typeOf(r, e: e)) 'logical'
 		let start = rangeKeep(r)
 		let rightRuns = start if judgesNothing(r, p: p, ms: ms, e: right) else rangeNarrowed(r, p: p, ms: ms, from: start, c: left, truth: op == "and", since: since)
 		r.st = rightRuns

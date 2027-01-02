@@ -14,6 +14,9 @@ let relatedNumMost = 1000 as RelatedNumber
 
 let relatedSmallMost = 100 as RelatedNumber
 
+// relatedMaskedMost is the largest value of a name that `or` and `xor` with a mask no larger keep within a `Num`.
+let relatedMaskedMost = 511 as RelatedNumber
+
 // relatedCounted is the count as a number of a generated program.
 function relatedCounted(count Count) returns RelatedNumber
 	return try count as RelatedNumber otherwise panic("fuzz: a count past a number")
@@ -264,6 +267,8 @@ union RelatedCompute
 	popped(list Count)
 	shifted(list Count)
 	stored(list Count, index RelatedOperand, value RelatedNumber)
+	// masked is `source or mask`, or `source xor mask` where exclusive.
+	masked(source RelatedOperand, mask RelatedNumber, exclusive bool)
 end 'RelatedCompute'
 
 // RelatedOperation is one part of a statement that can fail: its text, what it needs and what it gives.
@@ -273,9 +278,11 @@ type RelatedOperation
 	export var compute as RelatedCompute
 	// fallback is what the `otherwise` of its `try` gives.
 	export var fallback as String
+	// runs are the tests that hold where the operation runs: right of an `and` or an `or`, what its left operand says there.
+	export var runs as RelatedAtoms
 
 	static function make(consumes text String, consumes facts RelatedFacts, consumes compute RelatedCompute, consumes fallback String = "0") returns RelatedOperation
-		return RelatedOperation{text: text, facts: facts, compute: compute, fallback: fallback}
+		return RelatedOperation{text: text, facts: facts, compute: compute, fallback: fallback, runs: RelatedAtoms.create(0)}
 	end 'make'
 end 'RelatedOperation'
 
@@ -339,7 +346,8 @@ type RelatedSlot
 			midpoint or
 			element or
 			lastElement or
-			stored then return out
+			stored or
+			masked then return out
 		end 'compute'
 		return out
 	end 'writes'
@@ -357,7 +365,8 @@ type RelatedSlot
 			quotient or
 			midpoint or
 			element or
-			lastElement gives false
+			lastElement or
+			masked gives false
 		end 'compute'
 	end 'hasEffect'
 end 'RelatedSlot'
