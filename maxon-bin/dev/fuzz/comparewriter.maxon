@@ -28,6 +28,46 @@ union ChanceTaken
 	at(index Count)
 end 'ChanceTaken'
 
+// ComparedChances are the chances to break a rule that a program has met, each named by its rule, and which it takes.
+type ComparedChances
+	export var rules as StringList
+	export var taken as ChanceTaken
+
+	static function new(consumes taken ChanceTaken) returns Self
+		return Self{rules: StringList.create(0), taken: taken}
+	end 'new'
+
+	// takes counts a chance to break the rule, and says whether it is the one this program takes.
+	function takes(mutates self, consumes rule String) returns bool
+		let index = self.rules.count()
+		self.rules.push(rule)
+		return match self.taken 'taken'
+			none gives false
+			at(chosen) gives chosen == index
+		end 'taken'
+	end 'takes'
+end 'ComparedChances'
+
+// ComparedWriter writes one program, and counts as it goes the chances to break a rule that it meets.
+interface ComparedWriter
+	// rulesMet names the rule of each chance that the program written has met.
+	function rulesMet() returns StringList
+	// takeChance has the program that is written next break the rule of the chance at the place.
+	function takeChance(mutates self, place Count)
+	function program(mutates self, library String) returns String
+end 'ComparedWriter'
+
+// writtenTwice is the program of the seed. counting writes it to count the chances it has to break a rule, and breaking,
+// a writer of the same seed, writes it again if it takes one.
+function writtenTwice(seed Count, library String, mutates counting W, mutates breaking W) uses W returns ComparedWritten where W implements ComparedWriter
+	var source = counting.program(library)
+	let rules = counting.rulesMet()
+	let place = try brokenChance(seed, chances: rules) otherwise return ComparedWritten.make(source, breaks: ComparedBreak.nothing)
+	let rule = try rules.get(place) otherwise panic("fuzz: a draw past its list")
+	breaking.takeChance(place)
+	return ComparedWritten.make(breaking.program(library), breaks: ComparedBreak.rule(rule.clone()))
+end 'writtenTwice'
+
 // brokenChance is the chance that the program of the seed takes of those it has, each named by its rule, and throws where
 // it takes none, as about half do. A rule is drawn first and then one of that rule's chances, so that a rule with few chances
 // is broken as often as one with many.

@@ -46,8 +46,6 @@ enum OwnedBreak
 	readUnset
 end 'OwnedBreak'
 
-typealias OwnedBreaks = Array with OwnedBreak
-
 enum OwnedKind
 	text
 	pair
@@ -257,7 +255,7 @@ function borrower(consumes name String, kind OwnedKind, consumes lender String) 
 	return made
 end 'borrower'
 
-type OwnedWriter
+type OwnedWriter implements ComparedWriter
 	var rng as Rand
 	var lines as StringList
 	var env as OwnedNames
@@ -270,11 +268,10 @@ type OwnedWriter
 	var assigned as StringList
 	// movedForGood holds once a value of outside a loop has been moved in it.
 	var movedForGood as bool
-	var chances as OwnedBreaks
-	var taken as ChanceTaken
+	var chances as ComparedChances
 
-	static function make(seed Count, consumes taken ChanceTaken) returns OwnedWriter
-		return OwnedWriter{rng: Rand.new(seed), lines: StringList.create(0), env: OwnedNames.create(0), depth: 0, loops: 0, namer: ComparedNames.new(), budget: 0, assigned: StringList.create(0), movedForGood: false, chances: OwnedBreaks.create(0), taken: taken}
+	static function make(seed Count) returns OwnedWriter
+		return OwnedWriter{rng: Rand.new(seed), lines: StringList.create(0), env: OwnedNames.create(0), depth: 0, loops: 0, namer: ComparedNames.new(), budget: 0, assigned: StringList.create(0), movedForGood: false, chances: ComparedChances.new(ChanceTaken.none)}
 	end 'make'
 
 	function put(mutates self, consumes line String)
@@ -292,16 +289,6 @@ type OwnedWriter
 	function flagAbove(mutates self) returns String
 		return "flag > {self.rng.intn(4)}"
 	end 'flagAbove'
-
-	// takes counts a chance to break a rule, and says whether it is the one this program takes.
-	function takes(mutates self, rule OwnedBreak) returns bool
-		let index = self.chances.count()
-		self.chances.push(rule)
-		return match self.taken 'taken'
-			none gives false
-			at(chosen) gives chosen == index
-		end 'taken'
-	end 'takes'
 
 	// declared adds a name of the block being written.
 	function declared(mutates self, consumes declaredName OwnedName)
@@ -629,7 +616,7 @@ type OwnedWriter
 	function planted(mutates self) returns bool
 		for rule in OwnedBreak.allCases 'rules'
 			let target = try self.targetOf(rule) otherwise continue 'rules'
-			if self.takes(rule) 'take'
+			if self.chances.takes(rule.name) 'take'
 				self.breakWith(rule, name: target)
 				return true
 			end 'take'
@@ -713,6 +700,14 @@ type OwnedWriter
 		self.put("{name} = {kwTry} {source}.get(anyIndex(flag)) {kwOtherwise} {local}")
 		self.put(printedAs(name))
 	end 'outlived'
+
+	function rulesMet() returns StringList
+		return self.chances.rules.clone()
+	end 'rulesMet'
+
+	function takeChance(mutates self, place Count)
+		self.chances.taken = ChanceTaken.at(place)
+	end 'takeChance'
 
 	function declare(mutates self)
 		let form = self.rng.intn(10)
@@ -1217,7 +1212,7 @@ type OwnedWriter
 			if each.kind != OwnedKind.promise and each.hasToBeEnded() and each.depth >= fromDepth and each.loops >= fromLoops then due.push(each.clone())
 		end 'others'
 		for each in due 'due'
-			if self.takes(OwnedBreak.leaveDue) then continue
+			if self.chances.takes(OwnedBreak.leaveDue.name) then continue
 			let ending = self.endingLines(each)
 			self.lines.append(ending)
 			self.setState(each.name, state: each.endedState())
@@ -1264,7 +1259,7 @@ type OwnedWriter
 				if arm.leaves then continue
 				let there = try arm.after.get(i) otherwise panic("fuzz: an arm that lost a name")
 				if not there.hasToBeEnded() then continue
-				if (there.kind != OwnedKind.ledger or goneInSome(arms, at: i)) and self.takes(OwnedBreak.endInOneArm) then continue
+				if (there.kind != OwnedKind.ledger or goneInSome(arms, at: i)) and self.chances.takes(OwnedBreak.endInOneArm.name) then continue
 				let ending = self.endingLines(there)
 				arm.body.append(ending)
 				var ended = there.clone()
@@ -1365,7 +1360,7 @@ type OwnedWriter
 			var line = printNothing
 			var leaves = false
 			if due != "" 'ends'
-				if pattern != "one" and self.takes(OwnedBreak.endInOneArm) 'kept'
+				if pattern != "one" and self.chances.takes(OwnedBreak.endInOneArm.name) 'kept'
 					line = printNothing
 				end 'kept' else 'ended'
 					line = self.giveLine(due)
@@ -1435,7 +1430,7 @@ type OwnedWriter
 		let start = self.env.clone()
 		self.env.push(bound)
 		var line = printNothing
-		if not moves and self.takes(OwnedBreak.moveBorrowed) 'broken'
+		if not moves and self.chances.takes(OwnedBreak.moveBorrowed.name) 'broken'
 			line = "take({binding})"
 		end 'broken' else if moves and self.even() 'moved'
 			line = "take({binding})"
@@ -1512,7 +1507,7 @@ type OwnedWriter
 		let name = self.namer.fresh("u")
 		let first = self.namer.fresh("b")
 		self.put("{kwVar} {name} {kwAs} String")
-		let both = not self.takes(OwnedBreak.readUnset)
+		let both = not self.chances.takes(OwnedBreak.readUnset.name)
 		self.put("{kwIf} {self.flagAbove()} '{first}'")
 		self.put("\t{name} = {tagged("one")}")
 		if both 'both'
@@ -1634,13 +1629,9 @@ function goneInSome(arms OwnedArms, at Count) returns bool
 	return false
 end 'goneInSome'
 
-// generateOwned is the program of the seed. It is written once to count the chances it has to break a rule, and again if
-// it takes one.
+// generateOwned is the program of the seed.
 export function generateOwned(seed Count, library String) returns ComparedWritten
-	var whole = OwnedWriter.make(seed, taken: ChanceTaken.none)
-	var source = whole.program(library)
-	let place = try brokenChance(seed, chances: whole.chances) otherwise return ComparedWritten.make(source, breaks: ComparedBreak.nothing)
-	let rule = try whole.chances.get(place) otherwise panic("fuzz: a draw past its list")
-	var broken = OwnedWriter.make(seed, taken: ChanceTaken.at(place))
-	return ComparedWritten.make(broken.program(library), breaks: ComparedBreak.rule(rule.name))
+	var counting = OwnedWriter.make(seed)
+	var breaking = OwnedWriter.make(seed)
+	return writtenTwice(seed, library: library, counting: counting, breaking: breaking)
 end 'generateOwned'
