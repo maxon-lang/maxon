@@ -1,0 +1,227 @@
+// A type parameter that a call infers is bound to the type with its brand, so what the callee writes with it carries the
+// brand that the arguments brought, as the same function with the type written out would.
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+typealias XsRows = Array with Xs
+
+typealias YsRows = Array with Ys
+
+function takesXs(xs Xs) returns Count
+	return xs.count()
+end 'takesXs'
+
+function takesRows(rows XsRows) returns Count
+	return rows.count()
+end 'takesRows'
+
+function keep(consumes x T) uses T returns T
+	return x
+end 'keep'
+
+function head(a Array with T) uses T returns T where T implements Copyable
+	return (try a.get(0) otherwise panic("empty")).clone()
+end 'head'
+
+function wrap(consumes x T) uses T returns Array with T
+	return [x]
+end 'wrap'
+
+function beside(consumes x T) uses T returns (T, Count)
+	return (x, 1)
+end 'beside'
+
+union Fault uses T implements Error
+	bad(value T)
+end 'Fault'
+
+typealias XsFault = Fault with Xs
+
+function fails(consumes x T) uses T returns Count throws Fault with T
+	throw Fault.bad(x)
+end 'fails'
+
+type Passer
+	var n as Count
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	function pass(consumes x T) uses T returns T
+		return x
+	end 'pass'
+end 'Passer'
+
+extension Passer
+	function given(consumes x T) uses T returns T
+		return x
+	end 'given'
+end 'Passer'
+
+type Box uses T
+	export var item as T
+
+	static function create(consumes item T) returns Self
+		return Self{item: item}
+	end 'create'
+end 'Box'
+
+typealias XsBox = Box with Xs
+
+function takesBox(b XsBox) returns Count
+	return b.item.count()
+end 'takesBox'
+
+union Cell uses T
+	held(value T)
+	empty
+end 'Cell'
+
+typealias XsCell = Cell with Xs
+
+function takesCell(cell XsCell) returns Count
+	return match cell 'cell'
+		held(value) gives value.count()
+		empty gives 0
+	end 'cell'
+end 'takesCell'
+
+type Wrapper uses Element
+	export typealias Idx = int(0 to u32.max)
+	export var count as Idx
+
+	static function create() returns Self
+		return Self{count: 0}
+	end 'create'
+
+	function first() returns Idx
+		return self.count
+	end 'first'
+
+	function at(i Idx) returns Count
+		return i as Count
+	end 'at'
+end 'Wrapper'
+
+type Making uses T
+	export typealias Make = function() returns T
+	var n as Count
+
+	static function made(f Make) returns T
+		return f()
+	end 'made'
+end 'Making'
+
+function mkYs() returns Ys
+	return [1]
+end 'mkYs'
+
+typealias IntWrapper = Wrapper with Count
+
+typealias NameWrapper = Wrapper with String
+
+function viaResult(consumes ys Ys) returns Count
+	return takesXs(keep(ys))
+end 'viaResult'
+
+function viaElement(rows YsRows) returns Count
+	return takesXs(head(rows))
+end 'viaElement'
+
+function viaArray(consumes ys Ys) returns Count
+	return takesRows(wrap(ys))
+end 'viaArray'
+
+function viaTuple(consumes ys Ys) returns Count
+	let pair = beside(ys)
+	return takesXs(pair.0)
+end 'viaTuple'
+
+function waitsXs(consumes p Promise with Xs) returns Count
+	let xs = await p
+	return takesXs(xs)
+end 'waitsXs'
+
+function viaPromise(consumes ys Ys) returns Count
+	return waitsXs(async keep(ys))
+end 'viaPromise'
+
+function viaError(consumes ys Ys) returns Count throws XsFault
+	return try fails(ys)
+end 'viaError'
+
+function viaMethod(passer Passer, consumes ys Ys) returns Count
+	return takesXs(passer.pass(ys))
+end 'viaMethod'
+
+function viaExtension(passer Passer, consumes ys Ys) returns Count
+	return takesXs(passer.given(ys))
+end 'viaExtension'
+
+function wantsFrozen(xs frozen with Xs) returns Count
+	return xs.count()
+end 'wantsFrozen'
+
+function viaFreeze(consumes ys Ys) returns Count
+	return wantsFrozen(freeze(ys))
+end 'viaFreeze'
+
+function viaThaw(consumes ys Ys) returns Count
+	let frozen = freeze(ys)
+	return takesXs(thaw(frozen))
+end 'viaThaw'
+
+function viaShare(consumes ys Ys) returns Count
+	let shared = share(freeze(ys))
+	return takesXs(shared)
+end 'viaShare'
+
+function viaStatic(consumes ys Ys) returns Count
+	return takesBox(Box.create(ys))
+end 'viaStatic'
+
+function viaCase(consumes ys Ys) returns Count
+	return takesCell(Cell.held(ys))
+end 'viaCase'
+
+function viaStored(consumes ys Ys, consumes xs Xs) returns Count
+	var box = Box.create(xs)
+	box = Box.create(ys)
+	return box.item.count()
+end 'viaStored'
+
+function viaScalar(numbers IntWrapper, names NameWrapper) returns Count
+	return names.at(keep(numbers.first()))
+end 'viaScalar'
+
+function viaReturn(consumes ys Ys) returns Xs
+	return keep(ys)
+end 'viaReturn'
+
+function viaFunction() returns Count
+	return takesXs(Making.made(mkYs))
+end 'viaFunction'
+
+function main() returns ExitCode
+	print("{viaShare([1])}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3005 at 126:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 130:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 134:9 containing argument type mismatch for 'rows': expected 'XsRows', got 'Array with Ys'
+// expect-error: E3005 at 139:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 148:9 containing argument type mismatch for 'p': expected 'Promise with Xs', got 'Promise with Ys'
+// expect-error: E3059 at 152:13 containing type mismatch: 'try propagates 'Fault with Ys' but enclosing function throws 'XsFault' — add 'otherwise' to convert'
+// expect-error: E3005 at 156:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 160:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 168:9 containing argument type mismatch for 'xs': expected 'frozen with Xs', got 'frozen with Ys'
+// expect-error: E3005 at 173:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 182:9 containing argument type mismatch for 'b': expected 'XsBox', got 'Box with Ys'
+// expect-error: E3005 at 186:9 containing argument type mismatch for 'cell': expected 'XsCell', got 'Cell with Ys'
+// expect-error: E3005 at 191:2 containing cannot assign a value of type 'Box with Ys' to variable 'box', which holds 'Box with Xs'
+// expect-error: E3005 at 196:15 containing argument type mismatch for 'i': expected 'NameWrapper.Idx', got 'IntWrapper.Idx'
+// expect-error: E3005 at 204:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'

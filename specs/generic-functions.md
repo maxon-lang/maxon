@@ -32,6 +32,8 @@ A call infers `T` from its arguments and the type expected of its result. For ex
 - An argument with no alias — a literal, an arithmetic result over literals — adopts the alias of the
   other arguments, so `larger(xs.count(), b: 3)` is an `ElementIndex` and `larger(2 + 2, b: 4)` a plain
   `int`. A float literal is a `float`.
+- A type parameter takes the brand that its arguments bring it, and the result carries it. Two brands of one type
+  given to one parameter are refused at the later written argument (**E3005**).
 - Each type parameter must occur in a parameter type or the result type (**E3179**).
 - An inferred type that does not conform to a `where` interface is **E3017**.
 - A type parameter may bind a generic instance such as `Array with Count`. A type that holds a borrow,

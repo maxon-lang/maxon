@@ -1797,6 +1797,9 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		if ast.awaitedLend(c.typing, at: call) != 0 then try dropped.set(0, value: p.builtins.erasedTy) otherwise panic("check: a promise with no result type")
 		queueMethodBounds(c, p: p, ms: ms, off: off, method: target, args: dropped)
 	end 'cancel' else if instanced 'given'
+		if not hasGiven 'stated'
+			_ = try inferredBrands(c, p: p, ms: ms, call: call, callee: callee, params: generics, specs: declared, ordered: ordered, args: args, receiver: ast.Branding.unbranded, firstOpen: 0, errs: errs) otherwise return ast.failedType
+		end 'stated'
 		let arguments = givenArgumentsBrand(c, p: p, ms: ms, call: call, method: target)
 		queueInstanceBounds(c, p: p, ms: ms, off: off, method: target, args: args, arguments: arguments)
 	end 'given' else 'checks'
@@ -1804,7 +1807,7 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		if not closeArguments(c, p: p, ms: ms, call: call, parts: parts, specs: specs, errs: errs) then return ast.failedType
 		// What the arguments bring is of their last reading.
 		let receiver = givenArgumentsBrand(c, p: p, ms: ms, call: call, method: target) if fills else ast.Branding.unbranded
-		let layers = inferredArguments(c, p: p, ms: ms, params: generics, specs: declared, ordered: ordered, receiver: receiver, bindsFirst: given.count() if fills else 0)
+		let layers = try inferredBrands(c, p: p, ms: ms, call: call, callee: callee, params: generics, specs: declared, ordered: ordered, args: args, receiver: receiver, firstOpen: given.count() if fills else 0, errs: errs) otherwise return ast.failedType
 		for arguments in layers 'checked'
 			queueInstanceChecks(c, p: p, ms: ms, off: off, callee: ast.Callee.call(target), params: generics, args: args, arguments: arguments)
 		end 'checked'
@@ -2152,6 +2155,7 @@ function constructCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	info.unionCase = caseIndex
 	let owner = constructedBrand(p, ms: ms, call: call)
 	var specs = payloadSpecs(p, ms: ms, ut: ut, caseIndex: caseIndex, owner: owner)
+	let declared = specs.clone()
 	var resolved = ut
 	if not bound 'unbound'
 		if ast.typeEntry(ms.types, reads: p.types, t: ut).typeParams.count() > 0 'generic'
@@ -2162,6 +2166,12 @@ function constructCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		if not closeArguments(c, p: p, ms: ms, call: call, parts: parts, specs: specs, errs: errs) then return ast.failedType
 		let arguments = Arguments.payloads(closingOffset(c, p: p, ms: ms, call: call))
 		if not bindOrdered(c, p: p, ms: ms, call: call, callee: callee, specs: specs, ordered: ordered, argsChecked: true, arguments: arguments, errs: errs) then return ast.failedType
+		// A head that writes a brand binds every type argument, and one that writes none leaves them to the payload.
+		if not owner.isBranded() and ast.typeEntry(ms.types, reads: p.types, t: ut).typeParams.count() > 0 'inferred'
+			let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ut).typeParams)
+			let bound = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: resolved).typeArgs)
+			_ = try inferredBrands(c, p: p, ms: ms, call: call, callee: callee, params: params, specs: declared, ordered: ordered, args: bound, receiver: ast.Branding.unbranded, firstOpen: 0, errs: errs) otherwise return ast.failedType
+		end 'inferred'
 	end 'unbound'
 	info.ordered = ordered
 	info.constructed = ast.ConstructedUnion.caseOf(resolved)

@@ -610,6 +610,7 @@ The compiler reports it as:
 - `argument type mismatch for {label}: type '{got}' does not implement interface '{iface}'`
 - `cannot assign to {place}: type '{got}' does not implement interface '{iface}'`
 - `return type mismatch: type '{got}' does not implement interface '{iface}'`
+- `the arguments of '{callee}' give type parameter '{param}' two brands of one type: argument {other} gives '{first}' and this one '{second}'`
 - `'{typeName}' implements '{head}', where '{wanted}' is wanted`
 - `Cannot return '{got}' from {returner} '{expected}'`
 - `type mismatch: '{name}' declares no return type, so it cannot return a value`

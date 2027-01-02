@@ -831,8 +831,8 @@ type, and takes their values from door to door: arguments, fields, payloads, arr
 members seen through an instance. It writes interfaces that extend each other, with associated types, `Self` operands and methods
 of their extensions, which records, unions and primitives implement in their heads and by extensions; values of an interface's
 type that are passed, returned, held, called through and recovered; and generic functions that are bounded by them. It keeps every
-value's brand and what every type implements, so that a program does nothing that the rules refuse but what it is written to, and
-it rests no rule on the brand of a generic call's result. Its rules of refusal are those of `ConformedBreak`
+value's brand and what every type implements, so that a program does nothing that the rules refuse but what it is written to. Its
+rules of refusal are those of `ConformedBreak`
 (`maxon-bin/dev/fuzz/compareinterfaces.maxon`).
 
 To add a generator, add a member to `CompareGenerator`
@@ -11318,7 +11318,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   a value of no brand or a member of its instance, and the doors are the ways a value is passed, held and taken out again: a call, an
   `async` call and its await, a promise given to a function, a function value and a closure, a tuple, a field, a method, a payload, a loop,
   an array, a map, a `Slots`, literals and their heads, a literal at an interface, a match, a conditional, a `try`, a thrown error, a default, an interface's
-  extension, the messages and replies of a plain and a generic service and what a refused send gives back. A case breaks the rule exactly
+  extension, the messages and replies of a plain and a generic service, what a refused send gives back, and the calls that infer a type
+  parameter from the value: through the result, a part of it or a part of the argument, through a method, a static and a case, and beside a
+  value of the brand wanted given to the same parameter. A case breaks the rule exactly
   where one of its doors is written for the brand that its value has not, but for an `as` and a `return`, which re-brand. The check must
   refuse each such case with `E3005` (`E2028` where the branches of a conditional differ) and no other case, and must accept the program
   whole with an `as` before each such door. On half of the seeds the declarations are a module of their own. A brand is nothing at run time,

@@ -780,7 +780,9 @@ A call infers `T` from its arguments, whichever is written first:
 
 - Arguments of one alias give that alias. An argument with no alias (a literal, arithmetic over literals)
   adopts the other arguments' alias. Two different aliases give their nearest common ancestor under
-  [`implements`](/docs/language/ranged-typealiases/#subtypes-with-implements), and two with none are **E3180**. All the arguments are joined at once: a value
+  [`implements`](/docs/language/ranged-typealiases/#subtypes-with-implements), and two with none are **E3180**. Two
+  [brands](/docs/language/ranged-typealiases/#generic-instance-and-function-type-aliases-are-brands) of one type are **E3005**, two function types of one
+  shape among them. All the arguments are joined at once: a value
   and an interface it implements give the interface, an enum beside an alias that holds its numbers, or beside values
   that share such an alias, gives the alias, and function values give a function type that takes what each of them
   takes. An interface value goes into no other interface. A float that no alias names, computed or chosen by a

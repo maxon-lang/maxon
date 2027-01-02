@@ -1512,8 +1512,13 @@ function tellUnjoinedArguments(mutates c Checker, p ast.Project, mutates ms ast.
 	let first = table.itemAt(names, at: 0)
 	let second = table.itemAt(names, at: 1)
 	let other = argumentNamed(ms, call: call, node: earlier.node)
-	let given = familyName(p, ms: ms, t: earlier.own, named: clashTypes(p, ms: ms, a: earlier.own, b: later.own).first.clone())
 	let name = ast.typeEntry(ms.types, reads: p.types, t: refused.param).name.clone()
+	// Two function types that their brands alone tell apart are two brands of one type, which a cast mends.
+	if typeHasKind(p, ms: ms, t: earlier.own, kind: ast.TypeKind.funcTy) and typeHasKind(p, ms: ms, t: later.own, kind: ast.TypeKind.funcTy) and sameShape(p, ms: ms, a: earlier.own, b: later.own, targetReads: c.reads) 'brands'
+		failTwoFunctionBrands(c, p: p, ms: ms, callee: callee, param: name, other: other, earlier: earlier, later: later, errs: errs)
+		return
+	end 'brands'
+	let given = familyName(p, ms: ms, t: earlier.own, named: clashTypes(p, ms: ms, a: earlier.own, b: later.own).first.clone())
 	// Numbers that clash inside a tuple or an instance leave the values that hold them with no one type.
 	let why = whyApart if refused.isApart and refused.join.at.isEmpty() else whyUnheld
 	let text = diag.noCommonTypeArgument(callee, param: name, first: first, second: second, why: why, other: other, given: given)
@@ -1522,6 +1527,17 @@ function tellUnjoinedArguments(mutates c Checker, p ast.Project, mutates ms ast.
 	if typeHasKind(p, ms: ms, t: earlier.own, kind: ast.TypeKind.typeParam) != typeHasKind(p, ms: ms, t: later.own, kind: ast.TypeKind.typeParam) then advice = "{advice}: {diag.opaqueTypeParameterReason()}"
 	checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: later.node), code: diag.errNoCommonTypeArgument, msg: "{text}{advice}", errs: errs)
 end 'tellUnjoinedArguments'
+
+// failTwoFunctionBrands refuses the call of callee at later, whose function type differs from that of earlier by its brand
+// alone, where the two bind the type parameter named param.
+function failTwoFunctionBrands(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, callee String, param String, other String, earlier MetValue, later MetValue, mutates errs diag.ErrorList)
+	let names = clashNames(c, p: p, ms: ms, a: earlier.own, b: later.own)
+	var fix = diag.Fix.none()
+	// A cast converts the function itself, and no collection that holds one.
+	if ast.nodeType(c.typing, node: later.node) == later.own and not names.apart then fix = castFix(ms.tree(), parents: c.parents, e: later.node, target: writtenTarget(c, p: p, ms: ms, t: earlier.own), keepsValue: true)
+	let msg = diag.twoBrandsForOneTypeParameter(callee.clone(), param: param.clone(), other: other.clone(), first: names.first, second: names.second)
+	checkFailFixed(c.modID, off: exprOffset(c, p: p, ms: ms, node: later.node), code: diag.errTypeMismatch, msg: msg, fix: fix, errs: errs)
+end 'failTwoFunctionBrands'
 
 // argumentNamed is how a refusal names the argument of call whose value is node: by its label, or by its place among the
 // arguments where it has none.

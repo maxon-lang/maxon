@@ -600,28 +600,6 @@ enum ConformedOrigin
 	awaited
 	inferred
 
-	// branded is whether a value come by so is held to its brand. The reference does not say whether the result of a
-	// generic call keeps the brand of its argument, so no break rests on one.
-	function branded() returns bool
-		return match self 'origin'
-			inferred gives false
-			made or
-			headed or
-			cast or
-			turned or
-			tupled or
-			walked or
-			fetched or
-			shelved or
-			held or
-			opened or
-			kept or
-			constant or
-			staticConstant or
-			awaited gives true
-		end 'origin'
-	end 'branded'
-
 	function fits(shape ConformedShape) returns bool
 		return match self 'origin'
 			headed gives shape.headed()
@@ -869,6 +847,7 @@ enum ConformedBreak
 	boundBrand
 	boundBinding
 	inferredBrand
+	twoBrands
 	requirementArgumentBrand
 	requirementResultBrand
 	extensionMemberBrand
@@ -905,12 +884,13 @@ enum ConformedBreak
 			valueIntoOther or
 			valuesCompared or
 			valueMatched or
-			inferredBrand or
+			twoBrands or
 			requirementArgumentBrand or
 			requirementResultBrand or
 			extensionMemberBrand or
 			conditionalConformanceUnmet gives [diag.errTypeMismatch] as StringList
-			boundBrand gives [diag.errTypeMismatch, diag.errBoundBindingDisagrees] as StringList
+			boundBrand or
+			inferredBrand gives [diag.errTypeMismatch, diag.errBoundBindingDisagrees] as StringList
 			brandConditional gives [diag.errMatchTypeMismatch] as StringList
 			brandFallback or
 			errorPassedOn gives [diag.errErrorTypeMismatch] as StringList
@@ -1830,12 +1810,12 @@ type ConformedWriter implements ComparedWriter, StatementWriter
 		return ["{kwLet} {promise} = {kwAsync} {value}", "{kwLet} {name} = {kwAwait} {promise}"]
 	end 'awaitedLines'
 
-	// drawnOrigin draws how a value of the brand is come by, for a door that wants that brand or another.
-	function drawnOrigin(mutates self, at Count, wanted Count) returns ConformedOrigin
+	// drawnOrigin draws how a value of the brand is come by.
+	function drawnOrigin(mutates self, at Count) returns ConformedOrigin
 		let shape = self.brandAt(at).shape
 		var fitting = [ConformedOrigin.made]
 		for each in ConformedOrigin.allCases 'origins'
-			if each != ConformedOrigin.made and each.fits(shape) and (at == wanted or each.branded()) then fitting.push(each)
+			if each != ConformedOrigin.made and each.fits(shape) then fitting.push(each)
 		end 'origins'
 		return chosen(self.rng, from: fitting)
 	end 'drawnOrigin'
@@ -1915,7 +1895,7 @@ type ConformedWriter implements ComparedWriter, StatementWriter
 	function movedBrand(mutates self, from Count, wanted Count, sink ConformedSink)
 		let name = self.namer.fresh("v")
 		let lines = self.sinkLines(sink, from: from, wanted: wanted, name: name)
-		self.putAll(self.originLines(self.drawnOrigin(from, wanted: wanted), at: from, name: name, sink: lines))
+		self.putAll(self.originLines(self.drawnOrigin(from), at: from, name: name, sink: lines))
 	end 'movedBrand'
 
 	function movedStatement(mutates self) returns bool
@@ -2906,6 +2886,21 @@ type ConformedWriter implements ComparedWriter, StatementWriter
 		self.put(reported("{name}({a}, b: {b})"))
 	end 'apartBreak'
 
+	// twoBrandsBreak gives one type parameter values of two brands, as two arguments or as two elements of one.
+	function twoBrandsBreak(mutates self)
+		let (have, wanted) = self.wrongBrands()
+		let name = self.namer.fresh("pair")
+		let first = self.brandValue(have)
+		let second = self.brandValue(wanted)
+		if self.rng.chance(conformedHalf) 'listed'
+			self.declare(block("{kwFunction} {name}(items Array with T) {kwUses} T {kwReturns} Num", label: name, body: ["{kwReturn} 1"]))
+			self.put(reported("{name}([{first}, {second}])"))
+			return
+		end 'listed'
+		self.declare(block("{kwFunction} {name}(a T, b T) {kwUses} T {kwReturns} Num", label: name, body: ["{kwReturn} 1"]))
+		self.put(reported("{name}({first}, b: {second})"))
+	end 'twoBrandsBreak'
+
 	// heldBreak widens a conformer of Source to an interface that holds the associated type at an interface.
 	function heldBreak(mutates self, asParameter bool)
 		let face = self.fresh(ConformedKind.measured, copyable: false)
@@ -3101,6 +3096,7 @@ type ConformedWriter implements ComparedWriter, StatementWriter
 			boundBrand then self.boundBrandBreak()
 			boundBinding then self.boundBindingBreak()
 			inferredBrand then self.inferredBrandBreak()
+			twoBrands then self.twoBrandsBreak()
 			requirementArgumentBrand then self.requirementBrandBreak(false)
 			requirementResultBrand then self.requirementBrandBreak(true)
 			extensionMemberBrand then self.extensionMemberBreak()

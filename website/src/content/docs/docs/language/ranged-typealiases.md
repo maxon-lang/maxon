@@ -369,8 +369,7 @@ no cost, and `return` re-brands implicitly.
   type itself is written with. In a generic body a member called on a value of a bounded parameter is seen through the
   bound, and a method meets a requirement only with the brands that the head gives it (**E3016**). A member that an
   extension of the interface adds is seen the same way, on a conformer as on a bounded parameter, and the extension's
-  `where` is held at those brands. A call that infers a bounded parameter holds the bound at every brand that its
-  arguments bring it.
+  `where` is held at those brands.
 - A head, an `extends` and a bound count by the brands of their arguments alone, however they are written: with
   `typealias SA = Source with Xs` and `typealias SB = Source with Xs`, a type that `implements SA` meets `SB` as a place
   and as a bound, since it is no value of either and none can be re-branded to the other. A value whose own type is the
@@ -409,7 +408,18 @@ no cost, and `return` re-brands implicitly.
   one reaches a door declared with the other only through `as`. Two declarations of one generic-instance alias over the
   same instance are two brands in the same way.
 - A call's result wears the alias its callee's `returns` clause names, bare or directory-qualified, as the
-  file that declares the callee resolves it: a caller's own declaration of that name is another brand.
+  file that declares the callee resolves it: a caller's own declaration of that name is another brand. A type
+  parameter that the clause writes wears what the arguments brought.
+- A [call that infers a type parameter](/docs/language/composite-types/#generic-functions) binds it to the type with its brand. With `keep(x T) uses T
+  returns T`, `keep(xs)` is an `Xs`, and a result carries the brand wherever the declaration writes `T`: in `Array with
+  T`, a tuple, a `Promise with T`, the error of `throws Fail with T`, and a case or a static of a generic type named
+  bare (`Box.create(xs)` is a `Box with Xs`). A value of no brand chooses none. Two values that bring one parameter two
+  brands are **E3005** at the later written one, until `as` re-brands it, which `fix` writes (`first(xs, y: ys as Xs)`).
+  A literal brings none by itself; at an `Array with T` its entries bring theirs. What a function given to the call
+  writes of `T` counts only where no value brings a brand. A bound is held at the brand of the parameter and at each
+  that the arguments bring it.
+- A merge of two values of one type, as a conditional, a `match` or one type parameter given both, takes the brands of
+  both part by part: `(xs, [1])` and `([1], ys)` give `(Xs, Ys)`, in either order.
 - An `await` gives what the call would: the reply of a message carries the brand that its `returns` clause names,
   and the result of an [`async` call](/docs/language/async/#starting-a-coroutine) the brand of the call's. The promise keeps it in a local, a tuple,
   a collection, a field or a payload, so it does not go where a `Promise with Ys` of another brand is wanted without

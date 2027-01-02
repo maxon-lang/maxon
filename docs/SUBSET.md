@@ -1393,21 +1393,26 @@ apart. Two of one instance spawned through two typealiases do not merge where th
 body, or where the two write different brands for an argument, and a message names each by its type with `(of APool)`,
 since no type spells it; either fits a typealias of the handle (`AHandle`), which is a brand as of any
 instance. A handle of any other carries none. The payloads of `T.request`, `T.Message` and the error of a
-send that gives its arguments back carry their parameters' brands. A literal, a call of a function that
-declares no brand and a merge of values of no brand carry none, and fit any brand; any value fits a place of no brand. An
-instance written out carries the brands of its arguments (`ast.ModuleTables.partBrands`, `ast.partsBrandOf`), which meet a
-typealias of the instance, and another instance written out, argument by argument, so `Array with Xs` is not `Array with
-Ys`; one whose arguments carry none has none. The head of a conformance, an `extends` and a bound write brands as any type
-does (`ast.headBrandAt`, `ast.ExtConform.brand`, `ast.ParamBound.brand`), and a type that implements an interface has at it
-the brand of its head, seen through the value (`check.implementedThrough`), never that of its own arguments: a place of the
-interface, a bound, a merge and the requirement that a method meets are judged by it, and a generic body sees the members of
-its parameter through the bound's. A typealias of the interface's instance that a head, an `extends` or a bound names
-counts by the brands of its arguments alone (`check.argumentsAlone`), so what meets it is no other to a second typealias of
-that instance. A member that an extension of the interface adds is seen through the same brand, a written `Self` excepted,
-which stays the receiver's (`check.noteInterfaceThrough`), and the extension's `where` is held at the receiver's brand and
-then those (`check.addedArgumentsBrand`). A call that infers type parameters holds their bounds at every brand that its
-arguments bring each, also through their parts, a literal's entries and a function's parameters and result
-(`check.inferredArguments`).
+send that gives its arguments back carry their parameters' brands. A literal, a call whose result names no brand and no
+type parameter that an argument brands and a merge of values of no brand carry none, and fit any brand; any value fits a
+place of no brand. An instance written out carries the brands of its arguments (`ast.ModuleTables.partBrands`,
+`ast.partsBrandOf`), which meet a typealias of the instance, and another instance written out, argument by argument, so
+`Array with Xs` is not `Array with Ys`; one whose arguments carry none has none. The head of a conformance, an `extends`
+and a bound write brands as any type does (`ast.headBrandAt`, `ast.ExtConform.brand`, `ast.ParamBound.brand`), and a
+type that implements an interface has at it the brand of its head, seen through the value (`check.implementedThrough`),
+never that of its own arguments: a place of the interface, a bound, a merge and the requirement that a method meets are
+judged by it, and a generic body sees the members of its parameter through the bound's. A typealias of the interface's
+instance that a head, an `extends` or a bound names counts by the brands of its arguments alone
+(`check.argumentsAlone`), so what meets it is no other to a second typealias of that instance. A member that an
+extension of the interface adds is seen through the same brand, a written `Self` excepted, which stays the receiver's
+(`check.noteInterfaceThrough`), and the extension's `where` is held at the receiver's brand and then those
+(`check.addedArgumentsBrand`). A call that infers a type parameter binds it to the type with its brand, so its result
+carries the brand wherever the declaration writes the parameter, also of a case or a static of a generic type named
+bare: the values given to it are joined at once, in no order, two brands of one type are `E3005` at the later written
+value, and a function's parameters and result count only where no value brings one (`check.inferredBrands`, which
+records them at the call). Its bounds are held at that brand and at each that its arguments bring it, also through their
+parts, a literal's entries and a function's parameters and result. A merge of two values of one type takes the brands of
+both part by part (`check.composedBrands`).
 
 **A member seen through an instance.** What a use has of a member of a generic type through a value or a typealias of an
 instance (`XsBox` for `typealias XsBox = Box with Xs`) is decided in one place (`seenBrand`), for a field, a result, a
