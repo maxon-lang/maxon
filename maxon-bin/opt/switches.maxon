@@ -305,10 +305,13 @@ export type Switches
 			let block = f.blockAt(b)
 			for k in block.first upto block.endAt 'instrs'
 				let x = f.instrAt(k)
-				if ir.hasResult(x) then table.setItemAt(definedAt, at: ir.regIndex(x.dst), value: table.successor(k))
+				if let dst = try ir.instrDef(x) 'defined'
+					table.setItemAt(definedAt, at: ir.regIndex(dst), value: table.successor(k))
+				end 'defined'
 				if x.op == ir.Opcode.opConst 'const'
-					table.setItemAt(isConst, at: ir.regIndex(x.dst), value: true)
-					table.setItemAt(constant, at: ir.regIndex(x.dst), value: ir.constValue(x))
+					let r = ir.regIndex(x.requiredResult())
+					table.setItemAt(isConst, at: r, value: true)
+					table.setItemAt(constant, at: r, value: ir.constValue(x))
 				end 'const'
 				regs.clear()
 				ir.instrReads(f, x: x, out: regs)
@@ -377,14 +380,14 @@ export type Switches
 			let x = f.instrAt(k)
 			if x.op == ir.Opcode.opConst 'const'
 				var comparedBy = 0 as Count
-				if x.dst == left then comparedBy = table.successor(comparedBy)
-				if x.dst == right then comparedBy = table.successor(comparedBy)
-				if table.itemAt(reads, at: ir.regIndex(x.dst)) != comparedBy then return false
-			end 'const' else if x.op == ir.Opcode.opCmp and ir.cmpOp(x) == ir.CmpOp.cmpEq and ir.branchCond(block.term) == x.dst and table.itemAt(reads, at: ir.regIndex(x.dst)) == 1 'compare'
+				if x.requiredResult() == left then comparedBy = table.successor(comparedBy)
+				if x.requiredResult() == right then comparedBy = table.successor(comparedBy)
+				if table.itemAt(reads, at: ir.regIndex(x.requiredResult())) != comparedBy then return false
+			end 'const' else if x.op == ir.Opcode.opCmp and ir.cmpOp(x) == ir.CmpOp.cmpEq and ir.branchCond(block.term) == x.requiredResult() and table.itemAt(reads, at: ir.regIndex(x.requiredResult())) == 1 'compare'
 				compares = table.successor(compares)
 			end 'compare' else if ir.isCounter(x) 'counter'
 				continue 'instrs'
-			end 'counter' else if removable(x) and ir.hasResult(x) and table.itemAt(reads, at: ir.regIndex(x.dst)) == 0 'dead'
+			end 'counter' else if removable(x) and ir.hasResult(x) and table.itemAt(reads, at: ir.regIndex(x.requiredResult())) == 0 'dead'
 				// Nothing reads it: it goes with the block, which the lowered chain leaves unreached.
 				continue 'instrs'
 			end 'dead' else 'other'
@@ -1301,8 +1304,8 @@ function yieldOf(f ir.IrFunction, e SwitchEdge) returns SwitchYield
 	let x = f.instrAt(target.first)
 	if x.op != ir.Opcode.opConst then return SwitchYield.none()
 	let t = target.term.clone()
-	if t.kind == ir.TermKind.termRet and ir.retValue(t) == x.dst then return SwitchYield.make(ir.constValue(x), exits: true, join: ir.noBlock)
-	if t.kind == ir.TermKind.termJump and ir.jumpArgsCount(t) == 1 and table.itemAt(f.args, at: ir.jumpArgsStart(t)) == x.dst then return SwitchYield.make(ir.constValue(x), exits: false, join: ir.jumpTarget(t))
+	if t.kind == ir.TermKind.termRet and ir.retValue(t) == x.requiredResult() then return SwitchYield.make(ir.constValue(x), exits: true, join: ir.noBlock)
+	if t.kind == ir.TermKind.termJump and ir.jumpArgsCount(t) == 1 and table.itemAt(f.args, at: ir.jumpArgsStart(t)) == x.requiredResult() then return SwitchYield.make(ir.constValue(x), exits: false, join: ir.jumpTarget(t))
 	return SwitchYield.none()
 end 'yieldOf'
 

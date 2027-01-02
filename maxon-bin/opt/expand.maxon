@@ -126,7 +126,7 @@ type Rewriting
 	// the arguments of f from argsStart, and gives the block, which a check fails to.
 	function trapCall(mutates self, symbol ir.Rt, argsStart ir.Reg, argsCount ir.Reg) returns ir.BlockID
 		let fail = ir.blockOf(try own + trapEnds.count() otherwise panic("opt: a function with more blocks than memory"))
-		traps.push(ir.newCallRuntime(ir.noReg, symbol: symbol, argsStart: argsStart, argsCount: argsCount, routine: ir.noRoutine, proven: false, ownedResult: false))
+		traps.push(ir.newCallRuntime(ir.CallDestination.discarded, symbol: symbol, argsStart: argsStart, argsCount: argsCount, routine: ir.noRoutine, proven: false, ownedResult: false))
 		trapEnds.push(traps.count())
 		return fail
 	end 'trapCall'
@@ -228,7 +228,7 @@ export type Expander
 		let src = f.argAt(start)
 		let of = collectionOf(symbol)
 		if readsLength(symbol) 'length'
-			f.instrs.push(ir.newLength(x.dst, src: src, of: of))
+			f.instrs.push(ir.newLength(x.requiredResult(), src: src, of: of))
 			rw.spanned(f, at: k)
 			return false
 		end 'length'
@@ -240,21 +240,21 @@ export type Expander
 			f.instrs.push(ir.newBounds(index, length: length, fail: fail))
 		end 'check'
 		if symbol == ir.Rt.rtBytesGet or symbol == ir.Rt.rtStrByteAt 'byte'
-			f.instrs.push(ir.newLoadByte(x.dst, src: src, index: index, of: of))
+			f.instrs.push(ir.newLoadByte(x.requiredResult(), src: src, index: index, of: of))
 			rw.spanned(f, at: k)
 			return false
 		end 'byte'
 		rw.spanned(f, at: k)
 		let stride = self.strideOf(f, x: x)
-		if not last and (try reads.get(ir.regIndex(x.dst)) otherwise panic("reads: index out of range")) == 1 'wait'
-			pending = PendingAddress.waiting(x.dst)
+		if not last and (try reads.get(ir.regIndex(x.requiredResult())) otherwise panic("reads: index out of range")) == 1 'wait'
+			pending = PendingAddress.waiting(x.requiredResult())
 			pendingAt = k
 			pendingSymbol = symbol
 			pendingStride = stride
 			pendingArgs = start
 			return false
 		end 'wait'
-		f.instrs.push(elementAddress(f, symbol: symbol, stride: stride, start: start, dst: x.dst))
+		f.instrs.push(elementAddress(f, symbol: symbol, stride: stride, start: start, dst: x.requiredResult()))
 		rw.spanned(f, at: k)
 		return false
 	end 'expandOne'
@@ -282,12 +282,12 @@ export type Expander
 		let src = f.argAt(pendingArgs)
 		let index = f.argAt(table.successor(pendingArgs))
 		if symbol == ir.Rt.rtBytesElem and next.op == ir.Opcode.opLoadByteAt and ir.loadByteAtAddr(next) == pendingDst 'readByte'
-			return ir.newLoadByte(next.dst, src: src, index: index, of: collectionOf(symbol))
+			return ir.newLoadByte(next.requiredResult(), src: src, index: index, of: collectionOf(symbol))
 		end 'readByte'
 		if loadsElement(symbol, stride: pendingStride) and next.op == ir.Opcode.opLoadAt and ir.loadAtAddr(next) == pendingDst 'read'
 			let shift = ir.elementShiftOf(pendingStride)
 			// A read of a part of the element is no read of it.
-			if movesElement(next.placed(), bytes: pendingStride) then return ir.newElemLoad(next.dst, arr: src, index: index, shift: shift, filled: ir.loadAtFilled(next), signed: ir.accessSigned(ir.bitsMoved(next.placed())), place: next.place())
+			if movesElement(next.placed(), bytes: pendingStride) then return ir.newElemLoad(next.requiredResult(), arr: src, index: index, shift: shift, filled: ir.loadAtFilled(next), signed: ir.accessSigned(ir.bitsMoved(next.placed())), place: next.place())
 		end 'read'
 		throw Miss.notFound
 	end 'fused'
@@ -310,7 +310,7 @@ export type Expander
 		elementBytes.resize(f.regs.count())
 		for x in f.instrs 'instrs'
 			if x.op != ir.Opcode.opConst then continue 'instrs'
-			table.setItemAt(elementBytes, at: ir.regIndex(x.dst), value: try ir.constValue(x) as Count otherwise 0)
+			table.setItemAt(elementBytes, at: ir.regIndex(x.requiredResult()), value: try ir.constValue(x) as Count otherwise 0)
 		end 'instrs'
 	end 'noteElementBytes'
 

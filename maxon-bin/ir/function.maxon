@@ -258,12 +258,8 @@ export type LazyRegion
 		return LazyRegion{entry: entry, exit: exit, value: value, release: release, releaseExit: releaseExit}
 	end 'make'
 
-	export function hasValue() returns bool
-		return value != noReg
-	end 'hasValue'
-
 	export function remapValue(mutates self, names RegList)
-		if self.hasValue() then value = renamedReg(names, r: value)
+		value = renamedReg(names, r: value)
 	end 'remapValue'
 end 'LazyRegion'
 
@@ -1113,7 +1109,7 @@ end 'renameEverywhere'
 
 // renamedReg is the register that names puts in place of r.
 export function renamedReg(names RegList, r Reg) returns Reg
-	return try names.get(try r as Count otherwise panic("ir: a register that does not exist is renamed")) otherwise panic("names: index out of range")
+	return table.itemAt(names, at: regIndex(r))
 end 'renamedReg'
 
 // renameRegs replaces each register r of args[start] on, count of them, with names[r].
@@ -1132,9 +1128,7 @@ function renameCaseArgs(mutates args RegList, cases CaseList, start Count, count
 	end 'each'
 end 'renameCaseArgs'
 
-// resultText is what comes before an operation that gives a value, and nothing for a call whose value nothing reads.
 function resultText(dst Reg) returns String
-	if dst == noReg then return ""
 	return "%{dst} = "
 end 'resultText'
 
@@ -1193,13 +1187,14 @@ function printIr(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.Fun
 	door.ends()
 end 'printIr'
 
-// A throwing call may write its error register even when the caller discards its result.
-export function hasResult(x Instr) returns bool
-	return x.dst != noReg
-end 'hasResult'
+// A throwing call can write its error register even when the caller discards its primary result.
+export function definesResult(x Instr, r Reg) returns bool
+	let dst = try instrDef(x) otherwise return false
+	return dst == r
+end 'definesResult'
 
 function rereadText(f IrFunction, x Instr) returns String
-	return rereadMark if hasResult(x) and f.isReread(regIndex(x.dst)) else ""
+	return rereadMark if hasResult(x) and f.isReread(regIndex(x.requiredResult())) else ""
 end 'rereadText'
 
 // irText is the text of a function.

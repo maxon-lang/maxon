@@ -63,7 +63,8 @@ end 'selectorOf'
 
 // fieldType is the Maxon type of a field of a record.
 function fieldType(f String) returns String
-	if f == "dst" or f == "a" or f == "b" or f == "value" then return "Reg"
+	if f == fieldResult then return "ResultBits"
+	if f == "a" or f == "b" or f == "value" then return "Reg"
 	if f == "imm" then return "Word"
 	if f == "sub" then return "Byte"
 	if f == "flags" then return "FlagBits"
@@ -151,7 +152,7 @@ end 'whatOf'
 
 // heldAsReg is the register that expr, read from the field f, holds: a field that pool indices share holds it as one.
 function heldAsReg(expr String, f String) returns String
-	return expr.clone() if fieldType(f) == "Reg" else "{expr} as Reg"
+	return expr.clone() if fieldType(f) == "Reg" else "try ({expr} as Reg) otherwise panic(\"ir: a register operand is out of range\")"
 end 'heldAsReg'
 
 // regHeldIn is the register expr as the field f holds it.
@@ -251,12 +252,12 @@ function emitMaxon(t Table, helpers output.Helpers) returns String throws Proble
 end 'emitMaxon'
 
 function emitMaxonTypes(mutates w String, t Table, helpers output.Helpers)
-	w = "{w}// Reg is a virtual register, an index into the registers of its function, or noReg.\ntypealias Reg = int(-1 to 2147483647)\n\n"
+	w = "{w}// Reg is a virtual register, an index into the registers of its function.\ntypealias Reg = int(0 to 2147483647)\n\n"
 	w = "{w}// BlockID is a basic block, an index into the blocks of its function, or noBlock.\ntypealias BlockID = int(-1 to 2147483647)\n\n"
 	w = "{w}// Index is a small field of a record: an index into a pool or a count of one.\ntypealias Index = int(-1 to 2147483647)\n\n"
 	w = "{w}// Word is a 64-bit number an instruction holds.\ntypealias Word = int(i64.min to i64.max)\n\n"
 	w = "{w}// FlagBits is the flags of an instruction or a terminator, a bit for each.\ntypealias FlagBits = bits(32)\n\n"
-	w = "{w}// noReg is the destination of a call whose value nothing reads.\nlet noReg = -1 as Reg\n\n"
+	w = "{w}typealias ResultBits = bits(32)\n\n"
 	w = "{w}// noBlock is the failure block of an operation that cannot fail.\nlet noBlock = -1 as BlockID\n\n"
 	w = "{w}// noRoutine is the routine of a runtime call that stores none.\nlet noRoutine = -1 as Index\n\n"
 	w = "{w}// Opcode says what an Instr does, which is also what each of its fields means.\nenum Opcode\n\topNone\n"
@@ -360,23 +361,71 @@ function emitMaxonRecords(mutates w String)
 				continue 'fields'
 			end 'shared'
 			w = "{w}\tvar {f} as {fieldType(f)}\n"
-			// An operation with no result defines no register, which code that finds definitions by dst relies on.
-			if f == fieldDst 'dst'
-				inits = "{inits}, {f}: noReg"
-			end 'dst' else 'zero'
-				inits = "{inits}, {f}: 0 as {fieldType(f)}"
-			end 'zero'
+			inits = "{inits}, {f}: 0 as {fieldType(f)}"
 		end 'fields'
 		if term 'span'
 			w = "{w}\tvar span as Word\n\tvar passed as TestsPassed\n"
 			inits = "{inits}, span: noSpan, passed: 0"
 		end 'span'
 		w = "{w}\n\tstatic function make({sel} {typ}) returns {rec}\n\t\treturn {rec}\{{inits}\}\n\tend 'make'\n"
-		if not term then w = "{w}{instrWordMethods}"
+		if not term 'instruction'
+			w = "{w}{instrWordMethods}"
+			emitResultMethods(w)
+		end 'instruction'
 		w = "{w}end '{rec}'\n\n"
 		w = "{w}typealias {rec}List = Array with {rec}\n\n"
 	end 'records'
 end 'emitMaxonRecords'
+
+function emitResultMethods(mutates w String)
+	w = "{w}\n\tfunction requiredResult() returns Reg\n"
+	w = "{w}\t\tif not hasResult(self) then wrongInstr(\"requiredResult\", found: op)\n"
+	w = "{w}\t\treturn resultRegister(self)\n\tend 'requiredResult'\n"
+	w = "{w}\n\tfunction replaceResult(mutates self, r Reg)\n"
+	w = "{w}\t\tif not hasResult(self) then wrongInstr(\"replaceResult\", found: op)\n"
+	w = "{w}\t\tresultBits = r as ResultBits\n\tend 'replaceResult'\n"
+	w = "{w}\n\tfunction setDestination(mutates self, dst CallDestination)\n"
+	w = "{w}\t\tif resultOf(op) != ResultKind.optional then wrongInstr(\"setDestination\", found: op)\n"
+	w = "{w}\t\tif dst.hasValue() 'received'\n\t\t\tresultBits = dst.required() as ResultBits\n\t\t\tflags = flags or flagReceived\n"
+	w = "{w}\t\tend 'received' else 'discarded'\n\t\t\tresultBits = 0 as ResultBits\n\t\t\tflags = flags and not flagReceived\n\t\tend 'discarded'\n\tend 'setDestination'\n"
+end 'emitResultMethods'
+
+// Generic readers index by opcode. The arms of a visitor already know the result kind.
+function emitResultQueries(mutates w String, t Table)
+	w = "{w}enum ResultKind\n"
+	for result in Result.allCases 'results'
+		w = "{w}\t{result.name}\n"
+	end 'results'
+	w = "{w}end 'ResultKind'\n\nlet resultKinds = [ResultKind.none"
+	for o in t.ops 'instructions'
+		if not o.term then w = "{w}, ResultKind.{o.result.name}"
+	end 'instructions'
+	w = "{w}] as Array with ResultKind\n\n"
+	w = "{w}function resultOf(op Opcode) returns ResultKind\n\treturn table.itemAt(resultKinds, at: op.ordinal)\nend 'resultOf'\n\n"
+	w = "{w}// A discarded result and register zero have the same payload. Only a reader that knows there is a result may decode it.\n"
+	w = "{w}function resultRegister(x Instr) returns Reg\n\treturn try (x.resultBits as Reg) otherwise panic(\"ir: the result register is out of range\")\nend 'resultRegister'\n\n"
+	w = "{w}// An error register can be present even when the primary result is discarded.\n"
+	w = "{w}function hasResult(x Instr) returns bool\n\treturn match resultOf(x.op) 'kind'\n"
+	w = "{w}\t\tnone gives false\n\t\tvalue gives true\n\t\toptional gives (x.flags and flagReceived) != 0\n\tend 'kind'\nend 'hasResult'\n\n"
+	w = "{w}function instrDef(x Instr) returns Reg throws Miss\n\tif not hasResult(x) then throw Miss.notFound\n\treturn resultRegister(x)\nend 'instrDef'\n\n"
+	emitRegisterCheck(w, t: t)
+end 'emitResultQueries'
+
+function emitRegisterCheck(mutates w String, t Table)
+	w = "{w}function registerOperandsFit(x Instr) returns bool\n"
+	for o in t.ops 'operations'
+		if o.term then continue 'operations'
+		for x in o.operands 'operands'
+			if x.kind != Kind.reg and x.kind != Kind.errorReg then continue 'operands'
+			let field = x.required(OperandCell.field)
+			if fieldType(field) == "Reg" then continue 'operands'
+			var check = "x.op == {maxonConst(o)}"
+			if x.kind == Kind.errorReg then check = "{check} and {maxonPresent(o, x: x)}"
+			w = "{w}\tif {check} then _ = try x.{fieldRead(field)} as Reg otherwise return false\n"
+		end 'operands'
+	end 'operations'
+	w = "{w}\treturn true\nend 'registerOperandsFit'\n\n"
+end 'emitRegisterCheck'
 
 // maxonParams are the parameters of a constructor for an operand.
 function maxonParams(x Operand) returns StringArray
@@ -396,6 +445,7 @@ function maxonParams(x Operand) returns StringArray
 		floats or
 		ownership or
 		failure gives StringArray.create(0)
+		errorReg gives ["{n} CallError"]
 		reg or
 		slot or
 		int or
@@ -404,7 +454,6 @@ function maxonParams(x Operand) returns StringArray
 		enum or
 		block or
 		fail or
-		errorReg or
 		body or
 		datum or
 		room or
@@ -443,7 +492,7 @@ function maxonSets(o Op, x Operand) returns String
 		enum gives fieldSet(x.required(OperandCell.field), value: "{output.lowerFirst(x.required(OperandCell.enumName))}Code({n})")
 		flag gives "\tif {n} '{n}'\n\t{setFlagLine(x)}\tend '{n}'\n"
 		fail gives "\tr.{x.required(OperandCell.field)} = {n} as Index\n{failFlagLines(x, n: n)}"
-		errorReg gives "\tif {n} != noReg '{n}'\n\t{setFlagLine(x)}\t\tr.{x.required(OperandCell.field)} = {n} as Word\n\tend '{n}'\n"
+		errorReg gives "\tif {n}.canThrow() '{n}'\n\t{setFlagLine(x)}\t\tr.{x.required(OperandCell.field)} = {n}.required() as Word\n\tend '{n}'\n"
 		place gives "\tr.setPlaced({n})\n"
 		storage gives "\tr.setPlace({n})\n"
 		floats or
@@ -480,8 +529,11 @@ function emitMaxonCtors(mutates w String, t Table)
 end 'emitMaxonCtors'
 
 function emitMaxonCtor(mutates w String, o Op, name String, withArgs bool)
-	var params = ""
-	if o.result.isWritten() then params = "dst Reg"
+	var params = match o.result 'result'
+		none gives ""
+		value gives "dst Reg"
+		optional gives "dst CallDestination"
+	end 'result'
 	for x in o.operands 'params'
 		if isEdgeArgs(x) and not withArgs then continue 'params'
 		for p in maxonParams(x) 'each'
@@ -491,13 +543,22 @@ function emitMaxonCtor(mutates w String, o Op, name String, withArgs bool)
 	var doc = o.doc.clone()
 	if hasEdgeArgs(o) and not withArgs then doc = "{doc} Its edges pass no arguments; new{o.name}With takes them."
 	w = "{w}// {doc}\nfunction {name}({params}) returns {maxonRecord(o)}\n\tvar r = {maxonRecord(o)}.make({maxonConst(o)})\n"
-	if o.result.isWritten() then w = "{w}\tr.dst = dst\n"
+	match o.result 'destination'
+		none then break
+		value then w = "{w}\tr.resultBits = dst as ResultBits\n"
+		optional then w = "{w}\tr.setDestination(dst)\n"
+	end 'destination'
 	for x in o.operands 'sets'
 		if isEdgeArgs(x) and not withArgs then continue 'sets'
 		w = "{w}{maxonSets(o, x: x)}"
 	end 'sets'
 	w = "{w}\treturn r\nend '{name}'\n\n"
 end 'emitMaxonCtor'
+
+function listCount(v String, field String, what String) returns String
+	let expr = "{v}.{field}"
+	return "{expr} as Count" if fieldType(field) == "Reg" else toCount(expr, what: what)
+end 'listCount'
 
 function emitMaxonGetters(mutates w String, t Table)
 	for o in t.ops 'ops'
@@ -506,25 +567,20 @@ function emitMaxonGetters(mutates w String, t Table)
 		for (i, x) in o.operands.enumerated() 'operands'
 			if isList(x) 'list'
 				let more = x.kind == Kind.moreRegs or x.kind == Kind.moreEdgeArgs
-				var start = "{v}.{x.required(OperandCell.field)}"
-				var count = "{v}.{x.required(OperandCell.field)}"
-				if more 'more'
-					let prev = maxonGetter(o, x: listBefore(o, at: i as Count))
-					start = "{prev}Start({v}) + {prev}Count({v})"
-				end 'more' else 'counted'
-					count = "{v}.{x.required(OperandCell.count)}"
-				end 'counted'
+				let field = x.required(OperandCell.field)
+				let count = field.clone() if more else x.required(OperandCell.count)
 				let g = maxonGetter(o, x: x)
 				let what = whatOf(o, x: x)
 				let named = output.lowerFirst(x.name)
 				w = "{w}// {g}Start is where the {named} of a{article(o.name)} {o.name} start in their pool.\nfunction {g}Start({v} {rec}) returns Count\n"
 				if more 'sum'
 					// The getters it adds up check the kind.
-					w = "{w}\treturn try {start} otherwise panic(\"ir: {what} is out of range\")\nend '{g}Start'\n\n"
+					let prev = maxonGetter(o, x: listBefore(o, at: i as Count))
+					w = "{w}\treturn try {prev}Start({v}) + {prev}Count({v}) otherwise panic(\"ir: {what} is out of range\")\nend '{g}Start'\n\n"
 				end 'sum' else 'field'
-					w = "{w}{maxonKindCheck(o, accessor: "{g}Start")}\treturn {toCount(start, what: what)}\nend '{g}Start'\n\n"
+					w = "{w}{maxonKindCheck(o, accessor: "{g}Start")}\treturn {listCount(v, field: field, what: what)}\nend '{g}Start'\n\n"
 				end 'field'
-				w = "{w}// {g}Count is how many {named} a{article(o.name)} {o.name} has.\nfunction {g}Count({v} {rec}) returns Count\n{maxonKindCheck(o, accessor: "{g}Count")}\treturn {toCount(count, what: what)}\nend '{g}Count'\n\n"
+				w = "{w}// {g}Count is how many {named} a{article(o.name)} {o.name} has.\nfunction {g}Count({v} {rec}) returns Count\n{maxonKindCheck(o, accessor: "{g}Count")}\treturn {listCount(v, field: count, what: what)}\nend '{g}Count'\n\n"
 				continue 'operands'
 			end 'list'
 			// One reader reads each pool (floatsReader, failureReader).
@@ -547,9 +603,7 @@ end 'emitMaxonGetters'
 
 function emitMaxonQueries(mutates w String, t Table)
 	let instrs = opsOf(t, term: false)
-	w = "{w}// instrDef is the register an instruction writes, if it writes one.\nfunction instrDef(x Instr) returns Reg throws Miss\n"
-	emitDispatch(w, t: t, sel: "x.op", list: instrs, arm: Arm.def)
-	w = "{w}\tpanic(\"ir: an instruction has no opcode\")\nend 'instrDef'\n\n"
+	emitResultQueries(w, t: t)
 	w = "{w}// instrFail is the block an instruction goes to when its check fails, if it has one.\nfunction instrFail(x Instr) returns BlockID throws Miss\n"
 	emitDispatch(w, t: t, sel: "x.op", list: instrs, arm: Arm.fail)
 	w = "{w}\tpanic(\"ir: an instruction has no opcode\")\nend 'instrFail'\n\n"
@@ -825,7 +879,11 @@ end 'printOperand'
 function maxonPrintOp(mutates w String, o Op) throws Problem
 	let v = maxonVar(o)
 	var pr = Printing.make()
-	if o.result.isWritten() then pr.pending = "\{resultText({v}.dst)\}"
+	pr.pending = match o.result 'result'
+		none gives ""
+		value gives "\{resultText(resultRegister({v}))\}"
+		optional gives "\{resultText(resultRegister({v})) if ({v}.flags and flagReceived) != 0 else \"\"\}"
+	end 'result'
 	for p in try templateParts(o.text, line: o.line) 'parts'
 		match p 'part'
 			text(text) then try printText(pr, o: o, text: text)
@@ -922,7 +980,7 @@ function emitMaxonRelocations(mutates w String, t Table)
 		for o in t.ops 'ops'
 			if o.term != term then continue 'ops'
 			w = "{w}\tif {v}.{recordSelector(o)} == {maxonConst(o)} '{maxonCase(o)}'\n"
-			w = "{w}{relocatedResult(o, v: v)}"
+			w = "{w}{withResult(o, v: v, statement: "{v}.resultBits = renamedReg(at.names, r: resultRegister({v})) as ResultBits")}"
 			for x in o.operands 'operands'
 				w = "{w}{relocated(o, x: x, v: v)}"
 			end 'operands'
@@ -931,17 +989,6 @@ function emitMaxonRelocations(mutates w String, t Table)
 		w = "{w}\tpanic(\"ir: {what}\")\nend '{fn}'\n\n"
 	end 'records'
 end 'emitMaxonRelocations'
-
-// relocatedResult is how a relocation renames the register an operation writes.
-function relocatedResult(o Op, v String) returns String
-	return match o.result 'result'
-		written(result) gives match result 'some'
-			value gives "\t\t{v}.dst = renamedReg(at.names, r: {v}.dst)\n"
-			optional gives "\t\tif {v}.dst != noReg 'value'\n\t\t\t{v}.dst = renamedReg(at.names, r: {v}.dst)\n\t\tend 'value'\n"
-		end 'some'
-		unwritten gives ""
-	end 'result'
-end 'relocatedResult'
 
 // relocated is how a relocation moves an operand.
 function relocated(o Op, x Operand, v String) returns String
@@ -997,8 +1044,7 @@ end 'emitMaxonPlaces'
 
 // placesArm is the arm of an operation in placeInstr or placeTerm.
 function placesArm(o Op, v String) returns String
-	var body = ""
-	if o.result.isWritten() then body = placed("{v}.dst", field: "dst", list: "regs", count: "1")
+	var body = withResult(o, v: v, statement: "{v}.resultBits = placedReg(at.regs, v: resultRegister({v}), count: 1) as ResultBits")
 	for x in o.operands 'operands'
 		body = "{body}{placedOperand(o, x: x, v: v)}"
 	end 'operands'

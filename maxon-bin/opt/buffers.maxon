@@ -88,8 +88,12 @@ export type BufferSplit
 	// caller writes any other instruction as it is, moved there, since a value held in place that a call consumes is a copy.
 	function splitInto(mutates self, mutates f ir.IrFunction, x ir.Instr, scope SplitScope) returns bool
 		if not splits(x, scope: scope) then return false
+		if isProvenWordWrite(x) 'write'
+			self.storeWordOf(f, x: x)
+			return true
+		end 'write'
 		let op = x.op
-		let dst = x.dst
+		let dst = x.requiredResult()
 		let src = x.a
 		let index = x.b
 		if op == ir.Opcode.opElemLoad 'read'
@@ -106,9 +110,7 @@ export type BufferSplit
 		end 'byte' else if op == ir.Opcode.opLoadWord 'word'
 			let data = self.bytesOf(f, src: src, of: ir.loadWordOf(x))
 			f.instrs.push(ir.newWordAt(dst, data: data, index: index, width: ir.rawWidthOfBits(ir.loadWordWidth(x)), disp: ir.noDisplacement))
-		end 'word' else if isProvenWordWrite(x) 'write'
-			self.storeWordOf(f, x: x)
-		end 'write' else if splitsStringByte(x) 'string'
+		end 'word' else if splitsStringByte(x) 'string'
 			let data = self.stringBytes(f, src: src)
 			f.instrs.push(ir.newByteAt(dst, data: data, index: index, disp: ir.noDisplacement))
 		end 'string' else 'unhandled'
@@ -158,7 +160,7 @@ export type BufferSplit
 		for k in 0 upto f.instrs.count() 'instrs'
 			let x = f.instrAt(k)
 			if x.op == ir.Opcode.opLoadParam 'param'
-				try paramOfReg.set(ir.regIndex(x.dst), value: table.successor(ir.loadParamParam(x))) otherwise panic("opt: a register past the function's")
+				try paramOfReg.set(ir.regIndex(x.requiredResult()), value: table.successor(ir.loadParamParam(x))) otherwise panic("opt: a register past the function's")
 			end 'param' else if isProvenWordWrite(x) 'write'
 				writesWord = true
 			end 'write'
@@ -172,7 +174,7 @@ export type BufferSplit
 			let x = f.instrAt(k)
 			if x.op != ir.Opcode.opConst then continue 'instrs'
 			let value = ir.constValue(x)
-			if value > 0 and value <= ir.wordBytes as ir.Word then widthOfReg.insert(ir.regIndex(x.dst), value: value as Count)
+			if value > 0 and value <= ir.wordBytes as ir.Word then widthOfReg.insert(ir.regIndex(x.requiredResult()), value: value as Count)
 		end 'instrs'
 	end 'findWidths'
 

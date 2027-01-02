@@ -241,7 +241,7 @@ end 'proofFlag'
 function wordPastEnd(mutates f ir.IrFunction, mutates edit opt.Editor, k Count, load ir.Instr)
 	let length = f.newReg(ir.IrKind.kindScalar)
 	edit.replace(k, x: ir.newLength(length, src: ir.loadWordSrc(load), of: ir.loadWordOf(load)))
-	edit.replace(k, x: ir.newLoadWord(load.dst, src: ir.loadWordSrc(load), index: length, width: ir.loadWordWidth(load), of: ir.loadWordOf(load)))
+	edit.replace(k, x: ir.newLoadWord(load.requiredResult(), src: ir.loadWordSrc(load), index: length, width: ir.loadWordWidth(load), of: ir.loadWordOf(load)))
 end 'wordPastEnd'
 
 // emptied puts before the read k of f, which is read, a String read from a slot it takes to be filled, the drop of what the
@@ -277,7 +277,7 @@ function poppedEmpty(mutates f ir.IrFunction, mutates edit opt.Editor, k Count, 
 		at = table.predecessor(at)
 		let x = f.instrAt(at)
 		if not calls(x, symbol: ir.Rt.rtArrayLen) or ir.callRuntimeArg(f, x: x, i: 0) != collection then continue 'reads'
-		edit.replace(at, x: ir.newConst(x.dst, value: 1))
+		edit.replace(at, x: ir.newConst(x.requiredResult(), value: 1))
 		edit.replace(k, x: provenCall(call))
 		return
 	end 'reads'
@@ -300,7 +300,7 @@ function plants(plant AccessPlant, f ir.IrFunction, x ir.Instr) returns bool
 		wordWrite gives calls(x, symbol: ir.Rt.rtBytesWriteWord)
 		elementRemove gives calls(x, symbol: ir.Rt.rtArrayRemove)
 		emptyPop gives calls(x, symbol: ir.Rt.rtArrayPop)
-		emptySlot gives x.op == ir.Opcode.opLoadAt and ir.loadAtFilled(x) and f.regAt(ir.regIndex(x.dst)) == ir.IrKind.kindString
+		emptySlot gives x.op == ir.Opcode.opLoadAt and ir.loadAtFilled(x) and f.regAt(ir.regIndex(x.requiredResult())) == ir.IrKind.kindString
 	end 'plant'
 end 'plants'
 
@@ -388,7 +388,7 @@ end 'freedReadSite'
 function isElementAddress(f ir.IrFunction, r ir.Reg, before Count) returns bool
 	for k in 0 upto before 'instrs'
 		let x = f.instrAt(k)
-		if ir.hasResult(x) and x.dst == r then return calls(x, symbol: ir.Rt.rtArrayElem)
+		if ir.hasResult(x) and x.requiredResult() == r then return calls(x, symbol: ir.Rt.rtArrayElem)
 	end 'instrs'
 	return false
 end 'isElementAddress'
@@ -420,7 +420,7 @@ function callWithItsArguments(f ir.IrFunction, at Count, after Count) returns Ar
 	while k > table.successor(after) 'back'
 		k = table.predecessor(k)
 		let x = f.instrAt(k)
-		if not ir.hasResult(x) or not needed.contains(x.dst) then continue 'back'
+		if not ir.hasResult(x) or not needed.contains(x.requiredResult()) then continue 'back'
 		moved.push(k)
 		reads.clear()
 		ir.instrReads(f, x: x, out: reads)
@@ -447,7 +447,7 @@ function bufferFreedBefore(mutates f ir.IrFunction, k Count)
 	edit.replace(k, x: ir.newBuffer(data, src: array))
 	let start = ir.regOf(f.args.count())
 	f.args.push(data)
-	edit.replace(k, x: ir.newCallRuntime(ir.noReg, symbol: ir.Rt.rtFree, argsStart: start, argsCount: ir.regOf(1), routine: ir.noRoutine, proven: false, ownedResult: false))
+	edit.replace(k, x: ir.newCallRuntime(ir.CallDestination.discarded, symbol: ir.Rt.rtFree, argsStart: start, argsCount: ir.regOf(1), routine: ir.noRoutine, proven: false, ownedResult: false))
 	edit.replace(k, x: x)
 	edit.finishKeeping(f)
 end 'bufferFreedBefore'

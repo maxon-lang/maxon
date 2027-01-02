@@ -352,7 +352,7 @@ export type Selector
 	// pairedHigh is the register of the high half of the pair whose low half is being selected.
 	function pairedHigh(mutates self, f ir.IrFunction) returns ir.Reg
 		let high = try pairs.partnerOf(f, defs: defs, b: irBlock, at: irAt) otherwise panic("backend: {fnSymbol} selects instruction {irAt} of block b{irBlock} as the low half of a pair, which has no high half")
-		return f.instrAt(high).dst
+		return f.instrAt(high).requiredResult()
 	end 'pairedHigh'
 
 	// The selection rules' interface: what the generated selections (lower_x64_gen.maxon) call.
@@ -429,8 +429,8 @@ export type Selector
 	// resultOf is the register an instruction's result is defined in: its register's, or a new one for a result that the
 	// IR does not keep.
 	function resultOf(mutates self, ins ir.Instr) returns MReg
-		if not ir.hasResult(ins) then return self.newTemp()
-		return vregOf(ins.dst)
+		let dst = try ir.instrDef(ins) otherwise return self.newTemp()
+		return vregOf(dst)
 	end 'resultOf'
 
 	// definedBy is whether an instruction of the opcode op defines the register r.
@@ -570,12 +570,12 @@ export type Selector
 	end 'addWords'
 
 	function takeFrom(mutates self, ins ir.Instr, src MReg)
-		if ir.hasResult(ins) then self.copy(vregOf(ins.dst), src: src)
+		let dst = try ir.instrDef(ins) otherwise return
+		self.copy(vregOf(dst), src: src)
 	end 'takeFrom'
 
 	function takeResult(mutates self, ins ir.Instr, float bool)
-		if ir.hasResult(ins) 'kept'
-			let dst = ins.dst
+		if let dst = try ir.instrDef(ins) 'kept'
 			self.copy(vregOf(dst), src: physOfNumber(internalResult(arch, float: float)))
 			let word = try second.get(ir.regIndex(dst)) otherwise panic("second: index out of range")
 			if word != noMReg then self.copy(word, src: physOfNumber(internalSecondResultOf(arch)))
@@ -1345,8 +1345,7 @@ export function definitionsOf(f ir.IrFunction) returns DefAtList
 	end 'regs'
 	for k in 0 upto f.instrs.count() 'instrs'
 		let ins = f.instrAt(k)
-		if not ir.hasResult(ins) then continue 'instrs'
-		let dst = ins.dst
+		let dst = try ir.instrDef(ins) otherwise continue 'instrs'
 		try defs.set(ir.regIndex(dst), value: try k as DefAt otherwise panic("backend: more instructions than a register names")) otherwise panic("defs: index out of range")
 	end 'instrs'
 	return defs
@@ -1551,7 +1550,7 @@ function emitShift(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let count = vregOf(ir.binRight(ins))
 	if ir.isProvenShift(ins) 'proven'
 		let shifted = emitShiftInWord(sel, ins: ins, x: x, count: count)
-		sel.copy(vregOf(ins.dst), src: shifted)
+		sel.copy(vregOf(ins.requiredResult()), src: shifted)
 		return
 	end 'proven'
 	let left = ir.binOp(ins) == ir.BinOp.binShl
@@ -1581,7 +1580,7 @@ function emitShift(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 		let zero = sel.constant(0)
 		sel.jumpWith(done, value: zero)
 	end 'zero'
-	sel.join(done, r: ins.dst)
+	sel.join(done, r: ins.requiredResult())
 end 'emitShift'
 
 // emitShiftInWord is x shifted by a count below 64, with the check of a checked left shift.
@@ -1625,7 +1624,7 @@ end 'emitSlotAddr'
 
 // emitFrameBox makes an interface value whose box is one of the function's frame boxes.
 function emitFrameBox(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let box = vregOf(ins.dst)
+	let box = vregOf(ins.requiredResult())
 	let disp = sel.frameBoxAt(ir.frameBoxBox(ins))
 	sel.frameAddressInto(box, disp: disp)
 	sel.fillBox(fn, box: box, stores: ifaceStores(ir.frameBoxTable(fn, x: ins).symbol), values: [ir.frameBoxValue(ins)] as ir.RegList)
@@ -1639,7 +1638,7 @@ function emitFrameCopy(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	for i in 0 upto ir.ifaceBoxWords 'loads'
 		words.push(sel.load(from, disp: imm32Of(ir.wordOffset(i))))
 	end 'loads'
-	let box = vregOf(ins.dst)
+	let box = vregOf(ins.requiredResult())
 	sel.frameAddressInto(box, disp: sel.frameBoxAt(ir.frameCopyBox(ins)))
 	for (i, word) in words.enumerated() 'stores'
 		sel.store(box, disp: imm32Of(ir.wordOffset(i as Count)), src: word)
@@ -1649,7 +1648,7 @@ end 'emitFrameCopy'
 // emitFrameArea gives the address of a frame area, which lies upward from where frameAreaAt puts it.
 function emitFrameArea(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let disp = sel.frameAreaAt(ir.frameAreaBox(ins), bytes: ir.frameAreaBytes(ins))
-	sel.frameAddressInto(vregOf(ins.dst), disp: disp)
+	sel.frameAddressInto(vregOf(ins.requiredResult()), disp: disp)
 end 'emitFrameArea'
 
 // emitFrameWipe writes zeros over the bytes of a frame area.
@@ -1719,7 +1718,7 @@ end 'emitCall'
 function takeWords(mutates sel Selector, fn ir.IrFunction, count Count)
 	if ir.takenAfter(fn, k: sel.irAt) != count then panic("backend: {sel.fnSymbol} does not take back the words that a call of it gives")
 	for i in 0 upto count 'words'
-		let word = fn.instrAt(try sel.irAt + 1 + i otherwise panic("backend: an instruction past memory")).dst
+		let word = fn.instrAt(try sel.irAt + 1 + i otherwise panic("backend: an instruction past memory")).requiredResult()
 		if table.itemAt(sel.readCount, at: ir.regIndex(word)) > 0 then sel.copy(vregOf(word), src: physOfNumber(wordResult(sel.arch, system: sel.system, index: i)))
 	end 'words'
 end 'takeWords'
@@ -1881,7 +1880,7 @@ function emitIsType(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 end 'emitIsType'
 
 function emitAlloc(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	sel.allocBox(fn, dst: vregOf(ins.dst), bytes: ir.allocBytes(ins), kind: ir.recordBoxKind, ty: ir.allocTy(fn, x: ins))
+	sel.allocBox(fn, dst: vregOf(ins.requiredResult()), bytes: ir.allocBytes(ins), kind: ir.recordBoxKind, ty: ir.allocTy(fn, x: ins))
 end 'emitAlloc'
 
 // emitCallRuntime calls a runtime entry. The entries that read the length of an array, a byte array or a string, read
@@ -1926,7 +1925,7 @@ function emitBoxWord(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, offse
 	let disp = imm32Of(offset)
 	let start = ir.callRuntimeArgsStart(ins)
 	if isStringResult(fn, ins: ins) 'string'
-		sel.loadString(ins.dst, base: argAt(fn, start: start, index: 0), disp: disp)
+		sel.loadString(ins.requiredResult(), base: argAt(fn, start: start, index: 0), disp: disp)
 		return
 	end 'string'
 	let result = sel.resultOf(ins)
@@ -1938,7 +1937,9 @@ function emitFreeze(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let value = fn.argAt(ir.callRuntimeArgsStart(ins))
 	sel.callLowered(rtCallOfOne(ir.Rt.rtFrozenFreeze), f: fn, inputs: CallInputs.value(PassedValue.reg(value)))
 	sel.takeResult(ins, float: false)
-	sel.storeSecondWord(fn, value: value, holder: ins.dst, offset: frozenSecondWordAt())
+	if isStringReg(fn, r: value) 'string'
+		sel.store(vregOf(ins.requiredResult()), disp: imm32Of(frozenSecondWordAt()), src: sel.secondOf(value))
+	end 'string'
 end 'emitFreeze'
 
 // emitBoxReply passes a reply's String in a box of its words, which the call is made for.
@@ -1955,7 +1956,7 @@ function emitBoxedString(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, c
 	let operands = OperandRun.make(ir.callRuntimeArgsStart(ins), count: ir.callRuntimeArgsCount(ins), floats: table.noArgs)
 	sel.callLowered(call, f: fn, inputs: CallInputs.operands(operands))
 	let box = sel.returned()
-	sel.loadString(ins.dst, base: box, disp: imm32Of(stringBytesOffset))
+	sel.loadString(ins.requiredResult(), base: box, disp: imm32Of(stringBytesOffset))
 	sel.callLowered(rtCallOfOne(ir.Rt.rtFree), f: fn, inputs: CallInputs.subject(box))
 end 'emitBoxedString'
 
@@ -2027,7 +2028,7 @@ function emitInPlace(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, entry
 	if keeps 'gives'
 		let result = sel.returned()
 		sel.reach(done, value: result, keeps: true)
-		sel.join(done, r: ins.dst)
+		sel.join(done, r: ins.requiredResult())
 	end 'gives' else 'none'
 		sel.grew(done)
 		sel.mir.writeBlock(done)
@@ -2042,7 +2043,7 @@ end 'emitInPlace'
 function storeOwnedLate(mutates sel Selector, fn ir.IrFunction, own ir.Instr, made MReg)
 	if own.op == ir.Opcode.opOwnAt 'place'
 		let selecting = sel.irAt
-		for k in placeAddressOf(fn, readCount: sel.readCount, first: fn.blockAt(sel.irBlock).first, own: sel.defOf(own.dst)) 'address'
+		for k in placeAddressOf(fn, readCount: sel.readCount, first: fn.blockAt(sel.irBlock).first, own: sel.defOf(own.requiredResult())) 'address'
 			if not table.itemAt(sel.latePlaces, at: k) then continue 'address'
 			sel.irAt = k
 			selectInstruction(sel, fn: fn, ins: fn.instrAt(k))
@@ -2140,7 +2141,7 @@ function placeAddressOf(fn ir.IrFunction, readCount project.CountList, first Cou
 		at = table.predecessor(at)
 		let x = fn.instrAt(at)
 		if ir.passedOver(x) then continue 'back'
-		if x.dst != wanted or table.itemAt(readCount, at: ir.regIndex(wanted)) != 1 then break
+		if not ir.definesResult(x, r: wanted) or table.itemAt(readCount, at: ir.regIndex(wanted)) != 1 then break
 		if x.op == ir.Opcode.opElemAddrAt 'element'
 			found.insert(0, value: at)
 			wanted = ir.elemAddrAtData(x)
@@ -2173,7 +2174,7 @@ end 'growsInPlace'
 function emitOwn(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	if isOwnedLater(fn, defs: sel.defs, own: sel.irAt, endAt: fn.blockAt(sel.irBlock).endAt) then return
 	let array = sel.ownInto(fn, ins: ins)
-	sel.copy(vregOf(ins.dst), src: array)
+	sel.copy(vregOf(ins.requiredResult()), src: array)
 end 'emitOwn'
 
 // emitElementAt is the address of an element of 1 shl shift bytes at an index below an array's length.
@@ -2307,13 +2308,13 @@ end 'emitServiceEnding'
 function emitClosure(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let index = ir.closureBody(fn, x: ins)
 	let stores = bodyClosureStores(fn, symbol: sel.fnSymbol, index: index, addressBytes: sel.u.data.addressBytes)
-	sel.closureBox(fn, box: vregOf(ins.dst), bytes: fn.bodyAt(index).received.layout().bytes, stores: stores, values: boxValues(fn, ins: ins))
+	sel.closureBox(fn, box: vregOf(ins.requiredResult()), bytes: fn.bodyAt(index).received.layout().bytes, stores: stores, values: boxValues(fn, ins: ins))
 end 'emitClosure'
 
 // emitFrameClosure makes a closure whose box is the function's frame boxes (framedClosureStores).
 function emitFrameClosure(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let index = ir.frameClosureBody(fn, x: ins)
-	let box = vregOf(ins.dst)
+	let box = vregOf(ins.requiredResult())
 	sel.frameAddressInto(box, disp: sel.frameAreaAt(ir.frameClosureBox(ins), bytes: ir.closureBoxBytes(fn, body: index)))
 	let stores = framedClosureStores(fn, symbol: sel.fnSymbol, index: index, lost: ir.rtSymbol(ir.Rt.rtFramedClosureLost), addressBytes: sel.u.data.addressBytes)
 	sel.fillBox(fn, box: box, stores: stores, values: boxValues(fn, ins: ins))
@@ -2335,12 +2336,12 @@ function emitBodyAddress(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	var symbol = bodySymbol(sel.fnSymbol, f: fn, index: index)
 	if isBehaviourBody(fn.bodyAt(index)) then symbol = thunkSymbol(symbol)
 	let code = sel.address(symbol)
-	sel.copy(vregOf(ins.dst), src: code)
+	sel.copy(vregOf(ins.requiredResult()), src: code)
 end 'emitBodyAddress'
 
 // emitBox makes an interface value: a box on the heap of the address of the table and the value.
 function emitBox(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let box = vregOf(ins.dst)
+	let box = vregOf(ins.requiredResult())
 	sel.allocBox(fn, dst: box, bytes: ifaceBoxBytes, kind: ir.interfaceValueBoxKind, ty: ir.boxTable(fn, x: ins).concrete)
 	sel.fillBox(fn, box: box, stores: ifaceStores(ir.boxTable(fn, x: ins).symbol), values: [ir.boxValue(ins)] as ir.RegList)
 end 'emitBox'
@@ -2355,7 +2356,7 @@ function emitWhen(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	// doors), as maxon's behaviour slab is outside its process totals; its thunk frees it through the same door.
 	var record as MReg
 	if lowering.posted() 'given'
-		record = vregOf(ins.dst)
+		record = vregOf(ins.requiredResult())
 	end 'given' else 'temp'
 		record = sel.newTemp()
 	end 'temp'
@@ -2364,7 +2365,7 @@ function emitWhen(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.fillBox(fn, box: record, stores: lowering.stores, values: lowering.values)
 	match lowering.acquire 'acquire'
 		acquire(call) then sel.callLowered(call, f: fn, inputs: CallInputs.subject(record))
-		parks(call) then parkRecord(sel, fn: fn, call: call, record: record, outcome: vregOf(ins.dst))
+		parks(call) then parkRecord(sel, fn: fn, call: call, record: record, outcome: vregOf(ins.requiredResult()))
 		posted then return
 	end 'acquire'
 end 'emitWhen'
@@ -2397,7 +2398,7 @@ end 'emitStart'
 function startCoroutine(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, lowering AsyncLowering)
 	sel.callLowered(lowering.create, f: fn, inputs: CallInputs.nothing)
 	sel.takeResult(ins, float: false)
-	let g = vregOf(ins.dst)
+	let g = vregOf(ins.requiredResult())
 	let record = match lowering.image 'image'
 		imaged(image) gives newCoroutineRecord(sel, fn: fn, g: g, image: image)
 		direct gives g
@@ -2457,7 +2458,7 @@ function emitCopyValue(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.mir.writeBlock(same)
 	sel.jumpWithString(done, bytes: vregOf(src), word: sel.secondOf(src))
 	sel.mir.writeBlock(done)
-	sel.addParamOf(ins.dst)
+	sel.addParamOf(ins.requiredResult())
 end 'emitCopyValue'
 
 // emitSwitch makes an indexed jump of a switch that Indexed is on, and otherwise compares the value with each case in turn, a
@@ -2765,7 +2766,7 @@ function selectInstruction(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 		arm64 then arm64SelectInstr(sel, fn: fn, ins: ins)
 		wasm32 then panic("backend: wasm32 has no selectInstruction")
 	end 'arch'
-	if (ins.op == ir.Opcode.opElemAddr or ins.op == ir.Opcode.opElemAddrAt) and fn.isPassedOn(ir.regIndex(ins.dst)) then markAddressesMade(sel, from: first)
+	if (ins.op == ir.Opcode.opElemAddr or ins.op == ir.Opcode.opElemAddrAt) and fn.isPassedOn(ir.regIndex(ins.requiredResult())) then markAddressesMade(sel, from: first)
 	// Each acquire rule ends in the load. Its destination can be a fresh temporary, and on x64 its form alone
 	// cannot distinguish it from an ordinary load.
 	if ins.op == ir.Opcode.opLoadAcquire then sel.dead.acquires.push(sel.mir.instrAt(table.predecessor(sel.mir.instrs.count())).a)

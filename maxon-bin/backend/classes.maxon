@@ -122,7 +122,7 @@ type ClassChoice
 		ir.instrWrites(x, out: reads)
 		for i in 0 upto reads.count() 'writes'
 			let r = try reads.get(i) otherwise panic("reads: index out of range")
-			self.wantsClass(r, float: floatResult and r == x.dst)
+			self.wantsClass(r, float: floatResult and ir.definesResult(x, r: r))
 		end 'writes'
 	end 'weighCall'
 
@@ -143,18 +143,18 @@ type ClassChoice
 			opLazyArg or
 			opLazyRead or
 			opLazyRelease then panic("backend: a lazy call that its expansion left")
-			opFBin then self.weighFloat(x.dst, left: ir.fBinLeft(x), right: ir.fBinRight(x))
-			opFUnary then self.wantsXmmBoth(x.dst, b: ir.fUnarySrc(x))
+			opFBin then self.weighFloat(x.requiredResult(), left: ir.fBinLeft(x), right: ir.fBinRight(x))
+			opFUnary then self.wantsXmmBoth(x.requiredResult(), b: ir.fUnarySrc(x))
 			opFCmp then self.wantsXmmBoth(ir.fCmpLeft(x), b: ir.fCmpRight(x))
-			opIntToFloat then self.weighConversion(x.dst, general: ir.intToFloatSrc(x))
-			opFloatToInt then self.weighConversion(ir.floatToIntSrc(x), general: x.dst)
-			opF32Bin then self.weighFloat(x.dst, left: ir.f32BinLeft(x), right: ir.f32BinRight(x))
-			opF32Unary then self.wantsXmmBoth(x.dst, b: ir.f32UnarySrc(x))
+			opIntToFloat then self.weighConversion(x.requiredResult(), general: ir.intToFloatSrc(x))
+			opFloatToInt then self.weighConversion(ir.floatToIntSrc(x), general: x.requiredResult())
+			opF32Bin then self.weighFloat(x.requiredResult(), left: ir.f32BinLeft(x), right: ir.f32BinRight(x))
+			opF32Unary then self.wantsXmmBoth(x.requiredResult(), b: ir.f32UnarySrc(x))
 			opF32Cmp then self.wantsXmmBoth(ir.f32CmpLeft(x), b: ir.f32CmpRight(x))
-			opIntToF32 then self.weighConversion(x.dst, general: ir.intToF32Src(x))
-			opF32ToInt then self.weighConversion(ir.f32ToIntSrc(x), general: x.dst)
-			opF32Widen then self.wantsXmmBoth(x.dst, b: ir.f32WidenSrc(x))
-			opF64Narrow then self.wantsXmmBoth(x.dst, b: ir.f64NarrowSrc(x))
+			opIntToF32 then self.weighConversion(x.requiredResult(), general: ir.intToF32Src(x))
+			opF32ToInt then self.weighConversion(ir.f32ToIntSrc(x), general: x.requiredResult())
+			opF32Widen then self.wantsXmmBoth(x.requiredResult(), b: ir.f32WidenSrc(x))
+			opF64Narrow then self.wantsXmmBoth(x.requiredResult(), b: ir.f64NarrowSrc(x))
 			opSelect then self.weighSelect(x)
 			opConst or
 			opLoadSlot or
@@ -167,7 +167,7 @@ type ClassChoice
 			opStoreByteAt then self.wantsGpr(ir.storeByteAtAddr(x))
 			opElemLoad then self.wantsGprBoth(ir.elemLoadArr(x), b: ir.elemLoadIndex(x))
 			opElemAt then self.wantsGprBoth(ir.elemAtData(x), b: ir.elemAtIndex(x))
-			opLoadParam then self.wantsPassed(f, r: x.dst, float: table.hasArg(f.floatParams, place: ir.loadParamParam(x), wide: f.wideArgs))
+			opLoadParam then self.wantsPassed(f, r: x.requiredResult(), float: table.hasArg(f.floatParams, place: ir.loadParamParam(x), wide: f.wideArgs))
 			opCall then self.weighCall(f, x: x, start: ir.callArgsStart(x), count: ir.callArgsCount(x))
 			opCallValue then self.weighCall(f, x: x, start: ir.callValueArgsStart(x), count: ir.callValueArgsCount(x))
 			opCallWitness then self.weighCall(f, x: x, start: ir.callWitnessArgsStart(x), count: ir.callWitnessArgsCount(x))
@@ -176,7 +176,7 @@ type ClassChoice
 			opVecFromWords then self.wantsGprBoth(ir.vecFromWordsLow(x), b: ir.vecFromWordsHigh(x))
 			opVecConst then self.wantsGprBoth(ir.vecConstLow(x), b: ir.vecConstHigh(x))
 			opVecWord or
-			opVecMatchMask then self.wantsGpr(x.dst)
+			opVecMatchMask then self.wantsGpr(x.requiredResult())
 			opVecZero or
 			opVecBin or
 			opVecShift or
@@ -289,9 +289,9 @@ type ClassChoice
 	// what reads them decides. Floats among them want xmm registers.
 	function weighSelect(mutates self, x ir.Instr)
 		self.wantsGpr(ir.selectCond(x))
-		self.join(x.dst, b: ir.selectIfTrue(x))
-		self.join(x.dst, b: ir.selectIfFalse(x))
-		if ir.selectKind(x) != ir.SelectKind.selectWord then self.weighFloat(x.dst, left: ir.selectIfTrue(x), right: ir.selectIfFalse(x))
+		self.join(x.requiredResult(), b: ir.selectIfTrue(x))
+		self.join(x.requiredResult(), b: ir.selectIfFalse(x))
+		if ir.selectKind(x) != ir.SelectKind.selectWord then self.weighFloat(x.requiredResult(), left: ir.selectIfTrue(x), right: ir.selectIfFalse(x))
 	end 'weighSelect'
 
 	// weighTerm joins each edge of block b's terminator with its target's parameters, and has what else the terminator

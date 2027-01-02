@@ -100,7 +100,7 @@ export type Copies
 		for b in 0 upto f.blocks.count() 'blocks'
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 				if f.instrAt(k).op == ir.Opcode.opCopy and not editor.isRemoved(k) 'copy'
-					let c = ir.regIndex(f.instrAt(k).dst)
+					let c = ir.regIndex(f.instrAt(k).requiredResult())
 					let x = ir.regIndex(ir.copySrc(f.instrAt(k)))
 					if not table.itemAt(involved, at: c) and not table.itemAt(involved, at: x) and (self.lent(f, k: k) or self.moved(f, k: k)) then self.replace(f, k: k)
 				end 'copy'
@@ -119,7 +119,7 @@ export type Copies
 		for k in 0 upto f.instrs.count() 'instrs'
 			let x = f.instrAt(k)
 			if x.op == ir.Opcode.opDrop and table.itemAt(data, at: ir.regIndex(ir.dropSrc(x))) then editor.remove(k)
-			if x.op == ir.Opcode.opCopy and table.itemAt(data, at: ir.regIndex(ir.copySrc(x))) then self.replaceBy(k, c: ir.regIndex(x.dst), x: self.copiedFrom(f, r: ir.regIndex(ir.copySrc(x))))
+			if x.op == ir.Opcode.opCopy and table.itemAt(data, at: ir.regIndex(ir.copySrc(x))) then self.replaceBy(k, c: ir.regIndex(x.requiredResult()), x: self.copiedFrom(f, r: ir.regIndex(ir.copySrc(x))))
 		end 'instrs'
 		return self.apply(f)
 	end 'elideStaticBoxes'
@@ -149,7 +149,7 @@ export type Copies
 
 	// replace removes the copy k, whose reads read what it copied.
 	function replace(mutates self, f ir.IrFunction, k Count)
-		self.replaceBy(k, c: ir.regIndex(f.instrAt(k).dst), x: ir.regIndex(ir.copySrc(f.instrAt(k))))
+		self.replaceBy(k, c: ir.regIndex(f.instrAt(k).requiredResult()), x: ir.regIndex(ir.copySrc(f.instrAt(k))))
 	end 'replace'
 
 	// replaceBy removes the copy k into c, whose reads read x.
@@ -267,7 +267,7 @@ export type Copies
 	// lent is whether the copy k is only lent and then dropped, with nothing on its paths to its drops that could change or
 	// free what it copied; where it is, its drops are removed.
 	function lent(mutates self, f ir.IrFunction, k Count) returns bool
-		let c = ir.regIndex(f.instrAt(k).dst)
+		let c = ir.regIndex(f.instrAt(k).requiredResult())
 		self.startWalk(k)
 		var seen = 0 as Count
 		var budget = maxLentWindow
@@ -297,7 +297,7 @@ export type Copies
 					if not cold then return false
 					spoiled = true
 				end 'changes'
-				if f.instrAt(j).op == ir.Opcode.opCopy then made.push(f.instrAt(j).dst)
+				if f.instrAt(j).op == ir.Opcode.opCopy then made.push(f.instrAt(j).requiredResult())
 				let fail = ir.failTarget(f.instrAt(j))
 				if fail != ir.noBlock and not self.enter(f, t: ir.blockIndex(fail)) then return false
 			end 'instrs'
@@ -322,7 +322,7 @@ export type Copies
 	function dataWeb(mutates self, f ir.IrFunction, k Count) returns bool
 		webStamp = table.successor(webStamp)
 		web.clear()
-		let c = ir.regIndex(f.instrAt(k).dst)
+		let c = ir.regIndex(f.instrAt(k).requiredResult())
 		if not self.copiesData(f, r: c) or not self.joinWeb(c) then return false
 		var at = 0 as Count
 		while at < web.count() 'members'
@@ -452,7 +452,7 @@ export type Copies
 				let y = f.instrAt(site)
 				let use = ir.operandUse(f, x: y, operand: ir.Operand.read(table.itemAt(readOperands, at: i)), calls: calls)
 				if use == ir.OperandUse.projects 'projects'
-					if ir.hasResult(y) and not derived.contains(y.dst) then derived.push(y.dst)
+					if ir.hasResult(y) and not derived.contains(y.requiredResult()) then derived.push(y.requiredResult())
 				end 'projects' else if inner and use != ir.OperandUse.reads 'other'
 					return false
 				end 'other'
@@ -520,7 +520,7 @@ export type Copies
 		if link == 0 then return false
 		let d = link - 1
 		let b = try blockOf.get(k) otherwise panic("blockOf: index out of range")
-		let c = ir.regIndex(f.instrAt(k).dst)
+		let c = ir.regIndex(f.instrAt(k).requiredResult())
 		if f.instrAt(d).op != ir.Opcode.opLoadField or (try blockOf.get(d) otherwise panic("blockOf: index out of range")) != b then return false
 		let base = ir.loadFieldObj(f.instrAt(d))
 		let field = table.successor(ir.loadFieldOffset(f.instrAt(d)))
@@ -558,7 +558,7 @@ export type Copies
 	// window's checks fail to, stay reads of the copy, which replace makes reads of the field's value. A path leaves b
 	// between the copy and j only by those checks, so the move dominates every other read.
 	function stateMove(mutates self, mutates f ir.IrFunction, k Count, j Count, b Count)
-		let c = ir.regIndex(f.instrAt(k).dst)
+		let c = ir.regIndex(f.instrAt(k).requiredResult())
 		let out = f.newRegLike(ir.regOf(c))
 		// A copy of the value moved is left a copy, as a copy of the copy is.
 		repl.push(out)

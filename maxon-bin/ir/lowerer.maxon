@@ -120,9 +120,12 @@ union LoweredValue
 		return self.hasValue() and self.required() == v
 	end 'holds'
 
-	function operand() returns Reg
-		return self.required() if self.hasValue() else noReg
-	end 'operand'
+	function destination() returns CallDestination
+		return match self 'result'
+			nothing gives CallDestination.discarded
+			value(r) gives CallDestination.received(r)
+		end 'result'
+	end 'destination'
 
 	function expression(mutates l Lowerer) returns Reg
 		return self.required() if self.hasValue() else konst(l, value: 0 as Word)
@@ -1155,7 +1158,7 @@ end 'slotKind'
 
 // regKind is the kind of a register of the function being lowered.
 function regKind(l Lowerer, v Reg) returns IrKind
-	return l.b.f.regAt(try v as Count otherwise panic("ir: a register that does not exist is read"))
+	return l.b.f.regAt(regIndex(v))
 end 'regKind'
 
 // slotForm and regForm are what a slot and a register of the function being lowered are made as.
@@ -1243,7 +1246,7 @@ function emit(mutates l Lowerer, consumes i Instr)
 			return
 		end 'names'
 	end 'store'
-	if i.op == Opcode.opFrameArea then l.areaRegs.insert(regIndex(i.dst), value: true)
+	if i.op == Opcode.opFrameArea then l.areaRegs.insert(regIndex(i.requiredResult()), value: true)
 	let block = l.cur
 	l.b.emit(block, i: i)
 end 'emit'
@@ -1554,7 +1557,8 @@ function emitCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	let first = LoweredValue.value(newFormReg(l, form: elementForm(p, ms: ms, tuple: retTy, index: 0))) if elements > 0 and dst.hasValue() else dst.clone()
 	let passed = wordArgs(l, p: p, ms: ms, callee: callee, args: args)
 	let held = holdLent(l, p: p, ms: ms, callee: callee, args: args, passed: passed)
-	let instr = l.b.call(first.operand(), target: callee, args: passed, area: area.operand(), err: err.operand(), sig: sig)
+	let storage = CallArea.provided(area.required()) if area.hasValue() else CallArea.none
+	let instr = l.b.call(first.destination(), target: callee, args: passed, area: storage, err: err, sig: sig)
 	emit(l, i: instr)
 	madeIn(l, v: first, area: area)
 	let taken = takeElements(l, p: p, ms: ms, tuple: retTy, first: first, count: elements)
@@ -1572,13 +1576,13 @@ function lendsInArea(l Lowerer, p ast.Project, ms ast.ModuleState, callee ast.Fu
 end 'lendsInArea'
 
 function emitCallRuntime(mutates l Lowerer, dst LoweredValue, symbol Rt, args RegList, routine ast.FuncID, lends bool = false)
-	let instr = runtimeCall(l, dst: dst.operand(), symbol: symbol, args: args, routine: routine, proven: false, lends: lends)
+	let instr = runtimeCall(l, dst: dst.destination(), symbol: symbol, args: args, routine: routine, proven: false, lends: lends)
 	emit(l, i: instr)
 end 'emitCallRuntime'
 
 function emitWhen(mutates l Lowerer, behaviour Count, serviceRecord Reg, captures RegList)
 	let record = serviceAddress(l, record: serviceRecord)
-	let instr = l.b.whenInstr(noReg, behaviour: behaviour, serviceRecord: record, captures: captures)
+	let instr = l.b.whenInstr(CallDestination.discarded, behaviour: behaviour, serviceRecord: record, captures: captures)
 	emit(l, i: instr)
 end 'emitWhen'
 

@@ -16,7 +16,7 @@ extension IrFunction
 	// makesConstant is whether x makes its register from its own operands alone. A Const of a String register makes no
 	// value: it is what a read of an empty slot gives.
 	function makesConstant(x Instr) returns bool
-		if x.op == Opcode.opConst then return self.kindAt(x.dst) != IrKind.kindString
+		if x.op == Opcode.opConst then return self.kindAt(x.requiredResult()) != IrKind.kindString
 		return x.op == Opcode.opStr or x.op == Opcode.opDatum or x.op == Opcode.opStrNiche
 	end 'makesConstant'
 end 'IrFunction'
@@ -33,7 +33,7 @@ export function constantDefinitions(f IrFunction, mutates defAt Array with Count
 	let places = f.removedConstants.count() + f.instrs.count()
 	for place in 0 upto places 'instrs'
 		let x = f.constantAt(place)
-		if f.makesConstant(x) then table.setItemAt(defAt, at: regIndex(x.dst), value: place)
+		if f.makesConstant(x) then table.setItemAt(defAt, at: regIndex(x.requiredResult()), value: place)
 	end 'instrs'
 	// A second pass, as the array's order need not put a TagWord after the instruction that defines its payload.
 	for place in 0 upto places 'words'
@@ -42,7 +42,7 @@ export function constantDefinitions(f IrFunction, mutates defAt Array with Count
 		let payload = table.itemAt(defAt, at: regIndex(tagWordPayload(x)))
 		if payload == notConstant then continue 'words'
 		let made = f.constantAt(payload)
-		if made.op == Opcode.opDatum or (made.op == Opcode.opConst and bitsOfWord(constValue(made)) == 0) then table.setItemAt(defAt, at: regIndex(x.dst), value: place)
+		if made.op == Opcode.opDatum or (made.op == Opcode.opConst and bitsOfWord(constValue(made)) == 0) then table.setItemAt(defAt, at: regIndex(x.requiredResult()), value: place)
 	end 'words'
 	// A pair, a String's two words as a StrMake makes them, whose second is a number (ast.UnionForm.unionPair): its first word
 	// may be none, which only the value of the word says.
@@ -50,7 +50,7 @@ export function constantDefinitions(f IrFunction, mutates defAt Array with Count
 		let x = f.constantAt(place)
 		if x.op != Opcode.opStrMake then continue 'pairs'
 		let word = table.itemAt(defAt, at: regIndex(strMakeWord(x)))
-		if word != notConstant and f.constantAt(word).op == Opcode.opConst then table.setItemAt(defAt, at: regIndex(x.dst), value: place)
+		if word != notConstant and f.constantAt(word).op == Opcode.opConst then table.setItemAt(defAt, at: regIndex(x.requiredResult()), value: place)
 	end 'pairs'
 end 'constantDefinitions'
 
@@ -93,13 +93,13 @@ export function keepConstants(mutates f IrFunction, removed Array with bool)
 	for k in 0 upto removed.count() 'instrs'
 		if not removed.get(k) then continue 'instrs'
 		let x = f.instrAt(k)
-		if not hasResult(x) or not regFlag(named, r: x.dst) then continue 'instrs'
+		if not hasResult(x) or not regFlag(named, r: x.requiredResult()) then continue 'instrs'
 		if x.op == Opcode.opTagWord 'word'
 			if not defined 'define'
 				constantDefinitions(f, defAt: defAt)
 				defined = true
 			end 'define'
-			if table.itemAt(defAt, at: regIndex(x.dst)) == notConstant then continue 'instrs'
+			if table.itemAt(defAt, at: regIndex(x.requiredResult())) == notConstant then continue 'instrs'
 		end 'word' else if not f.makesConstant(x) 'other'
 			continue 'instrs'
 		end 'other'
@@ -113,7 +113,7 @@ end 'keepConstants'
 function nameTagPayloads(f IrFunction, mutates named Array with bool)
 	for place in 0 upto f.removedConstants.count() + f.instrs.count() 'instrs'
 		let x = f.constantAt(place)
-		if x.op == Opcode.opTagWord and regFlag(named, r: x.dst) then setRegFlag(named, r: tagWordPayload(x))
+		if x.op == Opcode.opTagWord and regFlag(named, r: x.requiredResult()) then setRegFlag(named, r: tagWordPayload(x))
 	end 'instrs'
 end 'nameTagPayloads'
 

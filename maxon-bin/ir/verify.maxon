@@ -189,9 +189,9 @@ function deriveDefined(f IrFunction, from Derivation, join ParamJoin, mutates fl
 		for b in 0 upto f.blocks.count() 'blocks'
 			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
 				let x = f.instrAt(k)
-				if not hasResult(x) or regFlag(flags, r: x.dst) then continue 'instrs'
+				if not hasResult(x) or regFlag(flags, r: x.requiredResult()) then continue 'instrs'
 				if derives(f, x: x, from: from, join: join, flags: flags, calls: calls, reads: reads) 'derived'
-					setRegFlag(flags, r: x.dst)
+					setRegFlag(flags, r: x.requiredResult())
 					changed = true
 				end 'derived'
 			end 'instrs'
@@ -204,7 +204,7 @@ function clearDefined(f IrFunction, mutates flags Array with bool)
 	for b in 0 upto f.blocks.count() 'blocks'
 		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
 			let x = f.instrAt(k)
-			if hasResult(x) then try flags.set(regIndex(x.dst), value: false) otherwise panic("ir: a register past the function's")
+			if hasResult(x) then try flags.set(regIndex(x.requiredResult()), value: false) otherwise panic("ir: a register past the function's")
 		end 'instrs'
 	end 'blocks'
 end 'clearDefined'
@@ -707,14 +707,14 @@ type Verifier
 			let x = f.instrAt(k)
 			let op = x.op
 			if op == Opcode.opTagWord 'tag'
-				self.expectKind(f, k: k, r: x.dst, kind: IrKind.kindTagged)
+				self.expectKind(f, k: k, r: x.requiredResult(), kind: IrKind.kindTagged)
 				self.expectKind(f, k: k, r: tagWordPayload(x), kind: IrKind.kindManaged)
 			end 'tag' else if op == Opcode.opUntagWord 'untag'
 				self.expectKind(f, k: k, r: untagWordWord(x), kind: IrKind.kindTagged)
-				self.expectKind(f, k: k, r: x.dst, kind: IrKind.kindManaged)
+				self.expectKind(f, k: k, r: x.requiredResult(), kind: IrKind.kindManaged)
 			end 'untag' else if op == Opcode.opWordTag 'key'
 				self.expectKind(f, k: k, r: wordTagWord(x), kind: IrKind.kindTagged)
-				self.expectKind(f, k: k, r: x.dst, kind: IrKind.kindScalar)
+				self.expectKind(f, k: k, r: x.requiredResult(), kind: IrKind.kindScalar)
 			end 'key'
 		end 'instrs'
 	end 'checkTagWords'
@@ -729,7 +729,7 @@ type Verifier
 			if cond != IrKind.kindScalar and cond != IrKind.kindManaged then self.problem("instruction {k} selects by the {kindName(cond)} %{selectCond(x)}, and a condition is a word")
 			self.expectKind(f, k: k, r: selectIfTrue(x), kind: IrKind.kindScalar)
 			self.expectKind(f, k: k, r: selectIfFalse(x), kind: IrKind.kindScalar)
-			self.expectKind(f, k: k, r: x.dst, kind: IrKind.kindScalar)
+			self.expectKind(f, k: k, r: x.requiredResult(), kind: IrKind.kindScalar)
 		end 'instrs'
 	end 'checkSelects'
 
@@ -740,8 +740,8 @@ type Verifier
 			let x = f.instrAt(k)
 			if x.op != Opcode.opTakeAt then continue 'instrs'
 			self.expectKind(f, k: k, r: takeAtAddr(x), kind: IrKind.kindScalar)
-			self.expectKind(f, k: k, r: x.dst, kind: f.kindAt(takeAtSrc(x)))
-			if not owning(f.kindAt(x.dst)) then self.problem("instruction {k} takes the {kindName(f.kindAt(x.dst))} %{takeAtSrc(x)} out of a place, and only a value that may own something is moved")
+			self.expectKind(f, k: k, r: x.requiredResult(), kind: f.kindAt(takeAtSrc(x)))
+			if not owning(f.kindAt(x.requiredResult())) then self.problem("instruction {k} takes the {kindName(f.kindAt(x.requiredResult()))} %{takeAtSrc(x)} out of a place, and only a value that may own something is moved")
 		end 'instrs'
 	end 'checkTakes'
 
@@ -752,7 +752,7 @@ type Verifier
 			let x = f.instrAt(k)
 			if not makesOwned(x) then continue 'instrs'
 			self.expectKind(f, k: k, r: ownedArray(x), kind: IrKind.kindManaged)
-			self.expectKind(f, k: k, r: x.dst, kind: IrKind.kindManaged)
+			self.expectKind(f, k: k, r: x.requiredResult(), kind: IrKind.kindManaged)
 			if x.op == Opcode.opOwnSlot and f.slotAt(ownSlotSlot(x)) != IrKind.kindManaged then self.problem("instruction {k} makes the array of slot {ownSlotSlot(x)} its own, and the slot holds no managed value")
 		end 'instrs'
 	end 'checkOwned'
@@ -991,7 +991,7 @@ type Verifier
 			let x = f.instrAt(k)
 			let op = x.op
 			if op == Opcode.opVecLoad or op == Opcode.opVecZero 'result'
-				self.expectVector(f, k: k, r: x.dst)
+				self.expectVector(f, k: k, r: x.requiredResult())
 			end 'result' else if op == Opcode.opVecStore 'store'
 				self.expectVector(f, k: k, r: vecStoreSrc(x))
 			end 'store' else if op == Opcode.opVecWord 'word'
@@ -999,25 +999,25 @@ type Verifier
 			end 'word' else if op == Opcode.opVecMatchMask 'mask'
 				self.expectVector(f, k: k, r: vecMatchMaskSrc(x))
 			end 'mask' else if op == Opcode.opVecBin 'bin'
-				self.expectAlike(f, k: k, d: x.dst, a: vecBinLeft(x), b: vecBinRight(x))
+				self.expectAlike(f, k: k, d: x.requiredResult(), a: vecBinLeft(x), b: vecBinRight(x))
 			end 'bin' else if op == Opcode.opVecShift 'shift'
-				self.expectAlike(f, k: k, d: x.dst, a: vecShiftSrc(x), b: vecShiftSrc(x))
+				self.expectAlike(f, k: k, d: x.requiredResult(), a: vecShiftSrc(x), b: vecShiftSrc(x))
 			end 'shift' else if op == Opcode.opVecShuffleDwords 'dwords'
-				self.expectAlike(f, k: k, d: x.dst, a: vecShuffleDwordsSrc(x), b: vecShuffleDwordsSrc(x))
+				self.expectAlike(f, k: k, d: x.requiredResult(), a: vecShuffleDwordsSrc(x), b: vecShuffleDwordsSrc(x))
 			end 'dwords' else if op == Opcode.opVecAlignBytes 'align'
-				self.expectAlike(f, k: k, d: x.dst, a: vecAlignBytesHigh(x), b: vecAlignBytesLow(x))
+				self.expectAlike(f, k: k, d: x.requiredResult(), a: vecAlignBytesHigh(x), b: vecAlignBytesLow(x))
 			end 'align' else if op == Opcode.opVecBlendWords 'blend'
-				self.expectAlike(f, k: k, d: x.dst, a: vecBlendWordsLeft(x), b: vecBlendWordsRight(x))
+				self.expectAlike(f, k: k, d: x.requiredResult(), a: vecBlendWordsLeft(x), b: vecBlendWordsRight(x))
 			end 'blend' else if op == Opcode.opVecBlendDwords 'blendDwords'
-				self.expectKind(f, k: k, r: x.dst, kind: IrKind.kindVector256)
-				self.expectAlike(f, k: k, d: x.dst, a: vecBlendDwordsLeft(x), b: vecBlendDwordsRight(x))
+				self.expectKind(f, k: k, r: x.requiredResult(), kind: IrKind.kindVector256)
+				self.expectAlike(f, k: k, d: x.requiredResult(), a: vecBlendDwordsLeft(x), b: vecBlendDwordsRight(x))
 			end 'blendDwords' else if op == Opcode.opVecHalves 'halves'
-				self.expectKind(f, k: k, r: x.dst, kind: IrKind.kindVector256)
+				self.expectKind(f, k: k, r: x.requiredResult(), kind: IrKind.kindVector256)
 				self.expectKind(f, k: k, r: vecHalvesLow(x), kind: IrKind.kindVector)
 				self.expectKind(f, k: k, r: vecHalvesHigh(x), kind: IrKind.kindVector)
 			end 'halves' else if op == Opcode.opVecPermute128 'permute'
-				self.expectKind(f, k: k, r: x.dst, kind: IrKind.kindVector256)
-				self.expectAlike(f, k: k, d: x.dst, a: vecPermute128Left(x), b: vecPermute128Right(x))
+				self.expectKind(f, k: k, r: x.requiredResult(), kind: IrKind.kindVector256)
+				self.expectAlike(f, k: k, d: x.requiredResult(), a: vecPermute128Left(x), b: vecPermute128Right(x))
 			end 'permute'
 		end 'instrs'
 	end 'checkVectors'
@@ -1041,7 +1041,7 @@ type Verifier
 
 	// regOk is whether a register is one of the function's, which a problem names if it is not.
 	function regOk(mutates self, f IrFunction, r Reg, block Count) returns bool
-		if r < 0 or regIndex(r) >= f.regs.count() 'outside'
+		if regIndex(r) >= f.regs.count() 'outside'
 			self.problem("b{block} names %{r}, which the function does not have")
 			return false
 		end 'outside'
@@ -1163,6 +1163,28 @@ type Verifier
 		if not fits then self.problem("{what} {count} words, which are not the {plan.registers()} of the declaration, in their order")
 	end 'expectWords'
 
+	function registersOk(mutates self, x Instr, k Count) returns bool
+		if not registerOperandsFit(x) 'operand'
+			self.problem("instruction {k} has a register operand outside the register range")
+			return false
+		end 'operand'
+		let kind = resultOf(x.op)
+		let received = (x.flags and flagReceived) != 0
+		if received and kind != ResultKind.optional 'unexpected'
+			self.problem("instruction {k} marks a fixed result as optional")
+			return false
+		end 'unexpected'
+		if x.resultBits > (i32.max as ResultBits) 'wide'
+			self.problem("instruction {k} has a result outside the register range")
+			return false
+		end 'wide'
+		if kind != ResultKind.value and not received and x.resultBits != 0 'unused'
+			self.problem("instruction {k} has a nonzero result word without a destination")
+			return false
+		end 'unused'
+		return true
+	end 'registersOk'
+
 	// checkShape checks that every block, register and argument that the function names is there and that every edge
 	// passes what its target takes; the analyses after it index by them.
 	function checkShape(mutates self, f IrFunction) returns bool
@@ -1179,6 +1201,7 @@ type Verifier
 			end 'params'
 			if not self.regsOk(f, regs: params, block: b) then ok = false
 			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
+				if not self.registersOk(f.instrAt(k), k: k) then return false
 				var regs = RegList.create(0)
 				instrReads(f, x: f.instrAt(k), out: regs)
 				instrWrites(f.instrAt(k), out: regs)

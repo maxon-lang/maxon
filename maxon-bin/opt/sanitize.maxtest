@@ -127,10 +127,10 @@ function expectTestedSum(f ir.IrFunction, test Count, index ir.Reg, offset ir.Wo
 		return
 	end 'own'
 	for x in f.instrs 'instrs'
-		if x.dst != at then continue 'instrs'
+		if not ir.definesResult(x, r: at) then continue 'instrs'
 		if x.op != ir.Opcode.opBin or ir.binOp(x) != ir.BinOp.binAdd or ir.binLeft(x) != index then panic("{label}: the index tested is not a sum of the access's index")
 		for y in f.instrs 'constants'
-			if y.dst != ir.binRight(x) then continue 'constants'
+			if not ir.definesResult(y, r: ir.binRight(x)) then continue 'constants'
 			if y.op != ir.Opcode.opConst or ir.constValue(y) != offset then panic("{label}: the index tested is not the access's index plus {offset}")
 			return
 		end 'constants'
@@ -185,7 +185,7 @@ type ProvenCase
 		for i in 0 upto words 'words'
 			args.push(b.loadedParam(block, param: table.successor(i)))
 		end 'words'
-		let call = b.b.callRuntime(ir.noReg, symbol: symbol, args: args, routine: ast.noFunc, proven: true)
+		let call = b.b.callRuntime(ir.CallDestination.discarded, symbol: symbol, args: args, routine: ast.noFunc, proven: true)
 		b.b.emit(block, i: call)
 		let zero = b.konst(block, value: 0)
 		b.b.terminate(block, t: ir.newRet(zero))
@@ -212,7 +212,7 @@ type ProvenCase
 	function expectLength(at Count)
 		let limit = ir.boundsLength(table.itemAt(bounds, at: at))
 		for x in f.instrs 'instrs'
-			if x.dst != limit then continue 'instrs'
+			if not ir.definesResult(x, r: limit) then continue 'instrs'
 			if x.op != ir.Opcode.opLength or ir.lengthSrc(x) != table.itemAt(args, at: 0) then panic("{label}: {ir.opcodeName(x.op)} defines the limit, not the length of the collection")
 			return
 		end 'instrs'
@@ -223,10 +223,10 @@ type ProvenCase
 	function expectOneMore(at Count)
 		let limit = ir.boundsLength(table.itemAt(bounds, at: at))
 		for x in f.instrs 'instrs'
-			if x.dst != limit then continue 'instrs'
+			if not ir.definesResult(x, r: limit) then continue 'instrs'
 			if x.op != ir.Opcode.opBin or ir.binOp(x) != ir.BinOp.binAdd then panic("{label}: the limit of test {at} is no sum")
 			for y in f.instrs 'constants'
-				if y.dst == ir.binRight(x) and y.op == ir.Opcode.opConst and ir.constValue(y) == 1 then return
+				if ir.definesResult(y, r: ir.binRight(x)) and y.op == ir.Opcode.opConst and ir.constValue(y) == 1 then return
 			end 'constants'
 			panic("{label}: the limit of test {at} is not its bound and 1")
 		end 'instrs'
@@ -242,7 +242,7 @@ function reportedAccess(f ir.IrFunction, test ir.Instr, label String) returns St
 		if y.op != ir.Opcode.opCallRuntime then continue 'trap'
 		let name = f.argAt(table.successor(ir.callRuntimeArgsStart(y)))
 		for z in f.instrs 'names'
-			if z.dst == name and z.op == ir.Opcode.opStr then return ir.strText(f, x: z)
+			if ir.definesResult(z, r: name) and z.op == ir.Opcode.opStr then return ir.strText(f, x: z)
 		end 'names'
 	end 'trap'
 	panic("{label}: a trap that names no access")
@@ -262,7 +262,7 @@ test 'the sanitizer tests the collection of a proven pop not empty'
 	c.expectLength(0)
 	let zero = ir.boundsIndex(table.itemAt(c.bounds, at: 0))
 	for x in c.f.instrs 'instrs'
-		if x.dst != zero then continue 'instrs'
+		if not ir.definesResult(x, r: zero) then continue 'instrs'
 		if x.op != ir.Opcode.opConst or ir.constValue(x) != 0 then panic("pop: the index tested is not 0")
 	end 'instrs'
 end 'the sanitizer tests the collection of a proven pop not empty'
@@ -496,8 +496,8 @@ function testedOp(read Read) returns ir.Opcode
 end 'testedOp'
 
 // callIn ends block's instructions in a call of the runtime entry symbol on args, which gives dst.
-function callIn(mutates b ir.BpFn, block ir.BlockID, dst CallReceiver, symbol ir.Rt, args ir.RegList)
-	let call = b.b.callRuntime(try dst.received() otherwise ir.noReg, symbol: symbol, args: args, routine: ast.noFunc, proven: false)
+function callIn(mutates b ir.BpFn, block ir.BlockID, dst ir.CallDestination, symbol ir.Rt, args ir.RegList)
+	let call = b.b.callRuntime(dst, symbol: symbol, args: args, routine: ast.noFunc, proven: false)
 	b.b.emit(block, i: call)
 end 'callIn'
 
@@ -534,7 +534,7 @@ function readBuilt(read Read) returns ReadBuilt
 	let data = b.b.f.newAddress()
 	b.b.emit(block, i: ir.newBuffer(data, src: box))
 	let value = b.b.f.newAddress() if read == Read.recordAddress else b.b.f.newReg(kindRead(read))
-	var result = CallReceiver.register(value)
+	var result = ir.CallDestination.received(value)
 	var address = ExpectedAddress.register(at)
 	if read == Read.field or read == Read.stringField or read == Read.taggedField 'field'
 		b.b.emit(block, i: ir.newLoadField(value, obj: box, offset: 8, place: ir.rawWordAccessOf(kindRead(read))))
@@ -562,7 +562,7 @@ function readBuilt(read Read) returns ReadBuilt
 		b.b.emit(block, i: ir.newLength(value, src: box, of: ir.Collection.collectionArray))
 		address = ExpectedAddress.field(box, offset: ast.arrayLengthOffset)
 	end 'length' else if read == Read.buffer 'buffer'
-		result = CallReceiver.register(data)
+		result = ir.CallDestination.received(data)
 		address = ExpectedAddress.field(box, offset: ast.arrayDataOffset)
 	end 'buffer' else if read == Read.element or read == Read.stringElement 'element'
 		let shift = ir.wordElementShift if read == Read.element else ir.stringElementShift
@@ -582,15 +582,15 @@ function readBuilt(read Read) returns ReadBuilt
 	end 'frozen' else if read == Read.droppedPlace 'dropped'
 		let ty = stringTypeIn(b.b.f, p: p)
 		b.b.emit(block, i: ir.newDropAt(at, ty: ty))
-		result = CallReceiver.omitted
+		result = ir.CallDestination.discarded
 	end 'dropped' else if read == Read.calledValue 'closure'
-		let sig = ir.signatureAsMade(b.b.f, holder: box, args: noArgs(), dst: value)
-		let call = b.b.callValueInstr(value, target: box, args: noArgs(), sig: sig, owns: table.noArgs)
+		let sig = ir.signatureAsMade(b.b.f, holder: box, args: noArgs(), dst: ir.CallDestination.received(value))
+		let call = b.b.callValueInstr(ir.CallDestination.received(value), target: box, args: noArgs(), sig: sig, owns: table.noArgs)
 		b.b.emit(block, i: call)
 		address = ExpectedAddress.field(box, offset: 0)
 	end 'closure' else if read == Read.calledMethod 'method'
-		let sig = ir.signatureAsMade(b.b.f, holder: box, args: noArgs(), dst: value)
-		let call = b.b.callWitness(value, conv: ir.ReceiverConv.receiverLent, slot: 0, recv: box, args: noArgs(), err: ir.noReg, sig: sig, owns: table.noArgs, lends: false)
+		let sig = ir.signatureAsMade(b.b.f, holder: box, args: noArgs(), dst: ir.CallDestination.received(value))
+		let call = b.b.callWitness(ir.CallDestination.received(value), conv: ir.ReceiverConv.receiverLent, slot: 0, recv: box, args: noArgs(), err: ir.CallError.none, sig: sig, owns: table.noArgs, lends: false)
 		b.b.emit(block, i: call)
 		address = ExpectedAddress.field(box, offset: 0)
 	end 'method' else if read == Read.testedType 'typeTest'
@@ -602,15 +602,15 @@ function readBuilt(read Read) returns ReadBuilt
 		callIn(b, block: block, dst: result, symbol: ir.Rt.rtRecsElem, args: [box, index, bytes])
 		address = ExpectedAddress.field(box, offset: ast.arrayLengthOffset)
 	end 'record' else if read == Read.byteWrite 'write'
-		result = CallReceiver.omitted
+		result = ir.CallDestination.discarded
 		callIn(b, block: block, dst: result, symbol: ir.Rt.rtBytesInsert, args: [box, index, at])
 		address = ExpectedAddress.field(box, offset: ast.arrayLengthOffset)
 	end 'write' else 'none'
 		panic("no function makes the read {read.name}")
 	end 'none'
 	match result 'result'
-		omitted then b.returnsConstant(block, value: 0)
-		register(r) then used(b, block: block, r: r)
+		discarded then b.returnsConstant(block, value: 0)
+		received(r) then used(b, block: block, r: r)
 	end 'result'
 	let f = sanitizedOf(b, p: p, label: read.name)
 	// An operation whose code loads a word itself is preceded by a load of it.
@@ -639,7 +639,7 @@ end 'blockHolding'
 // definitionIn is the instruction of block b of f that defines r.
 function definitionIn(f ir.IrFunction, b Count, r ir.Reg, label String) returns ir.Instr
 	for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
-		if f.instrAt(k).dst == r then return f.instrAt(k).clone()
+		if ir.definesResult(f.instrAt(k), r: r) then return f.instrAt(k).clone()
 	end 'instrs'
 	panic("{label}: b{b} does not define %{r}:\n{ir.panicName(f)}")
 end 'definitionIn'
@@ -659,7 +659,7 @@ end 'Checked'
 // that goes on.
 function expectReadTested(p ast.Project, f ir.IrFunction, load Count, width ir.RawWidth, label String) returns Checked
 	let b = blockHolding(f, k: load, label: label)
-	let value = f.instrAt(load).dst
+	let value = f.instrAt(load).requiredResult()
 	var word = value
 	var reads = ir.RegList.create(0)
 	for k in table.successor(load) upto f.blockAt(b).endAt 'after'
@@ -669,7 +669,7 @@ function expectReadTested(p ast.Project, f ir.IrFunction, load Count, width ir.R
 		if not reads.contains(value) then continue 'after'
 		let view = x.op == ir.Opcode.opStrPtr or x.op == ir.Opcode.opUntagWord or (x.op == ir.Opcode.opVecWord and ir.vecWordLane(x) == 0)
 		if view 'first'
-			word = x.dst
+			word = x.requiredResult()
 		end 'first' else if x.op != ir.Opcode.opCmp 'use'
 			panic("{label}: {ir.opcodeName(x.op)} reads the value before its test:\n{orderedText(p, f: f)}")
 		end 'use'

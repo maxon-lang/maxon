@@ -268,8 +268,8 @@ export type Rotator
 	function copyable(f ir.IrFunction, k Count) returns bool
 		let m = motionOf(f.instrAt(k))
 		if not (m == Motion.constant or m == Motion.address or m == Motion.pure or m == Motion.divides or m == Motion.read or m == Motion.counts) then return false
-		let dst = f.instrAt(k).dst
-		return not ir.hasResult(f.instrAt(k)) or not (try readElsewhere.get(ir.regIndex(dst)) otherwise panic("readElsewhere: index out of range"))
+		let dst = try ir.instrDef(f.instrAt(k)) otherwise return true
+		return not (try readElsewhere.get(ir.regIndex(dst)) otherwise panic("readElsewhere: index out of range"))
 	end 'copyable'
 
 	// oneWayIn is whether one edge enters segment s.
@@ -476,8 +476,8 @@ export type Rotator
 			end 'definitions'
 		end 'params'
 		for k in f.blockAt(hb).first upto f.blockAt(hb).endAt 'computed'
-			let dst = f.instrAt(k).dst
-			if not ir.hasResult(f.instrAt(k)) or motionOf(f.instrAt(k)) == Motion.constant then continue 'computed'
+			let dst = try ir.instrDef(f.instrAt(k)) otherwise continue 'computed'
+			if motionOf(f.instrAt(k)) == Motion.constant then continue 'computed'
 			var e = definitions.firstOf(dst)
 			while e != ir.noDefinition 'definitions'
 				if f.debugAt(e).block != hb then ir.endValue(f, i: e)
@@ -556,8 +556,7 @@ export type Rotator
 		end 'params'
 		copied.clear()
 		for k in f.blockAt(hb).first upto f.blockAt(hb).endAt 'defs'
-			let dst = f.instrAt(k).dst
-			if ir.hasResult(f.instrAt(k)) 'value'
+			if let dst = try ir.instrDef(f.instrAt(k)) 'value'
 				let fresh = self.newRegLike(f, r: dst)
 				try names.set(ir.regIndex(dst), value: fresh) otherwise panic("names: index out of range")
 				copied.push(dst)
@@ -566,7 +565,9 @@ export type Rotator
 		regs.clear()
 		for k in f.blockAt(hb).first upto f.blockAt(hb).endAt 'copy'
 			var x = ir.renamedCopy(f, x: f.instrAt(k).clone(), names: names)
-			if ir.hasResult(x) then x.dst = table.itemAt(names, at: ir.regIndex(x.dst))
+			if let dst = try ir.instrDef(x) 'defined'
+				x.replaceResult(table.itemAt(names, at: ir.regIndex(dst)))
+			end 'defined'
 			ir.instrReads(f, x: x, out: regs)
 			editor.append(latch, x: x, span: ir.spanAt(f, k: k))
 		end 'copy'

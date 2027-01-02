@@ -1770,10 +1770,10 @@ function arm64Rule20(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retur
 	return true
 end 'arm64Rule20'
 
-// arm64.rules:21: (const [c]) && sel.inXmm(ins.dst) and arm64HoldsFloatImmediate(c) => (FmovDImm r [arm64FloatImmediate(c)])
+// arm64.rules:21: (const [c]) && sel.inXmm(ins.requiredResult()) and arm64HoldsFloatImmediate(c) => (FmovDImm r [arm64FloatImmediate(c)])
 function arm64Rule21(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) returns bool
 	let vC = ir.constValue(ins)
-	if not (sel.inXmm(ins.dst) and arm64HoldsFloatImmediate(vC)) then return false
+	if not (sel.inXmm(ins.requiredResult()) and arm64HoldsFloatImmediate(vC)) then return false
 	let i1 = try (arm64FloatImmediate(vC)) as Arm64Imm8 otherwise panic("backend: a value of arm64.rules:21 does not fit Arm64Imm8")
 	let t2 = sel.resultOf(ins)
 	var mi3 = newArm64Target(Arm64Form.fmovDImm, a: t2, b: noMReg, c: noMReg, aux: 0, imm: i1 as FullRangeInt)
@@ -1781,20 +1781,20 @@ function arm64Rule21(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retur
 	return true
 end 'arm64Rule21'
 
-// arm64.rules:22: (const [0]) && sel.inXmm(ins.dst) => (FmovDX r sp)
+// arm64.rules:22: (const [0]) && sel.inXmm(ins.requiredResult()) => (FmovDX r sp)
 function arm64Rule22(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) returns bool
 	if ir.constValue(ins) != 0 then return false
-	if not (sel.inXmm(ins.dst)) then return false
+	if not (sel.inXmm(ins.requiredResult())) then return false
 	let t1 = sel.resultOf(ins)
 	var mi2 = newArm64Target(Arm64Form.fmovDX, a: t1, b: arm64PhysReg(target.Arm64Register.sp), c: noMReg, aux: 0, imm: 0)
 	sel.emit(mi2)
 	return true
 end 'arm64Rule22'
 
-// arm64.rules:23: (const [c]) && sel.inXmm(ins.dst) => (Adrp t [sel.floatRef(c)]) (LdrDPageOff r t [sel.floatRef(c)])
+// arm64.rules:23: (const [c]) && sel.inXmm(ins.requiredResult()) => (Adrp t [sel.floatRef(c)]) (LdrDPageOff r t [sel.floatRef(c)])
 function arm64Rule23(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) returns bool
 	let vC = ir.constValue(ins)
-	if not (sel.inXmm(ins.dst)) then return false
+	if not (sel.inXmm(ins.requiredResult())) then return false
 	let r1 = sel.floatRef(vC)
 	let t2 = sel.newTemp()
 	var mi3 = newArm64Target(Arm64Form.adrp, a: t2, b: noMReg, c: noMReg, aux: 0, imm: 0)
@@ -1990,10 +1990,12 @@ function arm64Rule42(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retur
 	return true
 end 'arm64Rule42'
 
-// arm64.rules:43: (loadSlot [n]) && sel.inXmm(ins.dst) and arm64LdrDOffHolds(slotOffset(sel, slot: n) as FullRangeInt) => (LdrDOff r x29 [slotOffset(sel, slot: n)])
+// arm64.rules:43: (loadSlot [n]) && sel.inXmm(ins.requiredResult()) and arm64LdrDOffHolds(slotOffset(sel, slot: n) as FullRangeInt) => (LdrDOff r x29 [slotOffset(sel, slot: n)])
 function arm64Rule43(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) returns bool
 	let vN = ir.loadSlotSlot(ins)
-	if not (sel.inXmm(ins.dst) and arm64LdrDOffHolds(slotOffset(sel, slot: vN) as FullRangeInt)) then return false
+	if not (sel.inXmm(ins.requiredResult()) and arm64LdrDOffHolds(slotOffset(sel, slot: vN) as FullRangeInt)) 'm1'
+		return false
+	end 'm1'
 	let t1 = sel.resultOf(ins)
 	var mi2 = newArm64Target(Arm64Form.ldrDOff, a: t1, b: arm64PhysReg(target.Arm64Register.x29), c: noMReg, aux: (slotOffset(sel, slot: vN)) as Imm32, imm: 0)
 	sel.emit(mi2)
@@ -2149,11 +2151,11 @@ function arm64Rule67(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retur
 	return true
 end 'arm64Rule67'
 
-// arm64.rules:68: (loadField obj [off]) && sel.inXmm(ins.dst) and arm64LdrDOffHolds(arm64Disp(off)) => (LdrDOff r obj [off])
+// arm64.rules:68: (loadField obj [off]) && sel.inXmm(ins.requiredResult()) and arm64LdrDOffHolds(arm64Disp(off)) => (LdrDOff r obj [off])
 function arm64Rule68(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) returns bool
 	let vObj = ir.loadFieldObj(ins)
 	let vOff = ir.loadFieldOffset(ins)
-	if not (sel.inXmm(ins.dst) and arm64LdrDOffHolds(arm64Disp(vOff))) then return false
+	if not (sel.inXmm(ins.requiredResult()) and arm64LdrDOffHolds(arm64Disp(vOff))) then return false
 	let t1 = sel.resultOf(ins)
 	var mi2 = newArm64Target(Arm64Form.ldrDOff, a: t1, b: vregOf(vObj), c: noMReg, aux: try (vOff) as Imm32 otherwise panic("backend: a value of arm64.rules:68 does not fit Imm32"), imm: 0)
 	sel.emit(mi2)
@@ -2223,7 +2225,7 @@ function arm64Rule75(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retur
 	return true
 end 'arm64Rule75'
 
-// arm64.rules:78: (loadAt a:(fieldAddr obj [off])) && arm64LdrDOffHolds(arm64Disp(off)) and sel.fuses(fn, r: a) and sel.inXmm(ins.dst) => (LdrDOff r obj [off])
+// arm64.rules:78: (loadAt a:(fieldAddr obj [off])) && arm64LdrDOffHolds(arm64Disp(off)) and sel.fuses(fn, r: a) and sel.inXmm(ins.requiredResult()) => (LdrDOff r obj [off])
 function arm64Rule78(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) returns bool
 	let reg1 = ir.loadAtAddr(ins)
 	let vA = reg1
@@ -2232,14 +2234,16 @@ function arm64Rule78(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retur
 	let ins3 = fn.instrAt(def2)
 	let vObj = ir.fieldAddrObj(ins3)
 	let vOff = ir.fieldAddrOffset(ins3)
-	if not (arm64LdrDOffHolds(arm64Disp(vOff)) and sel.fuses(fn, r: vA) and sel.inXmm(ins.dst)) then return false
+	if not (arm64LdrDOffHolds(arm64Disp(vOff)) and sel.fuses(fn, r: vA) and sel.inXmm(ins.requiredResult())) 'm2'
+		return false
+	end 'm2'
 	let t4 = sel.resultOf(ins)
 	var mi5 = newArm64Target(Arm64Form.ldrDOff, a: t4, b: vregOf(vObj), c: noMReg, aux: try (vOff) as Imm32 otherwise panic("backend: a value of arm64.rules:78 does not fit Imm32"), imm: 0)
 	sel.emit(mi5)
 	return true
 end 'arm64Rule78'
 
-// arm64.rules:79: (loadAt a:(fieldAddr obj [off])) && arm64Ldr64OffHolds(arm64Disp(off)) and sel.fuses(fn, r: a) and not sel.inXmm(ins.dst) => (Ldr64Off r obj [off])
+// arm64.rules:79: (loadAt a:(fieldAddr obj [off])) && arm64Ldr64OffHolds(arm64Disp(off)) and sel.fuses(fn, r: a) and not sel.inXmm(ins.requiredResult()) => (Ldr64Off r obj [off])
 function arm64Rule79(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) returns bool
 	let reg1 = ir.loadAtAddr(ins)
 	let vA = reg1
@@ -2248,14 +2252,16 @@ function arm64Rule79(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retur
 	let ins3 = fn.instrAt(def2)
 	let vObj = ir.fieldAddrObj(ins3)
 	let vOff = ir.fieldAddrOffset(ins3)
-	if not (arm64Ldr64OffHolds(arm64Disp(vOff)) and sel.fuses(fn, r: vA) and not sel.inXmm(ins.dst)) then return false
+	if not (arm64Ldr64OffHolds(arm64Disp(vOff)) and sel.fuses(fn, r: vA) and not sel.inXmm(ins.requiredResult())) 'm2'
+		return false
+	end 'm2'
 	let t4 = sel.resultOf(ins)
 	var mi5 = newArm64Target(Arm64Form.ldr64Off, a: t4, b: vregOf(vObj), c: noMReg, aux: try (vOff) as Imm32 otherwise panic("backend: a value of arm64.rules:79 does not fit Imm32"), imm: 0)
 	sel.emit(mi5)
 	return true
 end 'arm64Rule79'
 
-// arm64.rules:80: (loadAt a:(bin.add.!checked x (const [c]))) && arm64LdrDOffHolds(c as FullRangeInt) and sel.fuses(fn, r: a) and sel.inXmm(ins.dst) => (LdrDOff r x [c])
+// arm64.rules:80: (loadAt a:(bin.add.!checked x (const [c]))) && arm64LdrDOffHolds(c as FullRangeInt) and sel.fuses(fn, r: a) and sel.inXmm(ins.requiredResult()) => (LdrDOff r x [c])
 function arm64Rule80(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) returns bool
 	let reg1 = ir.loadAtAddr(ins)
 	let vA = reg1
@@ -2270,14 +2276,16 @@ function arm64Rule80(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retur
 	let def5 = sel.defOf(reg4)
 	let ins6 = fn.instrAt(def5)
 	let vC = ir.constValue(ins6)
-	if not (arm64LdrDOffHolds(vC as FullRangeInt) and sel.fuses(fn, r: vA) and sel.inXmm(ins.dst)) then return false
+	if not (arm64LdrDOffHolds(vC as FullRangeInt) and sel.fuses(fn, r: vA) and sel.inXmm(ins.requiredResult())) 'm5'
+		return false
+	end 'm5'
 	let t7 = sel.resultOf(ins)
 	var mi8 = newArm64Target(Arm64Form.ldrDOff, a: t7, b: vregOf(vX), c: noMReg, aux: try (vC) as Imm32 otherwise panic("backend: a value of arm64.rules:80 does not fit Imm32"), imm: 0)
 	sel.emit(mi8)
 	return true
 end 'arm64Rule80'
 
-// arm64.rules:80: (loadAt a:(bin.add.!checked x (const [c]))) && arm64LdrDOffHolds(c as FullRangeInt) and sel.fuses(fn, r: a) and sel.inXmm(ins.dst) => (LdrDOff r x [c])
+// arm64.rules:80: (loadAt a:(bin.add.!checked x (const [c]))) && arm64LdrDOffHolds(c as FullRangeInt) and sel.fuses(fn, r: a) and sel.inXmm(ins.requiredResult()) => (LdrDOff r x [c])
 // with the operands swapped: (loadAt a:(bin.add.!checked (const [c]) x))
 function arm64Rule80v2(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) returns bool
 	let reg1 = ir.loadAtAddr(ins)
@@ -2293,14 +2301,16 @@ function arm64Rule80v2(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) ret
 	let ins6 = fn.instrAt(def5)
 	let vC = ir.constValue(ins6)
 	let vX = ir.binRight(ins3)
-	if not (arm64LdrDOffHolds(vC as FullRangeInt) and sel.fuses(fn, r: vA) and sel.inXmm(ins.dst)) then return false
+	if not (arm64LdrDOffHolds(vC as FullRangeInt) and sel.fuses(fn, r: vA) and sel.inXmm(ins.requiredResult())) 'm5'
+		return false
+	end 'm5'
 	let t7 = sel.resultOf(ins)
 	var mi8 = newArm64Target(Arm64Form.ldrDOff, a: t7, b: vregOf(vX), c: noMReg, aux: try (vC) as Imm32 otherwise panic("backend: a value of arm64.rules:80 does not fit Imm32"), imm: 0)
 	sel.emit(mi8)
 	return true
 end 'arm64Rule80v2'
 
-// arm64.rules:81: (loadAt a:(bin.add.!checked x (const [c]))) && arm64Ldr64OffHolds(c as FullRangeInt) and sel.fuses(fn, r: a) and not sel.inXmm(ins.dst) => (Ldr64Off r x [c])
+// arm64.rules:81: (loadAt a:(bin.add.!checked x (const [c]))) && arm64Ldr64OffHolds(c as FullRangeInt) and sel.fuses(fn, r: a) and not sel.inXmm(ins.requiredResult()) => (Ldr64Off r x [c])
 function arm64Rule81(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) returns bool
 	let reg1 = ir.loadAtAddr(ins)
 	let vA = reg1
@@ -2315,7 +2325,7 @@ function arm64Rule81(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retur
 	let def5 = sel.defOf(reg4)
 	let ins6 = fn.instrAt(def5)
 	let vC = ir.constValue(ins6)
-	if not (arm64Ldr64OffHolds(vC as FullRangeInt) and sel.fuses(fn, r: vA) and not sel.inXmm(ins.dst)) 'm5'
+	if not (arm64Ldr64OffHolds(vC as FullRangeInt) and sel.fuses(fn, r: vA) and not sel.inXmm(ins.requiredResult())) 'm5'
 		return false
 	end 'm5'
 	let t7 = sel.resultOf(ins)
@@ -2324,7 +2334,7 @@ function arm64Rule81(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retur
 	return true
 end 'arm64Rule81'
 
-// arm64.rules:81: (loadAt a:(bin.add.!checked x (const [c]))) && arm64Ldr64OffHolds(c as FullRangeInt) and sel.fuses(fn, r: a) and not sel.inXmm(ins.dst) => (Ldr64Off r x [c])
+// arm64.rules:81: (loadAt a:(bin.add.!checked x (const [c]))) && arm64Ldr64OffHolds(c as FullRangeInt) and sel.fuses(fn, r: a) and not sel.inXmm(ins.requiredResult()) => (Ldr64Off r x [c])
 // with the operands swapped: (loadAt a:(bin.add.!checked (const [c]) x))
 function arm64Rule81v2(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) returns bool
 	let reg1 = ir.loadAtAddr(ins)
@@ -2340,7 +2350,7 @@ function arm64Rule81v2(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) ret
 	let ins6 = fn.instrAt(def5)
 	let vC = ir.constValue(ins6)
 	let vX = ir.binRight(ins3)
-	if not (arm64Ldr64OffHolds(vC as FullRangeInt) and sel.fuses(fn, r: vA) and not sel.inXmm(ins.dst)) 'm5'
+	if not (arm64Ldr64OffHolds(vC as FullRangeInt) and sel.fuses(fn, r: vA) and not sel.inXmm(ins.requiredResult())) 'm5'
 		return false
 	end 'm5'
 	let t7 = sel.resultOf(ins)
@@ -2891,7 +2901,7 @@ function arm64Rule95(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retur
 	return true
 end 'arm64Rule95'
 
-// arm64.rules:98: (loadAt a:(elemAddr arr i [s])) && s == wordBytes and sel.fuses(fn, r: a) and sel.inXmm(ins.dst) => (Ldr64Off d arr [arrayDataOffset]) (LdrDIdx r d i)
+// arm64.rules:98: (loadAt a:(elemAddr arr i [s])) && s == wordBytes and sel.fuses(fn, r: a) and sel.inXmm(ins.requiredResult()) => (Ldr64Off d arr [arrayDataOffset]) (LdrDIdx r d i)
 function arm64Rule98(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) returns bool
 	let reg1 = ir.loadAtAddr(ins)
 	let vA = reg1
@@ -2901,7 +2911,7 @@ function arm64Rule98(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retur
 	let vArr = ir.elemAddrArr(ins3)
 	let vI = ir.elemAddrIndex(ins3)
 	let vS = ir.elemAddrStride(ins3)
-	if not (vS == wordBytes and sel.fuses(fn, r: vA) and sel.inXmm(ins.dst)) then return false
+	if not (vS == wordBytes and sel.fuses(fn, r: vA) and sel.inXmm(ins.requiredResult())) then return false
 	let t4 = sel.newTemp()
 	var mi5 = newArm64Target(Arm64Form.ldr64Off, a: t4, b: vregOf(vArr), c: noMReg, aux: (arrayDataOffset) as Imm32, imm: 0)
 	sel.emit(mi5)
@@ -2971,7 +2981,7 @@ function arm64Rule101(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retu
 	return true
 end 'arm64Rule101'
 
-// arm64.rules:105: (loadAt a:(elemAddrAt d (const [c]) [s] [0])) && s == wordBytes and wordElementFits(c) and arm64LdrDOffHolds(wordElementDisp(c) as FullRangeInt) and sel.fuses(fn, r: a) and sel.inXmm(ins.dst) => (LdrDOff r d [wordElementDisp(c)])
+// arm64.rules:105: (loadAt a:(elemAddrAt d (const [c]) [s] [0])) && s == wordBytes and wordElementFits(c) and arm64LdrDOffHolds(wordElementDisp(c) as FullRangeInt) and sel.fuses(fn, r: a) and sel.inXmm(ins.requiredResult()) => (LdrDOff r d [wordElementDisp(c)])
 function arm64Rule105(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) returns bool
 	let reg1 = ir.loadAtAddr(ins)
 	let vA = reg1
@@ -2986,7 +2996,7 @@ function arm64Rule105(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retu
 	let vC = ir.constValue(ins6)
 	let vS = ir.elemAddrAtStride(ins3)
 	if ir.elemAddrAtDisp(ins3) != 0 then return false
-	if not (vS == wordBytes and wordElementFits(vC) and arm64LdrDOffHolds(wordElementDisp(vC) as FullRangeInt) and sel.fuses(fn, r: vA) and sel.inXmm(ins.dst)) 'm4'
+	if not (vS == wordBytes and wordElementFits(vC) and arm64LdrDOffHolds(wordElementDisp(vC) as FullRangeInt) and sel.fuses(fn, r: vA) and sel.inXmm(ins.requiredResult())) 'm4'
 		return false
 	end 'm4'
 	let t7 = sel.resultOf(ins)
@@ -2995,7 +3005,7 @@ function arm64Rule105(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retu
 	return true
 end 'arm64Rule105'
 
-// arm64.rules:106: (loadAt a:(elemAddrAt d (const [c]) [s] [0])) && s == wordBytes and wordElementFits(c) and arm64Ldr64OffHolds(wordElementDisp(c) as FullRangeInt) and sel.fuses(fn, r: a) and not sel.inXmm(ins.dst) => (Ldr64Off r d [wordElementDisp(c)])
+// arm64.rules:106: (loadAt a:(elemAddrAt d (const [c]) [s] [0])) && s == wordBytes and wordElementFits(c) and arm64Ldr64OffHolds(wordElementDisp(c) as FullRangeInt) and sel.fuses(fn, r: a) and not sel.inXmm(ins.requiredResult()) => (Ldr64Off r d [wordElementDisp(c)])
 function arm64Rule106(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) returns bool
 	let reg1 = ir.loadAtAddr(ins)
 	let vA = reg1
@@ -3010,7 +3020,7 @@ function arm64Rule106(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retu
 	let vC = ir.constValue(ins6)
 	let vS = ir.elemAddrAtStride(ins3)
 	if ir.elemAddrAtDisp(ins3) != 0 then return false
-	if not (vS == wordBytes and wordElementFits(vC) and arm64Ldr64OffHolds(wordElementDisp(vC) as FullRangeInt) and sel.fuses(fn, r: vA) and not sel.inXmm(ins.dst)) 'm4'
+	if not (vS == wordBytes and wordElementFits(vC) and arm64Ldr64OffHolds(wordElementDisp(vC) as FullRangeInt) and sel.fuses(fn, r: vA) and not sel.inXmm(ins.requiredResult())) 'm4'
 		return false
 	end 'm4'
 	let t7 = sel.resultOf(ins)
@@ -3067,7 +3077,7 @@ function arm64Rule108(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retu
 	return true
 end 'arm64Rule108'
 
-// arm64.rules:109: (loadAt a:(elemAddrAt d i [s] [0])) && s == wordBytes and sel.fuses(fn, r: a) and sel.inXmm(ins.dst) => (LdrDIdx r d i)
+// arm64.rules:109: (loadAt a:(elemAddrAt d i [s] [0])) && s == wordBytes and sel.fuses(fn, r: a) and sel.inXmm(ins.requiredResult()) => (LdrDIdx r d i)
 function arm64Rule109(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) returns bool
 	let reg1 = ir.loadAtAddr(ins)
 	let vA = reg1
@@ -3078,7 +3088,7 @@ function arm64Rule109(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retu
 	let vI = ir.elemAddrAtIndex(ins3)
 	let vS = ir.elemAddrAtStride(ins3)
 	if ir.elemAddrAtDisp(ins3) != 0 then return false
-	if not (vS == wordBytes and sel.fuses(fn, r: vA) and sel.inXmm(ins.dst)) then return false
+	if not (vS == wordBytes and sel.fuses(fn, r: vA) and sel.inXmm(ins.requiredResult())) then return false
 	let t4 = sel.resultOf(ins)
 	var mi5 = newArm64Target(Arm64Form.ldrDIdx, a: t4, b: vregOf(vD), c: vregOf(vI), aux: 0, imm: 0)
 	sel.emit(mi5)
@@ -3227,10 +3237,10 @@ function arm64Rule118(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retu
 	return true
 end 'arm64Rule118'
 
-// arm64.rules:119: (loadAt a) && sel.inXmm(ins.dst) => (LdrDOff r a [0])
+// arm64.rules:119: (loadAt a) && sel.inXmm(ins.requiredResult()) => (LdrDOff r a [0])
 function arm64Rule119(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) returns bool
 	let vA = ir.loadAtAddr(ins)
-	if not (sel.inXmm(ins.dst)) then return false
+	if not (sel.inXmm(ins.requiredResult())) then return false
 	let t1 = sel.resultOf(ins)
 	var mi2 = newArm64Target(Arm64Form.ldrDOff, a: t1, b: vregOf(vA), c: noMReg, aux: 0, imm: 0)
 	sel.emit(mi2)
@@ -3528,11 +3538,11 @@ function arm64Rule162(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retu
 	return true
 end 'arm64Rule162'
 
-// arm64.rules:163: (elemLoad a i [_]) && sel.inXmm(ins.dst) => (Ldr64Off d a [arrayDataOffset]) (LdrDIdx r d i)
+// arm64.rules:163: (elemLoad a i [_]) && sel.inXmm(ins.requiredResult()) => (Ldr64Off d a [arrayDataOffset]) (LdrDIdx r d i)
 function arm64Rule163(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) returns bool
 	let vA = ir.elemLoadArr(ins)
 	let vI = ir.elemLoadIndex(ins)
-	if not (sel.inXmm(ins.dst)) then return false
+	if not (sel.inXmm(ins.requiredResult())) then return false
 	let t1 = sel.newTemp()
 	var mi2 = newArm64Target(Arm64Form.ldr64Off, a: t1, b: vregOf(vA), c: noMReg, aux: (arrayDataOffset) as Imm32, imm: 0)
 	sel.emit(mi2)
@@ -3685,7 +3695,7 @@ function arm64Rule181(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retu
 	return true
 end 'arm64Rule181'
 
-// arm64.rules:182: (elemAt d (const [c]) [_] [0]) && wordElementFits(c) and arm64LdrDOffHolds(wordElementDisp(c) as FullRangeInt) and sel.inXmm(ins.dst) => (LdrDOff r d [wordElementDisp(c)])
+// arm64.rules:182: (elemAt d (const [c]) [_] [0]) && wordElementFits(c) and arm64LdrDOffHolds(wordElementDisp(c) as FullRangeInt) and sel.inXmm(ins.requiredResult()) => (LdrDOff r d [wordElementDisp(c)])
 function arm64Rule182(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) returns bool
 	let vD = ir.elemAtData(ins)
 	let reg1 = ir.elemAtIndex(ins)
@@ -3694,7 +3704,7 @@ function arm64Rule182(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retu
 	let ins3 = fn.instrAt(def2)
 	let vC = ir.constValue(ins3)
 	if ir.elemAtDisp(ins) != 0 then return false
-	if not (wordElementFits(vC) and arm64LdrDOffHolds(wordElementDisp(vC) as FullRangeInt) and sel.inXmm(ins.dst)) 'm3'
+	if not (wordElementFits(vC) and arm64LdrDOffHolds(wordElementDisp(vC) as FullRangeInt) and sel.inXmm(ins.requiredResult())) 'm3'
 		return false
 	end 'm3'
 	let t4 = sel.resultOf(ins)
@@ -3703,7 +3713,7 @@ function arm64Rule182(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retu
 	return true
 end 'arm64Rule182'
 
-// arm64.rules:183: (elemAt d (const [c]) [_] [0]) && wordElementFits(c) and arm64Ldr64OffHolds(wordElementDisp(c) as FullRangeInt) and not sel.inXmm(ins.dst) => (Ldr64Off r d [wordElementDisp(c)])
+// arm64.rules:183: (elemAt d (const [c]) [_] [0]) && wordElementFits(c) and arm64Ldr64OffHolds(wordElementDisp(c) as FullRangeInt) and not sel.inXmm(ins.requiredResult()) => (Ldr64Off r d [wordElementDisp(c)])
 function arm64Rule183(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) returns bool
 	let vD = ir.elemAtData(ins)
 	let reg1 = ir.elemAtIndex(ins)
@@ -3712,7 +3722,7 @@ function arm64Rule183(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retu
 	let ins3 = fn.instrAt(def2)
 	let vC = ir.constValue(ins3)
 	if ir.elemAtDisp(ins) != 0 then return false
-	if not (wordElementFits(vC) and arm64Ldr64OffHolds(wordElementDisp(vC) as FullRangeInt) and not sel.inXmm(ins.dst)) 'm3'
+	if not (wordElementFits(vC) and arm64Ldr64OffHolds(wordElementDisp(vC) as FullRangeInt) and not sel.inXmm(ins.requiredResult())) 'm3'
 		return false
 	end 'm3'
 	let t4 = sel.resultOf(ins)
@@ -3721,12 +3731,12 @@ function arm64Rule183(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) retu
 	return true
 end 'arm64Rule183'
 
-// arm64.rules:184: (elemAt d i [_] [0]) && sel.inXmm(ins.dst) => (LdrDIdx r d i)
+// arm64.rules:184: (elemAt d i [_] [0]) && sel.inXmm(ins.requiredResult()) => (LdrDIdx r d i)
 function arm64Rule184(mutates sel Selector, fn ir.IrFunction, ins ir.Instr) returns bool
 	let vD = ir.elemAtData(ins)
 	let vI = ir.elemAtIndex(ins)
 	if ir.elemAtDisp(ins) != 0 then return false
-	if not (sel.inXmm(ins.dst)) then return false
+	if not (sel.inXmm(ins.requiredResult())) then return false
 	let t1 = sel.resultOf(ins)
 	var mi2 = newArm64Target(Arm64Form.ldrDIdx, a: t1, b: vregOf(vD), c: vregOf(vI), aux: 0, imm: 0)
 	sel.emit(mi2)

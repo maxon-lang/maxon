@@ -133,7 +133,8 @@ end 'stopSlot'
 function lowerInterfaceSend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, box Reg, handleTy ast.TypeID, mark Count) returns Reg
 	let args = messageArgs(l, p: p, ms: ms, c: c)
 	let dst = LoweredValue.value(newReg(l, kind: IrKind.kindManaged)) if c.info(p).replyKept else LoweredValue.nothing
-	let err = errorRegOf(l, p: p, ms: ms, errTy: c.info(p).failure).required()
+	let failure = errorRegOf(l, p: p, ms: ms, errTy: c.info(p).failure)
+	let err = failure.required()
 	var sig = requirementSignature(l, p: p, ms: ms, params: c.info(p).paramSpecs, conv: ast.ResultConv.resultOwned, result: ast.noType)
 	// The stub gives the promise of the reply that the sender keeps.
 	if c.info(p).replyKept then sig.passes.result = Representation.dataAddress
@@ -143,7 +144,7 @@ function lowerInterfaceSend(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 	for i in 0 upto args.count() 'moved'
 		owns = table.withArg(owns, place: i + 1, places: places, wide: l.b.f.wideArgs)
 	end 'moved'
-	let call = l.b.callWitness(dst.operand(), conv: ReceiverConv.receiverLent, slot: slot, recv: box, args: args, err: err, sig: sig, owns: owns, lends: false)
+	let call = l.b.callWitness(dst.destination(), conv: ReceiverConv.receiverLent, slot: slot, recv: box, args: args, err: failure, sig: sig, owns: owns, lends: false)
 	emit(l, i: call)
 	// The stub has the arguments now, and drops them itself where the send fails.
 	popPending(l, n: mark)
@@ -166,7 +167,7 @@ function lowerStop(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	let slot = stopSlot(p, ms: ms, handleTy: received)
 	let owns = ownershipOf(ast.Convention.convLet, places: 1, wide: l.b.f.wideArgs)
 	let sig = requirementSignature(l, p: p, ms: ms, params: ast.ParamSpecList.create(0), conv: ast.ResultConv.resultOwned, result: ast.noType)
-	let call = l.b.callWitness(noReg, conv: ReceiverConv.receiverLent, slot: slot, recv: recv, args: RegList.create(0), err: noReg, sig: sig, owns: owns, lends: false)
+	let call = l.b.callWitness(CallDestination.discarded, conv: ReceiverConv.receiverLent, slot: slot, recv: recv, args: RegList.create(0), err: CallError.none, sig: sig, owns: owns, lends: false)
 	emit(l, i: call)
 	return konst(l, value: 0 as Word)
 end 'lowerStop'

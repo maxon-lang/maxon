@@ -141,12 +141,6 @@ extension Selector
 		self.store(base, disp: secondWordDisp(disp), src: self.secondOf(r))
 	end 'storeString'
 
-	// storeSecondWord stores the word of a String value at offset in the box that holder holds: the entry that makes a frozen
-	// value takes a word, and its box has room for two.
-	function storeSecondWord(mutates self, f ir.IrFunction, value ir.Reg, holder ir.Reg, offset Count)
-		if isStringReg(f, r: value) then self.store(vregOf(holder), disp: imm32Of(offset), src: self.secondOf(value))
-	end 'storeSecondWord'
-
 	// storeValue stores the value in the IR register r of f at base plus disp: a word, or a String's two.
 	function storeValue(mutates self, base MReg, disp Imm32, r ir.Reg, f ir.IrFunction)
 		if isStringReg(f, r: r) 'string'
@@ -196,15 +190,15 @@ end 'Selector'
 // emitStringConst is the empty String, the only constant a String register is given: a slot read before its first store.
 function emitStringConst(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	if ir.constValue(ins) != 0 then panic("backend: a String register given a constant other than the empty place")
-	sel.constantInto(vregOf(ins.dst), value: 0)
-	sel.constantInto(sel.secondOf(ins.dst), value: 0)
+	sel.constantInto(vregOf(ins.requiredResult()), value: 0)
+	sel.constantInto(sel.secondOf(ins.requiredResult()), value: 0)
 end 'emitStringConst'
 
 // emitStr is a literal: the address of its bytes in the executable and its word, both known before the program runs. A
 // literal of few enough bytes, a String's or a Character's, is the two words that hold them (runtime/inline.maxon), loaded
 // from a constant of their own: an address and two loads where the moves of the words would take up to eight instructions.
 function emitStr(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	sel.stringInto(ir.strText(fn, x: ins), bytes: vregOf(ins.dst), word: sel.secondOf(ins.dst))
+	sel.stringInto(ir.strText(fn, x: ins), bytes: vregOf(ins.requiredResult()), word: sel.secondOf(ins.requiredResult()))
 end 'emitStr'
 
 // emitStringView is a view of a String's bytes, rt.str.view's (text, from, length) with its bounds checked before: the
@@ -238,7 +232,7 @@ function emitStringView(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.callSymbol(ir.rtSymbol(ir.Rt.rtStrView))
 	sel.jumpWithReturned(done)
 	sel.mir.writeBlock(done)
-	sel.addParamOf(ins.dst)
+	sel.addParamOf(ins.requiredResult())
 end 'emitStringView'
 
 // emitStringLength is the length a String's word holds, which reads no memory.
@@ -250,13 +244,13 @@ end 'emitStringLength'
 // emitStringElemLoad reads a String element of an array whose bounds check has passed.
 function emitStringElemLoad(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let at = sel.arrayElementAddress(vregOf(ir.elemLoadArr(ins)), index: vregOf(ir.elemLoadIndex(ins)), shift: ir.elemLoadShift(ins))
-	sel.loadString(ins.dst, base: at, disp: 0)
+	sel.loadString(ins.requiredResult(), base: at, disp: 0)
 end 'emitStringElemLoad'
 
 // emitStringElemAt reads a String element of a buffer that a Buffer read gave, whose bounds check has passed.
 function emitStringElemAt(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let at = sel.elementAddressAt(vregOf(ir.elemAtData(ins)), index: vregOf(ir.elemAtIndex(ins)), shift: ir.elemAtShift(ins), disp: ir.elemAtDisp(ins))
-	sel.loadString(ins.dst, base: at, disp: 0)
+	sel.loadString(ins.requiredResult(), base: at, disp: 0)
 end 'emitStringElemAt'
 
 // emitStrBytes is the address of the first byte of a String: its first word, or, where it holds its bytes in its words,
@@ -278,7 +272,7 @@ function emitStrBytes(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let at = sel.newTemp()
 	sel.frameAddressInto(at, disp: disp)
 	sel.jumpWith(done, value: at)
-	sel.join(done, r: ins.dst)
+	sel.join(done, r: ins.requiredResult())
 end 'emitStrBytes'
 
 // emitStringLoadByte is the byte at an index of a String, its bounds checked before: a load where its bytes are elsewhere,
@@ -295,7 +289,7 @@ function emitStringLoadByte(mutates sel Selector, fn ir.IrFunction, ins ir.Instr
 	let result = sel.newTemp()
 	sel.inlineByteInto(result, text: text, index: index)
 	sel.jumpWith(done, value: result)
-	sel.join(done, r: ins.dst)
+	sel.join(done, r: ins.requiredResult())
 end 'emitStringLoadByte'
 
 // emitSplitStringWord is the word of a String, which the optimizer has split into strbytes and a load of the address it gives
@@ -316,13 +310,13 @@ function emitStrWord(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 end 'emitStrWord'
 
 function emitStrMake(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	sel.copy(vregOf(ins.dst), src: vregOf(ir.strMakeBytes(ins)))
-	sel.copy(sel.secondOf(ins.dst), src: vregOf(ir.strMakeWord(ins)))
+	sel.copy(vregOf(ins.requiredResult()), src: vregOf(ir.strMakeBytes(ins)))
+	sel.copy(sel.secondOf(ins.requiredResult()), src: vregOf(ir.strMakeWord(ins)))
 end 'emitStrMake'
 
 function emitStrNiche(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	sel.constantInto(vregOf(ins.dst), value: 0)
-	sel.constantInto(sel.secondOf(ins.dst), value: stringNicheSecond() as FullRangeInt)
+	sel.constantInto(vregOf(ins.requiredResult()), value: 0)
+	sel.constantInto(sel.secondOf(ins.requiredResult()), value: stringNicheSecond() as FullRangeInt)
 end 'emitStrNiche'
 
 function emitIsStrNiche(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
@@ -363,7 +357,7 @@ function stringNicheSecond() returns ir.Word
 end 'stringNicheSecond'
 
 function emitStringLoadSlot(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	sel.loadString(ins.dst, base: sel.frameBase(), disp: slotOffset(sel, slot: ir.loadSlotSlot(ins)))
+	sel.loadString(ins.requiredResult(), base: sel.frameBase(), disp: slotOffset(sel, slot: ir.loadSlotSlot(ins)))
 end 'emitStringLoadSlot'
 
 function emitStringStoreSlot(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
@@ -372,12 +366,12 @@ end 'emitStringStoreSlot'
 
 function emitStringMoveSlot(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let disp = slotOffset(sel, slot: ir.moveSlotSlot(ins))
-	sel.loadString(ins.dst, base: sel.frameBase(), disp: disp)
+	sel.loadString(ins.requiredResult(), base: sel.frameBase(), disp: disp)
 	sel.emptyString(sel.frameBase(), disp: disp)
 end 'emitStringMoveSlot'
 
 function emitStringLoadField(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	sel.loadString(ins.dst, base: vregOf(ir.loadFieldObj(ins)), disp: imm32Of(ir.loadFieldOffset(ins)))
+	sel.loadString(ins.requiredResult(), base: vregOf(ir.loadFieldObj(ins)), disp: imm32Of(ir.loadFieldOffset(ins)))
 end 'emitStringLoadField'
 
 function emitStringStoreField(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
@@ -389,10 +383,10 @@ function emitStringLoadAt(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	// The address of a field that this load alone reads is the load's own, as a word's is (x64.rules).
 	if sel.definedBy(fn, r: place, op: ir.Opcode.opFieldAddr) and sel.fuses(fn, r: place) 'field'
 		let made = fn.instrAt(sel.defOf(place)).clone()
-		sel.loadString(ins.dst, base: vregOf(ir.fieldAddrObj(made)), disp: imm32Of(ir.fieldAddrOffset(made)))
+		sel.loadString(ins.requiredResult(), base: vregOf(ir.fieldAddrObj(made)), disp: imm32Of(ir.fieldAddrOffset(made)))
 		return
 	end 'field'
-	sel.loadString(ins.dst, base: vregOf(place), disp: 0)
+	sel.loadString(ins.requiredResult(), base: vregOf(place), disp: 0)
 end 'emitStringLoadAt'
 
 function emitStringStoreAt(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
@@ -401,14 +395,14 @@ end 'emitStringStoreAt'
 
 function emitStringMoveAt(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let at = vregOf(ir.moveAtAddr(ins))
-	sel.loadString(ins.dst, base: at, disp: 0)
+	sel.loadString(ins.requiredResult(), base: at, disp: 0)
 	sel.emptyString(at, disp: 0)
 end 'emitStringMoveAt'
 
 function emitStringTakeAt(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let src = ir.takeAtSrc(ins)
-	sel.copy(vregOf(ins.dst), src: vregOf(src))
-	sel.copy(sel.secondOf(ins.dst), src: sel.secondOf(src))
+	sel.copy(vregOf(ins.requiredResult()), src: vregOf(src))
+	sel.copy(sel.secondOf(ins.requiredResult()), src: sel.secondOf(src))
 end 'emitStringTakeAt'
 
 // wordBits is how many bits a word has.

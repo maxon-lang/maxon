@@ -10,14 +10,14 @@ function execBuffer(mutates vm Vm, x ir.Instr) throws Halt
 	let src = ir.bufferSrc(x)
 	let o = try live(vm, o: vm.ref(src), what: "a read of a buffer")
 	raceStructure(vm, o: o, write: false)
-	giveBufferAddress(vm, dst: x.dst, o: o, version: vm.h.oVersionAt(o), through: vm.num(src))
+	giveBufferAddress(vm, dst: x.requiredResult(), o: o, version: vm.h.oVersionAt(o), through: vm.num(src))
 end 'execBuffer'
 
 // execStrBytes gives the address of a String's bytes, which never move.
 function execStrBytes(mutates vm Vm, x ir.Instr) throws Halt
 	let src = ir.strBytesSrc(x)
 	let o = try live(vm, o: vm.ref(src), what: "a read of a String's bytes")
-	giveBufferAddress(vm, dst: x.dst, o: o, version: 0, through: vm.num(src))
+	giveBufferAddress(vm, dst: x.requiredResult(), o: o, version: 0, through: vm.num(src))
 end 'execStrBytes'
 
 function giveBufferAddress(mutates vm Vm, dst ir.Reg, o Count, version Count, through ir.Word)
@@ -37,15 +37,15 @@ function execElemAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	if vm.h.oKindAt(vm.ref(data)) == kindBox 'table'
 		let offset = try i shl ir.elemAtShift(x) otherwise panic("interp: a table entry past memory")
 		let entry = try cellAtByte(vm, o: vm.ref(data), offset: offset, what: what)
-		try copyToReg(vm, f: f, dst: x.dst, c: entry, through: vm.num(data), what: what)
+		try copyToReg(vm, f: f, dst: x.requiredResult(), c: entry, through: vm.num(data), what: what)
 		return
 	end 'table'
 	let c = try elementCell(vm, arr: data, i: i, what: what)
 	if ir.elemAtFilled(x) then try requireFilledCell(vm, c: c, what: "{what}{ir.reportIndexText}{i}")
 	if vm.tracking then try requireReachableCell(vm, c: c, what: what)
-	if vm.h.narrow and (try readsElement(vm, f: f, dst: x.dst, c: c, moved: ir.elementRead(x), through: vm.num(data), what: what)) then return
+	if vm.h.narrow and (try readsElement(vm, f: f, dst: x.requiredResult(), c: c, moved: ir.elementRead(x), through: vm.num(data), what: what)) then return
 	raceCell(vm, c: c, write: false)
-	try copyToReg(vm, f: f, dst: x.dst, c: c, through: vm.num(data), what: what)
+	try copyToReg(vm, f: f, dst: x.requiredResult(), c: c, through: vm.num(data), what: what)
 end 'execElemAt'
 
 function execElemAddrAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -63,7 +63,7 @@ end 'collectionByte'
 
 function execByteAt(mutates vm Vm, x ir.Instr) throws Halt
 	let byte = try collectionByte(vm, data: ir.byteAtData(x), i: elementIndexOf(vm, index: ir.byteAtIndex(x), disp: ir.byteAtDisp(x)))
-	vm.setNum(x.dst, n: byte as ir.Word)
+	vm.setNum(x.requiredResult(), n: byte as ir.Word)
 end 'execByteAt'
 
 function execWordAt(mutates vm Vm, x ir.Instr) throws Halt
@@ -74,7 +74,7 @@ function execWordAt(mutates vm Vm, x ir.Instr) throws Halt
 		let byte = try collectionByte(vm, data: ir.wordAtData(x), i: i)
 		word = word or (try (byte as Count) shl (k * ir.bitsOfByte) otherwise panic("interp: a byte past a word"))
 	end 'eachByte'
-	vm.setNum(x.dst, n: ir.wordOfBits(word))
+	vm.setNum(x.requiredResult(), n: ir.wordOfBits(word))
 end 'execWordAt'
 
 // execStoreRaw is the store of a proven word write over a byte array's bytes, at the address that an ElemAddrAt gave.

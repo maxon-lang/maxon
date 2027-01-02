@@ -71,7 +71,7 @@ type ReadChecks
 		for x in f.instrs 'instrs'
 			if not ir.hasResult(x) then continue 'instrs'
 			let outside = x.op == ir.Opcode.opSlotAddr or x.op == ir.Opcode.opFrameArea or x.op == ir.Opcode.opFrameBox or x.op == ir.Opcode.opFrameCopy or x.op == ir.Opcode.opFrameClosure or x.op == ir.Opcode.opGlobalAddr or x.op == ir.Opcode.opDatum or x.op == ir.Opcode.opFuncValue or x.op == ir.Opcode.opBodyValue or x.op == ir.Opcode.opStr or (x.op == ir.Opcode.opFieldAddr and self.isOutsideHeap(ir.fieldAddrObj(x))) or (x.op == ir.Opcode.opElemAddrAt and self.isOutsideHeap(ir.elemAddrAtData(x))) or (x.op == ir.Opcode.opStrBytes and self.isOutsideHeap(ir.strBytesSrc(x)))
-			if outside then table.setItemAt(outsideHeap, at: ir.regIndex(x.dst), value: true)
+			if outside then table.setItemAt(outsideHeap, at: ir.regIndex(x.requiredResult()), value: true)
 		end 'instrs'
 	end 'findOutsideHeap'
 
@@ -106,7 +106,7 @@ type ReadChecks
 	// testResult writes x, an instruction whose result holds what it read at address, and the check of it.
 	function testResult(mutates self, mutates f ir.IrFunction, consumes x ir.Instr, address ReadAddress, width ir.RawWidth, consumes place String)
 		if not ir.hasResult(x) then panic("opt: in {ir.panicName(f)}, a read that the sanitizer tests gives its value to no register")
-		let value = x.dst
+		let value = x.requiredResult()
 		f.instrs.push(x)
 		self.testValue(f, value: value, address: address, width: width, place: place)
 	end 'testResult'
@@ -140,7 +140,7 @@ type ReadChecks
 		let start = ir.regOf(f.args.count())
 		f.args.push(site)
 		f.args.push(at)
-		cold.push(ir.newCallRuntime(ir.noReg, symbol: ir.Rt.rtSanitizeRead, argsStart: start, argsCount: ir.regOf(2), routine: ir.noRoutine, proven: false, ownedResult: false))
+		cold.push(ir.newCallRuntime(ir.CallDestination.discarded, symbol: ir.Rt.rtSanitizeRead, argsStart: start, argsCount: ir.regOf(2), routine: ir.noRoutine, proven: false, ownedResult: false))
 		coldEnds.push(cold.count())
 	end 'testValue'
 
@@ -219,7 +219,7 @@ end 'readOfPlace'
 
 // readOfField is a read at offset from the box base of what x gives, whose first word or address a check compares.
 function readOfField(f ir.IrFunction, x ir.Instr, base ir.Reg, offset Count) returns HeapRead
-	let taken = f.bytesOfForm(f.formAt(x.dst))
+	let taken = f.bytesOfForm(f.formAt(x.requiredResult()))
 	let bytes = taken if taken < ir.wordBytes else ir.wordBytes
 	return HeapRead.loaded(ReadAddress.field(base, offset: offset), width: ir.rawWidthOfBytes(bytes))
 end 'readOfField'

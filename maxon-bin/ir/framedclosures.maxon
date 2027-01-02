@@ -35,7 +35,7 @@ function framedFaults(f IrFunction, calls CallUses) returns ast.StringList
 	addEndsOfOthers(f, faults: faults)
 	for x in f.instrs 'closures'
 		if x.op != Opcode.opFrameClosure then continue 'closures'
-		addFramedUses(f, closure: x.dst, calls: calls, faults: faults)
+		addFramedUses(f, closure: x.requiredResult(), calls: calls, faults: faults)
 		addFramedEnds(f, made: x, faults: faults)
 	end 'closures'
 	return faults
@@ -51,7 +51,7 @@ end 'addEndsOfOthers'
 // makesFramed is whether f makes the closure in its frame, of the body at index body.
 function makesFramed(f IrFunction, closure Reg, body Count) returns bool
 	for x in f.instrs 'instrs'
-		if x.op == Opcode.opFrameClosure and x.dst == closure then return frameClosureBody(f, x: x) == body
+		if x.op == Opcode.opFrameClosure and x.requiredResult() == closure then return frameClosureBody(f, x: x) == body
 	end 'instrs'
 	return false
 end 'makesFramed'
@@ -116,7 +116,7 @@ end 'FramedPaths'
 
 // addFramedEnds follows the paths of f from its entry, with what may hold at each point of the closure that the instruction made makes.
 function addFramedEnds(f IrFunction, made Instr, mutates faults ast.StringList)
-	let closure = made.dst
+	let closure = made.requiredResult()
 	var paths = FramedPaths.of(f)
 	var next = SuccessorVisitor.new()
 	while paths.work.count() > 0 'blocks'
@@ -127,7 +127,7 @@ function addFramedEnds(f IrFunction, made Instr, mutates faults ast.StringList)
 			let fail = failTarget(x)
 			if fail != noBlock then paths.reach(blockIndex(fail), state: state)
 			if state.open and sharesBoxes(f, x: x, y: made) then addFault(faults, text: "instruction {k} fills the frame boxes of %{closure} again before it is ended")
-			if x.op == Opcode.opFrameClosure and x.dst == closure then state = FramedState.made()
+			if x.op == Opcode.opFrameClosure and x.requiredResult() == closure then state = FramedState.made()
 			if x.op == Opcode.opEndClosure and endClosureSrc(x) == closure 'ends'
 				if state.closed then addFault(faults, text: "instruction {k} ends %{closure}, a closure in the frame, which a path to it has not made or has ended already")
 				state = FramedState.ended()

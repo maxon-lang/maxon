@@ -47,6 +47,52 @@ test 'a register defined twice is refused'
 	bpRefused("twice", p: p, f: b.b.finish(), fragment: "%0 is defined in b0 and again in b0")
 end 'a register defined twice is refused'
 
+function refuseResult(consumes x Instr, fragment String)
+	var p = irProject()
+	var b = BpFn.new(p)
+	let entry = b.block()
+	let r = b.konst(entry, value: 1)
+	b.b.emit(entry, i: x)
+	b.b.terminate(entry, t: newRet(r))
+	bpRefused("result", p: p, f: b.b.finish(), fragment: fragment)
+end 'refuseResult'
+
+test 'a result word above the register range is refused before visiting writes'
+	var x = newConst(regOf(0), value: 1)
+	x.resultBits = u32.max as ResultBits
+	refuseResult(x, fragment: "outside the register range")
+end 'a result word above the register range is refused before visiting writes'
+
+test 'a negative select operand is refused before visiting reads'
+	var x = newSelect(0, kind: SelectKind.selectWord, cond: 0, ifTrue: 0, ifFalse: 0)
+	x.c = -1
+	refuseResult(x, fragment: "register operand outside the register range")
+end 'a negative select operand is refused before visiting reads'
+
+test 'error-only results outside the register range are refused before visiting writes'
+	var call = newCall(CallDestination.discarded, callee: 0, argsStart: 0, argsCount: 0, errReg: CallError.raised(0), floatResult: false)
+	call.imm = -1
+	refuseResult(call, fragment: "register operand outside the register range")
+	var witness = newCallWitness(CallDestination.discarded, recv: ReceiverConv.receiverLent, slot: 0, argsStart: 0, argsCount: 0, errReg: CallError.raised(0), floatResult: false, lends: true, ownedResult: false, fallible: false)
+	witness.imm = u32.max as Word
+	refuseResult(witness, fragment: "register operand outside the register range")
+end 'error-only results outside the register range are refused before visiting writes'
+
+test 'a nonzero result word on a store or a discarded call is refused'
+	var store = newVecStore(regOf(0), src: regOf(0))
+	store.resultBits = 1 as ResultBits
+	refuseResult(store, fragment: "nonzero result word without a destination")
+	var call = newCall(CallDestination.discarded, callee: 0, argsStart: 0, argsCount: 0, errReg: CallError.none, floatResult: false)
+	call.resultBits = 1 as ResultBits
+	refuseResult(call, fragment: "nonzero result word without a destination")
+end 'a nonzero result word on a store or a discarded call is refused'
+
+test 'an optional result flag on an operation with a fixed result is refused'
+	var x = newConst(regOf(0), value: 1)
+	x.flags = x.flags or flagReceived
+	refuseResult(x, fragment: "marks a fixed result as optional")
+end 'an optional result flag on an operation with a fixed result is refused'
+
 test 'an undefined register is refused'
 	var p = irProject()
 	var b = BpFn.new(p)
@@ -308,7 +354,7 @@ function lentOfDatum(mutates p ast.Project, byAddress bool) returns FnBuilder
 	entry.lendsPlace = byAddress
 	let lender = ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
 	var fb = datumMain(p)
-	_ = fb.call(lender, args: regs1(0 as Reg), errReg: noReg, form: RegForm.address if byAddress else RegForm.number)
+	_ = fb.call(lender, args: regs1(0 as Reg), errReg: CallError.none, form: RegForm.address if byAddress else RegForm.number)
 	return fb
 end 'lentOfDatum'
 
@@ -363,7 +409,7 @@ function frozenCall(mutates p ast.Project, conv ast.Convention) returns IrFuncti
 	convs.push(conv)
 	let callee = arrayFunction(p, name: "callee", convs: convs)
 	var fb = datumMain(p)
-	_ = fb.call(callee, args: regs1(0 as Reg), errReg: noReg)
+	_ = fb.call(callee, args: regs1(0 as Reg), errReg: CallError.none)
 	let zero = fb.constant(0)
 	fb.finish(newRet(zero))
 	return fb.f
@@ -453,7 +499,7 @@ test 'a datum that a block passes on and a call changes is refused'
 	let calleeAt = try b.b.f.callees.count() as Index otherwise panic("too many callees")
 	b.b.f.callees.push(callee)
 	let result = b.b.f.newReg(IrKind.kindScalar)
-	b.b.emit(target, i: newCall(result, callee: calleeAt, argsStart: start, argsCount: 1 as Reg, errReg: noReg, floatResult: false))
+	b.b.emit(target, i: newCall(CallDestination.received(result), callee: calleeAt, argsStart: start, argsCount: 1 as Reg, errReg: CallError.none, floatResult: false))
 	b.b.terminate(target, t: newRet(result))
 	bpRefused("passed on", p: p, f: b.b.finish(), fragment: "changes %1, a datum, which is frozen")
 end 'a datum that a block passes on and a call changes is refused'
@@ -473,7 +519,7 @@ function sending(mutates p ast.Project, owned bool, asReply bool) returns IrFunc
 	let start = b.block()
 	let record = b.konst(start, value: 0)
 	let v = b.nothing(start, form: RegForm.managed)
-	let x = b.b.whenInstr(noReg, behaviour: index, serviceRecord: record, captures: regs1(v))
+	let x = b.b.whenInstr(CallDestination.discarded, behaviour: index, serviceRecord: record, captures: regs1(v))
 	b.b.emit(start, i: x)
 	b.returnsConstant(start, value: 0)
 	return b.b.finish()
@@ -482,7 +528,7 @@ end 'sending'
 // whenOf is sending whose when is of the kind, and has a register made as form for what it gives where received.
 function whenOf(mutates p ast.Project, kind WhenKind, received bool, form RegForm) returns IrFunction
 	var f = sending(p, owned: true, asReply: false)
-	let dst = f.newFormReg(form) if received else noReg
+	let dst = CallDestination.received(f.newFormReg(form)) if received else CallDestination.discarded
 	for k in 0 upto f.instrs.count() 'instrs'
 		let x = f.instrAt(k)
 		if x.op != Opcode.opWhen then continue 'instrs'
@@ -530,7 +576,7 @@ function provenCall(mutates p ast.Project, symbol Rt) returns IrFunction
 	let collection = fb.alloc(wordBytes)
 	let index = fb.constant(0)
 	let start = fb.pushArgs(regs2(collection, b: index))
-	fb.emit(newCallRuntime(noReg, symbol: symbol, argsStart: start, argsCount: 2 as Reg, routine: noRoutine, proven: true, ownedResult: false))
+	fb.emit(newCallRuntime(CallDestination.discarded, symbol: symbol, argsStart: start, argsCount: 2 as Reg, routine: noRoutine, proven: true, ownedResult: false))
 	fb.finish(newRet(index))
 	return fb.f
 end 'provenCall'
@@ -899,7 +945,7 @@ function wordCall(mutates p ast.Project, first ast.Convention, second ast.Conven
 	let callee = interpFunction(p, name: "callee", convs: convs)
 	var fb = FnBuilder.new(interpFunction(p, name: "main", convs: convs0()), name: "main", paramCount: 0 as Count)
 	let zero = fb.constant(0)
-	_ = fb.call(callee, args: regs2(zero, b: zero), errReg: noReg)
+	_ = fb.call(callee, args: regs2(zero, b: zero), errReg: CallError.none)
 	for param in taken 'words'
 		let word = fb.reg()
 		fb.emit(newTakeWord(word, param: param))
@@ -954,7 +1000,7 @@ function partingWords(own ast.FuncID, calls bool) returns IrFunction
 	end 'held'
 	let result = fb.constant(0)
 	if calls 'taken'
-		_ = fb.call(own, args: words, errReg: noReg)
+		_ = fb.call(own, args: words, errReg: CallError.none)
 		for place in 0 upto 2 'words'
 			let word = fb.reg()
 			fb.emit(newTakeWord(word, param: place))

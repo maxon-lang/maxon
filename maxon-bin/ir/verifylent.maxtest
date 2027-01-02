@@ -91,11 +91,11 @@ type LendTrial
 	end 'placeOf'
 
 	// callsValueOf calls a value that the function makes of the function named.
-	function callsValueOf(mutates self, named ast.FuncID, args RegList, dst Reg = noReg)
+	function callsValueOf(mutates self, named ast.FuncID, args RegList, dst Reg)
 		let value = fn.b.f.newReg(IrKind.kindManaged)
 		let made = fn.b.funcValueInstr(value, fn: named)
 		fn.b.emit(block(0), i: made)
-		callsMade(fn, value: value, args: args, dst: dst)
+		callsMade(fn, value: value, args: args, dst: CallDestination.received(dst))
 	end 'callsValueOf'
 
 	// awaitsCall awaits an async call of lender by the entry symbol, and awaitsStart a start body that gives what lender lends it.
@@ -250,7 +250,7 @@ end 'roomIn'
 
 function callsMoves(mutates fn BpFn, moves ast.FuncID, address Reg)
 	let room = roomIn(fn)
-	let call = fn.b.call(noReg, target: moves, args: regs2(address, b: room), area: noReg, err: noReg, sig: FloatSignature.words())
+	let call = fn.b.call(CallDestination.discarded, target: moves, args: regs2(address, b: room), area: CallArea.none, err: CallError.none, sig: FloatSignature.words())
 	fn.b.emit(block(0), i: call)
 end 'callsMoves'
 
@@ -263,17 +263,17 @@ end 'startsMoves'
 
 // callsLender calls lender, a function of no parameters, for the address that it gives.
 function callsLender(mutates fn BpFn, lender ast.FuncID, address Reg)
-	let call = fn.b.call(address, target: lender, args: RegList.create(0), area: noReg, err: noReg, sig: FloatSignature.words())
+	let call = fn.b.call(CallDestination.received(address), target: lender, args: RegList.create(0), area: CallArea.none, err: CallError.none, sig: FloatSignature.words())
 	fn.b.emit(block(0), i: call)
 end 'callsLender'
 
 // awaitsPromise is an await of promise by the entry symbol, which gives dst.
 function awaitsPromise(mutates fn BpFn, promise Reg, dst Reg, symbol Rt)
-	let taken = fn.b.callRuntime(dst, symbol: symbol, args: regs1(promise), routine: ast.noFunc, proven: false, lends: true)
+	let taken = fn.b.callRuntime(CallDestination.received(dst), symbol: symbol, args: regs1(promise), routine: ast.noFunc, proven: false, lends: true)
 	fn.b.emit(block(0), i: taken)
 end 'awaitsPromise'
 
-function callsMade(mutates fn BpFn, value Reg, args RegList, dst Reg = noReg)
+function callsMade(mutates fn BpFn, value Reg, args RegList, dst CallDestination = CallDestination.discarded)
 	let sig = signatureAsMade(fn.b.f, holder: value, args: args, dst: dst)
 	let call = fn.b.callValueInstr(dst, target: value, args: args, sig: sig, owns: table.noArgs)
 	fn.b.emit(block(0), i: call)
@@ -286,7 +286,7 @@ function callsMethod(mutates fn BpFn, p ast.Project, method ast.FuncID, args Reg
 	let boxed = fn.b.f.newReg(IrKind.kindManaged)
 	let made = fn.b.frameBox(boxed, t: WitnessTable.make("table", concrete: p.builtins.countTy, iface: p.builtins.copyableTy, methods: ast.FuncIDList from [method]), src: value)
 	fn.b.emit(block(0), i: made)
-	fn.callFirstMethod(block(0), recv: boxed, args: args, dst: dst, lends: lends)
+	fn.callFirstMethod(block(0), recv: boxed, args: args, dst: CallDestination.received(dst), lends: lends)
 end 'callsMethod'
 
 let bothLayouts = [ast.LayoutPurpose.proposed, ast.LayoutPurpose.current]
@@ -475,7 +475,7 @@ end 'storesWord'
 // lendsWords passes the words at given to a function that takes a record as conv.
 function lendsWords(mutates trial LendTrial, conv ast.Convention, given Reg)
 	let target = lendee(trial.p, name: "next", t: trial.spot, conv: conv)
-	let call = trial.fn.b.call(noReg, target: target, args: regs1(given), area: noReg, err: noReg, sig: FloatSignature.words())
+	let call = trial.fn.b.call(CallDestination.discarded, target: target, args: regs1(given), area: CallArea.none, err: CallError.none, sig: FloatSignature.words())
 	trial.fn.b.emit(block(0), i: call)
 end 'lendsWords'
 
@@ -524,7 +524,7 @@ test 'an address that is one of places of two widths by the way to it is lent to
 	let room = trial.fn.b.f.newAddress()
 	let area = trial.fn.b.frameArea(room, bytes: 24)
 	trial.fn.b.emit(meets, i: area)
-	let call = trial.fn.b.call(noReg, target: trial.moves, args: regs2(either, b: room), area: noReg, err: noReg, sig: FloatSignature.words())
+	let call = trial.fn.b.call(CallDestination.discarded, target: trial.moves, args: regs2(either, b: room), area: CallArea.none, err: CallError.none, sig: FloatSignature.words())
 	trial.fn.b.emit(meets, i: call)
 	trial.fn.returnsConstant(meets, value: 0)
 	expectSaid(bpProblems(trial.p, f: trial.fn.b.clone().finish()).joined(separator: "\n"), label: "a place of either width", fragment: "is one of places read in two ways, where one of i16 is lent")

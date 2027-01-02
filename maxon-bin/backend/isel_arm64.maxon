@@ -347,7 +347,7 @@ let arm64WideImmediate = 0x1000000
 // the function makes the word once (WordSharing), and the word's ladder otherwise.
 function emitArm64Constant(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let result = sel.resultOf(ins)
-	let held = sel.sharedWords.sharedOf(ins.dst)
+	let held = sel.sharedWords.sharedOf(ins.requiredResult())
 	if held != noMReg 'shared'
 		sel.copy(result, src: held)
 		return
@@ -485,7 +485,7 @@ type WordSharing
 				steps = table.successor(steps)
 				try placed.set(j, value: true) otherwise panic("placed: index out of range")
 				try siteGroup.set(j, value: noLoop) otherwise panic("siteGroup: index out of range")
-				let s = flow.defs.segAt(ir.regIndex(f.instrAt(try siteAt.get(j) otherwise panic("siteAt: index out of range")).dst))
+				let s = flow.defs.segAt(ir.regIndex(f.instrAt(try siteAt.get(j) otherwise panic("siteAt: index out of range")).requiredResult()))
 				if flow.graph.reachedAt(s) 'live'
 					at = s if at == noLoop else flow.graph.commonDominatorOf(at, other: s)
 					sites = table.successor(sites)
@@ -530,7 +530,7 @@ type WordSharing
 		var j = try dueFirst.get(g) otherwise panic("dueFirst: index out of range")
 		while j != noWordSite 'sites'
 			steps = table.successor(steps)
-			if (try siteGroup.get(j) otherwise panic("siteGroup: index out of range")) == g then try shared.set(ir.regIndex(f.instrAt(try siteAt.get(j) otherwise panic("siteAt: index out of range")).dst), value: held) otherwise panic("shared: index out of range")
+			if (try siteGroup.get(j) otherwise panic("siteGroup: index out of range")) == g then try shared.set(ir.regIndex(f.instrAt(try siteAt.get(j) otherwise panic("siteAt: index out of range")).requiredResult()), value: held) otherwise panic("shared: index out of range")
 			j = try nextSame.get(j) otherwise panic("nextSame: index out of range")
 		end 'sites'
 	end 'give'
@@ -549,7 +549,7 @@ extension Selector
 		sharedWords.clear()
 		for k in 0 upto f.instrs.count() 'instrs'
 			let ins = f.instrAt(k)
-			if ins.op == ir.Opcode.opConst and not isStringResult(f, ins: ins) and not self.inXmm(ins.dst) 'constant'
+			if ins.op == ir.Opcode.opConst and not isStringResult(f, ins: ins) and not self.inXmm(ins.requiredResult()) 'constant'
 				let value = ir.constValue(ins)
 				if not arm64OneMove(value) and not arm64IsLogicalImmediate(value as FullRangeInt) 'ladder'
 					sharedWords.addSite(k, value: value as FullRangeInt)
@@ -580,7 +580,7 @@ end 'Selector'
 
 function emitArm64LoadSlot(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let result = sel.resultOf(ins)
-	let float = sel.inXmm(ins.dst)
+	let float = sel.inXmm(ins.requiredResult())
 	sel.arm64Load(result, base: arm64PhysReg(arm64FramePointer), disp: slotOffset(sel, slot: ir.loadSlotSlot(ins)) as FullRangeInt, float: float)
 end 'emitArm64LoadSlot'
 
@@ -599,7 +599,7 @@ end 'emitArm64MoveSlot'
 
 function emitArm64LoadField(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let result = sel.resultOf(ins)
-	let float = sel.inXmm(ins.dst)
+	let float = sel.inXmm(ins.requiredResult())
 	sel.arm64Load(result, base: vregOf(ir.loadFieldObj(ins)), disp: arm64Disp(ir.loadFieldOffset(ins)), float: float)
 end 'emitArm64LoadField'
 
@@ -618,7 +618,7 @@ end 'emitArm64FieldAddr'
 // register-offset access of arm64 holds: each adds the displacement to the index first (arm64DisplacedIndex) and then
 // accesses the element at the sum, as the accesses of rules with none do at the index.
 function emitArm64DisplacedElemAt(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let form = Arm64Form.ldrDIdx if sel.inXmm(ins.dst) else Arm64Form.ldr64Idx
+	let form = Arm64Form.ldrDIdx if sel.inXmm(ins.requiredResult()) else Arm64Form.ldr64Idx
 	emitArm64Displaced(sel, form: form, ins: ins, data: ir.elemAtData(ins), index: ir.elemAtIndex(ins), disp: ir.elemAtDisp(ins))
 end 'emitArm64DisplacedElemAt'
 
@@ -648,7 +648,7 @@ function emitArm64DisplacedSum(mutates sel Selector, form Arm64Form, ins ir.Inst
 end 'emitArm64DisplacedSum'
 
 function emitArm64DisplacedLoadAt(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let form = Arm64Form.ldrDIdx if sel.inXmm(ins.dst) else Arm64Form.ldr64Idx
+	let form = Arm64Form.ldrDIdx if sel.inXmm(ins.requiredResult()) else Arm64Form.ldr64Idx
 	emitArm64DisplacedAt(sel, fn: fn, form: form, ins: ins, addr: ir.loadAtAddr(ins))
 end 'emitArm64DisplacedLoadAt'
 
@@ -716,7 +716,7 @@ function emitArm64CheckedDivide(mutates sel Selector, fn ir.IrFunction, ins ir.I
 	sel.mir.writeBlock(divide)
 	let quotient = sel.arm64Define(Arm64Form.sdivRegReg, b: x, c: y, aux: 0, imm: 0)
 	sel.jumpWith(done, value: quotient)
-	sel.join(done, r: ins.dst)
+	sel.join(done, r: ins.requiredResult())
 end 'emitArm64CheckedDivide'
 
 // emitArm64CompareExchange is casal of x0, which holds the word expected before it and the word found after it.
@@ -817,7 +817,7 @@ function emitArm64LoadParam(mutates sel Selector, fn ir.IrFunction, ins ir.Instr
 	sel.copy(result, src: first)
 	if isStringResult(fn, ins: ins) 'string'
 		let word = sel.paramAt(table.successor(w))
-		let second = sel.secondOf(ins.dst)
+		let second = sel.secondOf(ins.requiredResult())
 		sel.copy(second, src: word)
 	end 'string'
 end 'emitArm64LoadParam'

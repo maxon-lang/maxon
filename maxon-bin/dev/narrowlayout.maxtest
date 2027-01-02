@@ -113,7 +113,7 @@ end 'plantAccess'
 function plantDoubles(mutates f ir.IrFunction) throws driver.Miss
 	for (k, x) in f.instrs.clone().enumerated() 'operations'
 		if x.op != ir.Opcode.opF32Bin then continue 'operations'
-		ir.putInstr(f, k: k as Count, x: ir.newFBin(x.dst, op: ir.f32BinOp(x), left: ir.f32BinLeft(x), right: ir.f32BinRight(x)))
+		ir.putInstr(f, k: k as Count, x: ir.newFBin(x.requiredResult(), op: ir.f32BinOp(x), left: ir.f32BinLeft(x), right: ir.f32BinRight(x)))
 		return
 	end 'operations'
 	throw driver.Miss.notFound
@@ -134,7 +134,7 @@ end 'plantShift'
 function plantElement(mutates f ir.IrFunction, held Count, bytes Count, signed bool) throws driver.Miss
 	for (k, x) in f.instrs.clone().enumerated() 'reads'
 		if x.op != ir.Opcode.opElemLoad or x.place() == ir.rawPlace or ir.elementRead(x) != ir.movedAs(held, signed: true) then continue 'reads'
-		let changed = ir.newElemLoad(x.dst, arr: ir.elemLoadArr(x), index: ir.elemLoadIndex(x), shift: ir.elementShiftOf(bytes), filled: ir.elemLoadFilled(x), signed: signed, place: x.place())
+		let changed = ir.newElemLoad(x.requiredResult(), arr: ir.elemLoadArr(x), index: ir.elemLoadIndex(x), shift: ir.elementShiftOf(bytes), filled: ir.elemLoadFilled(x), signed: signed, place: x.place())
 		ir.putInstr(f, k: k as Count, x: changed)
 		return
 	end 'reads'
@@ -153,10 +153,10 @@ function plantLend(mutates f ir.IrFunction, makers Opcodes, purpose ast.LayoutPu
 		var given = ir.RegList.create(0)
 		ir.instrReads(f, x: x, out: given)
 		for (k, made) in f.instrs.clone().enumerated() 'slots'
-			if made.op != ir.Opcode.opSlotAddr or not given.contains(made.dst) then continue 'slots'
+			if made.op != ir.Opcode.opSlotAddr or not given.contains(made.requiredResult()) then continue 'slots'
 			if f.slotAt(ir.slotAddrSlot(made)) != ir.IrKind.kindScalar or f.slotBitsAt(ir.slotAddrSlot(made)) != kept then continue 'slots'
 			let other = f.newSlot(ir.IrKind.kindScalar, bits: stale)
-			ir.putInstr(f, k: k as Count, x: ir.newSlotAddr(made.dst, slot: other))
+			ir.putInstr(f, k: k as Count, x: ir.newSlotAddr(made.requiredResult(), slot: other))
 			return
 		end 'slots'
 	end 'makers'
@@ -165,7 +165,7 @@ end 'plantLend'
 
 // restride has the address at k of f step by bytes.
 function restride(mutates f ir.IrFunction, k Count, address ir.Instr, bytes Count)
-	ir.putInstr(f, k: k, x: ir.newElemAddr(address.dst, arr: ir.elemAddrArr(address), index: ir.elemAddrIndex(address), stride: bytes, inPlace: ir.elemAddrInPlace(address), units: false))
+	ir.putInstr(f, k: k, x: ir.newElemAddr(address.requiredResult(), arr: ir.elemAddrArr(address), index: ir.elemAddrIndex(address), stride: bytes, inPlace: ir.elemAddrInPlace(address), units: false))
 end 'restride'
 
 // isRead is whether f reads a part of the record at address, or a word of it.
@@ -179,7 +179,7 @@ end 'isRead'
 // plantStride has the first address of a record held in place, which is read there, step by as few as bytes says.
 function plantStride(mutates f ir.IrFunction, bytes Count) throws driver.Miss
 	for (k, x) in f.instrs.clone().enumerated() 'addresses'
-		if x.op != ir.Opcode.opElemAddr or not ir.elemAddrInPlace(x) or not isRead(f, address: x.dst) then continue 'addresses'
+		if x.op != ir.Opcode.opElemAddr or not ir.elemAddrInPlace(x) or not isRead(f, address: x.requiredResult()) then continue 'addresses'
 		restride(f, k: k as Count, address: x, bytes: bytes)
 		return
 	end 'addresses'
@@ -193,7 +193,7 @@ function plantCapture(mutates f ir.IrFunction) throws driver.Miss
 			let kind = try placeKindOf(body, x: x) otherwise continue 'instrs'
 			if kind != ir.StoragePlaceKind.capture then continue 'instrs'
 			let past = try ir.loadFieldOffset(x) + 2 otherwise panic("narrowlayout: a capture past memory")
-			ir.putInstr(body, k: k as Count, x: ir.newLoadField(x.dst, obj: ir.loadFieldObj(x), offset: past, place: x.placed()))
+			ir.putInstr(body, k: k as Count, x: ir.newLoadField(x.requiredResult(), obj: ir.loadFieldObj(x), offset: past, place: x.placed()))
 			return
 		end 'instrs'
 	end 'bodies'
@@ -212,7 +212,7 @@ function plantJoin(mutates f ir.IrFunction) throws driver.Miss
 		let joined = f.newAddress()
 		let read = f.instrAt(k).clone()
 		let place = f.instrAt(wide.at).placed()
-		ir.putInstr(f, k: k, x: ir.newLoadAt(read.dst, addr: joined, filled: false, place: place))
+		ir.putInstr(f, k: k, x: ir.newLoadAt(read.requiredResult(), addr: joined, filled: false, place: place))
 		var block = f.blockAt(into).clone()
 		block.params = f.blockParams.count()
 		block.paramCount = 1
@@ -221,7 +221,7 @@ function plantJoin(mutates f ir.IrFunction) throws driver.Miss
 		for way in [wide, narrow] 'ways'
 			var from = f.blockAt(way.block).clone()
 			from.term = ir.newJumpWith(target, argsStart: ir.indexOf(f.args.count()), argsCount: ir.indexOf(1))
-			f.args.push(f.instrAt(way.at).dst)
+			f.args.push(f.instrAt(way.at).requiredResult())
 			table.setItemAt(f.blocks, at: way.block, value: from)
 		end 'ways'
 		return

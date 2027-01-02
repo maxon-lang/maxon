@@ -77,7 +77,7 @@ function slotAnswers(written ir.Placed, value ir.Word, read ir.Placed, bits ir.A
 	let back = readIn(fn, at: address, place: read)
 	let whole = fn.b.f.newReg(ir.IrKind.kindScalar)
 	emitIn(fn, x: ir.newLoadSlot(whole, slot: slot))
-	let use = fn.b.call(ir.noReg, target: fn.decl, args: ir.regs2(back, b: whole), area: ir.noReg, err: ir.noReg, sig: ir.FloatSignature.words())
+	let use = fn.b.call(ir.CallDestination.discarded, target: fn.decl, args: ir.regs2(back, b: whole), area: ir.CallArea.none, err: ir.CallError.none, sig: ir.FloatSignature.words())
 	emitIn(fn, x: use)
 	var f = finishedIn(fn)
 	var slots = SlotAddrs.new()
@@ -229,7 +229,7 @@ end 'an element past the offsets that a held word may lie at stays in memory'
 function elementCallIn(mutates fn ir.BpFn, array ir.Reg, at ir.Word, symbol ir.Rt) returns ir.Reg
 	let index = fn.konst(ir.block(0), value: at)
 	let result = wordRegister(fn.b.f)
-	callIn(fn, block: ir.block(0), dst: CallReceiver.register(result), symbol: symbol, args: ir.regs2(array, b: index))
+	callIn(fn, block: ir.block(0), dst: ir.CallDestination.received(result), symbol: symbol, args: ir.regs2(array, b: index))
 	return result
 end 'elementCallIn'
 
@@ -260,7 +260,7 @@ function foundBytes(said ir.Word, place ir.Placed, known bool = true) returns St
 	let index = fn.konst(ir.block(0), value: 1)
 	let bytes = fn.konst(ir.block(0), value: said) if known else fn.loadedParam(ir.block(0), param: 0)
 	let address = wordRegister(fn.b.f)
-	callIn(fn, block: ir.block(0), dst: CallReceiver.register(address), symbol: ir.Rt.rtRecsElem, args: [array, index, bytes] as ir.RegList)
+	callIn(fn, block: ir.block(0), dst: ir.CallDestination.received(address), symbol: ir.Rt.rtRecsElem, args: [array, index, bytes] as ir.RegList)
 	_ = readIn(fn, at: address, place: place)
 	var f = finishedIn(fn)
 	var expander = Expander.new()
@@ -293,10 +293,10 @@ function framedBytes(made ir.Word, filled ir.Word, readBehind bool = false, reac
 	let count = fn.konst(entry, value: 4)
 	let bytes = fn.konst(entry, value: made)
 	let array = fn.b.f.newReg(ir.IrKind.kindManaged)
-	callIn(fn, block: entry, dst: CallReceiver.register(array), symbol: ir.Rt.rtArrayNewWith, args: ir.regs2(count, b: bytes))
+	callIn(fn, block: entry, dst: ir.CallDestination.received(array), symbol: ir.Rt.rtArrayNewWith, args: ir.regs2(count, b: bytes))
 	let each = fn.konst(entry, value: filled)
 	let zero = fn.konst(entry, value: 0)
-	callIn(fn, block: entry, dst: CallReceiver.omitted, symbol: ir.Rt.rtArrayFillSized, args: [array, count, zero, each])
+	callIn(fn, block: entry, dst: ir.CallDestination.discarded, symbol: ir.Rt.rtArrayFillSized, args: [array, count, zero, each])
 	let at = fn.b.typed(ty)
 	emitIn(fn, x: ir.newDrop(array, ty: at, shell: false))
 	let length = fn.b.f.newReg(ir.IrKind.kindScalar)
@@ -386,7 +386,7 @@ function freedAs(place ir.Placed) returns ir.Word
 	for x in f.instrs 'compares'
 		if x.op != ir.Opcode.opCmp then continue 'compares'
 		for y in f.instrs 'fill'
-			if y.dst == ir.cmpRight(x) and y.op == ir.Opcode.opConst then return ir.constValue(y)
+			if ir.definesResult(y, r: ir.cmpRight(x)) and y.op == ir.Opcode.opConst then return ir.constValue(y)
 		end 'fill'
 	end 'compares'
 	panic("a read of a box is compared with nothing")

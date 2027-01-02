@@ -51,7 +51,6 @@ end 'givenBy'
 // resultOwner is who owns the value that the instruction x of f gives in its result register, where calls answers for a
 // call. Its error register is not asked here: what a call throws, its caller owns.
 function resultOwner(f ir.IrFunction, x ir.Instr, calls ir.CallUses) returns ResultOwner
-	if not ir.hasResult(x) then return ResultOwner.none
 	let defined = try ir.instrDef(x) otherwise return ResultOwner.none
 	if not ir.owning(f.kindAt(defined)) then return ResultOwner.none
 	return match x.op 'op'
@@ -706,7 +705,6 @@ type OwnershipVerifier
 	var flow as ir.Flow
 	var edges as ir.SuccessorVisitor
 	var scratch as ir.RegList
-	var writes as ir.RegList
 	var addresses as SlotAddresses
 	// lends is, by slot, whether a store leaves it holding what it does not own: a borrow, or the address of a frame area,
 	// which no register owns.
@@ -784,7 +782,7 @@ type OwnershipVerifier
 	var nextFacts as FactSet
 
 	static function new() returns OwnershipVerifier
-		return OwnershipVerifier{calls: ir.CallUses.new(), flow: ir.Flow.new(), edges: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), writes: ir.RegList.create(0), addresses: SlotAddresses.new(), lends: Array.create(0), eventKinds: EventKinds.create(0), eventInstr: Array.create(0), eventAt: Array.create(0), eventTo: Array.create(0), blockEvents: Array.create(0), failBefore: Array.create(0), failTo: Array.create(0), blockFails: Array.create(0), origins: Array.create(0), sharers: Array.create(0), loadsOf: Array.create(0), linkFrom: Array.create(0), linkTo: Array.create(0), links: table.Csr.new(), classOf: Array.create(0), followed: Array.create(0), classEvents: table.Csr.new(), handedOver: Array.create(0), reached: Array.create(0), matters: Array.create(0), placesOf: Array.create(0), slotEvents: table.Csr.new(), wanted: Array.create(0), tests: Array.create(0), passed: table.Csr.new(), liveIn: table.Csr.new(), readIn: table.Csr.new(), pairFrom: Array.create(0), pairTo: Array.create(0), stamp: Array.create(0), work: Array.create(0), untold: FindingList.create(0), current: 0, givenUp: false, states: Array.create(0), factCounts: Array.create(0), queued: Array.create(0), heads: Array.create(0), stateCounts: Array.create(0), touched: Array.create(0), namePool: Array.create(0), factPool: FactSet.new(), brokenAt: Array.create(0), unjudgedAt: Array.create(0), here: 0, callError: ErrorResult.infallible, status: Status.inFlight, owningSlot: 0, names: Array.create(0), facts: FactSet.new(), edgeFacts: FactSet.new(), nextNames: Array.create(0), nextFacts: FactSet.new()}
+		return OwnershipVerifier{calls: ir.CallUses.new(), flow: ir.Flow.new(), edges: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), addresses: SlotAddresses.new(), lends: Array.create(0), eventKinds: EventKinds.create(0), eventInstr: Array.create(0), eventAt: Array.create(0), eventTo: Array.create(0), blockEvents: Array.create(0), failBefore: Array.create(0), failTo: Array.create(0), blockFails: Array.create(0), origins: Array.create(0), sharers: Array.create(0), loadsOf: Array.create(0), linkFrom: Array.create(0), linkTo: Array.create(0), links: table.Csr.new(), classOf: Array.create(0), followed: Array.create(0), classEvents: table.Csr.new(), handedOver: Array.create(0), reached: Array.create(0), matters: Array.create(0), placesOf: Array.create(0), slotEvents: table.Csr.new(), wanted: Array.create(0), tests: Array.create(0), passed: table.Csr.new(), liveIn: table.Csr.new(), readIn: table.Csr.new(), pairFrom: Array.create(0), pairTo: Array.create(0), stamp: Array.create(0), work: Array.create(0), untold: FindingList.create(0), current: 0, givenUp: false, states: Array.create(0), factCounts: Array.create(0), queued: Array.create(0), heads: Array.create(0), stateCounts: Array.create(0), touched: Array.create(0), namePool: Array.create(0), factPool: FactSet.new(), brokenAt: Array.create(0), unjudgedAt: Array.create(0), here: 0, callError: ErrorResult.infallible, status: Status.inFlight, owningSlot: 0, names: Array.create(0), facts: FactSet.new(), edgeFacts: FactSet.new(), nextNames: Array.create(0), nextFacts: FactSet.new()}
 	end 'new'
 
 	// verify appends to findings each origin of f, and of the bodies in it, whose ownership breaks, once for each place it
@@ -920,8 +918,6 @@ type OwnershipVerifier
 			self.scanSlot(f, k: k, slot: slot)
 			return
 		end 'slot'
-		writes.clear()
-		ir.instrWrites(x, out: writes)
 		let indirectError = self.findError(f, k: k)
 		scratch.clear()
 		ir.instrReads(f, x: x, out: scratch)
@@ -931,7 +927,7 @@ type OwnershipVerifier
 				let use = ir.operandUse(f, x: x, operand: ir.Operand.read(i), calls: calls)
 				let isStoredAway = use == ir.OperandUse.takes and self.storesSomewhere(f, x: x)
 				if use == ir.OperandUse.takes and not isStoredAway then self.event(EventKind.taken, k: k, at: r, to: r)
-				if use == ir.OperandUse.offered then self.event(EventKind.offered, k: k, at: r, to: ir.regIndex(x.dst))
+				if use == ir.OperandUse.offered then self.event(EventKind.offered, k: k, at: r, to: ir.regIndex(x.requiredResult()))
 				if use == ir.OperandUse.unstated or isStoredAway then self.event(EventKind.unjudged, k: k, at: r, to: r)
 			end 'value' else if addresses.isAddress(ir.regOf(r)) 'address'
 				self.scanAddress(f, k: k, address: ir.regOf(r), indirectError: indirectError, use: ir.operandUse(f, x: x, operand: ir.Operand.read(i), calls: calls))
@@ -995,10 +991,7 @@ type OwnershipVerifier
 	// the word to that a runtime entry leaves its error in. It reports whether the entry leaves its error in memory.
 	function findError(mutates self, f ir.IrFunction, k Count) returns bool
 		let x = f.instrAt(k)
-		callError = ErrorResult.infallible
-		for i in 0 upto writes.count() 'written'
-			if writes.get(i) != x.dst then callError = ErrorResult.register(writes.get(i))
-		end 'written'
+		callError = try ErrorResult.register(errorReg(x)) otherwise ErrorResult.infallible
 		let address = try ir.errorAddress(f, x: x) otherwise return false
 		callError = try ErrorResult.register(self.errorLoaded(f, k: k, address: address)) otherwise ErrorResult.unread
 		return true
@@ -1011,14 +1004,14 @@ type OwnershipVerifier
 		for at in table.successor(k) upto f.blockAt(here).endAt 'past'
 			let x = f.instrAt(at)
 			let isNamed = ir.instrNamesSlot(x) and ir.instrSlot(x) == held
-			if isNamed and x.op == ir.Opcode.opLoadSlot then return x.dst
+			if isNamed and x.op == ir.Opcode.opLoadSlot then return x.requiredResult()
 			if isNamed and x.op != ir.Opcode.opSlotAddr then throw Miss.notFound
 			scratch.clear()
 			ir.instrReads(f, x: x, out: scratch)
 			for i in 0 upto scratch.count() 'reads'
 				let r = table.itemAt(scratch, at: i)
 				if not addresses.mayBe(r, slot: held) then continue 'reads'
-				if x.op == ir.Opcode.opLoadAt and addresses.hasExactSlot(r) then return x.dst
+				if x.op == ir.Opcode.opLoadAt and addresses.hasExactSlot(r) then return x.requiredResult()
 				throw Miss.notFound
 			end 'reads'
 		end 'past'
@@ -1030,9 +1023,9 @@ type OwnershipVerifier
 		let x = f.instrAt(k)
 		let node = slotNode(f, slot: slot)
 		if x.op == ir.Opcode.opLoadSlot or x.op == ir.Opcode.opLoadAt or x.op == ir.Opcode.opLoadField or ir.ownsInPlace(x) 'load'
-			self.linked(EventKind.loaded, k: k, at: node, to: ir.regIndex(x.dst))
+			self.linked(EventKind.loaded, k: k, at: node, to: ir.regIndex(x.requiredResult()))
 		end 'load' else if x.op == ir.Opcode.opMoveSlot or ir.movesFromPlace(x) 'move'
-			self.linked(EventKind.moved, k: k, at: node, to: ir.regIndex(x.dst))
+			self.linked(EventKind.moved, k: k, at: node, to: ir.regIndex(x.requiredResult()))
 		end 'move' else if x.op == ir.Opcode.opDropSlot or x.op == ir.Opcode.opDropAt 'drop'
 			self.event(EventKind.dropped, k: k, at: node, to: node)
 		end 'drop' else if x.op == ir.Opcode.opStoreSlot or x.op == ir.Opcode.opStoreAt or x.op == ir.Opcode.opStoreField 'store'
@@ -1071,7 +1064,7 @@ type OwnershipVerifier
 			none then break
 			immortal then break
 			owned then self.scanOwned(f, x: x, k: k)
-			borrowed then self.scanMade(x.dst, k: k, made: Made.result(k), starts: Status.borrowed)
+			borrowed then self.scanMade(x.requiredResult(), k: k, made: Made.result(k), starts: Status.borrowed)
 			ownedWhereAsyncSucceeded(promise) then self.scanAwaited(f, k: k, promise: promise)
 			carries(from) then self.scanCarried(k, x: x, from: from)
 		end 'owner'
@@ -1097,10 +1090,10 @@ type OwnershipVerifier
 			at = table.predecessor(at)
 			let x = f.instrAt(at)
 			if x.op != ir.Opcode.opCallRuntime or ir.callRuntimeSymbol(x) != ir.Rt.rtAsyncError or ir.callRuntimeArg(f, x: x, i: 0) != promise then continue 'back'
-			callError = ErrorResult.register(x.dst)
+			callError = try ErrorResult.register(ir.instrDef(x)) otherwise ErrorResult.unread
 			break 'back'
 		end 'back'
-		self.scanMade(f.instrAt(k).dst, k: k, made: Made.result(k), starts: Status.inFlight)
+		self.scanMade(f.instrAt(k).requiredResult(), k: k, made: Made.result(k), starts: Status.inFlight)
 	end 'scanAwaited'
 
 	function scanThrown(mutates self, f ir.IrFunction, r ir.Reg, k Count)
@@ -1110,20 +1103,20 @@ type OwnershipVerifier
 	// scanCarried links the result of x to the register that scratch, the registers x reads, holds at from.
 	function scanCarried(mutates self, k Count, x ir.Instr, from ir.Operand)
 		match from 'from'
-			read(at) then self.linked(EventKind.carried, k: k, at: ir.regIndex(table.itemAt(scratch, at: at)), to: ir.regIndex(x.dst))
+			read(at) then self.linked(EventKind.carried, k: k, at: ir.regIndex(table.itemAt(scratch, at: at)), to: ir.regIndex(x.requiredResult()))
 			slot then panic("opt: an owning register is loaded from a slot of another kind")
 		end 'from'
 	end 'scanCarried'
 
 	function scanOwned(mutates self, f ir.IrFunction, x ir.Instr, k Count)
 		if x.op != ir.Opcode.opLoadParam 'value'
-			self.scanMade(x.dst, k: k, made: Made.result(k), starts: Status.inFlight)
+			self.scanMade(x.requiredResult(), k: k, made: Made.result(k), starts: Status.inFlight)
 			return
 		end 'value'
 		let word = ir.loadParamParam(x)
 		// The entry runs once, and past it one load can run again.
 		let isLast = table.itemAt(loadsOf, at: word) == 1 and here == 0
-		self.linked(EventKind.moved if isLast else EventKind.loaded, k: k, at: paramNode(f, word: word), to: ir.regIndex(x.dst))
+		self.linked(EventKind.moved if isLast else EventKind.loaded, k: k, at: paramNode(f, word: word), to: ir.regIndex(x.requiredResult()))
 	end 'scanOwned'
 
 	// scanEdges links the arguments of the edges out of b to the parameters they pass, and records what b hands its caller.
@@ -2170,7 +2163,7 @@ function receives(f ir.IrFunction, x ir.Instr, made Made, given ir.Given) return
 	end 'given'
 	var r as ir.Reg
 	match made 'receiver'
-		result then return ir.hasResult(x) and (not owned or ir.owning(f.kindAt(x.dst)))
+		result then return ir.hasResult(x) and (not owned or ir.owning(f.kindAt(x.requiredResult())))
 		error then r = try errorReg(x) otherwise return false
 		param or
 		inSlot then panic("opt: a call receives a result or an error")

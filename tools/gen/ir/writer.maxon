@@ -9,7 +9,6 @@ let dispatchGroup = 8 as Count
 union Arm
 	effects(sel String)
 	unread(sel String)
-	def
 	fail
 	canFail
 	visit(v String, sel String)
@@ -106,7 +105,6 @@ function emitArm(mutates w String, t Table, o Op, arm Arm)
 	let text = match arm 'arm'
 		effects(sel) gives effectsArm(t, o: o, sel: sel)
 		unread(sel) gives "\tif {sel} == {maxonConst(o)} '{maxonCase(o)}'\n\t\treturn {goesUnread(o)}\n\tend '{maxonCase(o)}'\n"
-		def gives defArm(o)
 		fail gives failArm(o)
 		canFail gives canFailArm(o)
 		visit(v, sel) gives "\tif {v}.{sel} == {maxonConst(o)} '{maxonCase(o)}'\n\t\tvisitor.visit{o.name}(f, {v}: {v})\n\t\treturn\n\tend '{maxonCase(o)}'\n"
@@ -190,16 +188,13 @@ function effectsArm(t Table, o Op, sel String) returns String
 	return "\tif {sel} == {maxonConst(o)} '{maxonCase(o)}'\n\t\treturn {bits}\n\tend '{maxonCase(o)}'\n"
 end 'effectsArm'
 
-function defArm(o Op) returns String
-	let body = match o.result 'result'
-		written(result) gives match result 'some'
-			value gives "\t\treturn x.dst\n"
-			optional gives "\t\tif x.dst == noReg then throw Miss.notFound\n\t\treturn x.dst\n"
-		end 'some'
-		unwritten gives "\t\tthrow Miss.notFound\n"
+function withResult(o Op, v String, statement String) returns String
+	return match o.result 'result'
+		none gives ""
+		value gives "\t\t{statement}\n"
+		optional gives "\t\tif ({v}.flags and flagReceived) != 0 'value'\n\t\t\t{statement}\n\t\tend 'value'\n"
 	end 'result'
-	return "\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n{body}\tend '{maxonCase(o)}'\n"
-end 'defArm'
+end 'withResult'
 
 function failArm(o Op) returns String
 	var body = "\t\tthrow Miss.notFound\n"
@@ -249,13 +244,7 @@ end 'regsArm'
 
 function writesArm(o Op) returns String
 	var w = "\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n"
-	let body = match o.result 'result'
-		written(result) gives match result 'some'
-			value gives "\t\tout.push(x.dst)\n"
-			optional gives "\t\tif x.dst != noReg 'value'\n\t\t\tout.push(x.dst)\n\t\tend 'value'\n"
-		end 'some'
-		unwritten gives ""
-	end 'result'
+	let body = withResult(o, v: "x", statement: "out.push(resultRegister(x))")
 	w = "{w}{body}"
 	for x in o.operands 'operands'
 		if x.kind == Kind.errorReg then w = "{w}\t\tif {maxonHas(o, x: x)}(x) 'error'\n\t\t\tout.push(try {maxonGetter(o, x: x)}(x) otherwise panic(\"ir: an error register that is not there\"))\n\t\tend 'error'\n"

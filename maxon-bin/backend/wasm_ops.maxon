@@ -96,15 +96,15 @@ end 'wasmPadWords'
 
 // The error of a throwing call lies above the value and must be popped first.
 function wasmTakeResults(mutates e WasmFn, f ir.IrFunction, x ir.Instr, first ir.Representation)
-	let kept = wasmResultKindWords(f, r: x.dst) if ir.hasResult(x) else 0 as Count
+	let kept = wasmResultKindWords(f, r: x.requiredResult()) if ir.hasResult(x) else 0 as Count
 	for word in kept upto wasmValueResultWords 'dropped'
 		e.body.drop()
 	end 'dropped'
 	if kept == 0 then return
 	for word in 1 upto kept 'rest'
-		e.setWordOf(x.dst, word: word)
+		e.setWordOf(x.requiredResult(), word: word)
 	end 'rest'
-	e.set(x.dst, what: first)
+	e.set(x.requiredResult(), what: first)
 end 'wasmTakeResults'
 
 // wasmTakeWord takes the first of a call's two results, which is what what says, into the destination and drops the other.
@@ -213,11 +213,11 @@ end 'wasmStoreValue'
 // wasmLoadPlaced loads the result of x, an access with a place, from the address in the temporary, plus disp: the words of its kind, or,
 // where the access is narrow, its bytes, extended to the word. A reference is loaded whole, however many bytes it takes.
 function wasmLoadPlaced(mutates e WasmFn, f ir.IrFunction, x ir.Instr, disp FullRangeInt)
-	if ir.isNarrow(x.placed()) and not e.holdsOf(x.dst).isReference() 'narrow'
-		wasmLoadNarrow(e, dst: x.dst, disp: disp, access: wasmLoadOf(widthOf(x), signed: signExtends(x)))
+	if ir.isNarrow(x.placed()) and not e.holdsOf(x.requiredResult()).isReference() 'narrow'
+		wasmLoadNarrow(e, dst: x.requiredResult(), disp: disp, access: wasmLoadOf(widthOf(x), signed: signExtends(x)))
 		return
 	end 'narrow'
-	wasmLoadValue(e, f: f, dst: x.dst, disp: disp)
+	wasmLoadValue(e, f: f, dst: x.requiredResult(), disp: disp)
 end 'wasmLoadPlaced'
 
 function wasmLoadNarrow(mutates e WasmFn, dst ir.Reg, disp FullRangeInt, access WasmMemOp)
@@ -296,9 +296,9 @@ function wasmEntryCall(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	// What a parallel loop gives is the error's word, which its type says is a number or the address of a box. What a system other than WASI
 	// alone has may give an address as a number, and is called by no code that a component reaches.
 	let isEither = entry == ir.Rt.rtParallelRun or entry == ir.Rt.rtParallelRunCapped or ir.entryMissingOn(entry, system: ast.TargetSystem.wasi)
-	if isEither and ir.hasResult(x) and e.holdsOf(x.dst).isReference() and not given.isReference() 'made'
+	if isEither and ir.hasResult(x) and e.holdsOf(x.requiredResult()).isReference() and not given.isReference() 'made'
 		e.body.drop()
-		e.setMade(x.dst)
+		e.setMade(x.requiredResult())
 		return
 	end 'made'
 	wasmTakeResults(e, f: f, x: x, first: given)
@@ -548,7 +548,7 @@ function wasmShift(mutates e WasmFn, f ir.IrFunction, x ir.Instr, defs DefAtList
 		end 'past'
 		e.body.i64ShrS()
 	end 'arithmetic'
-	e.set(x.dst)
+	e.set(x.requiredResult())
 	if left and ir.binHasFail(x) 'checked'
 		if not proven 'past'
 			wasmCountPast(e, count: r)
@@ -558,7 +558,7 @@ function wasmShift(mutates e WasmFn, f ir.IrFunction, x ir.Instr, defs DefAtList
 			e.body.i64Ne()
 			e.body.elseClause()
 		end 'past'
-		e.get(x.dst)
+		e.get(x.requiredResult())
 		e.get(r)
 		if unsigned 'logical'
 			e.body.i64ShrU()
@@ -634,16 +634,16 @@ end 'wasmPlain'
 // wasmSetMoved pops the number that an operation on words gave into its register: a reference where that is what the operation makes of one, as
 // a tag's mask and a distance do.
 function wasmSetMoved(mutates e WasmFn, x ir.Instr)
-	if e.holdsOf(x.dst).isReference() and e.holdsOf(ir.binLeft(x)).isReference() 'moved'
-		e.setMade(x.dst)
+	if e.holdsOf(x.requiredResult()).isReference() and e.holdsOf(ir.binLeft(x)).isReference() 'moved'
+		e.setMade(x.requiredResult())
 		return
 	end 'moved'
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmSetMoved'
 
 function wasmHigh(mutates e WasmFn, x ir.Instr)
 	wasmMulHigh(e, left: ir.binLeft(x), right: ir.binRight(x), unsigned: ir.binUnsigned(x))
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmHigh'
 
 // wasmXor pushes the exclusive or of two registers.
@@ -672,17 +672,17 @@ function wasmAddOrSubtract(mutates e WasmFn, x ir.Instr, subtracts bool)
 			e.get(l)
 			e.get(r)
 		end 'before' else 'after'
-			e.get(x.dst)
+			e.get(x.requiredResult())
 			e.get(l)
 		end 'after'
 		e.body.i64LtU()
 	end 'unsigned' else 'signed'
 		if subtracts 'difference'
 			wasmXor(e, left: l, right: r)
-			wasmXor(e, left: l, right: x.dst)
+			wasmXor(e, left: l, right: x.requiredResult())
 		end 'difference' else 'sum'
-			wasmXor(e, left: l, right: x.dst)
-			wasmXor(e, left: r, right: x.dst)
+			wasmXor(e, left: l, right: x.requiredResult())
+			wasmXor(e, left: r, right: x.requiredResult())
 		end 'sum'
 		e.body.i64And()
 		e.word(0)
@@ -693,13 +693,13 @@ end 'wasmAddOrSubtract'
 
 // wasmAdd writes a sum: of an address and a number in the width of the address, with no check.
 function wasmAdd(mutates e WasmFn, x ir.Instr)
-	let what = e.holdsOf(x.dst)
+	let what = e.holdsOf(x.requiredResult())
 	if what.isReference() and not ir.binHasFail(x) 'moved'
 		let isLeft = e.holdsOf(ir.binLeft(x)).isReference()
 		e.get(ir.binLeft(x) if isLeft else ir.binRight(x), what: what)
 		e.getMade(ir.binRight(x) if isLeft else ir.binLeft(x), what: what)
 		e.words.move(e.body, what: what)
-		e.set(x.dst, what: what)
+		e.set(x.requiredResult(), what: what)
 		return
 	end 'moved'
 	wasmAddOrSubtract(e, x: x, subtracts: false)
@@ -714,13 +714,13 @@ function wasmMultiply(mutates e WasmFn, x ir.Instr)
 	e.get(ir.binLeft(x))
 	e.get(ir.binRight(x))
 	e.body.i64Mul()
-	e.set(x.dst)
+	e.set(x.requiredResult())
 	if not ir.binHasFail(x) then return
 	wasmMulHigh(e, left: ir.binLeft(x), right: ir.binRight(x), unsigned: ir.binUnsigned(x))
 	if ir.binUnsigned(x) 'unsigned'
 		e.word(0)
 	end 'unsigned' else 'signed'
-		e.get(x.dst)
+		e.get(x.requiredResult())
 		e.word(wasmWordBits - 1)
 		e.body.i64ShrS()
 	end 'signed'
@@ -747,7 +747,7 @@ function wasmDivide(mutates e WasmFn, x ir.Instr)
 	end 'unsigned' else 'signed'
 		e.body.i64DivS()
 	end 'signed'
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmDivide'
 
 // wasmOffsetOf is a byte offset of the IR (a field's, a box's) as the displacement of an access.
@@ -769,28 +769,28 @@ function wasmSetConstant(mutates e WasmFn, dst ir.Reg, value FullRangeInt)
 end 'wasmSetConstant'
 
 function wasmConst(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
-	wasmSetConstant(e, dst: x.dst, value: x.imm as FullRangeInt)
-	for word in 1 upto wasmKindWords(f.kindAt(x.dst)) 'rest'
-		if ir.constValue(x) != 0 then panic("backend: a {f.kindAt(x.dst).name} register given the constant {ir.constValue(x)}")
+	wasmSetConstant(e, dst: x.requiredResult(), value: x.imm as FullRangeInt)
+	for word in 1 upto wasmKindWords(f.kindAt(x.requiredResult())) 'rest'
+		if ir.constValue(x) != 0 then panic("backend: a {f.kindAt(x.requiredResult()).name} register given the constant {ir.constValue(x)}")
 		e.word(0)
-		e.setWordOf(x.dst, word: word)
+		e.setWordOf(x.requiredResult(), word: word)
 	end 'rest'
 end 'wasmConst'
 
 function wasmStr(mutates e WasmFn, mutates u CodeUnit, f ir.IrFunction, x ir.Instr)
 	wasmLiteral(e, u: u, text: ir.strText(f, x: x))
-	e.setSecond(x.dst)
-	e.set(x.dst)
+	e.setSecond(x.requiredResult())
+	e.set(x.requiredResult())
 end 'wasmStr'
 
 function wasmLoadSlot(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	let slot = ir.loadSlotSlot(x)
 	wasmAddressOfSlot(e, slot: slot)
 	if f.slotBitsAt(slot) != ir.wholeSlot and not firstWordKind(f.slotFormAt(slot).holds()).isReference() 'narrow'
-		wasmLoadNarrow(e, dst: x.dst, disp: 0, access: wasmLoadOf(slotWidth(f, slot: slot), signed: ir.accessSigned(f.slotBitsAt(slot))))
+		wasmLoadNarrow(e, dst: x.requiredResult(), disp: 0, access: wasmLoadOf(slotWidth(f, slot: slot), signed: ir.accessSigned(f.slotBitsAt(slot))))
 		return
 	end 'narrow'
-	wasmLoadValue(e, f: f, dst: x.dst, disp: 0)
+	wasmLoadValue(e, f: f, dst: x.requiredResult(), disp: 0)
 end 'wasmLoadSlot'
 
 function wasmStoreSlot(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
@@ -806,30 +806,30 @@ end 'wasmStoreSlot'
 function wasmSlotAddr(mutates e WasmFn, x ir.Instr)
 	wasmAddressOfSlot(e, slot: ir.slotAddrSlot(x))
 	e.body.localGet(e.tempAddress)
-	e.set(x.dst, what: ir.Representation.dataAddress)
+	e.set(x.requiredResult(), what: ir.Representation.dataAddress)
 end 'wasmSlotAddr'
 
 function wasmMoveSlot(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	wasmAddressOfSlot(e, slot: ir.moveSlotSlot(x))
-	wasmLoadValue(e, f: f, dst: x.dst, disp: 0)
-	wasmZeroValue(e, f: f, r: x.dst)
+	wasmLoadValue(e, f: f, dst: x.requiredResult(), disp: 0)
+	wasmZeroValue(e, f: f, r: x.requiredResult())
 end 'wasmMoveSlot'
 
 function wasmMoveAt(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	wasmAddressTemp(e, base: ir.moveAtAddr(x))
 	wasmLoadPlaced(e, f: f, x: x, disp: 0)
-	if ir.isNarrow(x.placed()) and not e.holdsOf(x.dst).isReference() 'narrow'
+	if ir.isNarrow(x.placed()) and not e.holdsOf(x.requiredResult()).isReference() 'narrow'
 		e.word(0)
 		e.body.localSet(e.tempA)
 		wasmStoreNarrow(e, src: e.tempA, disp: 0, width: widthOf(x))
 		return
 	end 'narrow'
-	wasmZeroValue(e, f: f, r: x.dst)
+	wasmZeroValue(e, f: f, r: x.requiredResult())
 end 'wasmMoveAt'
 
 function wasmTakeAt(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	wasmPushValue(e, f: f, r: ir.takeAtSrc(x))
-	wasmPopValue(e, f: f, r: x.dst)
+	wasmPopValue(e, f: f, r: x.requiredResult())
 end 'wasmTakeAt'
 
 // wasmLoadParam copies the words of a parameter, which are the function's own locals, into the register. A value that the function owns is given
@@ -839,13 +839,13 @@ function wasmLoadParam(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	let what = try e.signature.params.get(first) otherwise panic("backend: a parameter word the function does not have")
 	e.body.localGet(first)
 	if what == ir.Representation.word and table.hasArg(f.ownedParams, place: ir.loadParamParam(x), wide: f.wideArgs) 'erased'
-		e.setMade(x.dst)
+		e.setMade(x.requiredResult())
 	end 'erased' else 'typed'
-		e.set(x.dst, what: what)
+		e.set(x.requiredResult(), what: what)
 	end 'typed'
-	for word in 1 upto wasmKindWords(f.kindAt(x.dst)) 'rest'
+	for word in 1 upto wasmKindWords(f.kindAt(x.requiredResult())) 'rest'
 		e.body.localGet(target.sum(first, b: word))
-		e.setWordOf(x.dst, word: word)
+		e.setWordOf(x.requiredResult(), word: word)
 	end 'rest'
 end 'wasmLoadParam'
 
@@ -861,7 +861,7 @@ end 'wasmStoreField'
 
 function wasmFieldAddr(mutates e WasmFn, x ir.Instr)
 	wasmPushAddress(e, obj: ir.fieldAddrObj(x), offset: ir.fieldAddrOffset(x))
-	e.set(x.dst, what: ir.Representation.dataAddress)
+	e.set(x.requiredResult(), what: ir.Representation.dataAddress)
 end 'wasmFieldAddr'
 
 // wasmPushAddress pushes the address offset bytes into the box that the register obj holds.
@@ -894,8 +894,8 @@ function wasmStoreWord(mutates e WasmFn, addr ir.Reg, width ir.RawWidth, src ir.
 end 'wasmStoreWord'
 
 function wasmLoadAcquire(mutates e WasmFn, x ir.Instr)
-	e.loadFrom(ir.loadAcquireAddr(x), disp: 0, what: e.holdsOf(x.dst))
-	e.setWordOf(x.dst, word: 0)
+	e.loadFrom(ir.loadAcquireAddr(x), disp: 0, what: e.holdsOf(x.requiredResult()))
+	e.setWordOf(x.requiredResult(), word: 0)
 end 'wasmLoadAcquire'
 
 // wasmGlobal pushes the address of the global of the runtime, which the entry's unit defines.
@@ -906,13 +906,13 @@ end 'wasmGlobal'
 function wasmLoadGlobal(mutates e WasmFn, x ir.Instr)
 	wasmGlobal(e, global: ir.loadGlobalSymbol(x))
 	let at = e.words.toMemory(e.body, what: ir.Representation.dataAddress, disp: 0)
-	e.load(at, what: e.holdsOf(x.dst))
-	e.setWordOf(x.dst, word: 0)
+	e.load(at, what: e.holdsOf(x.requiredResult()))
+	e.setWordOf(x.requiredResult(), word: 0)
 end 'wasmLoadGlobal'
 
 function wasmGlobalAddr(mutates e WasmFn, x ir.Instr)
 	wasmGlobal(e, global: ir.globalAddrSymbol(x))
-	e.set(x.dst, what: ir.Representation.dataAddress)
+	e.set(x.requiredResult(), what: ir.Representation.dataAddress)
 end 'wasmGlobalAddr'
 
 // wasmImportCall calls a function of the WASI interfaces with the words of the pool, each narrowed to the i32 its signature
@@ -959,14 +959,14 @@ function wasmMemoryGrow(mutates e WasmFn, x ir.Instr)
 	e.wrapOf(ir.memoryGrowPages(x))
 	e.body.memoryGrow()
 	e.words.widenSigned(e.body)
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmMemoryGrow'
 
 // wasmAtomicAdd and its kin are plain loads and stores: a program of WebAssembly's has one thread. What the step finds says what the memory
 // has: a number, or an address, which the number moves.
 function wasmAtomicAdd(mutates e WasmFn, x ir.Instr)
 	let addr = ir.atomicAddAddr(x)
-	let what = e.holdsOf(x.dst) if ir.hasResult(x) else ir.Representation.word
+	let what = e.holdsOf(x.requiredResult()) if ir.hasResult(x) else ir.Representation.word
 	e.loadFrom(addr, disp: 0, what: what)
 	e.setOrDrop(x, what: what)
 	let at = e.pushAddress(addr, disp: 0)
@@ -1013,14 +1013,14 @@ function wasmTally(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 end 'wasmTally'
 
 function wasmSelect(mutates e WasmFn, x ir.Instr)
-	let what = e.holdsOf(x.dst)
+	let what = e.holdsOf(x.requiredResult())
 	e.get(ir.selectIfTrue(x), what: what)
 	e.get(ir.selectIfFalse(x), what: what)
 	e.get(ir.selectCond(x))
 	e.word(0)
 	e.body.i64Ne()
 	e.body.select()
-	e.set(x.dst, what: what)
+	e.set(x.requiredResult(), what: what)
 end 'wasmSelect'
 
 // Both integer and floating comparisons produce an i32 that must be widened to a Maxon word.
@@ -1037,7 +1037,7 @@ function wasmCmp(mutates e WasmFn, x ir.Instr)
 		cmpGe then wasmOrder(e, unsigned: unsigned, signed: WasmOrder.ge)
 	end 'op'
 	e.widen()
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmCmp'
 
 enum WasmOrder
@@ -1082,7 +1082,7 @@ function wasmFBin(mutates e WasmFn, x ir.Instr)
 		fBinDiv then e.body.f64Div()
 	end 'op'
 	e.body.i64ReinterpretF64()
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmFBin'
 
 function wasmFCmp(mutates e WasmFn, x ir.Instr)
@@ -1097,7 +1097,7 @@ function wasmFCmp(mutates e WasmFn, x ir.Instr)
 		cmpGe then e.body.f64Ge()
 	end 'op'
 	e.widen()
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmFCmp'
 
 function wasmFUnary(mutates e WasmFn, x ir.Instr)
@@ -1109,7 +1109,7 @@ function wasmFUnary(mutates e WasmFn, x ir.Instr)
 		fUnaryCeil then e.body.f64Ceil()
 	end 'op'
 	e.body.i64ReinterpretF64()
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmFUnary'
 
 function wasmIntToFloat(mutates e WasmFn, x ir.Instr)
@@ -1120,7 +1120,7 @@ function wasmIntToFloat(mutates e WasmFn, x ir.Instr)
 		e.body.f64ConvertI64S()
 	end 'signed'
 	e.body.i64ReinterpretF64()
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmIntToFloat'
 
 function wasmFloatToInt(mutates e WasmFn, x ir.Instr)
@@ -1142,7 +1142,7 @@ function wasmFloatToInt(mutates e WasmFn, x ir.Instr)
 		// The optimizer may have moved it ahead of the check that rules a trap out, as an operation that cannot fail.
 		e.body.i64TruncSatF64S()
 	end 'unchecked'
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmFloatToInt'
 
 // wasmSingleOf pushes the float32 that a register holds, its bits being the low 32.
@@ -1168,7 +1168,7 @@ function wasmF32Bin(mutates e WasmFn, x ir.Instr)
 		fBinMul then e.body.f32Mul()
 		fBinDiv then e.body.f32Div()
 	end 'op'
-	wasmSetSingle(e, r: x.dst)
+	wasmSetSingle(e, r: x.requiredResult())
 end 'wasmF32Bin'
 
 function wasmF32Cmp(mutates e WasmFn, x ir.Instr)
@@ -1183,7 +1183,7 @@ function wasmF32Cmp(mutates e WasmFn, x ir.Instr)
 		cmpGe then e.body.f32Ge()
 	end 'op'
 	e.widen()
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmF32Cmp'
 
 function wasmF32Unary(mutates e WasmFn, x ir.Instr)
@@ -1194,7 +1194,7 @@ function wasmF32Unary(mutates e WasmFn, x ir.Instr)
 		fUnaryFloor then e.body.f32Floor()
 		fUnaryCeil then e.body.f32Ceil()
 	end 'op'
-	wasmSetSingle(e, r: x.dst)
+	wasmSetSingle(e, r: x.requiredResult())
 end 'wasmF32Unary'
 
 function wasmIntToF32(mutates e WasmFn, x ir.Instr)
@@ -1204,7 +1204,7 @@ function wasmIntToF32(mutates e WasmFn, x ir.Instr)
 	end 'unsigned' else 'signed'
 		e.body.f32ConvertI64S()
 	end 'signed'
-	wasmSetSingle(e, r: x.dst)
+	wasmSetSingle(e, r: x.requiredResult())
 end 'wasmIntToF32'
 
 // wasmF32ToInt truncates a checked float32 by i64.trunc_f32_s, behind a test of the bounds, past which it traps. An unchecked
@@ -1227,7 +1227,7 @@ function wasmF32ToInt(mutates e WasmFn, x ir.Instr)
 		wasmSingleOf(e, r: src)
 		e.body.i64TruncSatF32S()
 	end 'unchecked'
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmF32ToInt'
 
 // wasmSingleBits are the bits of the float32 nearest the double of the bits, as f32.const holds them.
@@ -1239,13 +1239,13 @@ function wasmF32Widen(mutates e WasmFn, x ir.Instr)
 	wasmSingleOf(e, r: ir.f32WidenSrc(x))
 	e.body.f64PromoteF32()
 	e.body.i64ReinterpretF64()
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmF32Widen'
 
 function wasmF64Narrow(mutates e WasmFn, x ir.Instr)
 	wasmFloatOf(e, r: ir.f64NarrowSrc(x))
 	e.body.f32DemoteF64()
-	wasmSetSingle(e, r: x.dst)
+	wasmSetSingle(e, r: x.requiredResult())
 end 'wasmF64Narrow'
 
 // wasmNeg negates; a checked one fails for the word's least.
@@ -1259,13 +1259,13 @@ function wasmNeg(mutates e WasmFn, x ir.Instr)
 	e.word(0)
 	e.get(ir.negSrc(x))
 	e.body.i64Sub()
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmNeg'
 
 // wasmConvert gives an address as the number that it is, or a number as an address.
 function wasmConvert(mutates e WasmFn, x ir.Instr)
 	e.get(ir.convertSrc(x))
-	e.setMade(x.dst)
+	e.setMade(x.requiredResult())
 end 'wasmConvert'
 
 // wasmByteSwap reverses the low width bits of a register, byte by byte.
@@ -1282,7 +1282,7 @@ function wasmByteSwap(mutates e WasmFn, x ir.Instr)
 		e.body.i64Shl()
 		e.body.i64Or()
 	end 'bytes'
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmByteSwap'
 
 // wasmCarry is the sum or the difference of two words and a carry or a borrow in, or the carry or borrow out of it.
@@ -1297,7 +1297,7 @@ function wasmCarry(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 		carryCarryOut then wasmCarryOut(e, l: l, r: r, cin: cin)
 		carryBorrowOut then wasmBorrowOut(e, l: l, r: r, cin: cin)
 	end 'op'
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmCarry'
 
 // wasmCarryIn pushes the carry or the borrow that the word of cin is, 1 where it is not 0 (ir.evalCarry).
@@ -1411,7 +1411,7 @@ function wasmLength(mutates e WasmFn, x ir.Instr)
 	end 'array' else 'string'
 		wasmStringLength(e, word: e.wordLocal(ir.lengthSrc(x), word: 1))
 	end 'string'
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmLength'
 
 function wasmBounds(mutates e WasmFn, x ir.Instr)
@@ -1426,7 +1426,7 @@ function wasmElemAddr(mutates e WasmFn, x ir.Instr)
 	e.get(ir.elemAddrIndex(x))
 	wasmScaleIndex(e, bytes: ir.elemAddrStride(x))
 	e.moveByNumber()
-	e.set(x.dst, what: ir.Representation.dataAddress)
+	e.set(x.requiredResult(), what: ir.Representation.dataAddress)
 end 'wasmElemAddr'
 
 function wasmElemLoad(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
@@ -1436,7 +1436,7 @@ function wasmElemLoad(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	e.body.i64Shl()
 	e.moveByNumber()
 	e.body.localSet(e.tempAddress)
-	wasmLoadElement(e, f: f, dst: x.dst, shift: ir.elemLoadShift(x), signed: ir.elemLoadSigned(x))
+	wasmLoadElement(e, f: f, dst: x.requiredResult(), shift: ir.elemLoadShift(x), signed: ir.elemLoadSigned(x))
 end 'wasmElemLoad'
 
 // wasmLoadByte reads the byte at an index of an array's bytes, or of a String's.
@@ -1451,7 +1451,7 @@ function wasmLoadByte(mutates e WasmFn, x ir.Instr)
 		e.body.localSet(e.tempA)
 		wasmStringByte(e, first: e.localOf(src), word: e.wordLocal(src, word: 1), index: e.tempA)
 	end 'string'
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmLoadByte'
 
 function wasmLoadWordOf(mutates e WasmFn, x ir.Instr)
@@ -1462,7 +1462,7 @@ function wasmLoadWordOf(mutates e WasmFn, x ir.Instr)
 	wasmData(e, array: ir.loadWordSrc(x))
 	e.get(ir.loadWordIndex(x))
 	wasmLoadMoved(e, width: ir.rawWidthOfBits(ir.loadWordWidth(x)))
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmLoadWordOf'
 
 // wasmLoadMoved pushes the number of a width at the address below the number on the stack, moved by it.
@@ -1495,12 +1495,12 @@ end 'isWideVector'
 // comparison of bytes and the mask of it, which the search of bytes reads. The others (the shuffles, the shifts, the cipher
 // steps, and every operation on a 256-bit vector) have no form (wasmNoForm).
 function wasmVecLoad(mutates e WasmFn, p ast.Project, f ir.IrFunction, x ir.Instr)
-	if isWideVector(f, r: x.dst) 'wide'
+	if isWideVector(f, r: x.requiredResult()) 'wide'
 		wasmNoForm(e, p: p, x: x)
 		return
 	end 'wide'
 	wasmAddressTemp(e, base: ir.vecLoadAddr(x))
-	wasmLoadValue(e, f: f, dst: x.dst, disp: 0)
+	wasmLoadValue(e, f: f, dst: x.requiredResult(), disp: 0)
 end 'wasmVecLoad'
 
 function wasmVecStore(mutates e WasmFn, p ast.Project, f ir.IrFunction, x ir.Instr)
@@ -1513,29 +1513,29 @@ function wasmVecStore(mutates e WasmFn, p ast.Project, f ir.IrFunction, x ir.Ins
 end 'wasmVecStore'
 
 function wasmVecZero(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
-	for word in 0 upto wasmKindWords(f.kindAt(x.dst)) 'words'
+	for word in 0 upto wasmKindWords(f.kindAt(x.requiredResult())) 'words'
 		e.word(0)
-		e.setWordOf(x.dst, word: word)
+		e.setWordOf(x.requiredResult(), word: word)
 	end 'words'
 end 'wasmVecZero'
 
 function wasmVecFromWords(mutates e WasmFn, x ir.Instr)
 	e.get(ir.vecFromWordsLow(x))
 	e.get(ir.vecFromWordsHigh(x))
-	e.setSecond(x.dst)
-	e.set(x.dst)
+	e.setSecond(x.requiredResult())
+	e.set(x.requiredResult())
 end 'wasmVecFromWords'
 
 function wasmVecConst(mutates e WasmFn, x ir.Instr)
 	e.get(ir.vecConstLow(x))
 	e.get(ir.vecConstHigh(x))
-	e.setSecond(x.dst)
-	e.set(x.dst)
+	e.setSecond(x.requiredResult())
+	e.set(x.requiredResult())
 end 'wasmVecConst'
 
 function wasmVecWord(mutates e WasmFn, x ir.Instr)
 	e.getWordOf(ir.vecWordSrc(x), word: ir.vecWordLane(x))
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmVecWord'
 
 // wasmByteMask pushes the bits of a mask repeated in each byte.
@@ -1604,16 +1604,16 @@ end 'wasmCompareBytes'
 
 function wasmVecBin(mutates e WasmFn, p ast.Project, f ir.IrFunction, x ir.Instr)
 	let op = ir.vecBinOp(x)
-	if op == ir.VecBinOp.vecShuffleBytes or isWideVector(f, r: x.dst) 'noForm'
+	if op == ir.VecBinOp.vecShuffleBytes or isWideVector(f, r: x.requiredResult()) 'noForm'
 		wasmNoForm(e, p: p, x: x)
 		return
 	end 'noForm'
-	for word in 0 upto wasmKindWords(f.kindAt(x.dst)) 'words'
+	for word in 0 upto wasmKindWords(f.kindAt(x.requiredResult())) 'words'
 		e.getWordOf(ir.vecBinLeft(x), word: word)
 		e.getWordOf(ir.vecBinRight(x), word: word)
 		wasmVecBinWord(e, op: op)
 	end 'words'
-	wasmPopValue(e, f: f, r: x.dst)
+	wasmPopValue(e, f: f, r: x.requiredResult())
 end 'wasmVecBin'
 
 // wasmMatchBits gives the eight bits of the bytes of the word of the stack, which are 0 or 255, one to a byte, the lowest byte at
@@ -1643,40 +1643,40 @@ function wasmVecMatchMask(mutates e WasmFn, p ast.Project, f ir.IrFunction, x ir
 			e.body.i64Or()
 		end 'above'
 	end 'words'
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmVecMatchMask'
 
 function wasmDatum(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	e.dataSymbolValue(f.datumAt(ir.datumItem(x)).symbol, addend: 0)
-	e.set(x.dst, what: ir.Representation.dataAddress)
+	e.set(x.requiredResult(), what: ir.Representation.dataAddress)
 end 'wasmDatum'
 
 function wasmBuffer(mutates e WasmFn, x ir.Instr)
 	wasmData(e, array: ir.bufferSrc(x))
-	e.set(x.dst, what: ir.Representation.dataAddress)
+	e.set(x.requiredResult(), what: ir.Representation.dataAddress)
 end 'wasmBuffer'
 
 function wasmElemAt(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	wasmElementAddress(e, data: ir.elemAtData(x), index: ir.elemAtIndex(x), bytes: ir.strideOfShift(ir.elemAtShift(x)), disp: ir.elemAtDisp(x))
 	e.body.localSet(e.tempAddress)
-	wasmLoadElement(e, f: f, dst: x.dst, shift: ir.elemAtShift(x), signed: ir.elemAtSigned(x))
+	wasmLoadElement(e, f: f, dst: x.requiredResult(), shift: ir.elemAtShift(x), signed: ir.elemAtSigned(x))
 end 'wasmElemAt'
 
 function wasmElemAddrAt(mutates e WasmFn, x ir.Instr)
 	wasmElementAddress(e, data: ir.elemAddrAtData(x), index: ir.elemAddrAtIndex(x), bytes: ir.elemAddrAtStride(x), disp: ir.elemAddrAtDisp(x))
-	e.set(x.dst, what: ir.Representation.dataAddress)
+	e.set(x.requiredResult(), what: ir.Representation.dataAddress)
 end 'wasmElemAddrAt'
 
 function wasmByteAt(mutates e WasmFn, x ir.Instr)
 	wasmElementAddress(e, data: ir.byteAtData(x), index: ir.byteAtIndex(x), bytes: ir.byteStride, disp: ir.byteAtDisp(x))
 	wasmLoadHere(e, width: ir.RawWidth.width8)
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmByteAt'
 
 function wasmWordAt(mutates e WasmFn, x ir.Instr)
 	wasmElementAddress(e, data: ir.wordAtData(x), index: ir.wordAtIndex(x), bytes: ir.byteStride, disp: ir.wordAtDisp(x))
 	wasmLoadHere(e, width: ir.wordAtWidth(x))
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmWordAt'
 
 // wasmStrBytes gives the address of a String's bytes: of the box of the frame that it writes them in where the two words hold them, else the
@@ -1701,31 +1701,31 @@ function wasmStrBytes(mutates e WasmFn, x ir.Instr)
 	e.body.elseClause()
 	e.getMade(src, what: ir.Representation.dataAddress)
 	e.body.endOp()
-	e.set(x.dst, what: ir.Representation.dataAddress)
+	e.set(x.requiredResult(), what: ir.Representation.dataAddress)
 end 'wasmStrBytes'
 
 function wasmStrPtr(mutates e WasmFn, x ir.Instr)
 	e.get(ir.strPtrSrc(x))
-	e.setMade(x.dst)
+	e.setMade(x.requiredResult())
 end 'wasmStrPtr'
 
 function wasmStrWord(mutates e WasmFn, x ir.Instr)
 	e.getSecond(ir.strWordSrc(x))
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmStrWord'
 
 function wasmStrMake(mutates e WasmFn, x ir.Instr)
 	e.get(ir.strMakeBytes(x))
-	e.set(x.dst)
+	e.set(x.requiredResult())
 	e.get(ir.strMakeWord(x))
-	e.setSecond(x.dst)
+	e.setSecond(x.requiredResult())
 end 'wasmStrMake'
 
 function wasmStrNiche(mutates e WasmFn, x ir.Instr)
 	e.word(0)
-	e.set(x.dst)
+	e.set(x.requiredResult())
 	wasmBits(e, bits: ast.stringNiche)
-	e.setSecond(x.dst)
+	e.setSecond(x.requiredResult())
 end 'wasmStrNiche'
 
 function wasmIsStrNiche(mutates e WasmFn, x ir.Instr)
@@ -1733,28 +1733,28 @@ function wasmIsStrNiche(mutates e WasmFn, x ir.Instr)
 	wasmBits(e, bits: ast.stringNiche)
 	e.body.i64Eq()
 	e.widen()
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmIsStrNiche'
 
 function wasmTagWord(mutates e WasmFn, x ir.Instr)
 	e.get(ir.tagWordPayload(x))
 	e.body.i64Const(fullOf(ir.tagWordKey(x)))
 	e.body.i64Or()
-	e.setMade(x.dst)
+	e.setMade(x.requiredResult())
 end 'wasmTagWord'
 
 function wasmUntagWord(mutates e WasmFn, x ir.Instr)
 	e.get(ir.untagWordWord(x))
 	e.body.i64Const(fullOf(ir.untagWordKey(x)))
 	e.body.i64Sub()
-	e.setMade(x.dst)
+	e.setMade(x.requiredResult())
 end 'wasmUntagWord'
 
 function wasmWordTag(mutates e WasmFn, x ir.Instr)
 	e.get(ir.wordTagWord(x))
 	e.body.i64Const(fullOf(taggedKeyMask))
 	e.body.i64And()
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmWordTag'
 
 // wasmCall calls a function of the program with the words of its arguments and takes what it gives.
@@ -1772,12 +1772,12 @@ function wasmCall(mutates e WasmFn, p ast.Project, ms ast.ModuleState, f ir.IrFu
 	if taken != words.registers() then panic("wasm: {ir.panicName(f)} does not take back the words that a call of it gives")
 	while taken > 0 'words'
 		taken = taken - 1
-		e.setWordOf(f.instrAt(target.sum(k, b: taken + 1)).dst, word: 0)
+		e.setWordOf(f.instrAt(target.sum(k, b: taken + 1)).requiredResult(), word: 0)
 	end 'words'
 	if let err = try ir.callErrReg(x) 'error'
 		e.setWordOf(err, word: 0)
 	end 'error'
-	wasmTakeResults(e, f: f, x: x, first: e.holdsOf(x.dst) if ir.hasResult(x) else ir.Representation.word)
+	wasmTakeResults(e, f: f, x: x, first: e.holdsOf(x.requiredResult()) if ir.hasResult(x) else ir.Representation.word)
 end 'wasmCall'
 
 // wasmCallValue calls the code that the closure, the first of the arguments, holds, with all of them, the closure first, as the body
@@ -1859,7 +1859,7 @@ function wasmIsType(mutates e WasmFn, mutates u CodeUnit, f ir.IrFunction, x ir.
 	e.dataSymbolValue(u.namedType(ir.isTypeTy(f, x: x)).clone(), addend: 0, what: ir.Representation.word)
 	e.body.i64Eq()
 	e.widen()
-	e.set(x.dst)
+	e.set(x.requiredResult())
 end 'wasmIsType'
 
 function wasmDrop(mutates e WasmFn, mutates u CodeUnit, f ir.IrFunction, x ir.Instr)
@@ -1911,13 +1911,13 @@ function wasmCopy(mutates e WasmFn, mutates u CodeUnit, f ir.IrFunction, x ir.In
 	e.body.i64Eqz()
 	e.body.beginIf()
 	e.body.localGet(e.tempA)
-	e.set(x.dst)
+	e.set(x.requiredResult())
 	e.body.localGet(e.tempB)
-	e.setSecond(x.dst)
+	e.setSecond(x.requiredResult())
 	e.body.elseClause()
 	wasmCallRoutine(e, symbol: symbol, what: what, strings: true)
-	e.setSecond(x.dst)
-	e.set(x.dst)
+	e.setSecond(x.requiredResult())
+	e.set(x.requiredResult())
 	e.body.endOp()
 end 'wasmCopy'
 
@@ -1928,13 +1928,13 @@ end 'wasmAlloc'
 function wasmClosure(mutates e WasmFn, mutates u CodeUnit, p ast.Project, f ir.IrFunction, x ir.Instr, symbol String)
 	let index = ir.closureBody(f, x: x)
 	wasmAllocBox(e, u: u, p: p, f: f, x: x, bytes: f.bodyAt(index).received.layout().bytes, kind: ir.functionValueBoxKind, ty: ast.noType)
-	wasmFillBox(e, f: f, box: x.dst, stores: bodyClosureStores(f, symbol: symbol, index: index, addressBytes: e.words.addressBytes), values: boxValues(f, ins: x), erases: false)
+	wasmFillBox(e, f: f, box: x.requiredResult(), stores: bodyClosureStores(f, symbol: symbol, index: index, addressBytes: e.words.addressBytes), values: boxValues(f, ins: x), erases: false)
 end 'wasmClosure'
 
 function wasmFrameClosure(mutates e WasmFn, f ir.IrFunction, x ir.Instr, symbol String)
 	e.frameAddress(wasmBoxOffset(e, box: ir.frameClosureBox(x)))
-	e.set(x.dst, what: ir.Representation.dataAddress)
-	wasmFillBox(e, f: f, box: x.dst, stores: framedClosureStores(f, symbol: symbol, index: ir.frameClosureBody(f, x: x), lost: lostClosureSymbol, addressBytes: e.words.addressBytes), values: boxValues(f, ins: x), erases: false)
+	e.set(x.requiredResult(), what: ir.Representation.dataAddress)
+	wasmFillBox(e, f: f, box: x.requiredResult(), stores: framedClosureStores(f, symbol: symbol, index: ir.frameClosureBody(f, x: x), lost: lostClosureSymbol, addressBytes: e.words.addressBytes), values: boxValues(f, ins: x), erases: false)
 end 'wasmFrameClosure'
 
 function wasmEndClosure(mutates e WasmFn, f ir.IrFunction, x ir.Instr, symbol String)
@@ -1950,7 +1950,7 @@ end 'wasmCallWithClosure'
 // wasmStaticBox gives the box in the data of a function value that captures nothing and runs the code that code names.
 function wasmStaticBox(mutates e WasmFn, mutates u CodeUnit, x ir.Instr, code String)
 	e.dataSymbolValue(u.defineStaticBox(code), addend: 0)
-	e.set(x.dst, what: ir.Representation.dataAddress)
+	e.set(x.requiredResult(), what: ir.Representation.dataAddress)
 end 'wasmStaticBox'
 
 // wasmFuncValue is wasmStaticBox of a function's value, which runs its adapter (wasmAdapter).
@@ -1962,21 +1962,21 @@ end 'wasmFuncValue'
 function wasmBox(mutates e WasmFn, mutates u CodeUnit, p ast.Project, f ir.IrFunction, x ir.Instr)
 	let witnesses = ir.boxTable(f, x: x)
 	wasmAllocBox(e, u: u, p: p, f: f, x: x, bytes: ifaceBoxBytes, kind: ir.interfaceValueBoxKind, ty: witnesses.concrete)
-	wasmFillBox(e, f: f, box: x.dst, stores: ifaceStores(witnesses.symbol), values: [ir.boxValue(x)] as ir.RegList, erases: true)
+	wasmFillBox(e, f: f, box: x.requiredResult(), stores: ifaceStores(witnesses.symbol), values: [ir.boxValue(x)] as ir.RegList, erases: true)
 end 'wasmBox'
 
 function wasmFrameBox(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	e.frameAddress(wasmBoxOffset(e, box: ir.frameBoxBox(x)))
-	e.set(x.dst, what: ir.Representation.dataAddress)
-	wasmFillBox(e, f: f, box: x.dst, stores: ifaceStores(ir.frameBoxTable(f, x: x).symbol), values: [ir.frameBoxValue(x)] as ir.RegList, erases: true)
+	e.set(x.requiredResult(), what: ir.Representation.dataAddress)
+	wasmFillBox(e, f: f, box: x.requiredResult(), stores: ifaceStores(ir.frameBoxTable(f, x: x).symbol), values: [ir.frameBoxValue(x)] as ir.RegList, erases: true)
 end 'wasmFrameBox'
 
 function wasmFrameCopy(mutates e WasmFn, x ir.Instr)
 	e.frameAddress(wasmBoxOffset(e, box: ir.frameCopyBox(x)))
-	e.set(x.dst, what: ir.Representation.dataAddress)
+	e.set(x.requiredResult(), what: ir.Representation.dataAddress)
 	for w in 0 upto ir.ifaceBoxWords 'words'
 		let offset = try ir.wordOffset(w) as FullRangeInt otherwise panic("backend: a box past memory")
-		let at = e.pushAddress(x.dst, disp: offset)
+		let at = e.pushAddress(x.requiredResult(), disp: offset)
 		e.loadFrom(ir.frameCopySrc(x), disp: offset)
 		e.store(at)
 	end 'words'
@@ -1984,7 +1984,7 @@ end 'wasmFrameCopy'
 
 function wasmFrameArea(mutates e WasmFn, x ir.Instr)
 	e.frameAddress(wasmBoxOffset(e, box: ir.frameAreaBox(x)))
-	e.set(x.dst, what: ir.Representation.dataAddress)
+	e.set(x.requiredResult(), what: ir.Representation.dataAddress)
 end 'wasmFrameArea'
 
 function wasmFrameWipe(mutates e WasmFn, x ir.Instr)
@@ -2003,7 +2003,7 @@ function wasmBodyAddress(mutates e WasmFn, f ir.IrFunction, x ir.Instr, symbol S
 		return
 	end 'behaviour'
 	e.codeSymbolValue(bodySymbol(symbol, f: f, index: index))
-	e.set(x.dst, what: ir.Representation.codeReference)
+	e.set(x.requiredResult(), what: ir.Representation.codeReference)
 end 'wasmBodyAddress'
 
 // wasmPanicAt is the panic of a checked entry whose index is outside, which rt.panicAt makes of the call's failure and never
@@ -2035,7 +2035,7 @@ function wasmStringView(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	e.get(text)
 	e.get(from)
 	e.body.i64Add()
-	e.set(x.dst)
+	e.set(x.requiredResult())
 	e.get(length)
 	e.word(fullOf(stringLengthShift))
 	e.body.i64Shl()
@@ -2045,7 +2045,7 @@ function wasmStringView(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	e.body.i64Or()
 	e.word(fullOf(stringViewBit))
 	e.body.i64Or()
-	e.setSecond(x.dst)
+	e.setSecond(x.requiredResult())
 	e.body.endOp()
 end 'wasmStringView'
 
@@ -2056,7 +2056,7 @@ function wasmFreeze(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	e.callSymbol(ir.rtSymbol(ir.Rt.rtFrozenFreeze))
 	wasmTakeWord(e, x: x, what: ir.rtGives(ir.Rt.rtFrozenFreeze))
 	if f.kindAt(value) == ir.IrKind.kindString 'string'
-		let at = e.pushAddress(x.dst, disp: fullOf(frozenSecondWordAt()))
+		let at = e.pushAddress(x.requiredResult(), disp: fullOf(frozenSecondWordAt()))
 		e.getSecond(value)
 		e.store(at)
 	end 'string'
@@ -2132,34 +2132,33 @@ function wasmStringIndexBelow(mutates e WasmFn, box ir.Reg, index ir.Reg)
 end 'wasmStringIndexBelow'
 
 // wasmInPlaceFast writes the common case of an entry written in place, where its place is there.
-function wasmInPlaceFast(mutates e WasmFn, f ir.IrFunction, x ir.Instr, entry InPlaceEntry, keeps bool, size Count)
+function wasmInPlaceFast(mutates e WasmFn, f ir.IrFunction, x ir.Instr, entry InPlaceEntry, size Count)
 	let start = ir.callRuntimeArgsStart(x)
 	let box = f.argAt(start)
 	let index = f.argAt(table.successor(start))
 	match entry 'entry'
-		arrayElem then wasmElementRead(e, box: box, index: index, bytes: wordBytes, keeps: keeps, dst: x.dst)
-		stringsElem then wasmElementRead(e, box: box, index: index, bytes: stringValueBytes, keeps: keeps, dst: x.dst)
-		recordsElem then wasmElementRead(e, box: box, index: index, bytes: size, keeps: keeps, dst: x.dst)
-		stringsOpen then wasmElementOpen(e, box: box, index: index, bytes: stringValueBytes, keeps: keeps, dst: x.dst)
-		recordsOpen then wasmElementOpen(e, box: box, index: index, bytes: size, keeps: keeps, dst: x.dst)
-		bytesGet then wasmByteRead(e, box: box, index: index, keeps: keeps, dst: x.dst)
+		arrayElem then wasmElementRead(e, box: box, index: index, bytes: wordBytes, dst: x.requiredResult())
+		stringsElem then wasmElementRead(e, box: box, index: index, bytes: stringValueBytes, dst: x.requiredResult())
+		recordsElem then wasmElementRead(e, box: box, index: index, bytes: size, dst: x.requiredResult())
+		stringsOpen then wasmElementOpen(e, box: box, index: index, bytes: stringValueBytes, x: x)
+		recordsOpen then wasmElementOpen(e, box: box, index: index, bytes: size, x: x)
+		bytesGet then wasmByteRead(e, box: box, index: index, dst: x.requiredResult())
 		arrayInsert then wasmInsert(e, box: box, index: index, value: f.argAt(try start + 2 otherwise panic("backend: an argument past the pool")), bytes: wordBytes)
 		arrayInsertSized then wasmInsert(e, box: box, index: index, value: f.argAt(try start + 2 otherwise panic("backend: an argument past the pool")), bytes: size)
 		bytesInsert then wasmInsert(e, box: box, index: index, value: f.argAt(try start + 2 otherwise panic("backend: an argument past the pool")), bytes: 1)
 		appendWord then wasmAppend(e, box: box, word: index, width: size)
-		stringByteAt then wasmStringRead(e, box: box, index: index, keeps: keeps, dst: x.dst)
+		stringByteAt then wasmStringRead(e, box: box, index: index, dst: x.requiredResult())
 	end 'entry'
 end 'wasmInPlaceFast'
 
-function wasmElementRead(mutates e WasmFn, box ir.Reg, index ir.Reg, bytes Count, keeps bool, dst ir.Reg)
-	if not keeps then return
+function wasmElementRead(mutates e WasmFn, box ir.Reg, index ir.Reg, bytes Count, dst ir.Reg)
 	wasmElementPlace(e, box: box, index: index, bytes: bytes)
 	e.body.localGet(e.tempAddress)
 	e.set(dst, what: ir.Representation.dataAddress)
 end 'wasmElementRead'
 
 // wasmElementOpen opens the room at the end of an array for an element of bytes bytes, which the entry leaves zeroed.
-function wasmElementOpen(mutates e WasmFn, box ir.Reg, index ir.Reg, bytes Count, keeps bool, dst ir.Reg)
+function wasmElementOpen(mutates e WasmFn, box ir.Reg, index ir.Reg, bytes Count, x ir.Instr)
 	wasmCountOne(e, box: box, index: index)
 	wasmElementPlace(e, box: box, index: index, bytes: bytes)
 	var offset = 0 as Count
@@ -2170,13 +2169,12 @@ function wasmElementOpen(mutates e WasmFn, box ir.Reg, index ir.Reg, bytes Count
 		e.body.memory(wasmStoreOf(ir.rawWidthOfBytes(piece)), offset: at)
 		offset = target.sum(offset, b: piece)
 	end 'pieces'
-	if not keeps then return
+	let dst = try ir.instrDef(x) otherwise return
 	e.body.localGet(e.tempAddress)
 	e.set(dst, what: ir.Representation.dataAddress)
 end 'wasmElementOpen'
 
-function wasmByteRead(mutates e WasmFn, box ir.Reg, index ir.Reg, keeps bool, dst ir.Reg)
-	if not keeps then return
+function wasmByteRead(mutates e WasmFn, box ir.Reg, index ir.Reg, dst ir.Reg)
 	wasmElementPlace(e, box: box, index: index, bytes: 1)
 	let at = e.pushAddressOf(0)
 	e.body.memory(WasmMemOp.i64Load8U, offset: at)
@@ -2211,8 +2209,7 @@ function wasmAppend(mutates e WasmFn, box ir.Reg, word ir.Reg, width Count)
 	e.body.memory(wasmStoreOf(ir.rawWidthOfBytes(storedWidthOf(width))), offset: past)
 end 'wasmAppend'
 
-function wasmStringRead(mutates e WasmFn, box ir.Reg, index ir.Reg, keeps bool, dst ir.Reg)
-	if not keeps then return
+function wasmStringRead(mutates e WasmFn, box ir.Reg, index ir.Reg, dst ir.Reg)
 	e.get(index)
 	e.body.localSet(e.tempA)
 	wasmStringByte(e, first: e.localOf(box), word: e.wordLocal(box, word: 1), index: e.tempA)
@@ -2221,11 +2218,11 @@ end 'wasmStringRead'
 
 // wasmInPlace writes an entry in place: its place where it is there, and where it is not the panic of the call's failure, or the
 // entry.
-function wasmInPlace(mutates e WasmFn, mutates u CodeUnit, f ir.IrFunction, x ir.Instr, entry InPlaceEntry, keeps bool, size Count, owned OwnedArray)
+function wasmInPlace(mutates e WasmFn, mutates u CodeUnit, f ir.IrFunction, x ir.Instr, entry InPlaceEntry, size Count, owned OwnedArray)
 	let start = ir.callRuntimeArgsStart(x)
 	wasmInPlaceCondition(e, f: f, entry: entry, box: f.argAt(start), index: f.argAt(table.successor(start)), size: size)
 	e.body.beginIf()
-	wasmInPlaceFast(e, f: f, x: x, entry: entry, keeps: keeps, size: size)
+	wasmInPlaceFast(e, f: f, x: x, entry: entry, size: size)
 	e.body.elseClause()
 	let failure = ir.callFailure(f, x: x)
 	if failure != ir.noFailure 'failure'
@@ -2245,23 +2242,23 @@ end 'wasmInPlace'
 // wasmOwn makes the array that x reads one that may be written, unless the call after it does so where it has no room.
 function wasmOwn(mutates e WasmFn, f ir.IrFunction, x ir.Instr, later bool)
 	wasmPushValue(e, f: f, r: ir.ownedArray(x))
-	wasmPopValue(e, f: f, r: x.dst)
+	wasmPopValue(e, f: f, r: x.requiredResult())
 	if not later then wasmOwnEmpty(e, f: f, x: x)
 end 'wasmOwn'
 
 // wasmOwnEmpty gives the result of x, which holds the array x read, a new array where the one it holds is rt.array.empty,
 // and the slot or the place that x names with it.
 function wasmOwnEmpty(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
-	e.loadFrom(x.dst, disp: fullOf(arrayCapacityOffset))
+	e.loadFrom(x.requiredResult(), disp: fullOf(arrayCapacityOffset))
 	e.body.i64Eqz()
 	e.body.beginIf()
 	let entry = ir.ownedEntry(x)
-	e.get(x.dst, what: wasmPassedAt(entry, place: 0))
+	e.get(x.requiredResult(), what: wasmPassedAt(entry, place: 0))
 	e.callSymbol(ir.rtSymbol(entry))
 	wasmTakeResults(e, f: f, x: x, first: ir.rtGives(entry))
 	if x.op == ir.Opcode.opOwnSlot 'slot'
 		wasmAddressOfSlot(e, slot: ir.ownSlotSlot(x))
-		wasmStoreValue(e, f: f, src: x.dst, disp: 0)
+		wasmStoreValue(e, f: f, src: x.requiredResult(), disp: 0)
 	end 'slot'
 	if x.op == ir.Opcode.opOwnAt then wasmStoreOwnedAt(e, f: f, x: x)
 	e.body.endOp()
@@ -2271,11 +2268,11 @@ end 'wasmOwnEmpty'
 function wasmStoreOwnedAt(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	wasmAddressTemp(e, base: ir.ownAtBase(x))
 	if not ir.ownAtHasKey(x) 'plain'
-		wasmStoreValue(e, f: f, src: x.dst, disp: fullOf(ir.ownAtOffset(x)))
+		wasmStoreValue(e, f: f, src: x.requiredResult(), disp: fullOf(ir.ownAtOffset(x)))
 		return
 	end 'plain'
 	let at = e.pushAddressOf(fullOf(ir.ownAtOffset(x)))
-	e.get(x.dst)
+	e.get(x.requiredResult())
 	e.body.i64Const(fullOf(try ir.ownAtKey(x) otherwise panic("backend: an OwnAt that has a key names none")))
 	e.body.i64Or()
 	e.words.ofNumber(e.body, what: ir.Representation.taggedReference)
@@ -2302,7 +2299,7 @@ function wasmCallRuntime(mutates e WasmFn, mutates u CodeUnit, f ir.IrFunction, 
 		freeze then wasmFreeze(e, f: f, x: x)
 		failing(failure) then wasmPanicAt(e, u: u, f: f, failure: failure)
 		entry then wasmEntryCall(e, f: f, x: x)
-		inPlace(entry, keeps, size) then wasmInPlace(e, u: u, f: f, x: x, entry: entry, keeps: keeps, size: size, owned: owned)
+		inPlace(entry, _, size) then wasmInPlace(e, u: u, f: f, x: x, entry: entry, size: size, owned: owned)
 	end 'shape'
 end 'wasmCallRuntime'
 
@@ -2320,9 +2317,9 @@ end 'wasmStringBit'
 
 // wasmBoxWord loads the word, or a String's words, that the box of the call's first operand holds at offset.
 function wasmBoxWord(mutates e WasmFn, f ir.IrFunction, x ir.Instr, offset Count)
-	if not ir.hasResult(x) then return
+	let dst = try ir.instrDef(x) otherwise return
 	wasmAddressTemp(e, base: f.argAt(ir.callRuntimeArgsStart(x)))
-	wasmLoadValue(e, f: f, dst: x.dst, disp: fullOf(offset))
+	wasmLoadValue(e, f: f, dst: dst, disp: fullOf(offset))
 end 'wasmBoxWord'
 
 // wasmInstr writes one instruction of f. The operations a WebAssembly program has no form of (the system calls, the vectors, the
@@ -2352,10 +2349,10 @@ function wasmInstr(mutates e WasmFn, mutates u CodeUnit, p ast.Project, mutates 
 		opFieldAddr then wasmFieldAddr(e, x: x)
 		opLoadAt then wasmLoadAt(e, f: f, x: x)
 		opStoreAt then wasmStoreAt(e, f: f, x: x)
-		opLoadByteAt then wasmLoadWord(e, addr: ir.loadByteAtAddr(x), width: ir.RawWidth.width8, dst: x.dst)
+		opLoadByteAt then wasmLoadWord(e, addr: ir.loadByteAtAddr(x), width: ir.RawWidth.width8, dst: x.requiredResult())
 		opStoreByteAt then wasmStoreWord(e, addr: ir.storeByteAtAddr(x), width: ir.RawWidth.width8, src: ir.storeByteAtSrc(x))
 		opLoadGlobal then wasmLoadGlobal(e, x: x)
-		opLoadRaw then wasmLoadWord(e, addr: ir.loadRawAddr(x), width: ir.loadRawWidth(x), dst: x.dst)
+		opLoadRaw then wasmLoadWord(e, addr: ir.loadRawAddr(x), width: ir.loadRawWidth(x), dst: x.requiredResult())
 		opStoreRaw then wasmStoreWord(e, addr: ir.storeRawAddr(x), width: ir.storeRawWidth(x), src: ir.storeRawSrc(x))
 		opLoadAcquire then wasmLoadAcquire(e, x: x)
 		opStoreRelease then e.storeTo(ir.storeReleaseAddr(x), disp: 0, src: ir.storeReleaseSrc(x))
@@ -2393,13 +2390,13 @@ function wasmInstr(mutates e WasmFn, mutates u CodeUnit, p ast.Project, mutates 
 		opF32Widen then wasmF32Widen(e, x: x)
 		opF64Narrow then wasmF64Narrow(e, x: x)
 		opNeg then wasmNeg(e, x: x)
-		opComplement then wasmUnary(e, src: ir.complementSrc(x), op: WasmUnary.complement, dst: x.dst)
-		opNot then wasmUnary(e, src: ir.notSrc(x), op: WasmUnary.not, dst: x.dst)
-		opTrailingZeros then wasmUnary(e, src: ir.trailingZerosSrc(x), op: WasmUnary.trailingZeros, dst: x.dst)
+		opComplement then wasmUnary(e, src: ir.complementSrc(x), op: WasmUnary.complement, dst: x.requiredResult())
+		opNot then wasmUnary(e, src: ir.notSrc(x), op: WasmUnary.not, dst: x.requiredResult())
+		opTrailingZeros then wasmUnary(e, src: ir.trailingZerosSrc(x), op: WasmUnary.trailingZeros, dst: x.requiredResult())
 		opByteSwap then wasmByteSwap(e, x: x)
-		opRotateLeft then wasmRotate(e, src: ir.rotateLeftSrc(x), amount: ir.rotateLeftAmount(x), narrow: false, dst: x.dst)
+		opRotateLeft then wasmRotate(e, src: ir.rotateLeftSrc(x), amount: ir.rotateLeftAmount(x), narrow: false, dst: x.requiredResult())
 		opCarry then wasmCarry(e, f: f, x: x)
-		opRotateLeft32 then wasmRotate(e, src: ir.rotateLeft32Src(x), amount: ir.rotateLeft32Amount(x), narrow: true, dst: x.dst)
+		opRotateLeft32 then wasmRotate(e, src: ir.rotateLeft32Src(x), amount: ir.rotateLeft32Amount(x), narrow: true, dst: x.requiredResult())
 		opGuard then wasmGuard(e, x: x)
 		opLength then wasmLength(e, x: x)
 		opBounds then wasmBounds(e, x: x)
@@ -2522,12 +2519,12 @@ end 'wasmRotate'
 
 // wasmZeroResult gives 0: of the frame pointer, which wasm has none of, and of the stack depth, which no green thread asks.
 function wasmZeroResult(mutates e WasmFn, x ir.Instr)
-	wasmSetConstant(e, dst: x.dst, value: 0)
+	wasmSetConstant(e, dst: x.requiredResult(), value: 0)
 end 'wasmZeroResult'
 
 function wasmThreadContext(mutates e WasmFn, x ir.Instr)
 	wasmGlobal(e, global: ir.Rt.rtMainContext)
-	e.set(x.dst, what: ir.Representation.dataAddress)
+	e.set(x.requiredResult(), what: ir.Representation.dataAddress)
 end 'wasmThreadContext'
 
 // wasmCallCode calls the code at the address that is the first of the arguments with the rest of them.
@@ -2541,5 +2538,5 @@ end 'wasmCallCode'
 
 function wasmCodeAddress(mutates e WasmFn, p ast.Project, ms ast.ModuleState, f ir.IrFunction, x ir.Instr)
 	e.codeSymbolValue(ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: ir.codeAddressCallee(f, x: x)))
-	e.set(x.dst, what: ir.Representation.codeReference)
+	e.set(x.requiredResult(), what: ir.Representation.codeReference)
 end 'wasmCodeAddress'

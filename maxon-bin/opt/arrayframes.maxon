@@ -81,10 +81,9 @@ type ArrayFrames
 		for k in 0 upto f.instrs.count() 'rewrite'
 			let x = f.instrAt(k).clone()
 			if x.op == ir.Opcode.opCallRuntime 'call'
-				let symbol = ir.callRuntimeSymbol(x)
-				if isNew(symbol) and self.promoted(x.dst) 'allocation'
-					self.place(f, p: p, tt: tt, k: k, dst: x.dst)
-				end 'allocation' else if isReserve(symbol) 'reserve'
+				if isNew(x) and self.promoted(x.requiredResult()) 'allocation'
+					self.place(f, p: p, tt: tt, k: k, dst: x.requiredResult())
+				end 'allocation' else if isReserve(ir.callRuntimeSymbol(x)) 'reserve'
 					scratch.clear()
 					ir.instrReads(f, x: x, out: scratch)
 					if self.promoted(table.itemAt(scratch, at: 0)) then editor.remove(k)
@@ -93,10 +92,10 @@ type ArrayFrames
 				editor.remove(k)
 			end 'drop' else if x.op == ir.Opcode.opDropSlot and self.promotedSlot(ir.dropSlotSlot(x)) 'dropSlot'
 				editor.remove(k)
-			end 'dropSlot' else if ir.makesOwned(x) and self.promoted(x.dst) 'own'
+			end 'dropSlot' else if ir.makesOwned(x) and self.promoted(x.requiredResult()) 'own'
 				// The array of a frame area is one of its own.
-				editor.replace(k, x: ir.newFieldAddr(x.dst, obj: ir.ownedArray(x), offset: 0, place: ir.rawArea()))
-				f.remake(x.dst, form: ir.RegForm.address)
+				editor.replace(k, x: ir.newFieldAddr(x.requiredResult(), obj: ir.ownedArray(x), offset: 0, place: ir.rawArea()))
+				f.remake(x.requiredResult(), form: ir.RegForm.address)
 			end 'own'
 		end 'rewrite'
 		editor.finish(f)
@@ -108,7 +107,7 @@ type ArrayFrames
 		allocAt.clear()
 		for k in 0 upto f.instrs.count() 'scan'
 			let x = f.instrAt(k)
-			if x.op == ir.Opcode.opCallRuntime and isNew(ir.callRuntimeSymbol(x)) then allocAt.push(k)
+			if x.op == ir.Opcode.opCallRuntime and isNew(x) then allocAt.push(k)
 		end 'scan'
 		if allocAt.count() == 0 then return false
 		reserved.clear()
@@ -121,14 +120,15 @@ type ArrayFrames
 		for k in 0 upto f.instrs.count() 'constants'
 			let x = f.instrAt(k)
 			if x.op == ir.Opcode.opConst and ir.constValue(x) >= 0 'constant'
-				table.setItemAt(isConst, at: ir.regIndex(x.dst), value: true)
-				table.setItemAt(constOf, at: ir.regIndex(x.dst), value: try ir.constValue(x) as Count otherwise panic("opt: a constant below 0"))
+				let r = ir.regIndex(x.requiredResult())
+				table.setItemAt(isConst, at: r, value: true)
+				table.setItemAt(constOf, at: r, value: try ir.constValue(x) as Count otherwise panic("opt: a constant below 0"))
 			end 'constant'
 		end 'constants'
 		for a in 0 upto allocAt.count() 'arrays'
 			let x = f.instrAt(table.itemAt(allocAt, at: a))
 			let symbol = ir.callRuntimeSymbol(x)
-			table.setItemAt(arrayOfReg, at: ir.regIndex(x.dst), value: table.successor(a))
+			table.setItemAt(arrayOfReg, at: ir.regIndex(x.requiredResult()), value: table.successor(a))
 			reserved.push(0)
 			filled.push(0)
 			elementBytes.push(elementBytesOf(symbol))
@@ -181,10 +181,10 @@ type ArrayFrames
 			let x = f.instrAt(k)
 			if x.op == ir.Opcode.opLoadSlot 'load'
 				let a = table.itemAt(slotArray, at: ir.loadSlotSlot(x))
-				if a != noFrameArray then table.setItemAt(arrayOfReg, at: ir.regIndex(x.dst), value: a)
+				if a != noFrameArray then table.setItemAt(arrayOfReg, at: ir.regIndex(x.requiredResult()), value: a)
 			end 'load' else if x.op == ir.Opcode.opSlotAddr 'addr'
 				let a = table.itemAt(slotArray, at: ir.slotAddrSlot(x))
-				if a != noFrameArray then table.setItemAt(placeOfReg, at: ir.regIndex(x.dst), value: a)
+				if a != noFrameArray then table.setItemAt(placeOfReg, at: ir.regIndex(x.requiredResult()), value: a)
 			end 'addr'
 		end 'names'
 		// A load through the slot's address, as a helper inlined with its parameter's place gives it, is a load of the slot.
@@ -192,7 +192,7 @@ type ArrayFrames
 			let x = f.instrAt(k)
 			if x.op != ir.Opcode.opLoadAt then continue 'through'
 			let a = table.itemAt(placeOfReg, at: ir.regIndex(ir.loadAtAddr(x)))
-			if a != noFrameArray then table.setItemAt(arrayOfReg, at: ir.regIndex(x.dst), value: a)
+			if a != noFrameArray then table.setItemAt(arrayOfReg, at: ir.regIndex(x.requiredResult()), value: a)
 		end 'through'
 	end 'findSlots'
 
@@ -206,7 +206,7 @@ type ArrayFrames
 				let x = f.instrAt(k)
 				if not ir.makesOwned(x) then continue 'instrs'
 				let a = table.itemAt(arrayOfReg, at: ir.regIndex(ir.ownedArray(x)))
-				if self.givesArray(x.dst, a: a) then grew = true
+				if self.givesArray(x.requiredResult(), a: a) then grew = true
 			end 'instrs'
 		end 'rounds'
 	end 'findOwned'
@@ -243,7 +243,7 @@ type ArrayFrames
 					grew = true
 				end 'store' else if x.op == ir.Opcode.opLoadField and ir.loadFieldOffset(x) == ast.viewSourceOffset 'source'
 					let a = table.itemAt(viewOfReg, at: ir.regIndex(ir.loadFieldObj(x)))
-					if self.givesArray(x.dst, a: a) then grew = true
+					if self.givesArray(x.requiredResult(), a: a) then grew = true
 				end 'source'
 			end 'instrs'
 		end 'rounds'
@@ -460,7 +460,7 @@ type ArrayFrames
 		f.args.push(table.itemAt(scratch, at: 0))
 		f.args.push(zero)
 		if fill == ir.Rt.rtArrayFillSized then f.args.push(table.itemAt(scratch, at: 1))
-		editor.replace(k, x: ir.newCallRuntime(ir.noReg, symbol: fill, argsStart: ir.regOf(start), argsCount: ir.regOf(f.args.count() - start), routine: ir.noRoutine, proven: false, ownedResult: false))
+		editor.replace(k, x: ir.newCallRuntime(ir.CallDestination.discarded, symbol: fill, argsStart: ir.regOf(start), argsCount: ir.regOf(f.args.count() - start), routine: ir.noRoutine, proven: false, ownedResult: false))
 	end 'fillZeros'
 
 	// storeWord writes in place of k the constant value into src and src into the part part of the box dst.
@@ -475,9 +475,10 @@ type ArrayFrames
 	end 'storePart'
 end 'ArrayFrames'
 
-// isNew is whether the runtime entry symbol makes an array or a byte array: empty, with room for a count, or of zeros.
-function isNew(symbol ir.Rt) returns bool
-	return symbol == ir.Rt.rtArrayNew or symbol == ir.Rt.rtBytesNew or symbol == ir.Rt.rtArrayNewWith or symbol == ir.Rt.rtBytesNewWith or isZeroed(symbol)
+// isNew is whether the call keeps a newly allocated array or byte array.
+function isNew(x ir.Instr) returns bool
+	let symbol = ir.callRuntimeSymbol(x)
+	return ir.hasResult(x) and (symbol == ir.Rt.rtArrayNew or symbol == ir.Rt.rtBytesNew or symbol == ir.Rt.rtArrayNewWith or symbol == ir.Rt.rtBytesNewWith or isZeroed(symbol))
 end 'isNew'
 
 // isZeroed is whether the runtime entry symbol makes an array or a byte array of a count of zeros.

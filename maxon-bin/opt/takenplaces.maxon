@@ -101,7 +101,7 @@ type TakenPlaces
 	function begin(mutates self, f ir.IrFunction, k Count)
 		let x = f.instrAt(k)
 		take = k
-		place = TakenSpot.judging(Spot.of(f, defs: flow.defs, address: ir.takeAtAddr(x), offset: 0, bytes: f.bytesOfForm(f.formAt(x.dst))))
+		place = TakenSpot.judging(Spot.of(f, defs: flow.defs, address: ir.takeAtAddr(x), offset: 0, bytes: f.bytesOfForm(f.formAt(x.requiredResult()))))
 		owners.clear()
 		var at = try place.current().root.register() otherwise return
 		while true 'up'
@@ -232,7 +232,7 @@ type TakenPlaces
 
 	// movesPlace is whether x gives the root or the index of the place, which may be another one each time x runs.
 	function movesPlace(x ir.Instr) returns bool
-		return ir.hasResult(x) and place.current().usesRegister(x.dst) and x.op != ir.Opcode.opLoadParam
+		return ir.hasResult(x) and place.current().usesRegister(x.requiredResult()) and x.op != ir.Opcode.opLoadParam
 	end 'movesPlace'
 
 	// readHere is whether an instruction read the register that the TakeAt takes from the place, whole.
@@ -305,8 +305,8 @@ type TakenPlaces
 			grew = false
 			for k in 0 upto f.instrs.count() 'instrs'
 				let x = f.instrAt(k)
-				if k == take or not ir.hasResult(x) or table.itemAt(borrows, at: ir.regIndex(x.dst)) or not self.projectsBorrow(f, x: x, calls: calls) then continue 'instrs'
-				table.setItemAt(borrows, at: ir.regIndex(x.dst), value: true)
+				if k == take or not ir.hasResult(x) or table.itemAt(borrows, at: ir.regIndex(x.requiredResult())) or not self.projectsBorrow(f, x: x, calls: calls) then continue 'instrs'
+				table.setItemAt(borrows, at: ir.regIndex(x.requiredResult()), value: true)
 				grew = true
 			end 'instrs'
 			for b in 0 upto f.blocks.count() 'blocks'
@@ -424,15 +424,15 @@ type TakenPlaces
 	// to where that is dropped or given to a call: past there no borrow of the value is read.
 	function pastDrop(mutates self, f ir.IrFunction, home Count, calls ir.CallUses, mutates findings FindingList)
 		var names = ir.RegList.create(0)
-		names.push(f.instrAt(take).dst)
+		names.push(f.instrAt(take).requiredResult())
 		var pending = Array.create(0) as Array with Count
 		var at = 0 as Count
 		while at < names.count() 'names'
 			let name = names.get(at)
 			at = table.successor(at)
 			ir.resetFlags(fresh, n: flow.segCount())
-			if name == f.instrAt(take).dst then self.namedIn(f, name: name, s: home, from: table.successor(take), calls: calls, pending: pending, names: names, findings: findings)
-			if name != f.instrAt(take).dst 'passed'
+			if name == f.instrAt(take).requiredResult() then self.namedIn(f, name: name, s: home, from: table.successor(take), calls: calls, pending: pending, names: names, findings: findings)
+			if name != f.instrAt(take).requiredResult() 'passed'
 				let s = flow.defs.segAt(ir.regIndex(name))
 				table.setItemAt(fresh, at: s, value: true)
 				pending.push(s)
@@ -510,7 +510,7 @@ type TakenPlaces
 	function apart(f ir.IrFunction, x ir.Instr, at Spot) returns bool
 		// The value that was in the place does not hold the place.
 		if let r = try at.root.register() 'base'
-			if r == ir.takeAtSrc(f.instrAt(take)) or r == f.instrAt(take).dst then return true
+			if r == ir.takeAtSrc(f.instrAt(take)) or r == f.instrAt(take).requiredResult() then return true
 		end 'base'
 		let frees = x.op == ir.Opcode.opDropAt or (x.op == ir.Opcode.opDropSlot and match at.root 'drop'
 			slot(id) gives f.slotAt(id) != ir.IrKind.kindString
@@ -530,7 +530,7 @@ type TakenPlaces
 		ir.instrReads(f, x: x, out: scratch)
 		for r in scratch 'reads'
 			let kind = f.kindAt(r)
-			if kind == ir.IrKind.kindString or r == y.dst or r == ir.takeAtSrc(y) or definedByConstant(f, defs: flow.defs, r: r) and not definedBy(f, defs: flow.defs, r: r, op: ir.Opcode.opSlotAddr) then continue 'reads'
+			if kind == ir.IrKind.kindString or r == y.requiredResult() or r == ir.takeAtSrc(y) or definedByConstant(f, defs: flow.defs, r: r) and not definedBy(f, defs: flow.defs, r: r, op: ir.Opcode.opSlotAddr) then continue 'reads'
 			if place.current().root.isSlot() and kind != ir.IrKind.kindScalar then continue 'reads'
 			return false
 		end 'reads'

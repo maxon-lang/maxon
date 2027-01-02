@@ -29,7 +29,7 @@ function ownCompare(f ir.IrFunction, b Count) returns bool
 	if t.kind != ir.TermKind.termBranch then panic("block {b} ends in no branch")
 	let endAt = f.blockAt(b).endAt
 	for k in f.blockAt(b).first upto endAt 'instrs'
-		if f.instrAt(k).dst == ir.branchCond(t) then return f.instrAt(k).op == ir.Opcode.opCmp and ir.allPassedOver(f, first: table.successor(k), endAt: endAt)
+		if ir.definesResult(f.instrAt(k), r: ir.branchCond(t)) then return f.instrAt(k).op == ir.Opcode.opCmp and ir.allPassedOver(f, first: table.successor(k), endAt: endAt)
 	end 'instrs'
 	return false
 end 'ownCompare'
@@ -37,7 +37,7 @@ end 'ownCompare'
 // gives is whether an instruction of f gives r.
 function gives(f ir.IrFunction, r ir.Reg) returns bool
 	for k in 0 upto f.instrs.count() 'instrs'
-		if f.instrAt(k).dst == r then return true
+		if ir.definesResult(f.instrAt(k), r: r) then return true
 	end 'instrs'
 	return false
 end 'gives'
@@ -97,7 +97,7 @@ function branchedPast(mutates p ast.Project, between Between) returns ir.IrFunct
 	let below = s.b.cmp(s.entry, op: ir.CmpOp.cmpLt, left: s.x, right: s.y)
 	match between 'between'
 		sum then _ = s.b.bin(s.entry, op: ir.BinOp.binAdd, left: s.x, right: s.y, fail: ir.noBlock)
-		call then s.b.b.emit(s.entry, i: ir.newCallRuntime(ir.noReg, symbol: ir.Rt.rtStrByteAt, argsStart: ir.regOf(0), argsCount: ir.regOf(0), routine: ir.noRoutine, proven: false, ownedResult: false))
+		call then s.b.b.emit(s.entry, i: ir.newCallRuntime(ir.CallDestination.discarded, symbol: ir.Rt.rtStrByteAt, argsStart: ir.regOf(0), argsCount: ir.regOf(0), routine: ir.noRoutine, proven: false, ownedResult: false))
 		drop then s.b.b.emit(s.entry, i: ir.newDrop(s.x, ty: ir.indexOf(0), shell: false))
 	end 'between'
 	s.b.branchWith(s.entry, cond: below, ifTrue: yes, trueArgs: ir.RegList.create(0), ifFalse: no, falseArgs: ir.RegList.create(0))
@@ -144,8 +144,8 @@ test 'each binding of a comparison that is sunk is lost, up to the value it is g
 	var p = ir.irProject()
 	var f = branchedPast(p, between: Between.sum)
 	keepSpans(f)
-	let below = f.instrAt(comparisonAt).dst
-	let word = f.instrAt(0).dst
+	let below = f.instrAt(comparisonAt).requiredResult()
+	let word = f.instrAt(0).requiredResult()
 	let bound = declaredAt(f, name: "bound", r: below, block: 0, offset: table.successor(comparisonAt))
 	let again = declaredAt(f, name: "again", r: below, block: 1, offset: 0)
 	ir.holdIn(f, binding: bound, r: word, block: 1, offset: 0)

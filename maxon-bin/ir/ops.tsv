@@ -32,8 +32,8 @@
 #   a bit of a terminator's flags, numbered apart from an instruction's.
 # instr	name	result	effects	unread	computes	address	text	doc
 # term	name	result	effects	computes	address	text	doc
-#   an operation, an instruction or a terminator, in the order of the opcodes: what it gives (- nothing, value a register,
-#   optional a register or noReg for a call whose value nothing reads), its effects, for an instruction what becomes of it where
+#   an operation, an instruction or a terminator, in the order of the opcodes: what it gives (none for no result, value for one,
+#   optional where the caller may discard the value, - for a terminator), its effects, for an instruction what becomes of it where
 #   nothing reads its value (goes: it is there for its value and its check alone, so a pass may drop it where it cannot fail, and
 #   make one of two; stays: it is there for more, for an effect past Reads or for what a later stage takes from its being in the
 #   function, as selection has the function of a CalleeStackDepth ask for room at its entry; and after stays, where nothing but
@@ -58,7 +58,7 @@
 #   so only where the operation makes a call, as an entry of the runtime that is written in place does not.
 # operand	operation	name	kind	field	count	enum	flag	text
 #   an operand of the operation above it, in order: the name of its accessor (Maxon `binLeft(x)`) and of the constructor's
-#   parameter, its kind, the field of the record that holds it (an instruction has dst, a, b, c, imm, sub, place and flags; a
+#   parameter, its kind, the field of the record that holds it (an instruction has resultBits, a, b, c, imm, sub, place and flags; a
 #   terminator value, target, other, first, count, args, targetArgs, otherArgs and flags), the field that holds how many
 #   there are for a list or that holds the bytes a frameBox operand spans (one box where it has none), or the count of the list
 #   of the captures of the closure whose box it spans (closureBoxBytes), or proof for a flag that records that something was
@@ -254,6 +254,7 @@ flag	InPlace	InPlace is on an ElemAddr of an element that rt.recs.elem finds, a 
 flag	Units	Units is on an ElemAddr, and the ElemAddrAt a native build splits it into, of a unit of a buffer of groups, at which a value of more or of\nfewer bytes than the unit may begin (ast.GroupLayout).
 flag	Fits	Fits is on a signed Bin '/' or 'mod' whose operands, where it runs, are never the pair whose quotient overflows its width:\ni64.min / -1, and for a Proven one -2147483648 / -1. A signed '/' that is neither Checked nor Proven is Fits; code that never\nruns may still hold the pair.
 flag	Timed	Timed is on a parked When whose record holds an enqueue time (ir.addMark), which the runtime writes as it queues the record.
+flag	Received	Received is on an operation with an optional result when a register receives it
 termflag	Indexed	Indexed is on a Switch whose cases are the consecutive values from the first one's, which native code makes an indexed\njump of.
 termflag	Uncopied	Uncopied marks a source block whose loop the unroller has neither counted nor copied.
 termflag	Repeatable	Repeatable marks an Uncopied block that the unroller saw in an innermost loop of unknown count.
@@ -267,7 +268,7 @@ instr	Datum	value	-	goes	none	drops	datum {Item}	Datum gives the constant Item o
 operand	Datum	Item	datum	c	-	-	-	-
 instr	LoadSlot	value	Reads	goes	none	drops	load {Slot}	LoadSlot reads a slot.
 operand	LoadSlot	Slot	slot	imm	-	-	-	-
-instr	StoreSlot	-	Writes	stays	none	drops leaves Src	store {Slot}, {Src}{Borrow}	StoreSlot puts a value in a slot. The slot owns a managed Src unless Borrow is set; a scalar Src owns nothing, and Borrow\nsays that a lend copies it.
+instr	StoreSlot	none	Writes	stays	none	drops leaves Src	store {Slot}, {Src}{Borrow}	StoreSlot puts a value in a slot. The slot owns a managed Src unless Borrow is set; a scalar Src owns nothing, and Borrow\nsays that a lend copies it.
 operand	StoreSlot	Slot	slot	imm	-	-	-	-
 operand	StoreSlot	Src	reg	a	-	-	-	-
 operand	StoreSlot	Borrow	flag	flags	-	-	Borrow	" borrow"
@@ -283,13 +284,13 @@ instr	LazyArg	value	-	goes	none	drops	lazyarg {Region}	LazyArg stands for the ar
 operand	LazyArg	Region	int	imm	-	-	-	-
 instr	LazyRead	value	Reads Writes Calls Allocates Frees	stays	none	drops	lazyread {Param}	LazyRead gives the value of the lazy parameter Param, lent: the caller's argument, run here.
 operand	LazyRead	Param	int	imm	-	-	-	-
-instr	LazyRelease	-	Reads Writes Calls Frees	stays	none	drops	lazyrelease {Param}	LazyRelease ends what the LazyRead of the lazy parameter Param made, where the statement that read it ends.
+instr	LazyRelease	none	Reads Writes Calls Frees	stays	none	drops	lazyrelease {Param}	LazyRelease ends what the LazyRead of the lazy parameter Param made, where the statement that read it ends.
 operand	LazyRelease	Param	int	imm	-	-	-	-
 instr	LoadField	value	Reads	goes	none	drops	field {Obj}+{Offset}{Place}	LoadField reads what lies at Obj + Offset, as many bytes as Place says, extended to the word.
 operand	LoadField	Obj	reg	a	-	-	-	-
 operand	LoadField	Offset	int	imm	-	-	-	-
 operand	LoadField	Place	place	place	sub	-	-	" as "
-instr	StoreField	-	Writes	stays	none	drops leaves Src	setfield {Obj}+{Offset}, {Src}{Borrow}{Place}	StoreField writes Src to Obj + Offset, the low bytes that Place says, and no other. The place owns a managed Src unless Borrow is set (a cursor's\nfield that borrows the buffer it walks); a scalar Src owns nothing, and Borrow\nsays that a lend copies it.
+instr	StoreField	none	Writes	stays	none	drops leaves Src	setfield {Obj}+{Offset}, {Src}{Borrow}{Place}	StoreField writes Src to Obj + Offset, the low bytes that Place says, and no other. The place owns a managed Src unless Borrow is set (a cursor's\nfield that borrows the buffer it walks); a scalar Src owns nothing, and Borrow\nsays that a lend copies it.
 operand	StoreField	Obj	reg	a	-	-	-	-
 operand	StoreField	Offset	int	imm	-	-	-	-
 operand	StoreField	Src	reg	b	-	-	-	-
@@ -303,7 +304,7 @@ instr	LoadAt	value	Reads	goes	none	drops	loadat {Addr}{Filled}{Place}	LoadAt rea
 operand	LoadAt	Addr	reg	a	-	-	-	-
 operand	LoadAt	Filled	flag	flags	-	-	Filled	" filled"
 operand	LoadAt	Place	place	place	sub	-	-	" as "
-instr	StoreAt	-	Writes	stays	none	drops leaves Src	storeat {Addr}, {Src}{Place}	StoreAt writes Src to an address, as StoreField does.
+instr	StoreAt	none	Writes	stays	none	drops leaves Src	storeat {Addr}, {Src}{Place}	StoreAt writes Src to an address, as StoreField does.
 operand	StoreAt	Addr	reg	a	-	-	-	-
 operand	StoreAt	Src	reg	b	-	-	-	-
 operand	StoreAt	Place	place	place	sub	-	-	" as "
@@ -314,7 +315,7 @@ operand	StoreAt	Place	place	place	sub	-	-	" as "
 instr	LoadByteAt	value	Reads	goes	none	drops	loadbyteat {Addr}	LoadByteAt reads the byte at an address, zero-extended to the word.
 operand	LoadByteAt	Addr	reg	a	-	-	-	-
 operand	LoadByteAt	Place	place	place	sub	-	-	-
-instr	StoreByteAt	-	Writes	stays	none	drops leaves Src	storebyteat {Addr}, {Src}	StoreByteAt writes the low byte of Src to the byte at an address.
+instr	StoreByteAt	none	Writes	stays	none	drops leaves Src	storebyteat {Addr}, {Src}	StoreByteAt writes the low byte of Src to the byte at an address.
 operand	StoreByteAt	Addr	reg	a	-	-	-	-
 operand	StoreByteAt	Src	reg	b	-	-	-	-
 operand	StoreByteAt	Place	place	place	sub	-	-	-
@@ -326,7 +327,7 @@ operand	LoadGlobal	Symbol	symbol	imm	-	-	-	-
 instr	LoadRaw	value	Reads	goes	none	drops	loadraw.{Width} {Addr}	LoadRaw reads Width bits at an address, zero-extended to the word.
 operand	LoadRaw	Addr	reg	a	-	-	-	-
 operand	LoadRaw	Width	enum	sub	-	RawWidth	-	-
-instr	StoreRaw	-	Writes	stays	none	drops leaves Src	storeraw.{Width} {Addr}, {Src}	StoreRaw writes the low Width bits of Src at an address.
+instr	StoreRaw	none	Writes	stays	none	drops leaves Src	storeraw.{Width} {Addr}, {Src}	StoreRaw writes the low Width bits of Src at an address.
 operand	StoreRaw	Addr	reg	a	-	-	-	-
 operand	StoreRaw	Src	reg	b	-	-	-	-
 operand	StoreRaw	Width	enum	sub	-	RawWidth	-	-
@@ -336,7 +337,7 @@ operand	StoreRaw	Width	enum	sub	-	RawWidth	-	-
 # it. A weakly ordered processor needs that said, since its plain accesses may be seen out of order.
 instr	LoadAcquire	value	Reads Writes Syncs	stays	none	drops	loadacquire {Addr}	LoadAcquire reads the word at an address, and nothing after it reads or writes memory before it.
 operand	LoadAcquire	Addr	reg	a	-	-	-	-
-instr	StoreRelease	-	Reads Writes Syncs	stays	none	drops leaves Src	storerelease {Addr}, {Src}	StoreRelease writes Src to the word at an address after everything before it has read and written memory.
+instr	StoreRelease	none	Reads Writes Syncs	stays	none	drops leaves Src	storerelease {Addr}, {Src}	StoreRelease writes Src to the word at an address after everything before it has read and written memory.
 operand	StoreRelease	Addr	reg	a	-	-	-	-
 operand	StoreRelease	Src	reg	b	-	-	-	-
 instr	GlobalAddr	value	-	goes	none	drops	globaladdr {Symbol}	GlobalAddr gives the address of a global of the runtime.
@@ -346,7 +347,7 @@ operand	CallImport	Name	text	c	-	-	-	-
 operand	CallImport	Args	regs	a	b	-	-	-
 instr	Syscall	value	Reads Writes Calls	stays	none	drops leaves Args	syscall({Args})	Syscall calls the kernel with the number that is the first of Args and the words that follow it, by the\ntarget's system call convention, and gives what it returns.
 operand	Syscall	Args	regs	a	b	-	-	-
-instr	ExitProcess	-	Reads Writes Calls	stays	none	drops leaves Code	exitprocess({Code})	ExitProcess ends the process with the word Code by the system's own exit, and never comes back: a Trap\nends its block. Code is a list of that one word, which the back ends pass as the first word of a system call or a host\ncall.
+instr	ExitProcess	none	Reads Writes Calls	stays	none	drops leaves Code	exitprocess({Code})	ExitProcess ends the process with the word Code by the system's own exit, and never comes back: a Trap\nends its block. Code is a list of that one word, which the back ends pass as the first word of a system call or a host\ncall.
 operand	ExitProcess	Code	regs	a	b	-	-	-
 instr	MemoryGrow	value	Reads Writes	stays	none	drops	memorygrow {Pages}	MemoryGrow grows the linear memory of a WebAssembly program by the word Pages of 64 KiB pages and gives the number of pages\nit had before, or all ones where the host refuses; only the WebAssembly emitter lowers it.
 operand	MemoryGrow	Pages	reg	a	-	-	-	-
@@ -361,10 +362,10 @@ operand	AtomicExchange	Addr	reg	a	-	-	-	-
 operand	AtomicExchange	Src	reg	b	-	-	-	-
 instr	CompareExchange	value	Reads Writes Syncs	stays	none	drops leaves Args+1	cmpxchg({Args})	CompareExchange is given the address, the word expected and the word desired in Args: as one indivisible step,\na full fence, it puts the desired word at the address when the expected one is there, and gives the word it found.
 operand	CompareExchange	Args	regs	a	b	-	-	-
-instr	Tally	-	Counts	stays	none	drops	tally {Counter}[{Index}]	Tally adds one to the word at Index of the words of the symbol Counter, a string of the function that names\na global of the runtime or a counter of a coverage build, as one indivisible step. Nothing the program runs reads the\nword, so a pass leaves a Tally where it is and keeps it on every path that ran it.
+instr	Tally	none	Counts	stays	none	drops	tally {Counter}[{Index}]	Tally adds one to the word at Index of the words of the symbol Counter, a string of the function that names\na global of the runtime or a counter of a coverage build, as one indivisible step. Nothing the program runs reads the\nword, so a pass leaves a Tally where it is and keeps it on every path that ran it.
 operand	Tally	Counter	text	c	-	-	-	-
 operand	Tally	Index	int	imm	-	-	-	-
-instr	SpinPause	-	Reads Writes Syncs	stays	none	drops	spinpause	SpinPause tells the processor that the thread is waiting in a loop for another one.
+instr	SpinPause	none	Reads Writes Syncs	stays	none	drops	spinpause	SpinPause tells the processor that the thread is waiting in a loop for another one.
 instr	CalleeStackDepth	value	Reads	stays	none	drops	calleestackdepth	CalleeStackDepth gives the most that the calls of the function it is in may take of the stack below its stack\npointer, in the low half, and of the stack's area above its room, in the high half, which the link finds from the\nfunctions they reach.
 instr	FramePointer	value	-	goes	none	makes	framepointer	FramePointer gives the address of the frame record of the function it is in, whose frame pointer\nnames it: a function that has one always keeps a record, and is never copied into a caller.
 instr	ThreadContext	value	Reads	goes	none	drops	threadcontext	ThreadContext gives the word the running thread keeps in the runtime's thread-local slot: its context.
@@ -457,7 +458,7 @@ operand	Carry	Args	regs	a	b	-	-	-
 instr	RotateLeft32	value	-	goes	call rotateLeft32	drops	rotl32 {Src}, {Amount}	RotateLeft32 is the low 32 bits of Src turned left by Amount bits, 1 to 31, with the bits above them 0:\n((x shl k) or (x shr (32 - k))) and 0xFFFFFFFF of an x below 2^32.
 operand	RotateLeft32	Src	reg	a	-	-	-	-
 operand	RotateLeft32	Amount	word	imm	-	-	-	-
-instr	Guard	-	-	goes	cases Kind words	drops	guard {Src} {Kind} {Bound} else {Fail}	Guard goes to Fail unless Src is in the range Kind of Bound.
+instr	Guard	none	-	goes	cases Kind words	drops	guard {Src} {Kind} {Bound} else {Fail}	Guard goes to Fail unless Src is in the range Kind of Bound.
 operand	Guard	Src	reg	a	-	-	-	-
 operand	Guard	Kind	enum	sub	-	GuardKind	-	-
 operand	Guard	Bound	word	imm	-	-	-	-
@@ -468,7 +469,7 @@ operand	Guard	Fail	fail	c	-	-	-	-
 instr	Length	value	Reads	goes	none	drops	length.{Of} {Src}	Length reads the count of the collection Src: of the elements of an array or a byte array, or of the bytes of a\nstring.
 operand	Length	Src	reg	a	-	-	-	-
 operand	Length	Of	enum	sub	-	Collection	-	-
-instr	Bounds	-	-	goes	call indexBelow	drops	bounds {Index}, {Length} else {Fail}	Bounds goes to Fail unless Index is below Length, both read as unsigned: the check of an index of a collection.
+instr	Bounds	none	-	goes	call indexBelow	drops	bounds {Index}, {Length} else {Fail}	Bounds goes to Fail unless Index is below Length, both read as unsigned: the check of an index of a collection.
 operand	Bounds	Index	reg	a	-	-	-	-
 operand	Bounds	Length	reg	b	-	-	-	-
 operand	Bounds	Fail	fail	c	-	-	-	-
@@ -502,7 +503,7 @@ operand	LoadWord	Of	enum	sub	-	Collection	-	-
 # itself, as the instructions of AVX2 do, where it is not one of the operations below that join or split halves.
 instr	VecLoad	value	Reads	goes	none	drops	vecload {Addr}	VecLoad reads the 16 bytes at an address (32 for a result of kind kindVector256), which need no alignment.
 operand	VecLoad	Addr	reg	a	-	-	-	-
-instr	VecStore	-	Writes	stays	none	drops	vecstore {Addr}, {Src}	VecStore writes the vector Src to the 16 bytes at an address (32 for a 256-bit one), which need no alignment.
+instr	VecStore	none	Writes	stays	none	drops	vecstore {Addr}, {Src}	VecStore writes the vector Src to the 16 bytes at an address (32 for a 256-bit one), which need no alignment.
 operand	VecStore	Addr	reg	a	-	-	-	-
 operand	VecStore	Src	reg	b	-	-	-	-
 instr	VecZero	value	-	goes	lanes vectorZero	drops	veczero	VecZero gives the vector of 16 zero bytes.
@@ -697,14 +698,14 @@ operand	FrameCopy	Box	frameBox	imm	-	-	-	-
 instr	FrameArea	value	-	goes	none	makes	framearea {Bytes} in frame box {Box}	FrameArea gives the address of Bytes bytes of the function's frame, from its frame box Box on through as many\nboxes as they fill, whose bytes past those are no part of the area: the box of a tuple that a function lends, which the call passes it to fill with a borrow of each\nelement. It owns nothing, lives as long as the frame, and a lent tuple cannot outlive the scope it is lent to.
 operand	FrameArea	Bytes	room	c	-	-	-	-
 operand	FrameArea	Box	frameBox	imm	c	-	-	-
-instr	FrameWipe	-	Writes	stays	none	drops	framewipe {Bytes} in frame box {Box}	FrameWipe writes zeros over the Bytes bytes of the frame area that starts at frame box Box, as a FrameArea of the same\nbytes and box gives its address: the key material of a function's frame buffer, wiped before the function returns. It is a\nwrite that nothing reads afterwards, which no pass may take for a dead store.
+instr	FrameWipe	none	Writes	stays	none	drops	framewipe {Bytes} in frame box {Box}	FrameWipe writes zeros over the Bytes bytes of the frame area that starts at frame box Box, as a FrameArea of the same\nbytes and box gives its address: the key material of a function's frame buffer, wiped before the function returns. It is a\nwrite that nothing reads afterwards, which no pass may take for a dead store.
 operand	FrameWipe	Bytes	room	c	-	-	-	-
 operand	FrameWipe	Box	frameBox	imm	c	-	-	-
 instr	FrameClosure	value	Writes	stays	none	makes leaves Captures	frameclosure {Body} [{Captures}] in frame box {Box}	FrameClosure gives a closure of the body Body, holding Captures as a Closure does, whose box is the function's frame\nboxes from Box on: one that is only lent to a call, which its EndClosure ends. The call's callee may share it, and lets\ngo of each share before it returns. The boxes live as long as the frame, and each run of the instruction fills them again.
 operand	FrameClosure	Body	body	c	-	-	-	-
 operand	FrameClosure	Captures	regs	a	b	-	-	-
 operand	FrameClosure	Box	frameBox	imm	b	-	-	-
-instr	EndClosure	-	Calls Frees	stays	none	drops leaves Src	endclosure {Src} {Body} {Ty}	EndClosure ends the FrameClosure Src of the body Body, a function value of the type Ty: it drops each capture that Body\nsays it owns. Nothing else shares it by then, and its box goes with the frame.
+instr	EndClosure	none	Calls Frees	stays	none	drops leaves Src	endclosure {Src} {Body} {Ty}	EndClosure ends the FrameClosure Src of the body Body, a function value of the type Ty: it drops each capture that Body\nsays it owns. Nothing else shares it by then, and its box goes with the frame.
 operand	EndClosure	Src	reg	a	-	-	-	-
 operand	EndClosure	Body	body	imm	-	-	-	-
 operand	EndClosure	Ty	type	c	-	-	-	-
@@ -722,14 +723,14 @@ operand	CallWitness	Fallible	flag	flags	-	-	Fallible	" may fail"
 instr	IsType	value	Reads Calls	stays	none	drops	istype {Src} {Ty}	IsType gives 1 when the interface value Src holds a value of the type Ty, and 0 when it holds one of another type.
 operand	IsType	Src	reg	a	-	-	-	-
 operand	IsType	Ty	type	c	-	-	-	-
-instr	Drop	-	Calls Frees	stays	none	drops leaves Src	drop {Src} {Ty}{Shell}	Drop drops the value in Src, of type Ty.
+instr	Drop	none	Calls Frees	stays	none	drops leaves Src	drop {Src} {Ty}{Shell}	Drop drops the value in Src, of type Ty.
 operand	Drop	Src	reg	a	-	-	-	-
 operand	Drop	Ty	type	c	-	-	-	-
 operand	Drop	Shell	flag	flags	-	-	Shell	" shell"
-instr	DropSlot	-	Reads Writes Calls Frees	stays	none	drops	dropslot {Slot} {Ty}	DropSlot drops what a slot owns, of type Ty, and leaves it empty.
+instr	DropSlot	none	Reads Writes Calls Frees	stays	none	drops	dropslot {Slot} {Ty}	DropSlot drops what a slot owns, of type Ty, and leaves it empty.
 operand	DropSlot	Slot	slot	imm	-	-	-	-
 operand	DropSlot	Ty	type	c	-	-	-	-
-instr	DropAt	-	Reads Writes Calls Frees	stays	none	drops	dropat {Addr} {Ty}	DropAt drops what an address holds, of type Ty, and leaves it empty.
+instr	DropAt	none	Reads Writes Calls Frees	stays	none	drops	dropat {Addr} {Ty}	DropAt drops what an address holds, of type Ty, and leaves it empty.
 operand	DropAt	Addr	reg	a	-	-	-	-
 operand	DropAt	Ty	type	c	-	-	-	-
 instr	MoveSlot	value	Reads Writes	stays	none	drops	move {Slot}{Vacant}	MoveSlot reads a slot and leaves it empty. A vacant one may hold nothing, which gives 0.
@@ -758,12 +759,12 @@ operand	OwnAt	Place	place	place	sub	-	-	" as "
 instr	Copy	value	Reads Calls Allocates	stays	none	drops leaves Src	copy {Src} {Ty}	Copy gives a deep copy of Src, of type Ty.
 operand	Copy	Src	reg	a	-	-	-	-
 operand	Copy	Ty	type	c	-	-	-	-
-instr	GiveWord	-	Writes	stays withExit	none	drops leaves Src	giveword {Param}, {Src}	GiveWord gives the caller Src for the parameter Param, whose word comes back in a register (WordPlan), at the return or the\nthrow that ends its block, which only such operations stand between.
+instr	GiveWord	none	Writes	stays withExit	none	drops leaves Src	giveword {Param}, {Src}	GiveWord gives the caller Src for the parameter Param, whose word comes back in a register (WordPlan), at the return or the\nthrow that ends its block, which only such operations stand between.
 operand	GiveWord	Param	int	imm	-	-	-	-
 operand	GiveWord	Src	reg	a	-	-	-	-
 instr	TakeWord	value	Reads Writes	stays withCall	none	drops	takeword {Param}	TakeWord gives the word that the call before it, which only such operations stand between, gave back for its parameter\nParam.
 operand	TakeWord	Param	int	imm	-	-	-	-
-instr	GiveElement	-	Writes	stays withExit	none	drops leaves Src	giveelement {Element}, {Src}	GiveElement gives the caller Src for the element Element of the tuple the function returns, which comes back in a register\n(WordPlan), as GiveWord gives the word of a parameter.
+instr	GiveElement	none	Writes	stays withExit	none	drops leaves Src	giveelement {Element}, {Src}	GiveElement gives the caller Src for the element Element of the tuple the function returns, which comes back in a register\n(WordPlan), as GiveWord gives the word of a parameter.
 operand	GiveElement	Element	int	imm	-	-	-	-
 operand	GiveElement	Src	reg	a	-	-	-	-
 instr	TakeElement	value	Reads Writes	stays withCall	none	drops	takeelement {Element}	TakeElement gives the element Element of the tuple that the call before it, which only such operations and takewords stand\nbetween, returned in a register.

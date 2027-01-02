@@ -311,7 +311,7 @@ type FloatChecker
 			if instrNamesSlot(x) and x.op != Opcode.opLoadSlot and x.op != Opcode.opStoreSlot then table.setItemAt(byAddress, at: instrSlot(x), value: true)
 			if not hasResult(x) then continue 'instrs'
 			if let shown = try self.shownBy(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, x: x) 'told'
-				self.join(regIndex(x.dst), shown: shown)
+				self.join(regIndex(x.requiredResult()), shown: shown)
 			end 'told'
 		end 'instrs'
 		var edges = SuccessorVisitor.new()
@@ -335,8 +335,8 @@ type FloatChecker
 			end 'load' else if x.op == Opcode.opBin 'word'
 				self.followBin(f, x: x)
 			end 'word' else if x.op == Opcode.opSelect and selectKind(x) == SelectKind.selectWord 'chosen'
-				self.joinFrom(regIndex(x.dst), from: regIndex(selectIfTrue(x)))
-				self.joinFrom(regIndex(x.dst), from: regIndex(selectIfFalse(x)))
+				self.joinFrom(regIndex(x.requiredResult()), from: regIndex(selectIfTrue(x)))
+				self.joinFrom(regIndex(x.requiredResult()), from: regIndex(selectIfFalse(x)))
 			end 'chosen'
 		end 'instrs'
 		visitBlock(edges, f: f, b: b)
@@ -353,7 +353,7 @@ type FloatChecker
 	function followLoad(mutates self, f IrFunction, x Instr)
 		let slot = loadSlotSlot(x)
 		let place = self.slotPlace(f, slot: slot)
-		let dst = regIndex(x.dst)
+		let dst = regIndex(x.requiredResult())
 		if table.itemAt(isNumber, at: dst) then self.markNumber(place)
 		if table.itemAt(isNumber, at: place) then self.markNumber(dst)
 		let bits = f.slotBitsAt(slot)
@@ -544,7 +544,7 @@ type FloatChecker
 		let left = regIndex(binLeft(x))
 		let right = regIndex(binRight(x))
 		if table.itemAt(evidence, at: left) == FloatEvidence.unmet or table.itemAt(evidence, at: right) == FloatEvidence.unmet then return
-		let dst = regIndex(x.dst)
+		let dst = regIndex(x.requiredResult())
 		self.joinEvidence(dst, shown: self.evidenceOfBin(f, x: x))
 		for mine in [ReachShown.fewest, ReachShown.most, ReachShown.nothing] 'left'
 			let a = try self.reachShown(left, which: mine) otherwise continue 'left'
@@ -680,7 +680,7 @@ type FloatChecker
 			return
 		end 'float'
 		// A select of words joins its two as the edges into a block do, so one float beside a word that is none shows nothing.
-		if not isFloatEvidence(self.evidenceOf(x.dst)) then return
+		if not isFloatEvidence(self.evidenceOf(x.requiredResult())) then return
 		try self.holdNoFloat(selectIfTrue(x))
 		try self.holdNoFloat(selectIfFalse(x))
 	end 'holdSelect'

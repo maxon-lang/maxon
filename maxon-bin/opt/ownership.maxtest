@@ -162,13 +162,13 @@ type OwnedFn
 		self.emit(block, x: ir.newStoreField(lent, offset: 0, src: next, borrow: false, place: managedAt()))
 	end 'fillLent'
 
-	function call(mutates self, block ir.BlockID, target ast.FuncID, args ir.RegList, dst CallReceiver = CallReceiver.omitted, err CallReceiver = CallReceiver.omitted)
-		let x = fn.b.call(try dst.received() otherwise ir.noReg, target: target, args: args, area: ir.noReg, err: try err.received() otherwise ir.noReg, sig: ir.FloatSignature.words())
+	function call(mutates self, block ir.BlockID, target ast.FuncID, args ir.RegList, dst ir.CallDestination = ir.CallDestination.discarded, err ir.CallError = ir.CallError.none)
+		let x = fn.b.call(dst, target: target, args: args, area: ir.CallArea.none, err: err, sig: ir.FloatSignature.words())
 		self.emit(block, x: x)
 	end 'call'
 
-	function entry(mutates self, block ir.BlockID, symbol ir.Rt, args ir.RegList, dst CallReceiver = CallReceiver.omitted)
-		let x = fn.b.callRuntime(try dst.received() otherwise ir.noReg, symbol: symbol, args: args, routine: ast.noFunc, proven: false)
+	function entry(mutates self, block ir.BlockID, symbol ir.Rt, args ir.RegList, dst ir.CallDestination = ir.CallDestination.discarded)
+		let x = fn.b.callRuntime(dst, symbol: symbol, args: args, routine: ast.noFunc, proven: false)
 		self.emit(block, x: x)
 	end 'entry'
 
@@ -245,7 +245,7 @@ type OwnedFn
 	// got is what a call of a runtime entry gives, held as kind.
 	function got(mutates self, block ir.BlockID, symbol ir.Rt, args ir.RegList, kind ir.IrKind) returns ir.Reg
 		let result = self.reg(kind)
-		self.entry(block, symbol: symbol, args: args, dst: CallReceiver.register(result))
+		self.entry(block, symbol: symbol, args: args, dst: ir.CallDestination.received(result))
 		return result
 	end 'got'
 
@@ -473,8 +473,8 @@ type Straight
 			match step 'step'
 				make then b.emit(block, x: ir.newAlloc(given.read(), bytes: boxBytes, ty: b.ty, drop: 0))
 				param then held = TakingWord.defined(b.loaded(block, kind: ir.IrKind.kindManaged))
-				call then b.call(block, target: makes, args: noArgs(), dst: CallReceiver.register(given.read()))
-				part then b.call(block, target: lends, args: ir.regs1(held.read()), dst: CallReceiver.register(given.read()))
+				call then b.call(block, target: makes, args: noArgs(), dst: ir.CallDestination.received(given.read()))
+				part then b.call(block, target: lends, args: ir.regs1(held.read()), dst: ir.CallDestination.received(given.read()))
 				nothing then b.emit(block, x: ir.newConst(given.read(), value: 0))
 				tag then b.emit(block, x: ir.newTagWord(given.read(), payload: held.read(), key: 2))
 				area then b.area(block, dst: given.read())
@@ -909,7 +909,7 @@ function throwing(mutates p ast.Project, kind ir.IrKind, result bool, error bool
 	let ok = b.block()
 	let v = b.reg(ir.IrKind.kindManaged)
 	let err = b.reg(kind)
-	b.call(start, target: make, args: noArgs(), dst: CallReceiver.register(v), err: CallReceiver.register(err))
+	b.call(start, target: make, args: noArgs(), dst: ir.CallDestination.received(v), err: ir.CallError.raised(err))
 	var made = ir.InstrList.create(0)
 	let word = ir.emptySlotWord(b.fn.b.f, made: made, element: err)
 	for x in made.drain() 'test'
@@ -1274,10 +1274,10 @@ function awaiting(mutates p ast.Project, does Awaited) returns OwnedFn
 	b.entry(start, symbol: ir.Rt.rtAsyncWait, args: ir.regs1(promise))
 	let err = b.reg(ir.IrKind.kindScalar)
 	if does != Awaited.unread 'readError'
-		b.entry(start, symbol: ir.Rt.rtAsyncError, args: ir.regs1(promise), dst: CallReceiver.register(err))
+		b.entry(start, symbol: ir.Rt.rtAsyncError, args: ir.regs1(promise), dst: ir.CallDestination.received(err))
 	end 'readError'
 	let value = b.reg(ir.IrKind.kindManaged)
-	b.entry(start, symbol: ir.Rt.rtAsyncTake, args: ir.regs1(promise), dst: CallReceiver.register(value))
+	b.entry(start, symbol: ir.Rt.rtAsyncTake, args: ir.regs1(promise), dst: ir.CallDestination.received(value))
 	if does == Awaited.unread 'unread'
 		b.drop(start, r: value)
 		b.jump(start, target: returned)
@@ -1312,7 +1312,7 @@ function readsText(mutates p ast.Project, dropped bool, asked bool) returns Owne
 	let path = b.nothing(start, kind: ir.IrKind.kindString)
 	let at = b.address(start, slot: error)
 	let text = b.reg(ir.IrKind.kindString)
-	b.entry(start, symbol: ir.Rt.rtOsReadText, args: ir.regs2(path, b: at), dst: CallReceiver.register(text))
+	b.entry(start, symbol: ir.Rt.rtOsReadText, args: ir.regs2(path, b: at), dst: ir.CallDestination.received(text))
 	let returned = b.succeeded(start, slot: error) if asked else start
 	if dropped then b.drop(returned, r: text)
 	b.ret(returned)
@@ -1349,7 +1349,7 @@ function runsChild(mutates p ast.Project, count Count, filled bool = false) retu
 		args.push(b.address(start, slot: slot))
 	end 'slots'
 	let code = b.reg(ir.IrKind.kindScalar)
-	b.entry(start, symbol: ir.Rt.rtOsRunCommandLine, args: args, dst: CallReceiver.register(code))
+	b.entry(start, symbol: ir.Rt.rtOsRunCommandLine, args: args, dst: ir.CallDestination.received(code))
 	let returned = b.succeeded(start, slot: error)
 	for slot in [stdout, stderr] 'written'
 		if slot < count then b.dropSlot(returned, slot: slot)
@@ -1387,7 +1387,7 @@ function changing(mutates p ast.Project, does Threw) returns OwnedFn
 	let held = b.filledSlot(start)
 	let at = b.address(start, slot: held)
 	let err = b.reg(ir.IrKind.kindScalar)
-	b.call(start, target: change, args: ir.regs1(at), err: CallReceiver.register(err))
+	b.call(start, target: change, args: ir.regs1(at), err: ir.CallError.raised(err))
 	b.tested(start, r: err, full: failed, empty: returned)
 	if does == Threw.dropped then b.dropSlot(failed, slot: held)
 	if does == Threw.movedTwice 'moved'
@@ -1424,10 +1424,10 @@ union ReceiverForm
 	omitted
 	destination(kind ir.IrKind)
 
-	function allocate(mutates b OwnedFn) returns CallReceiver
+	function allocate(mutates b OwnedFn) returns ir.CallDestination
 		return match self 'receiver'
-			omitted gives CallReceiver.omitted
-			destination(kind) gives CallReceiver.register(b.reg(kind))
+			omitted gives ir.CallDestination.discarded
+			destination(kind) gives ir.CallDestination.received(b.reg(kind))
 		end 'receiver'
 	end 'allocate'
 end 'ReceiverForm'
@@ -1441,26 +1441,23 @@ function receiving(mutates p ast.Project, value ReceiverForm, error ReceiverForm
 	let failed = b.block()
 	let returned = b.block()
 	let v = value.allocate(b)
-	let err = error.allocate(b)
+	let err = match error 'error'
+		omitted gives ir.CallError.none
+		destination(kind) gives ir.CallError.raised(b.reg(kind))
+	end 'error'
 	b.call(start, target: target, args: noArgs(), dst: v, err: err)
-	let failure = try err.received() otherwise 'unasked'
-		match v 'drop'
-			omitted then break
-			register(r) then b.drop(start, r: r)
-		end 'drop'
+	if not err.canThrow() 'unasked'
+		if v.hasValue() then b.drop(start, r: v.required())
 		b.ret(start)
 		b.fn.b.terminate(failed, t: ir.newTrap())
 		b.fn.b.terminate(returned, t: ir.newTrap())
 		return b
 	end 'unasked'
+	let failure = err.required()
 	b.tested(start, r: failure, full: failed, empty: returned)
 	if ir.owning(b.fn.b.f.kindAt(failure)) then b.drop(failed, r: failure)
 	b.ret(failed)
-	let result = try v.received() otherwise 'omitted'
-		b.ret(returned)
-		return b
-	end 'omitted'
-	if ir.owning(b.fn.b.f.kindAt(result)) then b.drop(returned, r: result)
+	if v.hasValue() and ir.owning(b.fn.b.f.kindAt(v.required())) then b.drop(returned, r: v.required())
 	b.ret(returned)
 	return b
 end 'receiving'
@@ -1509,10 +1506,10 @@ function unreceived(mutates p ast.Project, throughTable bool, taken bool) return
 	let start = b.block()
 	let holder = b.made(start)
 	let v = b.reg(ir.IrKind.kindManaged)
-	let sig = ir.signatureAsMade(b.fn.b.f, holder: holder, args: noArgs(), dst: v)
-	var call = b.fn.b.callValueInstr(v, target: holder, args: noArgs(), sig: sig, owns: table.noArgs)
-	if throughTable then call = b.fn.b.callWitness(v, conv: ir.ReceiverConv.receiverLent, slot: 0, recv: holder, args: noArgs(), err: ir.noReg, sig: sig, owns: table.noArgs, lends: false)
-	if taken then call.dst = ir.noReg
+	let sig = ir.signatureAsMade(b.fn.b.f, holder: holder, args: noArgs(), dst: ir.CallDestination.received(v))
+	var call = b.fn.b.callValueInstr(ir.CallDestination.received(v), target: holder, args: noArgs(), sig: sig, owns: table.noArgs)
+	if throughTable then call = b.fn.b.callWitness(ir.CallDestination.received(v), conv: ir.ReceiverConv.receiverLent, slot: 0, recv: holder, args: noArgs(), err: ir.CallError.none, sig: sig, owns: table.noArgs, lends: false)
+	if taken then call.setDestination(ir.CallDestination.discarded)
 	b.emit(start, x: call)
 	if not taken then b.drop(start, r: v)
 	b.drop(start, r: holder)
@@ -1634,7 +1631,7 @@ function sendsMessage(mutates p ast.Project, asReply bool, dropped bool) returns
 	let index = b.carrier(p, asReply: asReply)
 	let record = b.fn.konst(start, value: 0)
 	let v = b.made(start)
-	let x = b.fn.b.whenInstr(ir.noReg, behaviour: index, serviceRecord: record, captures: ir.regs1(v))
+	let x = b.fn.b.whenInstr(ir.CallDestination.discarded, behaviour: index, serviceRecord: record, captures: ir.regs1(v))
 	b.emit(start, x: x)
 	if dropped then b.drop(start, r: v)
 	b.ret(start)
@@ -1907,8 +1904,8 @@ function passedFar(mutates p ast.Project, how FarCall, consumed bool, dropped bo
 	let started = ir.arrayFunction(p, name: "started", convs: convs)
 	let promise = b.reg(ir.IrKind.kindManaged)
 	let call = match how 'how'
-		ofValue gives b.fn.b.callValueInstr(ir.noReg, target: holder, args: args, sig: sig, owns: owns)
-		throughTable gives b.fn.b.callWitness(ir.noReg, conv: ir.ReceiverConv.receiverLent, slot: 0, recv: holder, args: args, err: ir.noReg, sig: sig, owns: owns, lends: false)
+		ofValue gives b.fn.b.callValueInstr(ir.CallDestination.discarded, target: holder, args: args, sig: sig, owns: owns)
+		throughTable gives b.fn.b.callWitness(ir.CallDestination.discarded, conv: ir.ReceiverConv.receiverLent, slot: 0, recv: holder, args: args, err: ir.CallError.none, sig: sig, owns: owns, lends: false)
 		started gives b.fn.b.asyncInstr(promise, target: started, args: args, owns: owns)
 	end 'how'
 	b.emit(start, x: call)

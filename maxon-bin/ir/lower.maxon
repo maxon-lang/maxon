@@ -403,7 +403,7 @@ end 'ownerOf'
 // and a borrow otherwise. A value held in place has a slot that owns nothing, and moves all the same.
 function ownedRead(mutates l Lowerer, p ast.Project, ms ast.ModuleState, slot Count, e ast.NodeID) returns Reg
 	if not movesOut(p, ms: ms, module: l.module, node: e) then return load(l, slot: slot)
-	var d = noReg
+	var d as Reg
 	if owning(slotKind(l, slot: slot)) 'move'
 		d = newFormReg(l, form: slotForm(l, slot: slot))
 		emit(l, i: newMoveSlot(d, slot: slot, vacant: false))
@@ -1637,7 +1637,7 @@ function protocolCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		if text.hasValue() then rest.push(text.required())
 		let area = pushWitnessArea(l, p: p, ms: ms, args: rest, result: info.result, t: given)
 		let owns = requirementOwnership(l, p: p, ms: ms, info: info)
-		let call = l.b.callWitness(result.operand(), conv: receiverConv(info.selfConv), slot: slot, recv: recv, args: rest, err: err.operand(), sig: sig, owns: owns, lends: lends)
+		let call = l.b.callWitness(result.destination(), conv: receiverConv(info.selfConv), slot: slot, recv: recv, args: rest, err: err, sig: sig, owns: owns, lends: lends)
 		emit(l, i: call)
 		madeIn(l, v: result, area: area)
 	end 'table' else 'direct'
@@ -1728,7 +1728,7 @@ function callOwnEntries(p ast.Project, ms ast.ModuleState, module diag.ModuleID,
 		x.op = Opcode.opCall
 		x.c = indexOf(f.callees.count())
 		x.imm = 0 as Word
-		x.flags = 0 as FlagBits
+		x.flags = x.flags and flagReceived
 		f.callees.push(callee)
 		f.instrs.set(k, value: x)
 	end 'instrs'
@@ -1741,7 +1741,7 @@ end 'callOwnEntries'
 
 // movesOwning is whether the runtime call x passes or gives a register of an owning kind.
 function movesOwning(f IrFunction, x Instr) returns bool
-	if hasResult(x) and owning(f.kindAt(x.dst)) then return true
+	if hasResult(x) and owning(f.kindAt(x.requiredResult())) then return true
 	for i in 0 upto callRuntimeArgsCount(x) 'args'
 		if owning(f.kindAt(callRuntimeArg(f, x: x, i: i))) then return true
 	end 'args'

@@ -797,7 +797,9 @@ export type Inliner
 		table.resetCounts(defAt, n: f.regs.count())
 		for k in 0 upto f.instrs.count() 'defs'
 			let x = f.instrAt(k)
-			if ir.hasResult(x) then table.setItemAt(defAt, at: ir.regIndex(x.dst), value: table.successor(k))
+			if let dst = try ir.instrDef(x) 'defined'
+				table.setItemAt(defAt, at: ir.regIndex(dst), value: table.successor(k))
+			end 'defined'
 		end 'defs'
 		editor.begin(f)
 		var next = 0 as Count
@@ -1062,7 +1064,7 @@ function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns i
 	for b in 0 upto f.blocks.count() 'leaves'
 		let cold = isColdBlock(f, b: b)
 		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
-			if f.instrAt(k).op == ir.Opcode.opCalleeStackDepth and usesDepth(f, depth: f.instrAt(k).dst) then return false
+			if f.instrAt(k).op == ir.Opcode.opCalleeStackDepth and usesDepth(f, depth: f.instrAt(k).requiredResult()) then return false
 			let (kind, list, place) = findInlinee(f.instrAt(k), f: f, own: own, named: named, looks: o.plan.looks)
 			if cold and (kind != InlineKind.leaf or not isEmptyBody(inlineeOf(o.plan, ownFns: ownFns, named: named, list: list, place: place, callee: ir.callCallee(f, x: f.instrAt(k))))) then continue 'instrs'
 			if kind == InlineKind.leaf 'leaf'
@@ -1199,7 +1201,7 @@ function returnsCallResult(f ir.IrFunction, b Count, call Count) returns bool
 	for k in table.successor(call) upto block.endAt 'rest'
 		if opAt(f, k: k) != ir.Opcode.opConst then return false
 	end 'rest'
-	return not ir.hasResult(x) or ir.retValue(block.term) == x.dst
+	return not ir.hasResult(x) or ir.retValue(block.term) == x.requiredResult()
 end 'returnsCallResult'
 
 // loopsInside is whether a cycle of blocks of f is real: a function that mayLoop may only have a join numbered before its arms.
@@ -1290,7 +1292,7 @@ function unboxesResult(mutates plan InlinePlan, mutates joins BoxJoins, f ir.IrF
 	let call = f.instrAt(k)
 	if not ir.hasResult(call) or not returnsFresh(callee) then return false
 	if not plan.readsFound then findResultReads(plan, joins: joins, f: f, own: own, ownFns: ownFns, named: named)
-	let c = joins.classOf(ir.regIndex(call.dst))
+	let c = joins.classOf(ir.regIndex(call.requiredResult()))
 	if not joins.allFresh(c) or joins.interferes(c) then return false
 	let state = table.itemAt(plan.classState, at: c)
 	if state == readByCopy then plan.unboxesNext = true
@@ -1331,9 +1333,9 @@ function findResultReads(mutates plan InlinePlan, mutates joins BoxJoins, f ir.I
 	ir.resetFlags(joins.fresh, n: f.regs.count())
 	for j in 0 upto f.instrs.count() 'addresses'
 		if f.instrs.get(j).op == ir.Opcode.opFieldAddr 'field'
-			try plan.addrObj.set(ir.regIndex(f.instrs.get(j).dst), value: table.successor(ir.regIndex(ir.fieldAddrObj(f.instrs.get(j))))) otherwise panic("InlinePlan.addrObj: an index past the end")
+			try plan.addrObj.set(ir.regIndex(f.instrs.get(j).requiredResult()), value: table.successor(ir.regIndex(ir.fieldAddrObj(f.instrs.get(j))))) otherwise panic("InlinePlan.addrObj: an index past the end")
 		end 'field' else if f.instrs.get(j).op == ir.Opcode.opAlloc or makesFresh(plan, f: f, x: f.instrAt(j), own: own, ownFns: ownFns, named: named) 'fresh'
-			table.setItemAt(joins.fresh, at: ir.regIndex(f.instrs.get(j).dst), value: true)
+			table.setItemAt(joins.fresh, at: ir.regIndex(f.instrs.get(j).requiredResult()), value: true)
 		end 'fresh'
 	end 'addresses'
 	for j in 0 upto f.instrs.count() 'instrs'
@@ -1398,7 +1400,7 @@ end 'readAs'
 // allocates is whether the register r of f is the box of an allocation of f.
 function allocates(f ir.IrFunction, r ir.Reg) returns bool
 	for k in 0 upto f.instrs.count() 'instrs'
-		if f.instrs.get(k).dst == r then return f.instrs.get(k).op == ir.Opcode.opAlloc
+		if ir.definesResult(f.instrs.get(k), r: r) then return f.instrs.get(k).op == ir.Opcode.opAlloc
 	end 'instrs'
 	return false
 end 'allocates'
@@ -1429,9 +1431,9 @@ function seedKnown(callee ir.IrFunction, args KnownWords, mutates into KnownWord
 		let x = callee.instrAt(j)
 		if x.op == ir.Opcode.opLoadParam 'param'
 			let value = try args.valueAt(ir.loadParamParam(x)) otherwise continue 'constants'
-			into.learn(sum(base, b: ir.regIndex(x.dst)), value: value)
+			into.learn(sum(base, b: ir.regIndex(x.requiredResult())), value: value)
 		end 'param' else if x.op == ir.Opcode.opConst 'const'
-			into.learn(sum(base, b: ir.regIndex(x.dst)), value: ir.constValue(x))
+			into.learn(sum(base, b: ir.regIndex(x.requiredResult())), value: ir.constValue(x))
 		end 'const'
 	end 'constants'
 end 'seedKnown'
@@ -1466,7 +1468,7 @@ function prunedWalk(mutates plan InlinePlan, callee ir.IrFunction) returns Count
 		for k in callee.blockAt(b).first upto callee.blockAt(b).endAt 'instrs'
 			if callee.instrAt(k).op == ir.Opcode.opCmp and plan.knownAt(ir.regIndex(ir.cmpLeft(callee.instrAt(k)))) and plan.knownAt(ir.regIndex(ir.cmpRight(callee.instrAt(k)))) 'decided'
 				let outcome = truth(ir.evalCmp(ir.cmpOp(callee.instrAt(k)), a: plan.valueAt(ir.regIndex(ir.cmpLeft(callee.instrAt(k)))), b: plan.valueAt(ir.regIndex(ir.cmpRight(callee.instrAt(k)))), unsigned: ir.cmpUnsigned(callee.instrAt(k))))
-				plan.walked.learn(ir.regIndex(callee.instrAt(k).dst), value: outcome)
+				plan.walked.learn(ir.regIndex(callee.instrAt(k).requiredResult()), value: outcome)
 			end 'decided'
 			let shape = shapeOf(callee.instrAt(k))
 			if not inCold and shape == InstrShape.callsProgram then plan.prunedCalls = true
@@ -1542,7 +1544,7 @@ function findPlanFacts(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns 
 	// The walks of the copied trees below read the constants of f, as the first level of treeKnown.
 	table.resetCounts(o.plan.constAt, n: f.regs.count())
 	for k in 0 upto f.instrs.count() 'instrs'
-		if f.instrs.get(k).op == ir.Opcode.opConst then try o.plan.constAt.set(ir.regIndex(f.instrs.get(k).dst), value: table.successor(k)) otherwise panic("InlinePlan.constAt: an index past the end")
+		if f.instrs.get(k).op == ir.Opcode.opConst then try o.plan.constAt.set(ir.regIndex(f.instrs.get(k).requiredResult()), value: table.successor(k)) otherwise panic("InlinePlan.constAt: an index past the end")
 	end 'instrs'
 	_ = ir.markDefs(o.plan.areaAt, f: f, op: ir.Opcode.opFrameArea)
 	o.plan.treeKnown.truncate(0)
@@ -1825,7 +1827,7 @@ end 'passesAnyConstant'
 function passesConstant(plan InlinePlan, f ir.IrFunction, call ir.Instr, callee ir.IrFunction) returns bool
 	for k in 0 upto callee.instrs.count() 'params'
 		if callee.instrs.get(k).op == ir.Opcode.opLoadParam 'param'
-			if table.itemAt(plan.constAt, at: ir.regIndex(paramArg(f, call: call, callee: callee, k: k))) != noPlace and decides(callee, r: callee.instrs.get(k).dst) then return true
+			if table.itemAt(plan.constAt, at: ir.regIndex(paramArg(f, call: call, callee: callee, k: k))) != noPlace and decides(callee, r: callee.instrs.get(k).requiredResult()) then return true
 		end 'param'
 	end 'params'
 	return false
@@ -1861,7 +1863,7 @@ function givenConstants(mutates plan InlinePlan, f ir.IrFunction, call ir.Instr,
 		if opAt(callee, k: j) != ir.Opcode.opLoadParam then continue 'params'
 		let param = callee.instrAt(j)
 		let given = ir.regIndex(table.itemAt(f.args, at: try outerArgs + ir.loadParamParam(param) otherwise panic("opt: an argument past memory")))
-		if table.itemAt(plan.constAt, at: given) != noPlace then plan.scratch.push(param.dst)
+		if table.itemAt(plan.constAt, at: given) != noPlace then plan.scratch.push(param.requiredResult())
 	end 'params'
 	return plan.scratch.count() > 0
 end 'givenConstants'

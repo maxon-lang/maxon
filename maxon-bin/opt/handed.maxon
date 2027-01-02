@@ -440,7 +440,7 @@ type HandOver
 		ir.resetFlags(isDropped, n: ways.segmentOf.count())
 		for i in 0 upto ways.downwards.count() 'upwards'
 			let user = fromEnd(ways.downwards, i: i)
-			if user < f.instrs.count() and f.instrAt(user).op == ir.Opcode.opFieldAddr and not self.isUsed(ir.regIndex(f.instrAt(user).dst)) then table.setItemAt(isDropped, at: user, value: true)
+			if user < f.instrs.count() and f.instrAt(user).op == ir.Opcode.opFieldAddr and not self.isUsed(ir.regIndex(f.instrAt(user).requiredResult())) then table.setItemAt(isDropped, at: user, value: true)
 		end 'upwards'
 	end 'findUses'
 
@@ -506,7 +506,7 @@ type HandOver
 			if x.op != ir.Opcode.opFrameArea then continue 'areas'
 			let (first, count) = try ir.instrFrameBoxes(f, x: x) otherwise panic("opt: a frame area with no boxes")
 			for b in first upto sum(first, b: count) 'boxes'
-				if table.itemAt(boxNames, at: b) != 1 then table.setItemAt(isArea, at: ir.regIndex(x.dst), value: false)
+				if table.itemAt(boxNames, at: b) != 1 then table.setItemAt(isArea, at: ir.regIndex(x.requiredResult()), value: false)
 			end 'boxes'
 		end 'areas'
 	end 'findAreas'
@@ -521,8 +521,8 @@ type HandOver
 		self.findOutermost(f)
 		var bytes = 0 as Count
 		for x in f.instrs 'areas'
-			if x.op != ir.Opcode.opFrameArea or not table.itemAt(isArea, at: ir.regIndex(x.dst)) then continue 'areas'
-			let area = ir.regIndex(x.dst)
+			if x.op != ir.Opcode.opFrameArea or not table.itemAt(isArea, at: ir.regIndex(x.requiredResult())) then continue 'areas'
+			let area = ir.regIndex(x.requiredResult())
 			if not self.isFilled(f, area: area, bytes: ir.frameAreaBytes(x), p: p, ms: ms) then continue 'areas'
 			let passed = table.itemAt(passedBy, at: area)
 			if passed != 0 'arm'
@@ -610,7 +610,7 @@ type HandOver
 		if call == 0 then throw Miss.notFound
 		let x = f.instrAt(table.predecessor(call))
 		if not ir.hasResult(x) then throw Miss.notFound
-		return x.dst
+		return x.requiredResult()
 	end 'callResult'
 
 	// passes is whether user passes the address of area, which r holds, to a join, as nothing else does, and keeps r in passedBy then.
@@ -649,15 +649,15 @@ type HandOver
 			end 'bytes'
 		end 'upwards'
 		for x in f.instrs 'areas'
-			if x.op != ir.Opcode.opFrameArea or table.itemAt(sourceOf, at: ir.regIndex(x.dst)) == 0 or self.isUsed(ir.regIndex(x.dst)) then continue 'areas'
-			table.setItemAt(isIdle, at: ir.regIndex(x.dst), value: true)
+			if x.op != ir.Opcode.opFrameArea or table.itemAt(sourceOf, at: ir.regIndex(x.requiredResult())) == 0 or self.isUsed(ir.regIndex(x.requiredResult())) then continue 'areas'
+			table.setItemAt(isIdle, at: ir.regIndex(x.requiredResult()), value: true)
 			isDropping = true
 		end 'areas'
 	end 'dropUnread'
 
 	// isRead is whether anything that stays reads what the access k of the cells from first up to past gives or writes.
 	function isRead(f ir.IrFunction, k Count, isLoad bool, first Count, past Count) returns bool
-		if isLoad then return self.isUsed(ir.regIndex(f.instrAt(k).dst))
+		if isLoad then return self.isUsed(ir.regIndex(f.instrAt(k).requiredResult()))
 		for at in first upto past 'bytes'
 			if table.itemAt(readBy, at: at) > 0 then return true
 		end 'bytes'
@@ -741,9 +741,9 @@ type HandOver
 			end 'outermost'
 		end 'joins'
 		for (k, x) in f.instrs.enumerated() 'areas'
-			if x.op != ir.Opcode.opFrameArea or table.itemAt(sourceOf, at: ir.regIndex(x.dst)) == 0 or table.itemAt(isIdle, at: ir.regIndex(x.dst)) then continue 'areas'
-			if table.itemAt(passedBy, at: ir.regIndex(x.dst)) == 0 'alone'
-				self.look(f, area: ir.regIndex(x.dst), made: k as Count, bytes: ir.frameAreaBytes(x))
+			if x.op != ir.Opcode.opFrameArea or table.itemAt(sourceOf, at: ir.regIndex(x.requiredResult())) == 0 or table.itemAt(isIdle, at: ir.regIndex(x.requiredResult())) then continue 'areas'
+			if table.itemAt(passedBy, at: ir.regIndex(x.requiredResult())) == 0 'alone'
+				self.look(f, area: ir.regIndex(x.requiredResult()), made: k as Count, bytes: ir.frameAreaBytes(x))
 			end 'alone' else 'arm'
 				self.lookArm(f, made: k as Count)
 			end 'arm'
@@ -794,7 +794,7 @@ type HandOver
 	// lookArm adds the source whose area the instruction made makes to those found, where it is an arm of a join that is, writes its every word that
 	// the join's copy moves before the edge to the join leaves, and is neither read nor written behind that.
 	function lookArm(mutates self, f ir.IrFunction, made Count)
-		let area = ir.regIndex(f.instrAt(made).dst)
+		let area = ir.regIndex(f.instrAt(made).requiredResult())
 		let passed = table.predecessor(table.itemAt(passedBy, at: area))
 		let join = table.predecessor(table.itemAt(arms.passedTo, at: passed))
 		let within = try self.numberOf(join) otherwise return
@@ -956,7 +956,7 @@ type HandOver
 		var store = 0 as Count
 		for user in users 'users'
 			if f.instrAt(user).op != ir.Opcode.opLoadField then continue 'users'
-			let word = ir.regIndex(f.instrAt(user).dst)
+			let word = ir.regIndex(f.instrAt(user).requiredResult())
 			for u in usersOf.rowStart(word) upto usersOf.rowEnd(word) 'uses'
 				let at = usersOf.entryAt(u)
 				usesSeen = table.successor(usesSeen)
@@ -1024,7 +1024,7 @@ type HandOver
 	// copyingStore is the store that copies what load reads of a source to the destination at into, as far past base as it lay, and that stays only
 	// if load does: a word may be stored where nothing reads it and be read by something else all the same.
 	function copyingStore(f ir.IrFunction, load Count, into ir.Reg, base Count) returns Count throws CopyMiss
-		let word = ir.regIndex(f.instrAt(load).dst)
+		let word = ir.regIndex(f.instrAt(load).requiredResult())
 		// A user plus 1, or 0 for none.
 		var found = 0 as Count
 		for u in usersOf.rowStart(word) upto usersOf.rowEnd(word) 'uses'
@@ -1768,8 +1768,8 @@ type HandOver
 		let number = try self.standing(ir.regOf(table.predecessor(source))) otherwise panic("opt: an access that is moved of a source that stays")
 		let copy = try self.copyOf(f, k: user) otherwise panic("opt: an access of a source that no copy has the word of")
 		let place = self.placeAt(f, number: number, sharing: table.itemAt(namedWith, at: table.predecessor(number)), user: user, ahead: user)
-		let stored = self.storedIn(f, copy: copy, place: place, src: x.dst if isLoad else ir.storeFieldSrc(x), from: x.placed())
-		editor.replace(user, x: ir.newLoadField(x.dst, obj: place, offset: ir.storeFieldOffset(stored), place: stored.placed()) if isLoad else stored)
+		let stored = self.storedIn(f, copy: copy, place: place, src: x.requiredResult() if isLoad else ir.storeFieldSrc(x), from: x.placed())
+		editor.replace(user, x: ir.newLoadField(x.requiredResult(), obj: place, offset: ir.storeFieldOffset(stored), place: stored.placed()) if isLoad else stored)
 	end 'moveAccess'
 
 	// put puts x in front of user, which is to be put behind it again where it is an instruction.
@@ -1798,7 +1798,7 @@ type HandOver
 	// removeUnread removes what nothing reads, the address of a part only where the area goes: the debugger may ask for it.
 	function removeUnread(mutates self, f ir.IrFunction)
 		for (k, x) in f.instrs.enumerated() 'instrs'
-			let makesIdle = x.op == ir.Opcode.opFrameArea and table.itemAt(isIdle, at: ir.regIndex(x.dst))
+			let makesIdle = x.op == ir.Opcode.opFrameArea and table.itemAt(isIdle, at: ir.regIndex(x.requiredResult()))
 			if makesIdle or (table.itemAt(isDropped, at: k as Count) and x.op != ir.Opcode.opFieldAddr) then self.takeOut(f, k: k as Count)
 		end 'instrs'
 		for i in 0 upto ways.downwards.count() 'addresses'
@@ -1814,7 +1814,7 @@ type HandOver
 	function takeOut(mutates self, f ir.IrFunction, k Count)
 		editor.remove(k)
 		table.setItemAt(isGone, at: k, value: true)
-		if f.instrAt(k).op != ir.Opcode.opStoreField then table.setItemAt(isLost, at: ir.regIndex(f.instrAt(k).dst), value: true)
+		if f.instrAt(k).op != ir.Opcode.opStoreField then table.setItemAt(isLost, at: ir.regIndex(f.instrAt(k).requiredResult()), value: true)
 	end 'takeOut'
 
 	// takeCopies removes the area and the copies of the source numbered number, and finds the other accesses of the area, which are to move.
@@ -1890,7 +1890,7 @@ type HandOver
 			let load = k if isLoad else self.defOf(ir.storeFieldSrc(x))
 			let copy = try self.copyOf(f, k: load) otherwise panic("opt: a part of a copy that has no word of it")
 			let word = try copy - whole.copies otherwise panic("opt: a word of another copy")
-			if isLoad then table.setItemAt(words, at: word, value: CopyRegister.made(f.newRegLike(x.dst)))
+			if isLoad then table.setItemAt(words, at: word, value: CopyRegister.made(f.newRegLike(x.requiredResult())))
 			let src = table.itemAt(words, at: word).required()
 			var made = ir.newLoadField(src, obj: from, offset: ir.loadFieldOffset(x), place: x.placed()) if isLoad else self.storedIn(f, copy: copy, place: place, src: src, from: x.placed())
 			made.setOrigin(x.origin())
@@ -1900,7 +1900,7 @@ type HandOver
 
 	// isCopiedAlone is whether nothing that stays reads the word of load, which is a part of a copy, but the store of that.
 	function isCopiedAlone(f ir.IrFunction, load Count) returns bool
-		let word = ir.regIndex(f.instrAt(load).dst)
+		let word = ir.regIndex(f.instrAt(load).requiredResult())
 		var left = 0 as Count
 		for u in usersOf.rowStart(word) upto usersOf.rowEnd(word) 'uses'
 			if not table.itemAt(isDropped, at: usersOf.entryAt(u)) then left = table.successor(left)
@@ -2014,7 +2014,7 @@ type HandOver
 		for i in 0 upto ways.downwards.count() 'parts'
 			let user = table.itemAt(ways.downwards, at: i)
 			if user >= f.instrs.count() or f.instrAt(user).op != ir.Opcode.opFieldAddr then continue 'parts'
-			if table.itemAt(isLacking, at: ir.regIndex(ir.fieldAddrObj(f.instrAt(user)))) then table.setItemAt(isLacking, at: ir.regIndex(f.instrAt(user).dst), value: true)
+			if table.itemAt(isLacking, at: ir.regIndex(ir.fieldAddrObj(f.instrAt(user)))) then table.setItemAt(isLacking, at: ir.regIndex(f.instrAt(user).requiredResult()), value: true)
 		end 'parts'
 	end 'findLacking'
 
@@ -2311,7 +2311,7 @@ type HandOver
 	// nothing follows the end of the function.
 	function endTouched(mutates self, mutates f ir.IrFunction, user Count)
 		if user < f.instrs.count() 'instr'
-			if f.instrAt(user).op == ir.Opcode.opLoadField and f.kindAt(f.instrAt(user).dst) == ir.IrKind.kindScalar then return
+			if f.instrAt(user).op == ir.Opcode.opLoadField and f.kindAt(f.instrAt(user).requiredResult()) == ir.IrKind.kindScalar then return
 		end 'instr' else if ways.flow.graph.succ.rowLength(table.itemAt(ways.segmentOf, at: user)) == 0 'end'
 			return
 		end 'end'
@@ -2419,7 +2419,7 @@ end 'keepsReference'
 function movesWord(f ir.IrFunction, user Count, r ir.Reg, bytes Count) returns bool
 	if user >= f.instrs.count() then return false
 	let x = f.instrAt(user)
-	if x.op == ir.Opcode.opLoadField then return f.kindAt(x.dst) == ir.IrKind.kindScalar and sum(ir.loadFieldOffset(x), b: ir.placedBytes(x.placed())) <= bytes
+	if x.op == ir.Opcode.opLoadField then return f.kindAt(x.requiredResult()) == ir.IrKind.kindScalar and sum(ir.loadFieldOffset(x), b: ir.placedBytes(x.placed())) <= bytes
 	if not storesInto(f, k: user, r: r) or ir.storeFieldBorrow(x) then return false
 	return f.kindAt(ir.storeFieldSrc(x)) == ir.IrKind.kindScalar and sum(ir.storeFieldOffset(x), b: ir.placedBytes(x.placed())) <= bytes
 end 'movesWord'
@@ -2428,7 +2428,7 @@ end 'movesWord'
 function copies(f ir.IrFunction, load Count, store Count) returns bool
 	if store >= f.instrs.count() or f.instrAt(store).op != ir.Opcode.opStoreField then return false
 	let y = f.instrAt(store)
-	return ir.storeFieldSrc(y) == f.instrAt(load).dst and ir.storeFieldObj(y) != ir.storeFieldSrc(y) and not ir.storeFieldBorrow(y) and ir.bitsMoved(y.placed()) == ir.bitsMoved(f.instrAt(load).placed())
+	return ir.storeFieldSrc(y) == f.instrAt(load).requiredResult() and ir.storeFieldObj(y) != ir.storeFieldSrc(y) and not ir.storeFieldBorrow(y) and ir.bitsMoved(y.placed()) == ir.bitsMoved(f.instrAt(load).placed())
 end 'copies'
 
 // storesInto is whether the instruction k of f stores a value to a field of what lies at r, and not r itself.

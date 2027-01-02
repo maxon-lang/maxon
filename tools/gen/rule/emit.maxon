@@ -242,6 +242,7 @@ function emitRule(mutates b String, s RuleSet, c Checked, i Count, v OpTerm, tab
 	b = "{b}function {fn}({ruleParams}) returns bool\n"
 	var e = Emitter.make(r, tg: Target.generic)
 	line(b, text: "let {rootInstr} = {instrAt("at")}")
+	if opAt(tables, i: v.irOp().index).result == ir.Result.optional then reject(b, e: e, cond: "not ir.hasResult({rootInstr})")
 	try matchRoot(b, e: e, v: v, instr: rootInstr, tables: tables)
 	b = "{b}\tout.pre.clear()\n"
 	let res = try r.results.get(0) otherwise panic("rule: a checked rule rewrites to nothing")
@@ -258,7 +259,7 @@ end 'emitRule'
 function emitToInstr(mutates b String, mutates e Emitter, t OpTerm, tables Tables) throws Problem
 	var dst = tsv.CellText.unwritten
 	if opAt(tables, i: t.irOp().index).result.isWritten() 'dst'
-		line(b, text: "let dst = {rootInstr}.dst")
+		line(b, text: "let dst = {rootInstr}.requiredResult()")
 		dst = tsv.CellText.written("dst")
 	end 'dst'
 	let ctor = try build(b, e: e, t: t, dst: dst, tables: tables)
@@ -320,7 +321,7 @@ function matchRoot(mutates b String, mutates e Emitter, v OpTerm, instr String, 
 		// An instruction selection rule's root binding names the variable whose definition is the result, which no condition
 		// and no use reads before a form defines it (checkResultName, checkUse): it binds no value.
 		match e.tg 'target'
-			generic then bindOrCompare(b, e: e, name: name, expr: "{instr}.dst")
+			generic then bindOrCompare(b, e: e, name: name, expr: "{instr}.requiredResult()")
 			machine then e.bound.push(name)
 		end 'target'
 	end 'bind'
@@ -443,7 +444,7 @@ end 'auxRead'
 // absent is what a constructor takes for an optional operand that a result leaves out.
 function absent(x ir.Operand) returns String
 	if x.kind == ir.Kind.fail then return "ir.noBlock"
-	if x.kind == ir.Kind.errorReg then return "ir.noReg"
+	if x.kind == ir.Kind.errorReg then return "ir.CallError.none"
 	if x.kind == ir.Kind.routine then return "ir.noRoutine"
 	panic("rule: an operand that cannot be absent: {x.name}")
 end 'absent'

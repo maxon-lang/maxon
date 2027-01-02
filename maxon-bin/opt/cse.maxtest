@@ -115,7 +115,7 @@ end 'sumsBounds'
 // expectSumChecked holds the sum that defines r in f to having a check where checked says so, and to having none otherwise.
 function expectSumChecked(f ir.IrFunction, r ir.Reg, checked bool, label String)
 	for k in 0 upto f.instrs.count() 'instrs'
-		if f.instrs.get(k).dst != r then continue 'instrs'
+		if not ir.definesResult(f.instrs.get(k), r: r) then continue 'instrs'
 		if ir.binHasFail(f.instrs.get(k)) != checked then panic("{label}: the sum %{r} has a check: {not checked}")
 		return
 	end 'instrs'
@@ -208,7 +208,7 @@ test 'a keyed instruction hashes under the process seed, as the fold of what it 
 	var checked = 0 as Count
 	for k in 0 upto f.instrs.count() 'instrs'
 		let x = f.instrAt(k)
-		if x.dst != plain and x.dst != withConstant then continue 'instrs'
+		if not ir.definesResult(x, r: plain) and not ir.definesResult(x, r: withConstant) then continue 'instrs'
 		var fold = partsFold(cse, f: f, x: x)
 		if cse.computationHash(f, x: x) != fold.finish() then panic("the hash of instruction {k} is not the seeded fold of its parts")
 		fold = partsFold(cse, f: f, x: x)
@@ -224,7 +224,7 @@ end 'a keyed instruction hashes under the process seed, as the fold of what it c
 // expectConstant holds the register r of f to being given by a constant of the value.
 function expectConstant(f ir.IrFunction, r ir.Reg, value ir.Word, label String)
 	for k in 0 upto f.instrs.count() 'instrs'
-		if f.instrs.get(k).dst != r then continue 'instrs'
+		if not ir.definesResult(f.instrs.get(k), r: r) then continue 'instrs'
 		if f.instrs.get(k).op != ir.Opcode.opConst or ir.constValue(f.instrs.get(k)) != value then panic("{label}: %{r} is not the constant {value}")
 		return
 	end 'instrs'
@@ -240,7 +240,7 @@ end 'passed'
 // instrOf is the instruction of f that defines r.
 function instrOf(f ir.IrFunction, r ir.Reg) returns ir.Instr
 	for k in 0 upto f.instrs.count() 'instrs'
-		if f.instrs.get(k).dst == r then return f.instrs.get(k).clone()
+		if ir.definesResult(f.instrs.get(k), r: r) then return f.instrs.get(k).clone()
 	end 'instrs'
 	panic("nothing defines %{r}")
 end 'instrOf'
@@ -431,8 +431,8 @@ function interposed(mutates s TwoWords, first ir.Reg, made ir.Reg, between Inter
 		rawStore gives ir.newStoreRaw(s.y, src: s.x, width: ir.RawWidth.width64)
 		releaseStore gives ir.newStoreRelease(s.y, src: s.x)
 		atomicExchange gives ir.newAtomicExchange(made, addr: s.y, src: s.x)
-		call gives s.b.b.call(made, target: 1 as ast.FuncID, args: ir.regs1(s.y), area: ir.noReg, err: ir.noReg, sig: ir.FloatSignature.words())
-		safepoint gives ir.newCallRuntime(ir.noReg, symbol: ir.Rt.rtPreemptionPoint, argsStart: ir.regOf(0), argsCount: ir.regOf(0), routine: ir.noRoutine, proven: false, ownedResult: false)
+		call gives s.b.b.call(ir.CallDestination.received(made), target: 1 as ast.FuncID, args: ir.regs1(s.y), area: ir.CallArea.none, err: ir.CallError.none, sig: ir.FloatSignature.words())
+		safepoint gives ir.newCallRuntime(ir.CallDestination.discarded, symbol: ir.Rt.rtPreemptionPoint, argsStart: ir.regOf(0), argsCount: ir.regOf(0), routine: ir.noRoutine, proven: false, ownedResult: false)
 		allocation gives ir.newAlloc(made, bytes: 8, ty: 0, drop: 0)
 		sharedRead gives ir.newLoadRaw(made, addr: s.y, width: ir.RawWidth.width64)
 	end 'between'
@@ -606,7 +606,7 @@ function loadsField(mutates s TwoWords, block ir.BlockID, obj ir.Reg, offset Cou
 		byBox gives ir.newLoadField(s.b.b.f.newFormReg(form), obj: obj, offset: offset, place: at)
 		byAddress gives ir.newLoadAt(s.b.b.f.newFormReg(form), addr: fieldAddress(s, block: block, obj: obj, offset: offset), filled: false, place: at)
 	end 'by'
-	let word = read.dst
+	let word = read.requiredResult()
 	s.b.b.emit(block, i: read)
 	return word
 end 'loadsField'
@@ -1108,7 +1108,7 @@ type TwoStores
 		if shape == Overwriting.otherCheck then sumsBounds(s.b.b, block: entry, index: x, length: y)
 		if shape == Overwriting.drop then s.b.b.emit(entry, i: ir.newDrop(address, ty: 0, shell: false))
 		if shape == Overwriting.call then emitWordCall(s.b, block: entry, callee: writer, args: ir.regs1(y))
-		if shape == Overwriting.safepoint then s.b.b.emit(entry, i: ir.newCallRuntime(ir.noReg, symbol: ir.Rt.rtPreemptionPoint, argsStart: ir.regOf(0), argsCount: ir.regOf(0), routine: ir.noRoutine, proven: false, ownedResult: false))
+		if shape == Overwriting.safepoint then s.b.b.emit(entry, i: ir.newCallRuntime(ir.CallDestination.discarded, symbol: ir.Rt.rtPreemptionPoint, argsStart: ir.regOf(0), argsCount: ir.regOf(0), routine: ir.noRoutine, proven: false, ownedResult: false))
 		if shape == Overwriting.touchingStore then storesThrough(s, address: y, src: first)
 		return x
 	end 'between'
@@ -1551,7 +1551,7 @@ function carriedRound(mutates s TwoWords, word CarriedWord) returns ir.Reg
 	if word == CarriedWord.loaded then next = loadsField(s, block: turn, obj: x, offset: 24)
 	if word == CarriedWord.called 'called'
 		next = s.b.b.f.newReg(ir.IrKind.kindScalar)
-		emitWordCall(s.b, block: turn, callee: writer, args: ir.regs1(y), result: CallReceiver.register(next))
+		emitWordCall(s.b, block: turn, callee: writer, args: ir.regs1(y), result: ir.CallDestination.received(next))
 	end 'called'
 	let counted = s.b.bin(turn, op: ir.BinOp.binAdd, left: count, right: one, fail: ir.noBlock)
 	turnsBack(s, turn: turn, args: [counted, next])

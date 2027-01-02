@@ -10,7 +10,9 @@ let readsEffect = "Reads"
 
 let failsEffect = "Fails"
 
-let fieldDst = "dst"
+let fieldResult = "resultBits"
+
+let receivedFlag = "Received"
 
 let fieldSub = "sub"
 
@@ -21,7 +23,7 @@ let fieldPlace = "place"
 
 // instrFields and termFields are the fields of the two records, in the order the codec writes them.
 function instrFields() returns StringArray
-	return ["dst", "a", "b", "c", "imm", fieldSub, fieldPlace, "flags"]
+	return [fieldResult, "a", "b", "c", "imm", fieldSub, fieldPlace, "flags"]
 end 'instrFields'
 
 function termFields() returns StringArray
@@ -73,6 +75,9 @@ function check(t Table) throws Problem
 		if names.contains(o.name) then throw Problem.twice(o.line, op: o.name.clone())
 		names.push(o.name.clone())
 		if o.term and o.result.isWritten() then throw Problem.terminatorValue(o.line, op: o.name.clone())
+		if o.result == Result.optional and not t.flags.containsWhere(function(f Flag) gives f.name == receivedFlag) 'missing'
+			throw Problem.noFlag(o.line, op: o.name.clone(), x: "result")
+		end 'missing'
 		let recordFields = termFields() if o.term else instrFields()
 		var usedFields = StringArray.create(0)
 		var usedNames = StringArray.create(0)
@@ -212,7 +217,7 @@ function checkFlag(t Table, o Op, x Operand) throws Problem
 	let needsFlag = x.kind == Kind.flag or x.kind == Kind.errorReg
 	if not needsFlag and not x.flag.isWritten() then return
 	let flag = try flagOf(o, x: x)
-	if not hasFlag(t, name: flag) or (not needsFlag and x.kind != Kind.fail) then throw Problem.flag(x.line, op: o.name.clone(), x: x.name.clone(), flag: flag)
+	if flag == receivedFlag or not hasFlag(t, name: flag) or (not needsFlag and x.kind != Kind.fail) then throw Problem.flag(x.line, op: o.name.clone(), x: x.name.clone(), flag: flag)
 end 'checkFlag'
 
 // flagOf is the flag an operand names, and refuses one that names none.

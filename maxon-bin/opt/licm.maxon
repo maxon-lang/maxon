@@ -424,7 +424,7 @@ export type Licm
 			clobber gives false
 		end 'motion'
 		// A vector cannot cross a call (E5900), so never hoist one out of a loop that calls.
-		if ir.hasResult(x) and ir.isVectorKind(f.kindAt(x.dst)) and table.itemAt(facts.calls, at: l) then return false
+		if ir.hasResult(x) and ir.isVectorKind(f.kindAt(x.requiredResult())) and table.itemAt(facts.calls, at: l) then return false
 		if not movable or foldsIntoAccess(f, flow: analysis.flow, reads: readCount, k: k, arch: arch) or not self.invariant(f, x: x, l: l, analysis: analysis, facts: facts) 'stays'
 			return false
 		end 'stays'
@@ -473,7 +473,7 @@ export type Licm
 					// A box is followed back through what owns it and the parameters that carry it round the loop.
 					for _ in 0 upto mostPlantSteps 'steps'
 						if not facts.loops.holds(l, node: table.itemAt(home, at: ir.regIndex(box))) 'entered'
-							ir.putInstr(f, k: k, x: ir.newBuffer(x.dst, src: box))
+							ir.putInstr(f, k: k, x: ir.newBuffer(x.requiredResult(), src: box))
 							break 'steps'
 						end 'entered'
 						let at = analysis.flow.defs.instrAt(ir.regIndex(box))
@@ -741,7 +741,7 @@ export type Licm
 			for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
 				let x = f.instrAt(k).clone()
 				if x.op == ir.Opcode.opLoadAt and samePlace(f, defs: analysis.flow.defs, a: ir.loadAtAddr(x), b: place) 'read'
-					ir.putInstr(f, k: k, x: ir.newLoadSlot(x.dst, slot: slot))
+					ir.putInstr(f, k: k, x: ir.newLoadSlot(x.requiredResult(), slot: slot))
 				end 'read' else if x.op == ir.Opcode.opOwnAt 'own'
 					carryOwn.push(k)
 					carryOwnSlot.push(slot)
@@ -765,7 +765,7 @@ export type Licm
 				let x = f.instrAt(k).clone()
 				if x.op == ir.Opcode.opWordTag 'key'
 					// A wordtag that left l reads a copy of the load.
-					if not facts.loops.holds(l, node: table.itemAt(home, at: ir.regIndex(x.dst))) then self.unread(ir.wordTagWord(x))
+					if not facts.loops.holds(l, node: table.itemAt(home, at: ir.regIndex(x.requiredResult()))) then self.unread(ir.wordTagWord(x))
 					continue 'instrs'
 				end 'key'
 				if x.op != ir.Opcode.opUntagWord then continue 'instrs'
@@ -773,7 +773,7 @@ export type Licm
 				if not self.loadsPlace(f, r: word, l: l, place: place, analysis: analysis, facts: facts) then continue 'instrs'
 				let key = ir.untagWordKey(x)
 				let slot = try self.carriedSlot(key, from: first) otherwise self.carry(f, l: l, key: key)
-				ir.putInstr(f, k: k, x: ir.newLoadSlot(x.dst, slot: slot))
+				ir.putInstr(f, k: k, x: ir.newLoadSlot(x.requiredResult(), slot: slot))
 				self.unread(word)
 			end 'instrs'
 		end 'members'
@@ -782,8 +782,8 @@ export type Licm
 			let s = facts.members.entryAt(m)
 			for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
 				let x = f.instrAt(k)
-				if x.op == ir.Opcode.opLoadAt and self.loadsPlace(f, r: x.dst, l: l, place: place, analysis: analysis, facts: facts) 'word'
-					if table.itemAt(readCount, at: ir.regIndex(x.dst)) == 0 then carryDead.push(k)
+				if x.op == ir.Opcode.opLoadAt and self.loadsPlace(f, r: x.requiredResult(), l: l, place: place, analysis: analysis, facts: facts) 'word'
+					if table.itemAt(readCount, at: ir.regIndex(x.requiredResult())) == 0 then carryDead.push(k)
 				end 'word' else if x.op == ir.Opcode.opOwnAt 'own'
 					let key = try ir.ownAtKey(x) otherwise panic("opt: an OwnAt with no key in a loop that writes a tagged word")
 					if let slot = try self.carriedSlot(key, from: first) 'set'
@@ -874,7 +874,7 @@ export type Licm
 		end 'slots'
 		for i in 0 upto carryOwn.count() 'owns'
 			let k = table.itemAt(carryOwn, at: i)
-			editor.follow(f, k: k, x: ir.newStoreSlot(table.itemAt(carryOwnSlot, at: i), src: f.instrAt(k).dst, borrow: true))
+			editor.follow(f, k: k, x: ir.newStoreSlot(table.itemAt(carryOwnSlot, at: i), src: f.instrAt(k).requiredResult(), borrow: true))
 		end 'owns'
 	end 'placeCarried'
 
@@ -885,7 +885,7 @@ export type Licm
 			let k = table.itemAt(carryDead, at: i)
 			try lastAt.set(k, value: noMove) otherwise panic("lastAt: index out of range")
 			editor.remove(k)
-			endValuesOf(f, r: f.instrAt(k).dst)
+			endValuesOf(f, r: f.instrAt(k).requiredResult())
 		end 'loads'
 	end 'dropDeadLoads'
 
@@ -980,7 +980,7 @@ export type Licm
 			c.renameReads(f.args, names: names)
 			copy = f.newRegLike(r)
 			names.push(copy)
-			c.dst = copy
+			c.replaceResult(copy)
 			editor.append(into, x: c, span: ir.aheadSpan(ir.spanAt(f, k: def)))
 			if loads then table.setItemAt(loopWord, at: l, value: PreheaderWord.loaded(copy))
 		end 'first'

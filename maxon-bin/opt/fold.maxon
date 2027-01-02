@@ -697,7 +697,7 @@ export type Fold
 
 	// learnConstant learns the value of the constant k, which is folded as it stands.
 	function learnConstant(mutates self, f ir.IrFunction, k Count) returns bool
-		self.learn(f.instrAt(k).dst, v: ir.constValue(f.instrAt(k)))
+		self.learn(f.instrAt(k).requiredResult(), v: ir.constValue(f.instrAt(k)))
 		return true
 	end 'learnConstant'
 
@@ -722,7 +722,7 @@ export type Fold
 		end 'open'
 		let chosen = first if not self.isKnown(cond) or self.valueOf(cond) != 0 else second
 		try dead.set(k, value: true) otherwise panic("dead: index out of range")
-		self.copyOf(x.dst, v: chosen)
+		self.copyOf(x.requiredResult(), v: chosen)
 		return true
 	end 'evaluateSelect'
 
@@ -775,7 +775,7 @@ export type Fold
 	end 'evaluateByteAt'
 
 	function evaluateDatum(mutates self, mutates f ir.IrFunction, k Count) returns bool
-		if f.datums.count() == 0 or f.kindAt(f.instrAt(k).dst) != ir.IrKind.kindScalar then return false
+		if f.datums.count() == 0 or f.kindAt(f.instrAt(k).requiredResult()) != ir.IrKind.kindScalar then return false
 		let item = try self.datumPath(f, k: k) otherwise return false
 		let v = try self.datumNumber(f, d: f.datumAt(item)) otherwise return false
 		return self.fold(f, k: k, v: v)
@@ -885,7 +885,7 @@ export type Fold
 	// evaluateVector makes a vector of two constants 16 bytes of the unit's read-only data, read by one load.
 	function evaluateVector(mutates self, mutates f ir.IrFunction, k Count) returns bool
 		if not self.isKnown(ir.vecFromWordsLow(f.instrAt(k))) or not self.isKnown(ir.vecFromWordsHigh(f.instrAt(k))) then return false
-		let made = ir.newVecConst(f.instrAt(k).dst, low: ir.vecFromWordsLow(f.instrAt(k)), high: ir.vecFromWordsHigh(f.instrAt(k)))
+		let made = ir.newVecConst(f.instrAt(k).requiredResult(), low: ir.vecFromWordsLow(f.instrAt(k)), high: ir.vecFromWordsHigh(f.instrAt(k)))
 		ir.putInstr(f, k: k, x: made)
 		return true
 	end 'evaluateVector'
@@ -935,11 +935,10 @@ export type Fold
 			self.removeCheck(f, k: k)
 			checksDecided = table.successor(checksDecided)
 		end 'checked'
-		if not ir.hasResult(f.instrAt(k)) 'unread'
+		let dst = try ir.instrDef(f.instrAt(k)) otherwise 'unread'
 			try dead.set(k, value: true) otherwise panic("dead: index out of range")
 			return true
 		end 'unread'
-		let dst = f.instrAt(k).dst
 		ir.putInstr(f, k: k, x: ir.newConst(dst, value: v))
 		self.learn(dst, v: v)
 		return true
@@ -1008,14 +1007,13 @@ export type Fold
 		if not rewriteInstr(f, at: k, defs: defs, out: rewrite, raises: raising) and not rewriteCompareTest(f, at: k, defs: defs, out: rewrite) then return
 		self.growRegs(f)
 		let oldFail = ir.failTarget(f.instrAt(k))
-		let dst = f.instrAt(k).dst
 		if let operand = try rewrite.kind.replacement() 'reg'
 			try dead.set(k, value: true) otherwise panic("dead: index out of range")
 			if oldFail != ir.noBlock 'checked'
 				self.dropEdge(f, target: oldFail)
 				checksDecided = table.successor(checksDecided)
 			end 'checked'
-			self.copyOf(dst, v: operand)
+			self.copyOf(f.instrAt(k).requiredResult(), v: operand)
 			return
 		end 'reg'
 		let b = try instrBlock.get(k) otherwise panic("instrBlock: index out of range")
@@ -1084,7 +1082,7 @@ export type Fold
 	// it stands for and its origin, and gives its index.
 	function insert(mutates self, mutates f ir.IrFunction, consumes x ir.Instr, b Count, anchor Count, span ir.Word, origin ir.BlockOrigin) returns Count
 		let j = f.instrs.count()
-		let r = ir.regIndex(x.dst)
+		let r = ir.regIndex(x.requiredResult())
 		var made = x
 		made.setOrigin(origin)
 		f.instrs.push(made)

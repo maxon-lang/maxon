@@ -57,8 +57,13 @@ end 'Kind'
 
 // Result is what an operation gives.
 export enum Result
+	none
 	value
 	optional
+
+	export function isWritten() returns bool
+		return self != Result.none
+	end 'isWritten'
 end 'Result'
 
 // Unread is what becomes of an instruction whose value nothing reads.
@@ -291,19 +296,6 @@ end 'Operand'
 
 export typealias Operands = Array with Operand
 
-// ResultSaid is the result that an operation row writes, or leaves out.
-export union ResultSaid
-	unwritten
-	written(result Result)
-
-	export function isWritten() returns bool
-		return match self 'written'
-			unwritten gives false
-			written(_) gives true
-		end 'written'
-	end 'isWritten'
-end 'ResultSaid'
-
 // UnreadSaid is what an instruction row says of an unread result, or leaves out.
 union UnreadSaid
 	unwritten
@@ -335,7 +327,7 @@ export type Op
 	export var name as String
 	export var term as bool
 	var doc as String
-	export var result as ResultSaid
+	export var result as Result
 	export var operands as Operands
 	var effects as StringArray
 	// unread is unwritten for a terminator, which ends its block whatever is read.
@@ -346,16 +338,13 @@ export type Op
 	var address as AddressUse
 	var line as Count
 
-	static function make(consumes name String, term bool, consumes result ResultSaid, consumes effects StringArray, consumes unread UnreadSaid, consumes stands StandsSaid, consumes eval Eval, consumes address AddressUse, consumes text String, consumes doc String, line Count) returns Op
+	static function make(consumes name String, term bool, result Result, consumes effects StringArray, consumes unread UnreadSaid, consumes stands StandsSaid, consumes eval Eval, consumes address AddressUse, consumes text String, consumes doc String, line Count) returns Op
 		return Op{name: name, term: term, doc: doc, result: result, operands: Operands.create(0), effects: effects, unread: unread, stands: stands, text: text, eval: eval, address: address, line: line}
 	end 'make'
 
 	// givesValue is whether the operation always gives a register's value.
 	export function givesValue() returns bool
-		return match result 'result'
-			written(r) gives r == Result.value
-			unwritten gives false
-		end 'result'
+		return result == Result.value
 	end 'givesValue'
 end 'Op'
 
@@ -450,8 +439,10 @@ end 'readCase'
 // readOp adds an instr or term row.
 function readOp(mutates t Table, row tsv.Row, term bool) throws Problem
 	let resultWord = row.column(2)
-	var result = ResultSaid.unwritten
-	if resultWord != tsv.noneCell then result = ResultSaid.written(try Result.fromName(resultWord) otherwise throw Problem.cell(row.notWord(2, words: Result.allCaseNames)))
+	var result = Result.none
+	if not term or resultWord != tsv.noneCell 'result'
+		result = try Result.fromName(resultWord) otherwise throw Problem.cell(row.notWord(2, words: Result.allCaseNames))
+	end 'result'
 	var unread = UnreadSaid.unwritten
 	var stands = StandsSaid.unwritten
 	var next = 4 as Count

@@ -267,7 +267,7 @@ export type Sanitizer
 		ir.resetFlags(shortCounts, n: f.regs.count())
 		for x in f.instrs 'instrs'
 			if x.op != ir.Opcode.opConst or ir.isPastWord(ir.constValue(x)) then continue 'instrs'
-			table.setItemAt(shortCounts, at: ir.regIndex(x.dst), value: true)
+			table.setItemAt(shortCounts, at: ir.regIndex(x.requiredResult()), value: true)
 		end 'instrs'
 		for x in f.instrs 'shifts'
 			if self.needsShiftTest(x) then return true
@@ -296,16 +296,18 @@ export type Sanitizer
 			self.testIndex(f, x: x)
 			self.testProven(f, x: x)
 			self.testDivision(f, x: x)
-			let dst = x.dst
 			if x.op == ir.Opcode.opElemAt and ir.elemAtFilled(x) 'filled'
+				let dst = x.requiredResult()
 				let index = ir.elemAtIndex(x)
 				let disp = ir.elemAtDisp(x)
 				f.instrs.push(x)
 				self.testFilled(f, element: dst, index: index, disp: disp)
-			end 'filled' else 'other'
-				let throughAddress = filledThroughAddress(x)
+			end 'filled' else if filledThroughAddress(x) 'address'
+				let dst = x.requiredResult()
 				f.instrs.push(x)
-				if throughAddress then self.testNotEmpty(f, element: dst, symbol: ir.Rt.rtSanitizeEmptyAddress, access: ir.AccessKind.elementReadThroughAddress, details: Array.create(0))
+				self.testNotEmpty(f, element: dst, symbol: ir.Rt.rtSanitizeEmptyAddress, access: ir.AccessKind.elementReadThroughAddress, details: Array.create(0))
+			end 'address' else 'other'
+				f.instrs.push(x)
 			end 'other'
 			rw.next(f)
 		end 'instrs'
@@ -360,7 +362,7 @@ export type Sanitizer
 		for x in f.instrs 'instrs'
 			self.findStore(f, x: x)
 			if not ir.hasResult(x) then continue 'instrs'
-			let r = ir.regIndex(x.dst)
+			let r = ir.regIndex(x.requiredResult())
 			if x.op == ir.Opcode.opBuffer 'buffer'
 				table.setItemAt(source, at: r, value: AccessSource.collection(ir.bufferSrc(x), of: ir.Collection.collectionArray))
 			end 'buffer' else if x.op == ir.Opcode.opStrBytes 'bytes'
@@ -409,7 +411,7 @@ export type Sanitizer
 			self.testAt(f, data: data, index: index, disp: disp, last: 0, access: ir.AccessKind.elementAddress)
 			return
 		end 'word'
-		let store = table.itemAt(stored, at: ir.regIndex(x.dst)).clone()
+		let store = table.itemAt(stored, at: ir.regIndex(x.requiredResult())).clone()
 		let access = match store 'stored'
 			none gives ir.AccessKind.byteAddress
 			byte gives ir.AccessKind.byteWrite

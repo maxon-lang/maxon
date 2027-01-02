@@ -691,15 +691,14 @@ export type Threader
 		end 'blocks'
 		for b in 0 upto nBlocks 'defs'
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
-				let dst = f.instrAt(k).dst
-				if ir.hasResult(f.instrAt(k)) 'defines'
+				if let dst = try ir.instrDef(f.instrAt(k)) 'defines'
 					table.setItemAt(defAt, at: ir.regIndex(dst), value: table.successor(k))
 					table.setItemAt(defBlock, at: ir.regIndex(dst), value: table.successor(b))
+					if f.instrAt(k).op == ir.Opcode.opConst 'const'
+						table.setItemAt(isConst, at: ir.regIndex(dst), value: true)
+						table.setItemAt(value, at: ir.regIndex(dst), value: ir.constValue(f.instrAt(k)))
+					end 'const'
 				end 'defines'
-				if f.instrAt(k).op == ir.Opcode.opConst 'const'
-					table.setItemAt(isConst, at: ir.regIndex(dst), value: true)
-					table.setItemAt(value, at: ir.regIndex(dst), value: ir.constValue(f.instrAt(k)))
-				end 'const'
 				// A block that a failure enters is entered by more than the edge the count saw.
 				let fail = ir.failTarget(f.instrAt(k))
 				if fail != ir.noBlock then table.setItemAt(walkable, at: ir.blockIndex(fail), value: false)
@@ -907,7 +906,7 @@ export type Threader
 	// keepsPreheaders asks, it is no preheader (entersLoopAlone).
 	function passesOn(mutates self, f ir.IrFunction, b Count, keepsPreheaders bool) returns bool
 		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
-			if not ir.isCounter(f.instrAt(k)) and table.itemAt(reads, at: ir.regIndex(f.instrAt(k).dst)) != 0 then return false
+			if not ir.isCounter(f.instrAt(k)) and table.itemAt(reads, at: ir.regIndex(f.instrAt(k).requiredResult())) != 0 then return false
 		end 'instrs'
 		return not (keepsPreheaders and self.entersLoopAlone(f, b: b))
 	end 'passesOn'
@@ -920,8 +919,8 @@ export type Threader
 		if not repeat and not table.itemAt(shaped, at: b) then return false
 		ir.blockReads(f, b: b, out: regs)
 		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'defs'
-			let dst = f.instrAt(k).dst
-			if ir.hasResult(f.instrAt(k)) and not self.readHereOnly(dst) then return false
+			let dst = try ir.instrDef(f.instrAt(k)) otherwise continue 'defs'
+			if not self.readHereOnly(dst) then return false
 		end 'defs'
 		for i in 0 upto f.blockAt(b).paramCount 'params'
 			let param = f.blockParam(b, i: i)
@@ -1301,7 +1300,7 @@ export type Threader
 		if self.joinValue(f, b: b, r: c, merged: merged) then return true
 		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 			let x = f.instrAt(k)
-			if x.op == ir.Opcode.opCmp and x.dst == c then return self.joinValue(f, b: b, r: ir.cmpLeft(x), merged: merged) or self.joinValue(f, b: b, r: ir.cmpRight(x), merged: merged)
+			if x.op == ir.Opcode.opCmp and x.requiredResult() == c then return self.joinValue(f, b: b, r: ir.cmpLeft(x), merged: merged) or self.joinValue(f, b: b, r: ir.cmpRight(x), merged: merged)
 		end 'instrs'
 		return false
 	end 'testsJoinValue'

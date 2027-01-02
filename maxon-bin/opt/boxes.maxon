@@ -80,12 +80,15 @@ type BoxSlots
 		editor.begin(f)
 		for k in 0 upto f.instrs.count() 'rewrite'
 			let x = f.instrAt(k).clone()
-			if x.op == ir.Opcode.opAlloc 'alloc'
-				if self.madeSlots(table.itemAt(boxOfReg, at: ir.regIndex(x.dst))) 'promoted'
-					// What the box was passed to, a block's parameter of its class, now passes 0 and is read by nothing.
-					ir.putInstr(f, k: k, x: ir.newConst(x.dst, value: 0))
+			if x.op == ir.Opcode.opAlloc or x.op == ir.Opcode.opFieldAddr 'address'
+				let dst = x.requiredResult()
+				let r = ir.regIndex(dst)
+				let box = table.itemAt(boxOfReg, at: r) if x.op == ir.Opcode.opAlloc else table.itemAt(addrBox, at: r)
+				if self.madeSlots(box) 'promoted'
+					// A block can still pass the address to a parameter that the promotion leaves unread.
+					ir.putInstr(f, k: k, x: ir.newConst(dst, value: 0))
 				end 'promoted'
-			end 'alloc' else if isFieldAccess(x) 'field'
+			end 'address' else if isFieldAccess(x) 'field'
 				let (obj, offset, _) = fieldAccess(x)
 				let box = table.itemAt(boxOfReg, at: ir.regIndex(obj))
 				if self.madeSlots(box) then ir.putInstr(f, k: k, x: inSlot(x, slot: parts.slotFor(table.predecessor(box), at: offset)))
@@ -94,15 +97,13 @@ type BoxSlots
 				if self.madeSlots(box) 'promoted'
 					self.dropFields(f, k: k, holder: table.predecessor(box), ty: ir.dropTy(f, x: x), p: p, tt: tt)
 				end 'promoted'
-			end 'drop' else if x.op == ir.Opcode.opFieldAddr 'address'
-				if self.madeSlots(table.itemAt(addrBox, at: ir.regIndex(x.dst))) then ir.putInstr(f, k: k, x: ir.newConst(x.dst, value: 0))
-			end 'address' else 'other'
+			end 'drop' else 'other'
 				let moved = try ir.movedOutOf(x) otherwise continue 'rewrite'
 				let r = ir.regIndex(moved)
 				let box = table.itemAt(addrBox, at: r)
 				if not self.madeSlots(box) then continue 'rewrite'
 				let slot = parts.slotFor(table.predecessor(box), at: table.itemAt(addrOffset, at: r))
-				ir.putInstr(f, k: k, x: ir.newMoveSlot(x.dst, slot: slot, vacant: false))
+				ir.putInstr(f, k: k, x: ir.newMoveSlot(x.requiredResult(), slot: slot, vacant: false))
 			end 'other'
 		end 'rewrite'
 		editor.finish(f)
@@ -135,7 +136,7 @@ type BoxSlots
 	function findAddresses(mutates self, f ir.IrFunction)
 		for k in 0 upto f.instrs.count() 'scan'
 			if f.instrs.get(k).op == ir.Opcode.opFieldAddr 'field'
-				let dst = ir.regIndex(f.instrs.get(k).dst)
+				let dst = ir.regIndex(f.instrs.get(k).requiredResult())
 				try addrBox.set(dst, value: try boxOfReg.get(ir.regIndex(ir.fieldAddrObj(f.instrs.get(k)))) otherwise panic("boxOfReg: index out of range")) otherwise panic("addrBox: index out of range")
 				try addrOffset.set(dst, value: ir.fieldAddrOffset(f.instrs.get(k))) otherwise panic("addrOffset: index out of range")
 			end 'field'
@@ -151,7 +152,7 @@ type BoxSlots
 				self.useAccess(f, x: x)
 			end 'field' else if x.op == ir.Opcode.opDrop 'drop'
 				self.useDrop(ir.dropSrc(x), ty: ir.dropTy(f, x: x), p: p, tt: tt, addressBytes: f.addressBytes)
-			end 'drop' else if x.op == ir.Opcode.opFieldAddr and (try addrBox.get(ir.regIndex(x.dst)) otherwise panic("addrBox: index out of range")) != noBox 'address'
+			end 'drop' else if x.op == ir.Opcode.opFieldAddr and (try addrBox.get(ir.regIndex(x.requiredResult())) otherwise panic("addrBox: index out of range")) != noBox 'address'
 				continue 'instrs'
 			end 'address' else if x.op != ir.Opcode.opAlloc 'other'
 				if let moved = try ir.movedOutOf(x) 'moved'
@@ -159,7 +160,7 @@ type BoxSlots
 					let found = try addrBox.get(addr) otherwise panic("addrBox: index out of range")
 					if found != noBox 'field'
 						let offset = try addrOffset.get(addr) otherwise panic("addrOffset: index out of range")
-						let form = f.formAt(x.dst)
+						let form = f.formAt(x.requiredResult())
 						self.usePart(table.predecessor(found), offset: offset, moved: x.placed() if ir.hasPlace(x.op) else ir.rawForm(form, addressBytes: f.addressBytes), form: form)
 						if x.op == ir.Opcode.opTakeAt then self.keepRead(ir.takeAtSrc(x))
 						continue 'instrs'

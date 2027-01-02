@@ -233,7 +233,9 @@ export type Converter
 		end 'instrs'
 		for b in 0 upto f.blocks.count() 'blocks'
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'own'
-				if ir.hasResult(f.instrAt(k)) then table.setItemAt(definedAt, at: ir.regIndex(f.instrAt(k).dst), value: table.successor(k))
+				if let dst = try ir.instrDef(f.instrAt(k)) 'defined'
+					table.setItemAt(definedAt, at: ir.regIndex(dst), value: table.successor(k))
+				end 'defined'
 			end 'own'
 		end 'blocks'
 	end 'survey'
@@ -280,8 +282,7 @@ export type Converter
 		regs.clear()
 		ir.blockReads(f, b: s, out: regs)
 		for k in f.blockAt(s).first upto f.blockAt(s).endAt 'instrs'
-			if not ir.hasResult(f.instrAt(k)) then continue 'instrs'
-			let r = f.instrAt(k).dst
+			let r = try ir.instrDef(f.instrAt(k)) otherwise continue 'instrs'
 			var inside = 0 as Count
 			for read in regs 'reads'
 				if read == r then inside = table.successor(inside)
@@ -361,15 +362,15 @@ export type Converter
 		if op == ir.BinOp.binXor and (self.isSignMask(f, r: left) or self.isSignMask(f, r: ir.binRight(x))) then return false
 		var guards = 0 as Count
 		for g in table.successor(k) upto f.blockAt(s).endAt 'after'
-			if f.instrAt(g).op == ir.Opcode.opGuard and ir.guardSrc(f.instrAt(g)) == x.dst then guards = table.successor(guards)
+			if f.instrAt(g).op == ir.Opcode.opGuard and ir.guardSrc(f.instrAt(g)) == x.requiredResult() then guards = table.successor(guards)
 		end 'after'
 		var positions = 0 as Count
 		for i in 0 upto f.blockAt(plan.join).paramCount 'positions'
-			if passedBy(f, way: way, i: i) != x.dst then continue 'positions'
+			if passedBy(f, way: way, i: i) != x.requiredResult() then continue 'positions'
 			if passedBy(f, way: other, i: i) != left then return false
 			positions = table.successor(positions)
 		end 'positions'
-		if table.itemAt(reads, at: ir.regIndex(x.dst)) != sum(positions, b: guards) then return false
+		if table.itemAt(reads, at: ir.regIndex(x.requiredResult())) != sum(positions, b: guards) then return false
 		if guards == 0 and not ir.instrCanFail(x) then return positions > 0
 		let amount = ir.binRight(x)
 		return not self.isDefinedIn(f, r: amount, b: s) or self.isMadeAnywhere(f, r: amount)
@@ -494,8 +495,8 @@ export type Converter
 				if node != SideNode.constant and node != SideNode.operation then continue 'instrs'
 				var x = unproven(f.instrAt(k))
 				if not ir.passedOver(x) then parted = true
-				x.dst = self.movedResult(f, r: x.dst)
-				if node == SideNode.operation then f.lengthen(x.dst)
+				x.replaceResult(self.movedResult(f, r: x.requiredResult()))
+				if node == SideNode.operation then f.lengthen(x.requiredResult())
 				editor.append(p, x: x, span: span)
 				editor.remove(k)
 			end 'instrs'
@@ -551,7 +552,7 @@ export type Converter
 				let x = f.instrAt(k).clone()
 				if node == SideNode.update 'update'
 					// The update runs on both ways now, so it is the branch's statement, not the side's.
-					let result = self.movedResult(f, r: x.dst)
+					let result = self.movedResult(f, r: x.requiredResult())
 					editor.append(p, x: ir.newBin(result, op: ir.binOp(x), left: ir.binLeft(x), right: table.itemAt(amounts, at: k).register(), unsigned: ir.binUnsigned(x), fail: ir.failTarget(x)), span: span)
 				end 'update' else 'guard'
 					editor.append(p, x: x, span: span)
@@ -664,7 +665,7 @@ export type Converter
 		for r in compared 'lengthened'
 			f.lengthen(r)
 		end 'lengthened'
-		x.dst = copy
+		x.replaceResult(copy)
 		return editor.appendCompare(f, b: p, x: x)
 	end 'chooserOf'
 
@@ -768,5 +769,5 @@ end 'choiceKind'
 // unproven is x without what its place in a side proves of it, which does not hold where it runs on both ways.
 function unproven(x ir.Instr) returns ir.Instr
 	if x.op != ir.Opcode.opBin or ir.binOp(x) == ir.BinOp.binShl or ir.binOp(x) == ir.BinOp.binShr then return x.clone()
-	return ir.newBin(x.dst, op: ir.binOp(x), left: ir.binLeft(x), right: ir.binRight(x), unsigned: ir.binUnsigned(x), fail: ir.noBlock)
+	return ir.newBin(x.requiredResult(), op: ir.binOp(x), left: ir.binLeft(x), right: ir.binRight(x), unsigned: ir.binUnsigned(x), fail: ir.noBlock)
 end 'unproven'

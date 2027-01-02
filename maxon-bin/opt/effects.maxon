@@ -880,7 +880,7 @@ function addressBefore(f ir.IrFunction, k Count, slot Count) returns ir.Reg
 	var at = k
 	while at > 0 'back'
 		at = at - 1
-		if f.instrAt(at).op == ir.Opcode.opSlotAddr and ir.slotAddrSlot(f.instrAt(at)) == slot then return f.instrAt(at).dst
+		if f.instrAt(at).op == ir.Opcode.opSlotAddr and ir.slotAddrSlot(f.instrAt(at)) == slot then return f.instrAt(at).requiredResult()
 	end 'back'
 	panic("opt: a word put back in a slot whose address no instruction makes")
 end 'addressBefore'
@@ -976,7 +976,7 @@ type Reaches
 		if ir.opEffectOf(x) == ir.OpEffect.place or x.op == ir.Opcode.opSlotAddr then return false
 		if x.op == ir.Opcode.opStoreSlot or x.op == ir.Opcode.opLoadSlot or x.op == ir.Opcode.opMoveSlot then return false
 		if table.itemAt(areas, at: k).hasArea() then return false
-		if not ir.hasResult(x) or numberAt(numbers, r: x.dst) then return true
+		if not ir.hasResult(x) or numberAt(numbers, r: x.requiredResult()) then return true
 		if ir.makesOwn(x) or x.op == ir.Opcode.opLoadParam or ir.opEffectOf(x) == ir.OpEffect.effect then return true
 		if x.op == ir.Opcode.opLoadGlobal or x.op == ir.Opcode.opGlobalAddr then return true
 		return x.op == ir.Opcode.opCall and table.itemAt(callPlaces, at: k) < trackedCalls
@@ -1080,7 +1080,7 @@ type Reaches
 		if x.op == ir.Opcode.opSlotAddr 'slotAddress'
 			self.held.clearRows(0, count: ReachDepths)
 			self.held.copyRows(1, source: self.slots, sourceRow: ir.slotAddrSlot(x), count: 1)
-			grew = self.widenStored(x.dst) or grew
+			grew = self.widenStored(x.requiredResult()) or grew
 		end 'slotAddress'
 		if let area = try table.itemAt(areas, at: k).address() 'area'
 			self.computeGiven(f, k: k, x: x, reads: reads)
@@ -1097,9 +1097,10 @@ type Reaches
 			grew = self.widenStored(area) or grew
 		end 'area'
 		if x.op == ir.Opcode.opStoreSlot then return self.slots.unionRows(ir.storeSlotSlot(x), source: self.regs, sourceRow: ir.regIndex(ir.storeSlotSrc(x)), count: 1) or grew
-		if not ir.hasResult(x) or numberAt(numbers, r: x.dst) then return grew
+		let dst = try ir.instrDef(x) otherwise return grew
+		if numberAt(numbers, r: dst) then return grew
 		self.computeGiven(f, k: k, x: x, reads: reads)
-		return self.regs.unionRows(ir.regIndex(x.dst), source: self.given, sourceRow: 0, count: 1) or grew
+		return self.regs.unionRows(ir.regIndex(dst), source: self.given, sourceRow: 0, count: 1) or grew
 	end 'sweep'
 
 	// computeGiven makes given what the value that x, the instruction k of f, gives reaches: a call by name its own result,
@@ -1304,8 +1305,8 @@ typealias Definitions = Array with Definition
 function definitions(f ir.IrFunction) returns Definitions
 	var defs = Definitions.filled(f.regs.count(), value: Definition.unassigned)
 	for k in 0 upto f.instrs.count() 'instrs'
-		if not ir.hasResult(f.instrAt(k)) then continue 'instrs'
-		let r = ir.regIndex(f.instrAt(k).dst)
+		let dst = try ir.instrDef(f.instrAt(k)) otherwise continue 'instrs'
+		let r = ir.regIndex(dst)
 		let state = match table.itemAt(defs, at: r) 'defined'
 			unassigned gives Definition.instruction(k as InstructionPosition)
 			instruction(_) gives Definition.multiple

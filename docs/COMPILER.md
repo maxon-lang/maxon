@@ -7485,9 +7485,13 @@ what a later pass such as reference counting or an optimization changes.
   handler of its `try`, or returns the error with `throw`. A function that throws returns its error beside its value, 0 when it
   returned and the error's case plus 1 when it failed (`r10` in the executable), and a `call` of one names the register that
   receives it (`error %7`). An allocation is `alloc`, which names the size of the box and the type of the value it holds (`alloc 24 Pair`; `<invalid>` for words that no type owns), and a build given `--sanitize` names the box by it in what it reports.
-- An instruction is one fixed-size record (`ir.Instr`): an opcode, three registers, a small index, an immediate and two bytes
-  (`sub` and `flags`) whose meaning the opcode says (the IR table, `maxon-bin/ir/ops.tsv`, has it, and the getters of each
-  opcode such as `binLeft(x)` read the fields by their operands' names), and a terminator is a record of its own (`ir.Term`).
+- An instruction (`ir.Instr`) holds an opcode, a result word, two register fields, a small index, an immediate, a word
+  combining the subcode, place and origin, and flags. The IR table (`maxon-bin/ir/ops.tsv`) says whether the opcode gives
+  a register, gives none or lets the caller discard its result. Only the last kind uses the `Received` flag. The result
+  word is zero when the instruction gives no register. A received register can itself be zero. `instrDef` reads the
+  primary result and throws `Miss` when it is absent. `instrWrites` also lists the error register of a throwing call,
+  even when the caller discards the primary result. Getters such as `binLeft(x)` read the fields by their operands'
+  names. A terminator has a record of its own (`ir.Term`).
   What does not fit a record (a type, a callee, a string, the arguments of a call, the cases of a switch) is in the function's
   pools (`args`, `types`, `callees`, `strings`, `cases`), which an instruction indexes; a block, a register, a slot and a case
   are indexes too. The opcodes are a closed set, and a pass that handles them all implements `ir.InstrVisitor` and

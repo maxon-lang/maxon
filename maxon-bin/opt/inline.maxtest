@@ -48,7 +48,7 @@ end 'startGiven'
 // emitCalls has block call each of callees with given.
 function emitCalls(mutates b ir.Builder, block ir.BlockID, callees ast.FuncIDList, given ir.Reg)
 	for callee in callees 'calls'
-		let call = b.call(ir.noReg, target: callee, args: [given] as ir.RegList, area: ir.noReg, err: ir.noReg, sig: ir.FloatSignature.words())
+		let call = b.call(ir.CallDestination.discarded, target: callee, args: [given] as ir.RegList, area: ir.CallArea.none, err: ir.CallError.none, sig: ir.FloatSignature.words())
 		b.emit(block, i: call)
 	end 'calls'
 end 'emitCalls'
@@ -131,11 +131,16 @@ function frameLeaf(op ir.Opcode) returns ir.IrFunction
 	return b.f
 end 'frameLeaf'
 
+function emitLeafCall(mutates b ir.FnBuilder, dst ir.Reg, symbol ir.Rt, args ir.RegList)
+	let start = b.pushArgs(args)
+	b.emit(ir.newCallRuntime(ir.CallDestination.received(dst), symbol: symbol, argsStart: start, argsCount: ir.regOf(args.count()), routine: ir.noRoutine, proven: false, ownedResult: false))
+end 'emitLeafCall'
+
 // entryLeaf is a leaf that gives the result of a call of the runtime's entry symbol.
 function entryLeaf(symbol ir.Rt) returns ir.IrFunction
 	var b = ir.FnBuilder.new(1 as ast.FuncID, name: "leaf", paramCount: 0)
 	let value = b.reg()
-	b.emit(ir.newCallRuntime(value, symbol: symbol, argsStart: ir.regOf(0), argsCount: ir.regOf(0), routine: ir.noRoutine, proven: false, ownedResult: false))
+	emitLeafCall(b, dst: value, symbol: symbol, args: ir.RegList.create(0))
 	b.finish(ir.newRet(value))
 	return b.f
 end 'entryLeaf'
@@ -173,9 +178,7 @@ function bufferLeaf(lends bool) returns ir.IrFunction
 	b.emit(ir.newFrameArea(area, bytes: 16, box: box))
 	let value = b.reg()
 	if lends 'lends'
-		let start = b.f.args.count()
-		b.f.args.push(area)
-		b.emit(ir.newCallRuntime(value, symbol: ir.Rt.rtClockNanosFrom, argsStart: ir.regOf(start), argsCount: ir.regOf(1), routine: ir.noRoutine, proven: false, ownedResult: false))
+		emitLeafCall(b, dst: value, symbol: ir.Rt.rtClockNanosFrom, args: ir.regs1(area))
 	end 'lends' else 'reads'
 		b.emit(ir.newThreadContext(value))
 	end 'reads'

@@ -150,14 +150,14 @@ export type CarryPairs
 	// a plain add or subtract its carry in as well, which must then be defined above the word.
 	function wordAcross(f ir.IrFunction, o Count, analysis Analysis) returns Count
 		let out = f.instrAt(o)
-		let so = analysis.flow.defs.segAt(ir.regIndex(out.dst))
+		let so = analysis.flow.defs.segAt(ir.regIndex(out.requiredResult()))
 		if not analysis.flow.graph.reachedAt(so) then return noCarryPlace
 		for j in 0 upto loneWords.count() 'words'
 			if table.itemAt(taken, at: j) then continue
 			let w = table.itemAt(defAt, at: ir.regIndex(loneWords.get(j)))
 			let word = f.instrAt(w)
 			if not self.wordFor(f, x: word, out: out) then continue
-			let sw = analysis.flow.defs.segAt(ir.regIndex(word.dst))
+			let sw = analysis.flow.defs.segAt(ir.regIndex(word.requiredResult()))
 			// A pair of one segment that pairOut left as it is stays: a segment dominates itself, whichever of the two runs first.
 			if sw == so or not analysis.flow.graph.reachedAt(sw) then continue
 			if analysis.flow.graph.dominates(so, b: sw) then return j
@@ -171,20 +171,20 @@ export type CarryPairs
 	function moveBeside(mutates self, mutates f ir.IrFunction, o Count, w Count, analysis Analysis)
 		let out = f.instrAt(o).clone()
 		let word = f.instrAt(w).clone()
-		let so = analysis.flow.defs.segAt(ir.regIndex(out.dst))
-		let sw = analysis.flow.defs.segAt(ir.regIndex(word.dst))
+		let so = analysis.flow.defs.segAt(ir.regIndex(out.requiredResult()))
+		let sw = analysis.flow.defs.segAt(ir.regIndex(word.requiredResult()))
 		if analysis.flow.graph.dominates(so, b: sw) 'wordUp'
 			editor.replace(o, x: self.carryWord(f, word: word, out: out, words: ir.carryArgsStart(out)))
 			editor.replace(o, x: out.clone())
 			editor.remove(w)
-			f.lengthen(word.dst)
+			f.lengthen(word.requiredResult())
 			return
 		end 'wordUp'
 		let words = self.wordsOf(f, word: word, carryIn: self.argOf(f, x: out, index: carryInPlace))
 		editor.replace(w, x: self.carryWord(f, word: word, out: out, words: words))
 		editor.replace(w, x: outReading(out, words: words))
 		editor.remove(o)
-		f.lengthen(out.dst)
+		f.lengthen(out.requiredResult())
 	end 'moveBeside'
 
 	function findDefs(mutates self, f ir.IrFunction)
@@ -194,7 +194,9 @@ export type CarryPairs
 		end 'regs'
 		var k = 0 as Count
 		for x in f.instrs 'instrs'
-			if ir.hasResult(x) then try defAt.set(ir.regIndex(x.dst), value: k) otherwise panic("opt: a register past the function's")
+			if let dst = try ir.instrDef(x) 'defined'
+				try defAt.set(ir.regIndex(dst), value: k) otherwise panic("opt: a register past the function's")
+			end 'defined'
 			k = table.successor(k)
 		end 'instrs'
 	end 'findDefs'
@@ -243,13 +245,11 @@ export type CarryPairs
 	function keepLone(mutates self, n Count)
 		for i in 0 upto n 'places'
 			if table.itemAt(inPair, at: i) then continue
-			let dst = self.instr(i).dst
-			let out = isCarryOut(self.instr(i))
-			let word = not out and mayGiveWord(self.instr(i))
-			if out 'out'
-				loneOuts.push(dst)
-			end 'out' else if word 'word'
-				loneWords.push(dst)
+			let x = self.instr(i)
+			if isCarryOut(x) 'out'
+				loneOuts.push(x.requiredResult())
+			end 'out' else if mayGiveWord(x) 'word'
+				loneWords.push(x.requiredResult())
 			end 'word'
 		end 'places'
 	end 'keepLone'
@@ -278,7 +278,7 @@ export type CarryPairs
 			self.markPair(w, o: o)
 			return not adjacent or word.op != ir.Opcode.opCarry
 		end 'outUp'
-		if self.readBetween(f, r: word.dst, from: w, until: o) then return false
+		if self.readBetween(f, r: word.requiredResult(), from: w, until: o) then return false
 		self.wordBefore(f, w: w, o: o, word: word, out: out)
 		return true
 	end 'pairOut'
@@ -342,7 +342,7 @@ export type CarryPairs
 		let op = ir.CarryOp.carrySum if ir.carryOp(out) == ir.CarryOp.carryCarryOut else ir.CarryOp.carryDifference
 		let start = try words as ir.Reg otherwise panic("opt: an argument past the pool")
 		let count = carryWordCount as ir.Reg
-		var made = ir.newCarry(word.dst, op: op, argsStart: start, argsCount: count)
+		var made = ir.newCarry(word.requiredResult(), op: op, argsStart: start, argsCount: count)
 		made.setOrigin(word.origin())
 		return made
 	end 'carryWord'

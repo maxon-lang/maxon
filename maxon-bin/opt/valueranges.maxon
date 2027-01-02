@@ -377,7 +377,7 @@ function dividedWithin(x ir.Instr, a ValueRange, b ValueRange) returns ir.Instr
 	let apart = a.low > least or b.low > -1 or b.high < -1
 	let fits = not unsigned and (apart or (ir.binFits(x) and narrow == ir.binProven(x)))
 	if ir.binHasFail(x) and not unsigned and not narrow and not fits then return x.clone()
-	return ir.newBin(x.dst, op: ir.binOp(x), left: ir.binLeft(x), right: ir.binRight(x), unsigned: unsigned, fail: ir.noBlock, proven: narrow, fits: fits)
+	return ir.newBin(x.requiredResult(), op: ir.binOp(x), left: ir.binLeft(x), right: ir.binRight(x), unsigned: unsigned, fail: ir.noBlock, proven: narrow, fits: fits)
 end 'dividedWithin'
 
 // isHalf is whether every word of r is one of 32 bits read as signed.
@@ -758,7 +758,7 @@ type ValueRanges
 			if not testsOperands(x) then continue 'tests'
 			self.countTest(x.a, orders: ordersOperands(x))
 			if x.op != ir.Opcode.opGuard then self.countTest(x.b, orders: ordersOperands(x))
-			if x.op == ir.Opcode.opCmp then table.setItemAt(comparedAt, at: ir.regIndex(x.dst), value: table.successor(k))
+			if x.op == ir.Opcode.opCmp then table.setItemAt(comparedAt, at: ir.regIndex(x.requiredResult()), value: table.successor(k))
 		end 'tests'
 		for j in 0 upto f.blockAt(0).paramCount 'given'
 			table.setItemAt(isAny, at: ir.regIndex(f.blockParam(0, i: j)), value: true)
@@ -773,10 +773,11 @@ type ValueRanges
 		for k in 0 upto f.instrs.count() 'questions'
 			let x = f.instrAt(k)
 			// A comparison that a branch reads is asked of that branch below.
-			if not asked and mayAsk(x) and (x.op != ir.Opcode.opCmp or not table.itemAt(conditions, at: ir.regIndex(x.dst))) and self.mayAnswer(x) then asked = true
-			if not ir.hasResult(x) or (f.clauseFacts.count() > 0 and readsClause(f, defOf: defOf, x: x)) then continue 'questions'
-			if self.givesAny(x) then table.setItemAt(isAny, at: ir.regIndex(x.dst), value: true)
-			if x.op != ir.Opcode.opBin and x.op != ir.Opcode.opSelect then table.setItemAt(isGiven, at: ir.regIndex(x.dst), value: true)
+			if not asked and mayAsk(x) and (x.op != ir.Opcode.opCmp or not table.itemAt(conditions, at: ir.regIndex(x.requiredResult()))) and self.mayAnswer(x) then asked = true
+			let dst = try ir.instrDef(x) otherwise continue 'questions'
+			if f.clauseFacts.count() > 0 and readsClause(f, defOf: defOf, x: x) then continue 'questions'
+			if self.givesAny(x) then table.setItemAt(isAny, at: ir.regIndex(dst), value: true)
+			if x.op != ir.Opcode.opBin and x.op != ir.Opcode.opSelect then table.setItemAt(isGiven, at: ir.regIndex(dst), value: true)
 		end 'questions'
 		if asked then return true
 		for block in 0 upto f.blocks.count() 'branches'
@@ -921,7 +922,7 @@ type ValueRanges
 		if said == Decided.unknown then return
 		self.edit(f)
 		if not table.itemAt(questionOfBranch, at: i) 'value'
-			editor.replace(k, x: ir.newConst(x.dst, value: 1 if said == Decided.holds else 0))
+			editor.replace(k, x: ir.newConst(x.requiredResult(), value: 1 if said == Decided.holds else 0))
 			settled = table.successor(settled)
 			return
 		end 'value'
@@ -1089,8 +1090,8 @@ type ValueRanges
 				self.passSide(f, x: x, given: ir.selectIfFalse(x), holds: false, s: s, analysis: analysis)
 			end 'sides'
 			if asking and mayAsk(f.instrAt(k)) then self.askOf(f, k: k, s: s, analysis: analysis)
-			if not ir.hasResult(f.instrAt(k)) then continue 'instrs'
-			order.push(ir.regIndex(f.instrAt(k).dst))
+			let dst = try ir.instrDef(f.instrAt(k)) otherwise continue 'instrs'
+			order.push(ir.regIndex(dst))
 			if op == ir.Opcode.opLoadParam then self.learnParam(f, k: k, s: s, analysis: analysis)
 			if f.clauseFacts.count() > 0 then self.learnRead(f, k: k, s: s, analysis: analysis)
 		end 'instrs'
@@ -1116,7 +1117,7 @@ type ValueRanges
 		let x = f.instrAt(k)
 		if not self.mayAnswer(x) then return
 		if x.op == ir.Opcode.opBin and ir.isDivisionOp(ir.binOp(x)) and isConstantDef(f, defOf: analysis.flow.defs.instr, r: x.b) then return
-		if x.op == ir.Opcode.opCmp and isCondition(f, block: analysis.flow.segBlockAt(s), r: x.dst) then return
+		if x.op == ir.Opcode.opCmp and isCondition(f, block: analysis.flow.segBlockAt(s), r: x.requiredResult()) then return
 		self.ask(f, x: x, k: k, s: s)
 	end 'askOf'
 
@@ -1150,8 +1151,8 @@ type ValueRanges
 		liftedInstr.push(k)
 		liftedDepth.push(table.successor(behind))
 		liftedSlot.push(latest.count())
-		latest.push(ir.regIndex(x.dst))
-		table.setItemAt(liftedAt, at: ir.regIndex(x.dst), value: liftedInstr.count())
+		latest.push(ir.regIndex(x.requiredResult()))
+		table.setItemAt(liftedAt, at: ir.regIndex(x.requiredResult()), value: liftedInstr.count())
 	end 'noteLifted'
 
 	// depthOf is how many operations that are judged again lead to the register r, each of the one before.
@@ -1214,7 +1215,7 @@ type ValueRanges
 		let around = here
 		here = self.placeOff(s, side: OffSegment.selectSide)
 		self.learnBranch(f, cond: ir.selectCond(x), holds: holds, analysis: analysis)
-		self.passInto(f, r: ir.regIndex(x.dst), given: given)
+		self.passInto(f, r: ir.regIndex(x.requiredResult()), given: given)
 		self.forgetTo(mark)
 		here = around
 	end 'passSide'
@@ -1286,7 +1287,7 @@ type ValueRanges
 				if (isGivenSide(clause.left) or isGivenSide(clause.right)) != besideConstant then continue 'facts'
 				for ofRight in [false, true] 'sides'
 					let side = clause.right.clone() if ofRight else clause.left.clone()
-					if readsSide(f, defOf: analysis.flow.defs.instr, x: f.instrAt(k), side: side) then self.learnSide(f, clause: clause, i: place as Count, ofRight: ofRight, r: f.instrAt(k).dst, analysis: analysis)
+					if readsSide(f, defOf: analysis.flow.defs.instr, x: f.instrAt(k), side: side) then self.learnSide(f, clause: clause, i: place as Count, ofRight: ofRight, r: f.instrAt(k).requiredResult(), analysis: analysis)
 				end 'sides'
 			end 'facts'
 		end 'rounds'
@@ -1295,7 +1296,7 @@ type ValueRanges
 	// learnParam learns, behind instruction k of segment s, which reads a parameter of f, that the word is the one that the latest read of
 	// it on the path gave: before the elimination merges them, each use of a parameter has a read of its own, and a guard tests another.
 	function learnParam(mutates self, f ir.IrFunction, k Count, s Count, analysis Analysis)
-		let r = f.instrAt(k).dst
+		let r = f.instrAt(k).requiredResult()
 		if f.regAt(ir.regIndex(r)) != ir.IrKind.kindScalar then return
 		let slot = sum(sideSlot(regs, fact: f.clauseFacts.count(), right: false), b: ir.loadParamParam(f.instrAt(k)))
 		let before = table.itemAt(latest, at: slot)
@@ -1575,7 +1576,7 @@ type ValueRanges
 					self.reads(r, of: table.itemAt(inputNode, at: input), input: link)
 					link = table.itemAt(inputNext, at: input)
 				end 'inputs'
-			end 'joined' else if at == ir.noDef or not analysis.flow.defs.definedAt(r) or f.instrAt(at as Count).dst != ir.regOf(r) 'open'
+			end 'joined' else if at == ir.noDef or not analysis.flow.defs.definedAt(r) or not ir.definesResult(f.instrAt(at as Count), r: ir.regOf(r)) 'open'
 				out.setAll()
 				states.store(r, from: out)
 			end 'open' else if f.instrAt(at as Count).op == ir.Opcode.opBin 'operands'
@@ -2253,7 +2254,7 @@ type ValueRanges
 	// one of unsigned words.
 	function sumBehind(f ir.IrFunction, r Count, analysis Analysis) returns (ir.Reg, ir.Word, bool) throws Miss
 		let at = analysis.flow.defs.instrAt(r)
-		if at == ir.noDef or f.instrAt(at as Count).dst != ir.regOf(r) then throw Miss.notFound
+		if at == ir.noDef or not ir.definesResult(f.instrAt(at as Count), r: ir.regOf(r)) then throw Miss.notFound
 		let x = f.instrAt(at as Count)
 		let (base, by) = try constantSum(f, defOf: analysis.flow.defs.instr, x: x)
 		if by < 0 then throw Miss.notFound

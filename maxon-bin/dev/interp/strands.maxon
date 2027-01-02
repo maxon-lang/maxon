@@ -226,13 +226,13 @@ end 'timersSet'
 // would be, and it waits in the strand's queue until the members before it wait.
 function execAsync(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let callee = functionOf(vm, id: ir.asyncCallee(f, x: x))
-	try startCoroutine(vm, f: f, dst: x.dst, callee: callee, start: ir.asyncArgsStart(x), count: ir.asyncArgsCount(x), owns: ir.callOwnership(f, x: x))
+	try startCoroutine(vm, f: f, dst: x.requiredResult(), callee: callee, start: ir.asyncArgsStart(x), count: ir.asyncArgsCount(x), owns: ir.callOwnership(f, x: x))
 end 'execAsync'
 
 // execStart is execAsync of a start body, which ends what it owns itself once it runs.
 function execStart(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let body = try vm.prog.fnChildrenAt(vm.curFn).get(ir.startBody(f, x: x)) otherwise panic("fnChildrenAt: index out of range")
-	try startCoroutine(vm, f: f, dst: x.dst, callee: body, start: ir.startArgsStart(x), count: ir.startArgsCount(x), owns: table.noArgs)
+	try startCoroutine(vm, f: f, dst: x.requiredResult(), callee: body, start: ir.startArgsStart(x), count: ir.startArgsCount(x), owns: table.noArgs)
 end 'execStart'
 
 // startCoroutine starts callee with the count arguments from start of f's pool as a coroutine, which owns those whose places owns
@@ -551,14 +551,14 @@ end 'requireFinished'
 // kept from starting gave none, which a managed register holds as the empty object, as native code holds it as 0.
 function giveValue(mutates vm Vm, f ir.IrFunction, x ir.Instr, row Count)
 	if not ir.hasResult(x) then return
-	if not vm.promises.startedAt(row) and zeroIsNone(f, r: x.dst) 'none'
+	if not vm.promises.startedAt(row) and zeroIsNone(f, r: x.requiredResult()) 'none'
 		let none = noneObject(vm)
-		vm.setRef(x.dst, o: none)
+		vm.setRef(x.requiredResult(), o: none)
 		return
 	end 'none'
 	let n = table.itemAt(vm.promises.valueN, at: row)
 	let w = vm.promises.valueRAt(row)
-	vm.setWords(x.dst, n: n, w: w)
+	vm.setWords(x.requiredResult(), n: n, w: w)
 	try vm.promises.valueR.set(row, value: 0) otherwise panic("Promises.valueR: an index past the end")
 end 'giveValue'
 
@@ -1053,8 +1053,8 @@ function parkedSend(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	match wait 'wait'
 		none then try decideSend(vm, f: f, x: x)
 		listed(_, _) panic("interp: a parked send runs again while its task is on the list")
-		queued then vm.setNum(x.dst, n: 0)
-		cancelled then vm.setNum(x.dst, n: caseWord(ast.sendCancelled))
+		queued then vm.setNum(x.requiredResult(), n: 0)
+		cancelled then vm.setNum(x.requiredResult(), n: caseWord(ast.sendCancelled))
 	end 'wait'
 end 'parkedSend'
 
@@ -1064,13 +1064,13 @@ function decideSend(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let waits = taskWaits(vm, at: at)
 	if waits and isCancelled(vm) 'cancelled'
 		giveBackPlace(vm, t: vm.cur, receiver: svc)
-		vm.setNum(x.dst, n: caseWord(ast.sendCancelled))
+		vm.setNum(x.requiredResult(), n: caseWord(ast.sendCancelled))
 		return
 	end 'cancelled'
 	let b = try addBehaviour(vm, f: f, x: x, svc: svc)
 	if not waits 'goesOn'
 		queueLetGo(vm, t: vm.cur, b: b, timed: ir.whenTimed(x))
-		vm.setNum(x.dst, n: 0)
+		vm.setNum(x.requiredResult(), n: 0)
 		return
 	end 'goesOn'
 	listSender(vm.h.sharedAt(at), entry: taskSender(vm.cur))

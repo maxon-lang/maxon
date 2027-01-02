@@ -133,7 +133,7 @@ type HeldRegisters
 	// numbers holds x to an operation of numbers, which reads and gives nothing else.
 	function numbers(mutates self, f IrFunction, x Instr)
 		self.read(f, x: x, from: 0, wants: Wanted.number)
-		if hasResult(x) then self.makes(f, dst: x.dst, what: Representation.word)
+		if hasResult(x) then self.makes(f, dst: x.requiredResult(), what: Representation.word)
 	end 'numbers'
 
 	// oneWord holds r to being one word of any kind.
@@ -179,7 +179,7 @@ type HeldRegisters
 
 	function exchanged(mutates self, f IrFunction, x Instr)
 		self.step(f, address: atomicExchangeAddr(x), r: atomicExchangeSrc(x))
-		if hasResult(x) then self.alike(f, a: x.dst, b: atomicExchangeSrc(x))
+		if hasResult(x) then self.alike(f, a: x.requiredResult(), b: atomicExchangeSrc(x))
 	end 'exchanged'
 
 	function compareExchanged(mutates self, f IrFunction, x Instr)
@@ -190,20 +190,20 @@ type HeldRegisters
 		let desired = argAt(scratch, index: 2)
 		self.step(f, address: address, r: expected)
 		self.alike(f, a: expected, b: desired)
-		if hasResult(x) then self.alike(f, a: x.dst, b: expected)
+		if hasResult(x) then self.alike(f, a: x.requiredResult(), b: expected)
 	end 'compareExchanged'
 
 	function compared(mutates self, f IrFunction, a Reg, b Reg, x Instr)
 		self.oneWord(f, r: a)
 		self.alike(f, a: a, b: b)
-		if hasResult(x) then self.makes(f, dst: x.dst, what: Representation.word)
+		if hasResult(x) then self.makes(f, dst: x.requiredResult(), what: Representation.word)
 	end 'compared'
 
 	// chosen holds the two words that a select chooses from, and what it gives, to holding the same.
 	function chosen(mutates self, f IrFunction, x Instr)
 		self.oneWord(f, r: selectCond(x))
 		self.alike(f, a: selectIfTrue(x), b: selectIfFalse(x))
-		self.alike(f, a: x.dst, b: selectIfTrue(x))
+		self.alike(f, a: x.requiredResult(), b: selectIfTrue(x))
 	end 'chosen'
 
 	function collectionRead(mutates self, f IrFunction, src Reg, of Collection, index Reg, dst Reg)
@@ -220,7 +220,7 @@ type HeldRegisters
 	function stringMade(mutates self, f IrFunction, x Instr)
 		if f.holdsAt(strMakeBytes(x)) != Representation.dataAddress then self.number(f, r: strMakeBytes(x))
 		self.number(f, r: strMakeWord(x))
-		self.makes(f, dst: x.dst, what: Representation.string)
+		self.makes(f, dst: x.requiredResult(), what: Representation.string)
 	end 'stringMade'
 
 	// dropped holds src to a value that may be dropped or thrown: a number, or one that its owner holds.
@@ -231,11 +231,11 @@ type HeldRegisters
 
 	function takenAt(mutates self, f IrFunction, x Instr)
 		self.base(f, r: takeAtAddr(x))
-		self.alike(f, a: x.dst, b: takeAtSrc(x))
+		self.alike(f, a: x.requiredResult(), b: takeAtSrc(x))
 	end 'takenAt'
 
 	function owned(mutates self, f IrFunction, x Instr)
-		self.turns(f, src: ownedArray(x), what: Representation.dataAddress, dst: x.dst, into: Representation.dataAddress)
+		self.turns(f, src: ownedArray(x), what: Representation.dataAddress, dst: x.requiredResult(), into: Representation.dataAddress)
 		if x.op == Opcode.opOwnAt then self.base(f, r: ownAtBase(x))
 	end 'owned'
 
@@ -258,7 +258,7 @@ type HeldRegisters
 			let what = sig.holdsAt(i, wide: wide)
 			if not self.agree(f.holdsAt(r), b: what) and not (inRuntime and self.fitsRuntime(f.holdsAt(r), what: what)) then faults.push("passes {representationText(f.holdsAt(r))}, %{r}, for argument {i}, which {of} takes as {representationText(what)}")
 		end 'args'
-		if x.op != Opcode.opAsync and hasResult(x) and not self.agree(f.holdsAt(x.dst), b: sig.result) then faults.push("takes the result as {representationText(f.holdsAt(x.dst))}, which {of} gives as {representationText(sig.result)}")
+		if x.op != Opcode.opAsync and hasResult(x) and not self.agree(f.holdsAt(x.requiredResult()), b: sig.result) then faults.push("takes the result as {representationText(f.holdsAt(x.requiredResult()))}, which {of} gives as {representationText(sig.result)}")
 	end 'passed'
 
 	// signed holds what a call says of its arguments from from up to count by its signature sig to the code that the function shows it to call,
@@ -289,7 +289,7 @@ type HeldRegisters
 	// started holds an async call to the declaration of its callee, whose result its promise has.
 	function started(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, x Instr)
 		self.byDeclaration(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, callee: asyncCallee(f, x: x), start: asyncArgsStart(x), count: asyncArgsCount(x), x: x)
-		self.makes(f, dst: x.dst, what: Representation.dataAddress)
+		self.makes(f, dst: x.requiredResult(), what: Representation.dataAddress)
 	end 'started'
 
 	// calledBy holds a call of the code that the first of its count arguments from start on finds, as what that holds and as says, to its
@@ -349,7 +349,7 @@ type HeldRegisters
 	// gathered holds the count registers from start on to the parts of the box that the body at body is given them in, of which the first skip
 	// are none of theirs, and the result of x to gives: the address of what holds them, but for a message whose sender waits.
 	function gathered(mutates self, f IrFunction, body Count, start Count, count Count, skip Count, x Instr, gives Representation)
-		if hasResult(x) then self.makes(f, dst: x.dst, what: gives)
+		if hasResult(x) then self.makes(f, dst: x.requiredResult(), what: gives)
 		let box = f.bodyAt(body).received.clone()
 		if box.count() == 0 then return
 		let layout = box.layout()
@@ -370,15 +370,15 @@ type HeldRegisters
 	// address and taken from it again, and a mask leaves the one or the other. It is false for any other operation.
 	function tagged(mutates self, f IrFunction, x Instr) returns bool
 		let from = f.formAt(binLeft(x))
-		let into = f.formAt(x.dst)
+		let into = f.formAt(x.requiredResult())
 		let op = binOp(x)
 		let tags = into == RegForm.reference and op == BinOp.binAdd
 		let untags = from == RegForm.reference and op == BinOp.binSub
 		let masks = from == RegForm.reference and op == BinOp.binAnd
 		if not tags and not untags and not masks then return false
 		if tags then self.takes(f, r: binLeft(x), what: Representation.dataAddress, as: "the address that it tags")
-		if untags or (masks and into == RegForm.address) then self.makes(f, dst: x.dst, what: Representation.dataAddress)
-		if masks and into != RegForm.address then self.makes(f, dst: x.dst, what: Representation.word)
+		if untags or (masks and into == RegForm.address) then self.makes(f, dst: x.requiredResult(), what: Representation.dataAddress)
+		if masks and into != RegForm.address then self.makes(f, dst: x.requiredResult(), what: Representation.word)
 		self.number(f, r: binRight(x))
 		return true
 	end 'tagged'
@@ -393,11 +393,11 @@ type HeldRegisters
 			// The address that a number moves may be the right operand of an addition.
 			self.number(f, r: binLeft(x))
 			if right == Representation.dataAddress 'moved'
-				self.makes(f, dst: x.dst, what: Representation.dataAddress)
+				self.makes(f, dst: x.requiredResult(), what: Representation.dataAddress)
 				return
 			end 'moved'
 			self.number(f, r: binRight(x))
-			self.makes(f, dst: x.dst, what: Representation.word)
+			self.makes(f, dst: x.requiredResult(), what: Representation.word)
 			return
 		end 'number'
 		if left != Representation.dataAddress 'numbers'
@@ -405,21 +405,21 @@ type HeldRegisters
 			return
 		end 'numbers'
 		if not adds and right == Representation.dataAddress 'distance'
-			self.makes(f, dst: x.dst, what: Representation.word)
+			self.makes(f, dst: x.requiredResult(), what: Representation.word)
 			return
 		end 'distance'
 		self.number(f, r: binRight(x))
-		self.makes(f, dst: x.dst, what: Representation.dataAddress)
+		self.makes(f, dst: x.requiredResult(), what: Representation.dataAddress)
 	end 'sum'
 
 	// constant holds a constant of a register of numbers to any value, and one of any other to 0, which is no address, no code and no value, or
 	// to the poison that the sanitizer's tests compare a word with. The tag alone, of a tagged reference to nothing, is any. A number becomes an
 	// address by a Convert alone, whose number may be a constant.
 	function constant(mutates self, f IrFunction, x Instr)
-		let what = f.holdsAt(x.dst)
+		let what = f.holdsAt(x.requiredResult())
 		let value = constValue(x)
-		if value == 0 or isPoison(value, addressBytes: f.addressBytes) or f.formAt(x.dst) == RegForm.reference or self.agree(what, b: Representation.word) then return
-		faults.push("gives the number {value} in %{x.dst}, which is made as {representationText(what)}")
+		if value == 0 or isPoison(value, addressBytes: f.addressBytes) or f.formAt(x.requiredResult()) == RegForm.reference or self.agree(what, b: Representation.word) then return
+		faults.push("gives the number {value} in %{x.requiredResult()}, which is made as {representationText(what)}")
 	end 'constant'
 
 	function instr(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, k Count, defs Defs)
@@ -431,7 +431,7 @@ type HeldRegisters
 			opLazyRelease panic("ir: a {x.op.name} in what the verifier is given")
 			opConst then self.constant(f, x: x)
 			opStr or
-			opStrNiche then self.makes(f, dst: x.dst, what: Representation.string)
+			opStrNiche then self.makes(f, dst: x.requiredResult(), what: Representation.string)
 			opDatum or
 			opSlotAddr or
 			opGlobalAddr or
@@ -440,11 +440,11 @@ type HeldRegisters
 			opAlloc or
 			opFuncValue or
 			opBodyValue or
-			opFrameArea then self.makes(f, dst: x.dst, what: Representation.dataAddress)
+			opFrameArea then self.makes(f, dst: x.requiredResult(), what: Representation.dataAddress)
 			opCodeAddress or
-			opBodyAddress then self.makes(f, dst: x.dst, what: Representation.codeReference)
+			opBodyAddress then self.makes(f, dst: x.requiredResult(), what: Representation.codeReference)
 			opLoadSlot or
-			opMoveSlot then self.makes(f, dst: x.dst, what: f.slotFormAt(instrSlot(x)).holds())
+			opMoveSlot then self.makes(f, dst: x.requiredResult(), what: f.slotFormAt(instrSlot(x)).holds())
 			opStoreSlot then self.takes(f, r: storeSlotSrc(x), what: f.slotFormAt(storeSlotSlot(x)).holds(), as: "what the slot holds")
 			opLoadParam then self.param(f, x: x)
 			opSyscall or
@@ -482,19 +482,19 @@ type HeldRegisters
 			opGiveWord then self.takes(f, r: giveWordSrc(x), what: f.passes.holdsAt(giveWordParam(x), wide: f.wideArgs), as: "the word of the parameter that it gives back")
 			opTakeWord then self.takenWord(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, k: k)
 			opGiveElement then self.takes(f, r: giveElementSrc(x), what: elementHolds(p.builtins, tt: tt, reads: reads, tuple: ast.funcEntry(ft, funcReads: funcReads, f: f.decl).retTy, index: giveElementElement(x)), as: "the element of its result")
-			opTakeElement then self.makes(f, dst: x.dst, what: elementHolds(p.builtins, tt: tt, reads: reads, tuple: ast.funcEntry(ft, funcReads: funcReads, f: calledBefore(f, k: k)).retTy, index: takeElementElement(x)))
-			opLoadField then self.field(f, base: loadFieldObj(x), at: x.placed(), dst: x.dst)
-			opLoadAt then self.field(f, base: loadAtAddr(x), at: x.placed(), dst: x.dst)
-			opMoveAt then self.field(f, base: moveAtAddr(x), at: x.placed(), dst: x.dst)
-			opLoadByteAt then self.field(f, base: loadByteAtAddr(x), at: x.placed(), dst: x.dst)
+			opTakeElement then self.makes(f, dst: x.requiredResult(), what: elementHolds(p.builtins, tt: tt, reads: reads, tuple: ast.funcEntry(ft, funcReads: funcReads, f: calledBefore(f, k: k)).retTy, index: takeElementElement(x)))
+			opLoadField then self.field(f, base: loadFieldObj(x), at: x.placed(), dst: x.requiredResult())
+			opLoadAt then self.field(f, base: loadAtAddr(x), at: x.placed(), dst: x.requiredResult())
+			opMoveAt then self.field(f, base: moveAtAddr(x), at: x.placed(), dst: x.requiredResult())
+			opLoadByteAt then self.field(f, base: loadByteAtAddr(x), at: x.placed(), dst: x.requiredResult())
 			opStoreField then self.wrote(f, address: storeFieldObj(x), at: x.placed(), src: storeFieldSrc(x))
 			opStoreAt then self.wrote(f, address: storeAtAddr(x), at: x.placed(), src: storeAtSrc(x))
 			opStoreByteAt then self.wrote(f, address: storeByteAtAddr(x), at: x.placed(), src: storeByteAtSrc(x))
-			opFieldAddr then self.turns(f, src: fieldAddrObj(x), what: Representation.dataAddress, dst: x.dst, into: Representation.dataAddress)
-			opLoadGlobal then self.makes(f, dst: x.dst, what: Representation.word)
-			opLoadRaw then self.raw(f, address: loadRawAddr(x), r: x.dst, width: loadRawWidth(x))
+			opFieldAddr then self.turns(f, src: fieldAddrObj(x), what: Representation.dataAddress, dst: x.requiredResult(), into: Representation.dataAddress)
+			opLoadGlobal then self.makes(f, dst: x.requiredResult(), what: Representation.word)
+			opLoadRaw then self.raw(f, address: loadRawAddr(x), r: x.requiredResult(), width: loadRawWidth(x))
 			opStoreRaw then self.raw(f, address: storeRawAddr(x), r: storeRawSrc(x), width: storeRawWidth(x))
-			opLoadAcquire then self.step(f, address: loadAcquireAddr(x), r: x.dst)
+			opLoadAcquire then self.step(f, address: loadAcquireAddr(x), r: x.requiredResult())
 			opStoreRelease then self.step(f, address: storeReleaseAddr(x), r: storeReleaseSrc(x))
 			opAtomicAdd then self.added(f, x: x)
 			opAtomicExchange then self.exchanged(f, x: x)
@@ -505,23 +505,23 @@ type HeldRegisters
 			opBin then self.binary(f, x: x)
 			opCmp then self.compared(f, a: cmpLeft(x), b: cmpRight(x), x: x)
 			opSelect then self.chosen(f, x: x)
-			opLength then self.turns(f, src: lengthSrc(x), what: collectionHeld(lengthOf(x)), dst: x.dst, into: Representation.word)
+			opLength then self.turns(f, src: lengthSrc(x), what: collectionHeld(lengthOf(x)), dst: x.requiredResult(), into: Representation.word)
 			opBounds then self.compared(f, a: boundsIndex(x), b: boundsLength(x), x: x)
-			opElemAddr then self.indexed(f, address: elemAddrArr(x), by: elemAddrIndex(x), dst: x.dst, into: Representation.dataAddress)
-			opElemLoad then self.indexed(f, address: elemLoadArr(x), by: elemLoadIndex(x), dst: x.dst, into: elementHeld(f, dst: x.dst, shift: elemLoadShift(x)))
-			opLoadByte then self.collectionRead(f, src: loadByteSrc(x), of: loadByteOf(x), index: loadByteIndex(x), dst: x.dst)
-			opLoadWord then self.collectionRead(f, src: loadWordSrc(x), of: loadWordOf(x), index: loadWordIndex(x), dst: x.dst)
-			opBuffer then self.turns(f, src: bufferSrc(x), what: Representation.dataAddress, dst: x.dst, into: Representation.dataAddress)
-			opElemAt then self.indexed(f, address: elemAtData(x), by: elemAtIndex(x), dst: x.dst, into: elementHeld(f, dst: x.dst, shift: elemAtShift(x)))
-			opElemAddrAt then self.indexed(f, address: elemAddrAtData(x), by: elemAddrAtIndex(x), dst: x.dst, into: Representation.dataAddress)
-			opByteAt then self.indexed(f, address: byteAtData(x), by: byteAtIndex(x), dst: x.dst, into: Representation.word)
-			opWordAt then self.indexed(f, address: wordAtData(x), by: wordAtIndex(x), dst: x.dst, into: Representation.word)
+			opElemAddr then self.indexed(f, address: elemAddrArr(x), by: elemAddrIndex(x), dst: x.requiredResult(), into: Representation.dataAddress)
+			opElemLoad then self.indexed(f, address: elemLoadArr(x), by: elemLoadIndex(x), dst: x.requiredResult(), into: elementHeld(f, dst: x.requiredResult(), shift: elemLoadShift(x)))
+			opLoadByte then self.collectionRead(f, src: loadByteSrc(x), of: loadByteOf(x), index: loadByteIndex(x), dst: x.requiredResult())
+			opLoadWord then self.collectionRead(f, src: loadWordSrc(x), of: loadWordOf(x), index: loadWordIndex(x), dst: x.requiredResult())
+			opBuffer then self.turns(f, src: bufferSrc(x), what: Representation.dataAddress, dst: x.requiredResult(), into: Representation.dataAddress)
+			opElemAt then self.indexed(f, address: elemAtData(x), by: elemAtIndex(x), dst: x.requiredResult(), into: elementHeld(f, dst: x.requiredResult(), shift: elemAtShift(x)))
+			opElemAddrAt then self.indexed(f, address: elemAddrAtData(x), by: elemAddrAtIndex(x), dst: x.requiredResult(), into: Representation.dataAddress)
+			opByteAt then self.indexed(f, address: byteAtData(x), by: byteAtIndex(x), dst: x.requiredResult(), into: Representation.word)
+			opWordAt then self.indexed(f, address: wordAtData(x), by: wordAtIndex(x), dst: x.requiredResult(), into: Representation.word)
 			opVecLoad then self.base(f, r: vecLoadAddr(x))
 			opVecStore then self.base(f, r: vecStoreAddr(x))
 			opVecFromWords then self.lanes(f, low: vecFromWordsLow(x), high: vecFromWordsHigh(x))
 			opVecConst then self.lanes(f, low: vecConstLow(x), high: vecConstHigh(x))
 			opVecWord or
-			opVecMatchMask then self.makes(f, dst: x.dst, what: Representation.word)
+			opVecMatchMask then self.makes(f, dst: x.requiredResult(), what: Representation.word)
 			opVecZero or
 			opVecBin or
 			opVecShift or
@@ -539,14 +539,14 @@ type HeldRegisters
 			opVecSha or
 			opVecSha1Rounds4 then break 'op'
 			opConvert then self.convert(f, x: x)
-			opStrPtr then self.turns(f, src: strPtrSrc(x), what: Representation.string, dst: x.dst, into: firstWordHeld(f, dst: x.dst))
-			opStrBytes then self.turns(f, src: strBytesSrc(x), what: Representation.string, dst: x.dst, into: Representation.dataAddress)
-			opStrWord then self.turns(f, src: strWordSrc(x), what: Representation.string, dst: x.dst, into: Representation.word)
+			opStrPtr then self.turns(f, src: strPtrSrc(x), what: Representation.string, dst: x.requiredResult(), into: firstWordHeld(f, dst: x.requiredResult()))
+			opStrBytes then self.turns(f, src: strBytesSrc(x), what: Representation.string, dst: x.requiredResult(), into: Representation.dataAddress)
+			opStrWord then self.turns(f, src: strWordSrc(x), what: Representation.string, dst: x.requiredResult(), into: Representation.word)
 			opStrMake then self.stringMade(f, x: x)
-			opIsStrNiche then self.turns(f, src: isStrNicheSrc(x), what: Representation.string, dst: x.dst, into: Representation.word)
-			opTagWord then self.turns(f, src: tagWordPayload(x), what: Representation.dataAddress, dst: x.dst, into: Representation.taggedReference)
-			opUntagWord then self.turns(f, src: untagWordWord(x), what: Representation.taggedReference, dst: x.dst, into: Representation.dataAddress)
-			opWordTag then self.turns(f, src: wordTagWord(x), what: Representation.taggedReference, dst: x.dst, into: Representation.word)
+			opIsStrNiche then self.turns(f, src: isStrNicheSrc(x), what: Representation.string, dst: x.requiredResult(), into: Representation.word)
+			opTagWord then self.turns(f, src: tagWordPayload(x), what: Representation.dataAddress, dst: x.requiredResult(), into: Representation.taggedReference)
+			opUntagWord then self.turns(f, src: untagWordWord(x), what: Representation.taggedReference, dst: x.requiredResult(), into: Representation.dataAddress)
+			opWordTag then self.turns(f, src: wordTagWord(x), what: Representation.taggedReference, dst: x.requiredResult(), into: Representation.word)
 			opCall then self.byDeclaration(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, callee: callCallee(f, x: x), start: callArgsStart(x), count: callArgsCount(x), x: x)
 			opAsync then self.started(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, x: x)
 			opCallRuntime then self.entry(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, x: x, defs: defs)
@@ -557,17 +557,17 @@ type HeldRegisters
 			opEndClosure then self.takes(f, r: endClosureSrc(x), what: Representation.dataAddress, as: "a closure")
 			opCallValue then self.callValue(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, x: x, defs: defs)
 			opCallWitness then self.callWitness(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, x: x, defs: defs)
-			opBox then self.boxed(p, tt: tt, reads: reads, f: f, t: boxTable(f, x: x), value: boxValue(x), dst: x.dst)
-			opFrameBox then self.boxed(p, tt: tt, reads: reads, f: f, t: frameBoxTable(f, x: x), value: frameBoxValue(x), dst: x.dst)
-			opFrameCopy then self.turns(f, src: frameCopySrc(x), what: Representation.dataAddress, dst: x.dst, into: Representation.dataAddress)
-			opIsType then self.turns(f, src: isTypeSrc(x), what: Representation.dataAddress, dst: x.dst, into: Representation.word)
+			opBox then self.boxed(p, tt: tt, reads: reads, f: f, t: boxTable(f, x: x), value: boxValue(x), dst: x.requiredResult())
+			opFrameBox then self.boxed(p, tt: tt, reads: reads, f: f, t: frameBoxTable(f, x: x), value: frameBoxValue(x), dst: x.requiredResult())
+			opFrameCopy then self.turns(f, src: frameCopySrc(x), what: Representation.dataAddress, dst: x.requiredResult(), into: Representation.dataAddress)
+			opIsType then self.turns(f, src: isTypeSrc(x), what: Representation.dataAddress, dst: x.requiredResult(), into: Representation.word)
 			opDrop then self.dropped(f, src: dropSrc(x))
 			opDropAt then self.base(f, r: dropAtAddr(x))
 			opTakeAt then self.takenAt(f, x: x)
 			opOwn or
 			opOwnSlot or
 			opOwnAt then self.owned(f, x: x)
-			opCopy then self.alike(f, a: x.dst, b: copySrc(x))
+			opCopy then self.alike(f, a: x.requiredResult(), b: copySrc(x))
 		end 'op'
 	end 'instr'
 
@@ -575,14 +575,14 @@ type HeldRegisters
 	function takenWord(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, k Count)
 		var wide = table.WideArgs.none
 		let sig = self.declared(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: calledBefore(f, k: k), wide: wide)
-		self.makes(f, dst: f.instrAt(k).dst, what: sig.holdsAt(takeWordParam(f.instrAt(k)), wide: wide))
+		self.makes(f, dst: f.instrAt(k).requiredResult(), what: sig.holdsAt(takeWordParam(f.instrAt(k)), wide: wide))
 	end 'takenWord'
 
 	// param holds a read of a parameter to what the function's signature says of it. A vector is a parameter of a function that is copied into
 	// each of its calls, which no signature passes.
 	function param(mutates self, f IrFunction, x Instr)
-		if isVectorKind(f.kindAt(x.dst)) then return
-		self.makes(f, dst: x.dst, what: f.passes.holdsAt(loadParamParam(x), wide: f.wideArgs))
+		if isVectorKind(f.kindAt(x.requiredResult())) then return
+		self.makes(f, dst: x.requiredResult(), what: f.passes.holdsAt(loadParamParam(x), wide: f.wideArgs))
 	end 'param'
 
 	function masked(mutates self, f IrFunction, x Instr)
@@ -593,17 +593,17 @@ type HeldRegisters
 	function convert(mutates self, f IrFunction, x Instr)
 		let from = f.holdsAt(convertSrc(x))
 		if from == Representation.dataAddress or from == Representation.codeReference 'number'
-			self.makes(f, dst: x.dst, what: Representation.word)
+			self.makes(f, dst: x.requiredResult(), what: Representation.word)
 			return
 		end 'number'
-		let into = Representation.codeReference if f.holdsAt(x.dst) == Representation.codeReference else Representation.dataAddress
-		self.turns(f, src: convertSrc(x), what: Representation.word, dst: x.dst, into: into)
+		let into = Representation.codeReference if f.holdsAt(x.requiredResult()) == Representation.codeReference else Representation.dataAddress
+		self.turns(f, src: convertSrc(x), what: Representation.word, dst: x.requiredResult(), into: into)
 	end 'convert'
 
 	// added holds an addition in one step to memory that has a number, or an address, which the number moves: what the step finds there.
 	function added(mutates self, f IrFunction, x Instr)
-		let into = Representation.word if not hasResult(x) or f.holdsAt(x.dst) != Representation.dataAddress else Representation.dataAddress
-		self.indexed(f, address: atomicAddAddr(x), by: atomicAddSrc(x), dst: x.dst, into: into)
+		let into = Representation.word if not hasResult(x) or f.holdsAt(x.requiredResult()) != Representation.dataAddress else Representation.dataAddress
+		self.indexed(f, address: atomicAddAddr(x), by: atomicAddSrc(x), dst: x.requiredResult(), into: into)
 	end 'added'
 
 	function binary(mutates self, f IrFunction, x Instr)
@@ -627,7 +627,7 @@ type HeldRegisters
 	function outside(mutates self, f IrFunction, x Instr, from Count)
 		self.read(f, x: x, from: from, wants: Wanted.oneWord)
 		if from > 0 then self.takes(f, r: argAt(scratch, index: 0), what: Representation.codeReference, as: "the code that it calls")
-		if hasResult(x) then self.oneWord(f, r: x.dst)
+		if hasResult(x) then self.oneWord(f, r: x.requiredResult())
 	end 'outside'
 
 	// entry holds a call of a runtime entry to what the function that defines it takes and gives.
@@ -644,12 +644,12 @@ type HeldRegisters
 				var wide = table.WideArgs.none
 				given = self.declared(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: asyncCallee(f, x: by), wide: wide).result
 			end 'called'
-			self.makes(f, dst: x.dst, what: given)
+			self.makes(f, dst: x.requiredResult(), what: given)
 			return
 		end 'lent'
 		// What a frozen value holds is of the type that the reader has it as: a number, or the address of a value held in place.
-		if callRuntimeSymbol(x) == Rt.rtFrozenGet and f.formAt(x.dst) == RegForm.address then return
-		self.makes(f, dst: x.dst, what: resultForm(callRuntimeSymbol(x), kind: f.kindAt(x.dst)).holds())
+		if callRuntimeSymbol(x) == Rt.rtFrozenGet and f.formAt(x.requiredResult()) == RegForm.address then return
+		self.makes(f, dst: x.requiredResult(), what: resultForm(callRuntimeSymbol(x), kind: f.kindAt(x.requiredResult())).holds())
 	end 'entry'
 
 	// entryPassed holds the arguments of a call of a runtime entry to what the function that defines it takes (rtPassed), which says nothing of
@@ -692,7 +692,7 @@ end 'HeldRegisters'
 
 // awaitsAddressIn is whether x, a call of an entry in f, awaits an address that nobody owns: that of a place, which the code of the promise lends.
 function awaitsAddressIn(f IrFunction, x Instr) returns bool
-	return f.formAt(x.dst) == RegForm.address and (callRuntimeSymbol(x) == Rt.rtAsyncAwait or callRuntimeSymbol(x) == Rt.rtAsyncTake)
+	return f.formAt(x.requiredResult()) == RegForm.address and (callRuntimeSymbol(x) == Rt.rtAsyncAwait or callRuntimeSymbol(x) == Rt.rtAsyncTake)
 end 'awaitsAddressIn'
 
 // takesAnyValue is whether the argument at i of an entry is a value of whatever type the call has, which the back end boxes where it takes more

@@ -362,10 +362,46 @@ test 'a test body lowers an operation that can fail'
 end 'a test body lowers an operation that can fail'
 
 test 'an operation with no result defines no register'
-	if newVecStore(0 as Reg, src: 1 as Reg).dst != noReg or newStoreAt(0 as Reg, src: 1 as Reg, place: rawAccess()).dst != noReg 'defines'
-		panic("a store names register {newVecStore(0 as Reg, src: 1 as Reg).dst} as the one it defines")
+	if hasResult(newVecStore(0 as Reg, src: 1 as Reg)) or hasResult(newStoreAt(0 as Reg, src: 1 as Reg, place: rawAccess())) 'defines'
+		panic("a store defines a register")
 	end 'defines'
 end 'an operation with no result defines no register'
+
+function expectCallWrites(x Instr, expected RegList)
+	var writes = RegList.create(0)
+	instrWrites(x, out: writes)
+	if writes.count() != expected.count() then panic("a call writes {writes.count()} registers, expected {expected.count()}")
+	for i in 0 upto expected.count() 'writes'
+		if table.itemAt(writes, at: i) != table.itemAt(expected, at: i) then panic("wrong call write at {i}")
+	end 'writes'
+end 'expectCallWrites'
+
+test 'discarding a call result clears its word and keeps its error through relocation'
+	var x = newCall(CallDestination.received(regOf(0)), callee: 0, argsStart: 0, argsCount: 0, errReg: CallError.raised(regOf(1)), floatResult: true)
+	expectCallWrites(x, expected: regs2(regOf(0), b: regOf(1)))
+	if not definesResult(x, r: regOf(0)) then panic("register zero was discarded")
+	x.replaceResult(regOf(2))
+	x.setDestination(CallDestination.discarded)
+	if x.resultBits != 0 or hasResult(x) then panic("a discarded result left its word or presence")
+	if let r = try instrDef(x) 'unexpected'
+		panic("discarded call still gives %{r}")
+	end 'unexpected'
+	expectCallWrites(x, expected: regs1(regOf(1)))
+	var dest = keptFunction(1)
+	let relocation = relocationInto(dest, from: keptFunction(2), names: regs2(regOf(3), b: regOf(4)), blocks: BlockIDList.create(0))
+	relocateInstr(x, at: relocation)
+	if x.resultBits != 0 or hasResult(x) or not callFloatResult(x) then panic("relocation changed the discarded result")
+	expectCallWrites(x, expected: regs1(regOf(4)))
+	x.setDestination(CallDestination.received(regOf(0)))
+	expectCallWrites(x, expected: regs2(regOf(0), b: regOf(4)))
+end 'discarding a call result clears its word and keeps its error through relocation'
+
+test 'a call without an error writes only its received result'
+	var x = newCall(CallDestination.discarded, callee: 0, argsStart: 0, argsCount: 0, errReg: CallError.none, floatResult: false)
+	expectCallWrites(x, expected: RegList.create(0))
+	x.setDestination(CallDestination.received(regOf(0)))
+	expectCallWrites(x, expected: regs1(regOf(0)))
+end 'a call without an error writes only its received result'
 
 // expectAccesses declares the function entry and holds each of its parameter words to the access want gives it and to the
 // declared parameter wantParams names ("-" for none), asked one word at a time as a pass asks at a call.

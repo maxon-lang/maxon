@@ -50,24 +50,24 @@ end 'putWords'
 // execConst gives a number, or, in a managed register, the empty case of a union held as its payload's address: lowering
 // writes no other constant there. A tagged register's is the vacant word, 0.
 function execConst(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	if zeroIsNone(f, r: x.dst) 'none'
+	if zeroIsNone(f, r: x.requiredResult()) 'none'
 		if x.imm != 0 then panic("interp: a managed register is given the number {x.imm}")
 		let none = noneObject(vm)
-		vm.setRef(x.dst, o: none)
+		vm.setRef(x.requiredResult(), o: none)
 		return
 	end 'none'
-	if isManaged(f, r: x.dst) and x.imm != 0 then panic("interp: a tagged register is given the number {x.imm}")
-	vm.setNum(x.dst, n: x.imm)
+	if isManaged(f, r: x.requiredResult()) and x.imm != 0 then panic("interp: a tagged register is given the number {x.imm}")
+	vm.setNum(x.requiredResult(), n: x.imm)
 end 'execConst'
 
 function execStr(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let o = literal(vm, text: ir.strText(f, x: x))
-	vm.setRef(x.dst, o: o)
+	vm.setRef(x.requiredResult(), o: o)
 end 'execStr'
 
 function execDatum(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let o = constantObject(vm, d: f.datumAt(ir.datumItem(x)))
-	vm.setRef(x.dst, o: o)
+	vm.setRef(x.requiredResult(), o: o)
 end 'execDatum'
 
 function execLoadSlot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -76,7 +76,7 @@ function execLoadSlot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	raceCell(vm, c: c, write: false)
 	try requirePlaceHeld(vm, c: c, what: "a read")
 	if holdsObject(f.slotAt(slot)) then _ = try live(vm, o: vm.h.refOf(c), what: "a read of the slot")
-	try copyToReg(vm, f: f, dst: x.dst, c: c, through: 0, what: "a read of the slot")
+	try copyToReg(vm, f: f, dst: x.requiredResult(), c: c, through: 0, what: "a read of the slot")
 end 'execLoadSlot'
 
 function execStoreSlot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -100,19 +100,19 @@ end 'execStoreSlot'
 function execSlotAddr(mutates vm Vm, x ir.Instr)
 	let c = slotCell(vm, slot: ir.slotAddrSlot(x))
 	let epoch = vm.fr.epochAt(vm.top)
-	vm.setAddress(x.dst, c: c, version: epoch)
+	vm.setAddress(x.requiredResult(), c: c, version: epoch)
 end 'execSlotAddr'
 
 function execLoadParam(mutates vm Vm, x ir.Instr)
 	let from = vm.paramAt(ir.loadParamParam(x))
-	vm.setWordsAt(vm.regAt(x.dst), n: vm.regNAt(from), w: vm.regRAt(from), lent: vm.regLentAt(from))
+	vm.setWordsAt(vm.regAt(x.requiredResult()), n: vm.regNAt(from), w: vm.regRAt(from), lent: vm.regLentAt(from))
 end 'execLoadParam'
 
 // execTakeWord takes the next of the words that the callee of the call before it gave back (giveWords).
 function execTakeWord(mutates vm Vm, x ir.Instr)
 	let n = try vm.fr.givenNAt(vm.top).pop() otherwise panic("interp: a takeword behind a call that gave no word back")
 	let w = try vm.fr.givenRAt(vm.top).pop() otherwise panic("interp: half a word given back")
-	vm.setWords(x.dst, n: n, w: w)
+	vm.setWords(x.requiredResult(), n: n, w: w)
 end 'execTakeWord'
 
 // fieldOf is the cell of a box that begins at the byte an offset names, the box being the one that the words at at of the thread's
@@ -149,9 +149,9 @@ end 'cellAtByte'
 function execLoadField(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let what = "a field read"
 	let c = try fieldOf(vm, at: vm.regAt(ir.loadFieldObj(x)), offset: ir.loadFieldOffset(x), what: what)
-	if vm.h.narrow and (try readsPieces(vm, f: f, dst: x.dst, c: c, placed: x.placed(), through: vm.num(ir.loadFieldObj(x)), what: what)) then return
+	if vm.h.narrow and (try readsPieces(vm, f: f, dst: x.requiredResult(), c: c, placed: x.placed(), through: vm.num(ir.loadFieldObj(x)), what: what)) then return
 	raceCell(vm, c: c, write: false)
-	try copyToReg(vm, f: f, dst: x.dst, c: c, through: vm.num(ir.loadFieldObj(x)), what: what)
+	try copyToReg(vm, f: f, dst: x.requiredResult(), c: c, through: vm.num(ir.loadFieldObj(x)), what: what)
 end 'execLoadField'
 
 function execStoreField(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -176,8 +176,8 @@ function execFieldAddr(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let c = try target(vm, at: vm.regAt(ir.fieldAddrObj(x)), what: what) if numbered else try fieldOf(vm, at: vm.regAt(ir.fieldAddrObj(x)), offset: ir.fieldAddrOffset(x), what: what)
 	try requireAddressed(vm, c: c, what: what)
 	let through = vm.num(ir.fieldAddrObj(x))
-	giveAddress(vm, dst: x.dst, c: c, version: addressVersion(vm, c: c, through: through), through: through)
-	if numbered then vm.setWords(x.dst, n: vm.num(x.dst), w: pairNumberWord(c))
+	giveAddress(vm, dst: x.requiredResult(), c: c, version: addressVersion(vm, c: c, through: through), through: through)
+	if numbered then vm.setWords(x.requiredResult(), n: vm.num(x.requiredResult()), w: pairNumberWord(c))
 end 'execFieldAddr'
 
 // addressVersion is the version of an address of the cell c taken through a reference whose number is through: an address
@@ -232,14 +232,14 @@ function execLoadAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	if isPairNumberWord(vm.regRAt(vm.regAt(ir.loadAtAddr(x)))) 'number'
 		raceCell(vm, c: c, write: false)
 		let pair = try pairIn(vm, c: c, what: what)
-		vm.setNum(x.dst, n: ir.wordOfBits(ir.extendedAs(vm.h.oDataAt(pair) as Word64, access: ir.bitsMoved(x.placed())) as Count))
+		vm.setNum(x.requiredResult(), n: ir.wordOfBits(ir.extendedAs(vm.h.oDataAt(pair) as Word64, access: ir.bitsMoved(x.placed())) as Count))
 		return
 	end 'number'
 	try requireWord(vm, c: c, what: what)
-	if vm.h.narrow and (try readsPieces(vm, f: f, dst: x.dst, c: c, placed: x.placed(), through: vm.num(ir.loadAtAddr(x)), what: what)) then return
+	if vm.h.narrow and (try readsPieces(vm, f: f, dst: x.requiredResult(), c: c, placed: x.placed(), through: vm.num(ir.loadAtAddr(x)), what: what)) then return
 	raceCell(vm, c: c, write: false)
 	if ir.loadAtFilled(x) then try requireFilledCell(vm, c: c, what: ir.accessName(ir.AccessKind.elementReadThroughAddress))
-	try copyToReg(vm, f: f, dst: x.dst, c: c, through: vm.num(ir.loadAtAddr(x)), what: what)
+	try copyToReg(vm, f: f, dst: x.requiredResult(), c: c, through: vm.num(ir.loadAtAddr(x)), what: what)
 end 'execLoadAt'
 
 function execStoreAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -288,12 +288,12 @@ function execLoadByteAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	if holder != 0 and vm.h.oKindAt(holder) == kindBytes 'buffer'
 		let at = vm.h.cellIndexAt(c)
 		let byte = try readByte(vm, b: holder, i: at)
-		vm.setNum(x.dst, n: byte as ir.Word)
+		vm.setNum(x.requiredResult(), n: byte as ir.Word)
 		return
 	end 'buffer'
 	raceCell(vm, c: c, write: false)
 	try requireByteMoved(vm, c: c, moved: ir.bitsMoved(x.placed()), what: what)
-	try copyToReg(vm, f: f, dst: x.dst, c: c, through: vm.num(ir.loadByteAtAddr(x)), what: what)
+	try copyToReg(vm, f: f, dst: x.requiredResult(), c: c, through: vm.num(ir.loadByteAtAddr(x)), what: what)
 end 'execLoadByteAt'
 
 // execStoreByteAt writes the low byte of a word to a place of a byte-sized type that a call lent, as execLoadByteAt reads
@@ -327,12 +327,12 @@ end 'execStoreByteAt'
 function execLoadGlobal(mutates vm Vm, x ir.Instr)
 	let symbol = ir.loadGlobalSymbol(x)
 	if symbol == ir.Rt.rtHeap 'heap'
-		vm.setNum(x.dst, n: heapHandle)
+		vm.setNum(x.requiredResult(), n: heapHandle)
 		return
 	end 'heap'
 	if symbol == ir.Rt.rtHashState 'seed'
 		requireHash(vm)
-		vm.setNum(x.dst, n: ir.wordOfBits(vm.hash.seed as Count))
+		vm.setNum(x.requiredResult(), n: ir.wordOfBits(vm.hash.seed as Count))
 		return
 	end 'seed'
 	panic("interp: unknown global {ir.rtSymbol(symbol)}")
@@ -359,7 +359,7 @@ function execBin(mutates vm Vm, x ir.Instr) throws Halt
 		end 'fault'
 		return
 	end 'faulted'
-	vm.setNum(x.dst, n: result)
+	vm.setNum(x.requiredResult(), n: result)
 end 'execBin'
 
 // requireProvenDivision throws where the operands of the quotient or remainder x belie what the checker proved of them: one
@@ -398,7 +398,7 @@ function execCmp(mutates vm Vm, x ir.Instr) throws Halt
 		a = referenceA
 		b = referenceB
 	end 'references'
-	vm.setNum(x.dst, n: 1 if ir.evalCmp(ir.cmpOp(x), a: a, b: b, unsigned: ir.cmpUnsigned(x)) else 0)
+	vm.setNum(x.requiredResult(), n: 1 if ir.evalCmp(ir.cmpOp(x), a: a, b: b, unsigned: ir.cmpUnsigned(x)) else 0)
 end 'execCmp'
 
 function execCheckedUnary(mutates vm Vm, x ir.Instr)
@@ -410,7 +410,7 @@ function execCheckedUnary(mutates vm Vm, x ir.Instr)
 		end 'fault'
 		return
 	end 'faulted'
-	vm.setNum(x.dst, n: result)
+	vm.setNum(x.requiredResult(), n: result)
 end 'execCheckedUnary'
 
 // execCarry is a carry instruction of its three words, by ir.evalCarry.
@@ -419,11 +419,11 @@ function execCarry(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let left = vm.num(f.argAt(start))
 	let right = vm.num(f.argAt(table.successor(start)))
 	let carryIn = vm.num(f.argAt(try start + 2 otherwise panic("interp: a carry past its arguments")))
-	vm.setNum(x.dst, n: ir.evalCarry(ir.carryOp(x), left: left, right: right, carryIn: carryIn))
+	vm.setNum(x.requiredResult(), n: ir.evalCarry(ir.carryOp(x), left: left, right: right, carryIn: carryIn))
 end 'execCarry'
 
 function execTrailingZeros(mutates vm Vm, x ir.Instr)
-	vm.setNum(x.dst, n: ir.evalTrailingZeros(vm.num(x.a)))
+	vm.setNum(x.requiredResult(), n: ir.evalTrailingZeros(vm.num(x.a)))
 end 'execTrailingZeros'
 
 function execGuard(mutates vm Vm, x ir.Instr)
@@ -436,7 +436,7 @@ function execAlloc(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let o = newRoom(vm, bytes: bytes, shape: vm.prog.places.shapeAt(m))
 	try giveBoxMap(vm, o: o, m: m, what: "an allocation")
 	if ir.allocHasDrop(x) then vm.nativeBoxes.insert(o, value: try ir.allocDrop(x) otherwise panic("interp: an allocation that has a drop names none"))
-	vm.setRef(x.dst, o: o)
+	vm.setRef(x.requiredResult(), o: o)
 end 'execAlloc'
 
 // execWhen schedules a behaviour, or makes the record of a posted message, which it gives (makePosted), or waits with the message of
@@ -470,7 +470,7 @@ end 'execDrop'
 
 function execCopy(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	if holdsVacant(vm, f: f, r: ir.copySrc(x)) 'vacant'
-		vm.setWords(x.dst, n: 0, w: 0)
+		vm.setWords(x.requiredResult(), n: 0, w: 0)
 		return
 	end 'vacant'
 	let o = try live(vm, o: vm.ref(ir.copySrc(x)), what: "a copy")
@@ -478,7 +478,7 @@ function execCopy(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let copy = try copyObject(vm, o: o, through: vm.num(ir.copySrc(x)), m: vm.prog.places.copyMapOf(t))
 	try giveCopyType(vm, o: copy, t: t, what: "a copy")
 	let key = keyOf(vm, f: f, r: ir.copySrc(x))
-	vm.setWords(x.dst, n: key, w: handleWord(copy))
+	vm.setWords(x.requiredResult(), n: key, w: handleWord(copy))
 end 'execCopy'
 
 function execDropSlot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -523,16 +523,16 @@ end 'handOver'
 function execMoveSlot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let c = slotCell(vm, slot: ir.moveSlotSlot(x))
 	if ir.moveSlotVacant(x) and vm.h.refOf(c) == 0 'nothing'
-		vm.setRef(x.dst, o: 0)
+		vm.setRef(x.requiredResult(), o: 0)
 		return
 	end 'nothing'
-	try moveOut(vm, f: f, c: c, dst: x.dst, through: 0, what: "a move out of the slot")
+	try moveOut(vm, f: f, c: c, dst: x.requiredResult(), through: 0, what: "a move out of the slot")
 end 'execMoveSlot'
 
 function execMoveAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let c = try target(vm, at: vm.regAt(ir.moveAtAddr(x)), what: "a move through an address")
-	if vm.h.narrow then _ = try movesWhole(vm, f: f, r: x.dst, c: c, placed: x.placed(), writes: false, what: "a move through an address")
-	try moveOut(vm, f: f, c: c, dst: x.dst, through: vm.num(ir.moveAtAddr(x)), what: "a move out of the place")
+	if vm.h.narrow then _ = try movesWhole(vm, f: f, r: x.requiredResult(), c: c, placed: x.placed(), writes: false, what: "a move through an address")
+	try moveOut(vm, f: f, c: c, dst: x.requiredResult(), through: vm.num(ir.moveAtAddr(x)), what: "a move out of the place")
 end 'execMoveAt'
 
 // execTakeAt gives the value that the register read from the place to the result, and leaves the place to the write that
@@ -547,7 +547,7 @@ function execTakeAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		throw violation(vm, kind: ownership, message: "{what}: {cellText(vm, c: c)} does not hold the value the register read")
 	end 'other'
 	if o == 0 and not holdsVacant(vm, f: f, r: src) then throw violation(vm, kind: movedUse, message: "{what}, which holds no value: it was moved out already or never assigned")
-	try handOver(vm, f: f, c: c, dst: x.dst, through: vm.num(ir.takeAtAddr(x)), what: what)
+	try handOver(vm, f: f, c: c, dst: x.requiredResult(), through: vm.num(ir.takeAtAddr(x)), what: what)
 	vm.h.cellWords.take(c)
 end 'execTakeAt'
 
@@ -773,7 +773,7 @@ function makeClosure(mutates vm Vm, f ir.IrFunction, x ir.Instr, start Count, co
 			copyFromReg(vm, c: c, src: r)
 		end 'scalar'
 	end 'captures'
-	vm.setRef(x.dst, o: o)
+	vm.setRef(x.requiredResult(), o: o)
 end 'makeClosure'
 
 // captureCell is the cell of the capture at index of the closure given.
@@ -786,14 +786,14 @@ end 'captureCell'
 function execFuncValue(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let fn = functionOf(vm, id: ir.funcValueCallee(f, x: x))
 	let o = staticClosure(vm, fn: fn)
-	vm.setRef(x.dst, o: o)
+	vm.setRef(x.requiredResult(), o: o)
 end 'execFuncValue'
 
 // execBodyValue is execFuncValue of a closure that captures nothing, of a body of the function that runs.
 function execBodyValue(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let body = madeBodyOf(vm, f: f, x: x)
 	let o = staticClosure(vm, fn: body)
-	vm.setRef(x.dst, o: o)
+	vm.setRef(x.requiredResult(), o: o)
 end 'execBodyValue'
 
 // madeBodyOf is the function that the body of the closure x makes or gives is, of the function that runs.
@@ -827,7 +827,7 @@ function execBox(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let o = newBox(vm, bytes: ast.ifaceBoxBytes, shape: wordShape)
 	setBoxTable(vm, o: o, index: indexOfTable(vm, t: ir.boxTable(f, x: x)))
 	try store(vm, f: f, c: boxedValue(vm, o: o), src: ir.boxValue(x), what: "the box of an interface value")
-	vm.setRef(x.dst, o: o)
+	vm.setRef(x.requiredResult(), o: o)
 end 'execBox'
 
 // frameRecord is the record of the frame box at index at of the frame that runs, of bytes bytes, whose cells are stamped: made the
@@ -867,7 +867,7 @@ function execFrameBox(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	try requireWrites(vm, f: f, src: src, c: c, owns: false, what: "a value that an interface value borrows")
 	raceCell(vm, c: c, write: true)
 	copyFromReg(vm, c: c, src: src)
-	vm.nameRecord(x.dst, o: o, version: version)
+	vm.nameRecord(x.requiredResult(), o: o, version: version)
 end 'execFrameBox'
 
 // heldWords are the number and the reference word of the value in the place c, which an interface value holds, as a read through
@@ -890,13 +890,13 @@ function execFrameCopy(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let through = vm.num(src)
 	let table = try tableOf(vm, o: from, through: through, what: what)
 	let held = boxedValue(vm, o: from)
-	let (n, r) = try heldWords(vm, dst: ReferenceDestination.register(x.dst), c: held, through: through, moves: false, what: what)
+	let (n, r) = try heldWords(vm, dst: ReferenceDestination.register(x.requiredResult()), c: held, through: through, moves: false, what: what)
 	// The source may be the box that is filled, so it is read before either word is stamped.
 	let (o, version) = renewFrameBox(vm, box: ir.frameCopyBox(x), index: table, stored: vm.h.refOf(held))
 	let c = boxedValue(vm, o: o)
 	raceCell(vm, c: c, write: true)
 	vm.h.cellWords.set(c, n: n, r: r, lent: true)
-	vm.nameRecord(x.dst, o: o, version: version)
+	vm.nameRecord(x.requiredResult(), o: o, version: version)
 end 'execFrameCopy'
 
 // execFrameArea gives the frame area of the frame that runs, a record of as many words as the tuple it holds the borrows
@@ -906,7 +906,7 @@ end 'execFrameCopy'
 function execFrameArea(mutates vm Vm, x ir.Instr)
 	let o = frameRecord(vm, at: ir.frameAreaBox(x), bytes: ir.frameAreaBytes(x), area: true)
 	let version = vm.h.nextVersion()
-	vm.nameRecord(x.dst, o: o, version: version)
+	vm.nameRecord(x.requiredResult(), o: o, version: version)
 end 'execFrameArea'
 
 // endFrameBoxes ends the frame boxes of the frame serial as it returns: each is marked freed without being a free of the
@@ -977,9 +977,9 @@ function execIsType(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let o = try live(vm, o: vm.ref(ir.isTypeSrc(x)), what: what)
 	let index = try tableOf(vm, o: o, through: vm.num(ir.isTypeSrc(x)), what: what)
 	if table.itemAt(vm.prog.tableTypes, at: index) == vm.prog.typeWordAt(ir.isTypeTy(f, x: x)) 'same'
-		vm.setNum(x.dst, n: 1)
+		vm.setNum(x.requiredResult(), n: 1)
 	end 'same' else 'other'
-		vm.setNum(x.dst, n: 0)
+		vm.setNum(x.requiredResult(), n: 0)
 	end 'other'
 end 'execIsType'
 

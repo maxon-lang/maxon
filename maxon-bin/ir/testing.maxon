@@ -246,13 +246,13 @@ function paramRegOf(mutates f IrFunction, param Count, form RegForm) returns Reg
 end 'paramRegOf'
 
 // signatureAsMade is the signature of a call through holder, a closure or an interface value, that passes args after it and takes the
-// result in dst, a register or noReg, each as f makes it.
-export function signatureAsMade(mutates f IrFunction, holder Reg, args RegList, dst Reg = noReg) returns FloatSignature
+// result in dst where it has one, each as f makes it.
+export function signatureAsMade(mutates f IrFunction, holder Reg, args RegList, dst CallDestination = CallDestination.discarded) returns FloatSignature
 	var forms = RegFormList from [f.formAt(holder)]
 	for r in args 'args'
 		forms.push(f.formAt(r))
 	end 'args'
-	let sig = signatureOfForms(forms, result: Representation.word if dst == noReg else f.holdsAt(dst), wide: f.wideArgs)
+	let sig = signatureOfForms(forms, result: f.holdsAt(dst.required()) if dst.hasValue() else Representation.word, wide: f.wideArgs)
 	return FloatSignature.make(table.noArgs, result: false, passes: sig)
 end 'signatureAsMade'
 
@@ -480,7 +480,7 @@ end 'regs2'
 // calledWith is what a call of target in block gives for its one argument, in a register of the kind.
 export function calledWith(mutates b Builder, block BlockID, target ast.FuncID, arg Reg, kind IrKind = IrKind.kindScalar) returns Reg
 	let given = b.f.newReg(kind)
-	let called = b.call(given, target: target, args: regs1(arg), area: noReg, err: noReg, sig: FloatSignature.words())
+	let called = b.call(CallDestination.received(given), target: target, args: regs1(arg), area: CallArea.none, err: CallError.none, sig: FloatSignature.words())
 	b.emit(block, i: called)
 	return given
 end 'calledWith'
@@ -539,8 +539,9 @@ export type BpFn
 
 	// callThrough appends to block a call through target, a closure, with args into dst, by the signature a lowering gives it.
 	export function callThrough(mutates self, block BlockID, target Reg, args RegList, dst Reg)
-		let sig = signatureAsMade(b.f, holder: target, args: args, dst: dst)
-		let call = b.callValueInstr(dst, target: target, args: args, sig: sig, owns: table.noArgs)
+		let out = CallDestination.received(dst)
+		let sig = signatureAsMade(b.f, holder: target, args: args, dst: out)
+		let call = b.callValueInstr(out, target: target, args: args, sig: sig, owns: table.noArgs)
 		b.emit(block, i: call)
 	end 'callThrough'
 
@@ -685,9 +686,9 @@ export type BpFn
 
 	// callFirstMethod calls the first method of the table of the interface value recv with the words args, which throws nothing and takes none
 	// of them, and gives dst; lends is whether it lends that.
-	export function callFirstMethod(mutates self, block BlockID, recv Reg, args RegList, dst Reg = noReg, lends bool = false)
+	export function callFirstMethod(mutates self, block BlockID, recv Reg, args RegList, dst CallDestination = CallDestination.discarded, lends bool = false)
 		let sig = signatureAsMade(b.f, holder: recv, args: args, dst: dst)
-		let call = b.callWitness(dst, conv: ReceiverConv.receiverLent, slot: 0, recv: recv, args: args, err: noReg, sig: sig, owns: table.noArgs, lends: lends)
+		let call = b.callWitness(dst, conv: ReceiverConv.receiverLent, slot: 0, recv: recv, args: args, err: CallError.none, sig: sig, owns: table.noArgs, lends: lends)
 		b.emit(block, i: call)
 	end 'callFirstMethod'
 
@@ -797,17 +798,17 @@ export type FnBuilder
 		return start
 	end 'pushArgs'
 
-	export function call(mutates self, callee ast.FuncID, args RegList, errReg Reg, form RegForm = RegForm.number) returns Reg
+	export function call(mutates self, callee ast.FuncID, args RegList, errReg CallError, form RegForm = RegForm.number) returns Reg
 		let dst = f.newFormReg(form)
 		let count = try args.count() as Reg otherwise panic("too many arguments")
 		let start = self.pushArgs(args)
 		let calleeAt = self.calleeIndex(callee)
-		self.emit(newCall(dst, callee: calleeAt, argsStart: start, argsCount: count, errReg: errReg, floatResult: false))
+		self.emit(newCall(CallDestination.received(dst), callee: calleeAt, argsStart: start, argsCount: count, errReg: errReg, floatResult: false))
 		return dst
 	end 'call'
 
 	// callWithConstant calls callee with a constant of the value, and is what it gives.
-	export function callWithConstant(mutates self, callee ast.FuncID, value Word, errReg Reg) returns Reg
+	export function callWithConstant(mutates self, callee ast.FuncID, value Word, errReg CallError) returns Reg
 		let argument = self.constant(value)
 		return self.call(callee, args: regs1(argument), errReg: errReg)
 	end 'callWithConstant'

@@ -221,7 +221,7 @@ export type Cse
 		var next = Array.filled(f.instrs.count(), value: noEntry) as Array with Count
 		for k in 0 upto f.instrs.count() 'addresses'
 			let x = f.instrAt(k).clone()
-			if x.op != ir.Opcode.opElemAddrAt or editor.isRemoved(k) or table.itemAt(reads, at: ir.regIndex(x.dst)) == 0 then continue 'addresses'
+			if x.op != ir.Opcode.opElemAddrAt or editor.isRemoved(k) or table.itemAt(reads, at: ir.regIndex(x.requiredResult())) == 0 then continue 'addresses'
 			let hash = self.computationHash(f, x: x)
 			if let before = try last.get(hash) 'linked'
 				table.setItemAt(next, at: before, value: table.successor(k))
@@ -238,7 +238,7 @@ export type Cse
 			while at != noEntry 'twins'
 				let twin = table.predecessor(at)
 				if self.runsBefore(f, first: twin, k: k, analysis: analysis) and self.sameComputation(f, a: f.instrAt(twin), b: f.instrAt(k)) 'named'
-					f.debug.get(i).reg = ir.DebugRegister.held(f.instrAt(twin).dst)
+					f.debug.get(i).reg = ir.DebugRegister.held(f.instrAt(twin).requiredResult())
 					break 'twins'
 				end 'named'
 				at = table.itemAt(next, at: twin)
@@ -277,8 +277,8 @@ export type Cse
 
 	// runsBefore is whether every path to the address that the instruction k makes runs the one that first makes.
 	function runsBefore(f ir.IrFunction, first Count, k Count, analysis Analysis) returns bool
-		let above = analysis.flow.defs.segAt(ir.regIndex(f.instrAt(first).dst))
-		let below = analysis.flow.defs.segAt(ir.regIndex(f.instrAt(k).dst))
+		let above = analysis.flow.defs.segAt(ir.regIndex(f.instrAt(first).requiredResult()))
+		let below = analysis.flow.defs.segAt(ir.regIndex(f.instrAt(k).requiredResult()))
 		if above == below then return first < k
 		return analysis.flow.graph.reachedAt(below) and analysis.flow.graph.reachedAt(above) and analysis.flow.graph.dominates(above, b: below)
 	end 'runsBefore'
@@ -289,8 +289,8 @@ export type Cse
 		ir.resetWords(constantValue, n: f.regs.count())
 		for k in 0 upto f.instrs.count() 'instrs'
 			if f.instrs.get(k).op == ir.Opcode.opConst 'const'
-				try constant.set(ir.regIndex(f.instrs.get(k).dst), value: true) otherwise panic("constant: index out of range")
-				try constantValue.set(ir.regIndex(f.instrs.get(k).dst), value: ir.constValue(f.instrs.get(k))) otherwise panic("constantValue: index out of range")
+				try constant.set(ir.regIndex(f.instrs.get(k).requiredResult()), value: true) otherwise panic("constant: index out of range")
+				try constantValue.set(ir.regIndex(f.instrs.get(k).requiredResult()), value: ir.constValue(f.instrs.get(k))) otherwise panic("constantValue: index out of range")
 			end 'const'
 		end 'instrs'
 	end 'findConstants'
@@ -301,7 +301,7 @@ export type Cse
 		ir.countReads(f, counts: reads, scratch: regs)
 		table.resetCounts(foldedAt, n: f.regs.count())
 		for k in 0 upto f.instrs.count() 'instrs'
-			if foldsIntoAccess(f, flow: analysis.flow, reads: reads, k: k, arch: arch) then table.setItemAt(foldedAt, at: ir.regIndex(f.instrAt(k).dst), value: table.successor(k))
+			if foldsIntoAccess(f, flow: analysis.flow, reads: reads, k: k, arch: arch) then table.setItemAt(foldedAt, at: ir.regIndex(f.instrAt(k).requiredResult()), value: table.successor(k))
 		end 'instrs'
 	end 'findFolded'
 
@@ -347,7 +347,7 @@ export type Cse
 	// operands are compared there.
 	function sameComputation(f ir.IrFunction, a ir.Instr, b ir.Instr) returns bool
 		if a.op != b.op or keySub(a) != keySub(b) or ir.computingFlags(a) != ir.computingFlags(b) or a.imm != b.imm or keyStride(a) != keyStride(b) then return false
-		if ir.hasResult(a) and ir.hasResult(b) and f.holdsAt(a.dst) != f.holdsAt(b.dst) then return false
+		if ir.hasResult(a) and ir.hasResult(b) and f.holdsAt(a.requiredResult()) != f.holdsAt(b.requiredResult()) then return false
 		let (aStart, aCount) = try ir.instrPool(a) otherwise 'fields'
 			if let third = try ir.instrThirdRead(a) 'third'
 				let other = try ir.instrThirdRead(b) otherwise panic("opt: two instructions of one operation, one of which reads no third register")
@@ -589,7 +589,7 @@ export type Cse
 				continue 'instrs'
 			end 'clobber'
 			if not standsAside(m) then self.stir()
-			if not keyed(m) or (ir.hasResult(f.instrAt(k)) and self.isFolded(f.instrAt(k).dst)) 'unmerged'
+			if not keyed(m) or (ir.hasResult(f.instrAt(k)) and self.isFolded(f.instrAt(k).requiredResult())) 'unmerged'
 				if not mayStandBetween(m) then overwritable.clear()
 				continue 'instrs'
 			end 'unmerged'
@@ -601,7 +601,7 @@ export type Cse
 					memory(spot, _) gives spot.beyondElements(f, defs: analysis.flow.defs)
 				end 'reading'
 				seen = w if beyond else v
-			end 'readVersion' else if ir.hasResult(f.instrAt(k)) and ir.isVectorKind(f.kindAt(f.instrAt(k).dst)) 'vectorVersion'
+			end 'readVersion' else if ir.hasResult(f.instrAt(k)) and ir.isVectorKind(f.kindAt(f.instrAt(k).requiredResult())) 'vectorVersion'
 				// A vector cannot cross a call (E5900), so tie it to the clobber version.
 				seen = v
 			end 'vectorVersion'
@@ -616,8 +616,7 @@ export type Cse
 				joinPlaces(f, into: into, k: k)
 				editor.remove(k)
 				merged = table.successor(merged)
-				if ir.hasResult(f.instrAt(k)) 'value'
-					let dst = f.instrAt(k).dst
+				if let dst = try ir.instrDef(f.instrAt(k)) 'value'
 					let kept = spotWord(f.instrAt(into))
 					try repl.set(ir.regIndex(dst), value: kept) otherwise panic("repl: index out of range")
 					f.lengthen(kept)
@@ -830,11 +829,11 @@ export type Cse
 	// decideCompare makes the comparison x, which the walk is at, known where what the path decided of a comparison of the same
 	// operands decides it.
 	function decideCompare(mutates self, f ir.IrFunction, x ir.Instr, analysis Analysis)
-		if table.itemAt(known, at: ir.regIndex(x.dst)) != Decided.unknown then return
+		if table.itemAt(known, at: ir.regIndex(x.requiredResult())) != Decided.unknown then return
 		let said = self.decidedOnPath(f, x: x, analysis: analysis)
 		if said == Decided.unknown then return
-		table.setItemAt(known, at: ir.regIndex(x.dst), value: said)
-		learned.push(x.dst)
+		table.setItemAt(known, at: ir.regIndex(x.requiredResult()), value: said)
+		learned.push(x.requiredResult())
 		decided = table.successor(decided)
 	end 'decideCompare'
 
@@ -856,7 +855,7 @@ export type Cse
 	// decidedAs is what the path decided of the comparison x through the comparison `how` of x's operands, swapped
 	// where swapped says so, where the table holds one and a branch on the path decided it.
 	function decidedAs(mutates self, f ir.IrFunction, x ir.Instr, how ir.CmpOp, swapped bool, analysis Analysis) returns Decided
-		probe.dst = x.dst
+		probe.replaceResult(x.requiredResult())
 		probe.setSub(ir.cmpOpCode(how))
 		probe.flags = x.flags
 		probe.a = x.b if swapped else x.a
@@ -864,7 +863,7 @@ export type Cse
 		let earlier = self.lookupAt(f, x: probe, reading: Reading.computation, v: noVersion, analysis: analysis)
 		if earlier == noEntry then return Decided.unknown
 		let k = table.predecessor(table.itemAt(slotInstr, at: table.predecessor(earlier)))
-		let said = table.itemAt(known, at: ir.regIndex(f.instrAt(k).dst))
+		let said = table.itemAt(known, at: ir.regIndex(f.instrAt(k).requiredResult()))
 		if said == Decided.unknown then return Decided.unknown
 		pathFact.describe(f.instrAt(k), isConst: constant, values: constantValue)
 		return implied(asked, fact: pathFact, holds: said == Decided.holds)
@@ -982,8 +981,8 @@ end 'Cse'
 
 function compatibleAccess(f ir.IrFunction, a ir.Instr, x ir.Instr) returns bool
 	if plainStore(x) then return true
-	if plainStore(a) then return f.kindAt(x.dst) == ir.IrKind.kindScalar and f.holdsAt(storedValue(a)) == f.holdsAt(x.dst)
-	if f.formAt(a.dst) != f.formAt(x.dst) or ir.computingFlags(a) != ir.computingFlags(x) then return false
+	if plainStore(a) then return f.kindAt(x.requiredResult()) == ir.IrKind.kindScalar and f.holdsAt(storedValue(a)) == f.holdsAt(x.requiredResult())
+	if f.formAt(a.requiredResult()) != f.formAt(x.requiredResult()) or ir.computingFlags(a) != ir.computingFlags(x) then return false
 	return a.op == x.op or (readsPlace(a) and readsPlace(x))
 end 'compatibleAccess'
 
@@ -1003,7 +1002,7 @@ end 'foldSpot'
 
 // spotWord is the register that holds what the spot of x, a read or a plain store, holds after it.
 function spotWord(x ir.Instr) returns ir.Reg
-	return storedValue(x) if plainStore(x) else x.dst
+	return storedValue(x) if plainStore(x) else x.requiredResult()
 end 'spotWord'
 
 // isDrop is whether made, the store or the drop plus 1 that made a version, is the drop of a register.

@@ -215,7 +215,7 @@ type CallExpander
 		if f.lazyRegions.count() == 0 then return entered
 		table.resetCounts(regionOf, n: f.regs.count())
 		for k in 0 upto f.instrs.count() 'args'
-			if f.instrs.get(k).op == ir.Opcode.opLazyArg then try regionOf.set(ir.regIndex(f.instrs.get(k).dst), value: table.successor(ir.lazyArgRegion(f.instrs.get(k)))) otherwise panic("regionOf: index out of range")
+			if f.instrs.get(k).op == ir.Opcode.opLazyArg then try regionOf.set(ir.regIndex(f.instrs.get(k).requiredResult()), value: table.successor(ir.lazyArgRegion(f.instrs.get(k)))) otherwise panic("regionOf: index out of range")
 		end 'args'
 		if f.keepsSpans then anchors.begin(f)
 		copyMap.clear()
@@ -251,8 +251,7 @@ type CallExpander
 			var r = self.regionOfParam(f, call: call, param: param)
 			if params.contains(param) then r = self.copyRegion(f, r: r)
 			let region = f.lazyRegionAt(r)
-			let value = CopyName.given(region.value) if region.hasValue() else CopyName.fresh
-			entries.insert(k, value: LazyEntry.make(region.entry, exit: region.exit, value: value))
+			entries.insert(k, value: LazyEntry.make(region.entry, exit: region.exit, value: CopyName.given(region.value)))
 			live.reach(region.entry)
 			self.claimReleases(callee, read: k, number: regions.count(), readOf: readOf, p: p, ms: ms)
 			params.push(param)
@@ -309,7 +308,7 @@ type CallExpander
 			let b = try walk.take(f) otherwise break 'blocks'
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 				if f.instrAt(k).op != ir.Opcode.opLazyArg then continue 'instrs'
-				let arg = f.instrAt(k).dst
+				let arg = f.instrAt(k).requiredResult()
 				let nested = table.predecessor(table.itemAt(regionOf, at: ir.regIndex(arg)))
 				args.push(arg)
 				regions.push(nested)
@@ -412,7 +411,7 @@ type CallExpander
 		for k in 0 upto callee.instrs.count() 'reads'
 			if callee.instrAt(k).op != ir.Opcode.opLazyRead then continue 'reads'
 			let value = entered.expect(at, what: "the call of a lazy read").expect(k, what: "a lazy read").value.clone()
-			table.setItemAt(splicer.names, at: ir.regIndex(callee.instrAt(k).dst), value: value)
+			table.setItemAt(splicer.names, at: ir.regIndex(callee.instrAt(k).requiredResult()), value: value)
 		end 'reads'
 		// Each block of the callee is copied as a run of blocks, one more for each read and release in it.
 		var firstOf as Array with Count

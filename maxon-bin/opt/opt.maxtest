@@ -131,7 +131,7 @@ end 'emitCompare'
 // comparedReg appends the comparison x op y of f, of words or of floats, and gives its register.
 function comparedReg(mutates f ir.IrFunction, op ir.CmpOp, x ir.Reg, y ir.Reg, floats bool) returns ir.Reg
 	let at = emitCompare(f, op: op, x: x, y: y, floats: floats)
-	return f.instrAt(at).dst
+	return f.instrAt(at).requiredResult()
 end 'comparedReg'
 
 // expectOpposite says that the test at is rewritten to the comparison of x and y that op names, of words or of floats.
@@ -140,7 +140,7 @@ function expectOpposite(mutates f ir.IrFunction, defs ir.Defs, at Count, op ir.C
 	if not rewriteCompareTest(f, at: at, defs: defs, out: out) or not out.kind.isInstruction() then panic("{label}: it is not rewritten to an instruction")
 	let made = out.instr
 	let want = ir.Opcode.opFCmp if floats else ir.Opcode.opCmp
-	if out.pre.count() != 0 or made.op != want or made.dst != f.instrAt(at).dst 'shape'
+	if out.pre.count() != 0 or made.op != want or made.requiredResult() != f.instrAt(at).requiredResult() 'shape'
 		panic("{label}: it is not rewritten to one comparison of its own register")
 	end 'shape'
 	if floats 'floats'
@@ -191,7 +191,7 @@ test 'a test of a comparison is the comparison or its opposite'
 	let lessBelowOne = emitCompare(f, op: ir.CmpOp.cmpLt, x: less, y: one, floats: false)
 	let notOfLess = emitNot(f, src: less)
 	let notOfX = emitNot(f, src: x)
-	let negatedX = f.instrAt(notOfX).dst
+	let negatedX = f.instrAt(notOfX).requiredResult()
 	let negatedXIsNotZero = emitCompare(f, op: ir.CmpOp.cmpNe, x: negatedX, y: zero, floats: false)
 	let negatedXXorOne = emitBin(f, op: ir.BinOp.binXor, left: negatedX, right: one, unsigned: false, fail: ir.noBlock)
 	let flow = oneBlockFlow(f, ret: x)
@@ -265,7 +265,7 @@ function expectDisplaced(mutates f ir.IrFunction, defs ir.Defs, at Count, index 
 	let out = expectRewrittenToInstr(f, defs: defs, at: at, label: label)
 	let x = out.instr
 	let was = f.instrAt(at)
-	if out.pre.count() != 0 or x.op != was.op or x.dst != was.dst or x.a != was.a or x.b != index or x.sub() != was.sub() or x.flags != was.flags or x.place() != was.place() or x.imm != want 'shape'
+	if out.pre.count() != 0 or x.op != was.op or x.resultBits != was.resultBits or x.a != was.a or x.b != index or x.sub() != was.sub() or x.flags != was.flags or x.place() != was.place() or x.imm != want 'shape'
 		panic("{label}: it is not rewritten to the access at %{index} with the displacement {want}")
 	end 'shape'
 end 'expectDisplaced'
@@ -284,12 +284,12 @@ test 'an element access at an index that is a register and a constant takes the 
 	let minus = emitBin(f, op: ir.BinOp.binSub, left: i, right: three, unsigned: true, fail: ir.noBlock)
 	let checkedSum = emitBin(f, op: ir.BinOp.binAdd, left: i, right: three, unsigned: false, fail: fail)
 	let far = emitBin(f, op: ir.BinOp.binAdd, left: i, right: past, unsigned: true, fail: ir.noBlock)
-	let plusReg = f.instrAt(plus).dst
-	let minusReg = f.instrAt(minus).dst
-	let checkedReg = f.instrAt(checkedSum).dst
-	let farReg = f.instrAt(far).dst
+	let plusReg = f.instrAt(plus).requiredResult()
+	let minusReg = f.instrAt(minus).requiredResult()
+	let checkedReg = f.instrAt(checkedSum).requiredResult()
+	let farReg = f.instrAt(far).requiredResult()
 	let twice = emitBin(f, op: ir.BinOp.binAdd, left: plusReg, right: three, unsigned: true, fail: ir.noBlock)
-	let twiceReg = f.instrAt(twice).dst
+	let twiceReg = f.instrAt(twice).requiredResult()
 	// A counter added to itself, which is a sum of a sum.
 	let counter = f.newReg(ir.IrKind.kindScalar)
 	_ = emitTo(f, x: ir.newBin(counter, op: ir.BinOp.binAdd, left: counter, right: three, unsigned: true, fail: ir.noBlock))
@@ -1503,7 +1503,7 @@ end 'sums with constants take one shape'
 // binReg appends the operation op of left and right to f and gives the register it defines.
 function binReg(mutates f ir.IrFunction, op ir.BinOp, left ir.Reg, right ir.Reg, unsigned bool, fail ir.BlockID) returns ir.Reg
 	let at = emitBin(f, op: op, left: left, right: right, unsigned: unsigned, fail: fail)
-	return f.instrAt(at).dst
+	return f.instrAt(at).requiredResult()
 end 'binReg'
 
 // expectWithConstant holds the instruction at of f to be rewritten to the unchecked operation op of x and a new constant
@@ -1511,11 +1511,11 @@ end 'binReg'
 function expectWithConstant(mutates f ir.IrFunction, defs ir.Defs, at Count, op ir.BinOp, x ir.Reg, want ir.Word, label String)
 	let regs = f.regs.count()
 	let out = expectRewrittenToInstr(f, defs: defs, at: at, label: label)
-	if out.pre.count() != 1 or ir.constValue(out.pre.get(0)) != want or out.pre.get(0).dst != ir.regOf(regs) 'pre'
+	if out.pre.count() != 1 or ir.constValue(out.pre.get(0)) != want or out.pre.get(0).requiredResult() != ir.regOf(regs) 'pre'
 		panic("{label}: the constant is not a new const {want}")
 	end 'pre'
 	let made = out.instr
-	if made.op != ir.Opcode.opBin or ir.binOp(made) != op or ir.binLeft(made) != x or ir.binRight(made) != ir.regOf(regs) or ir.binHasFail(made) or made.dst != f.instrAt(at).dst 'made'
+	if made.op != ir.Opcode.opBin or ir.binOp(made) != op or ir.binLeft(made) != x or ir.binRight(made) != ir.regOf(regs) or ir.binHasFail(made) or made.requiredResult() != f.instrAt(at).requiredResult() 'made'
 		panic("{label}: it is not rewritten to x {ir.binOpText(op)} {want}")
 	end 'made'
 end 'expectWithConstant'
@@ -1536,7 +1536,7 @@ function foldedLiteralReads(mutates p ast.Project, at ir.Word, unread bool, labe
 		let start = ir.regOf(b.b.f.args.count())
 		b.b.f.args.push(text)
 		b.b.f.args.push(one)
-		b.b.emit(entry, i: ir.newCallRuntime(ir.noReg, symbol: ir.Rt.rtStrByteAt, argsStart: start, argsCount: ir.regOf(2), routine: ir.noRoutine, proven: false, ownedResult: false))
+		b.b.emit(entry, i: ir.newCallRuntime(ir.CallDestination.discarded, symbol: ir.Rt.rtStrByteAt, argsStart: start, argsCount: ir.regOf(2), routine: ir.noRoutine, proven: false, ownedResult: false))
 		result = b.konst(entry, value: 0)
 	end 'unread' else 'reads'
 		let index = b.konst(entry, value: at)
@@ -1698,7 +1698,7 @@ test 'each copy of an unrolled call of a value keeps what it says of its argumen
 	// Sets of more places than a word names, whose words are the function's.
 	let floats = table.withArg(table.noArgs, place: 1, places: 70, wide: loop.bp.b.f.wideArgs)
 	let owns = table.withArg(table.noArgs, place: 69, places: 70, wide: loop.bp.b.f.wideArgs)
-	let calling = loop.bp.b.callValueInstr(ir.noReg, target: loop.x, args: ir.regs1(loop.x), sig: ir.FloatSignature.make(floats, result: false), owns: owns)
+	let calling = loop.bp.b.callValueInstr(ir.CallDestination.discarded, target: loop.x, args: ir.regs1(loop.x), sig: ir.FloatSignature.make(floats, result: false), owns: owns)
 	loop.bp.b.emit(loop.body, i: calling)
 	let f = loop.unrolled()
 	var copies = 0 as Count
