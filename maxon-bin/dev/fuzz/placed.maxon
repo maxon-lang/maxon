@@ -68,17 +68,6 @@ enum PlacedHeld
 	lent = "held in a local that is lent to a call first"
 end 'PlacedHeld'
 
-// PlacedWidth is the type of a field of a value, by the bytes it takes: eight, four, two, one, and a bool.
-enum PlacedWidth
-	wide = "Wide"
-	quad = "Quad"
-	half = "Half"
-	narrow = "Byte"
-	flag = "bool"
-end 'PlacedWidth'
-
-typealias PlacedWidths = Array with PlacedWidth
-
 // PlacedTake is how an element is taken out of an array.
 enum PlacedTake
 	popped = "pop()"
@@ -107,12 +96,6 @@ typealias PlacedCells = Array with PlacedCell
 // placedCellsEach is how many cells a seed's program holds.
 let placedCellsEach = 4 as Count
 
-// placedSizes are the sizes in words of the values, of which a case draws one.
-let placedSizes = [1 as Count, 2, 3, 4, 5, 8, 9, 12, 17]
-
-// A value is made of a number below placedNumbers, shifted by one of these so that no two values of a case are alike.
-let placedNumbers = 1000000 as Count
-
 let placedFirstShift = 1 as Count
 
 let placedGivenShift = 111 as Count
@@ -129,20 +112,6 @@ let placedTurnsOfLoop = 3 as Count
 // placedElements are how many elements a caller puts in the array that a method takes from, which takes at most three calls.
 let placedElements = 4 as Count
 
-// A failure is thrown for a number from placedLimit up.
-let placedLimit = 500 as Count
-
-let placedPassing = 7 as Count
-
-let placedFailing = 900 as Count
-
-let placedGuardedPercent = 75 as Count
-
-// pastNumber is the number by more than n.
-function pastNumber(n Count, by Count) returns Count
-	return try n + by otherwise panic("fuzz: a number past memory")
-end 'pastNumber'
-
 function placedCells() returns PlacedCells
 	var out = PlacedCells.create(0)
 	for source in PlacedSource.allCases 'sources'
@@ -155,49 +124,15 @@ function placedCells() returns PlacedCells
 	return out
 end 'placedCells'
 
-// placedTurnCells are the cells that a program of the turn holds: the turn takes a group of placedCellsEach slots, whose cells lie far from
-// each other.
+// placedTurnCells are the cells that a program of the turn holds.
 function placedTurnCells(turn Count) returns TurnCells
 	let cells = placedCells()
-	let groups = cells.count() / placedCellsEach
-	let first = try placeInTurn(turn, count: groups) * placedCellsEach otherwise panic("fuzz: a slot past memory")
 	var out = TurnCells.create(0)
-	for slot in first upto pastNumber(first, by: placedCellsEach) 'slots'
-		out.push(TurnCell.ofPlaced(table.itemAt(cells, at: steppedBy(slot, stride: strideOf(cells.count()), count: cells.count())).clone()))
-	end 'slots'
+	for place in groupInTurn(turn, count: cells.count(), each: placedCellsEach) 'places'
+		out.push(TurnCell.ofPlaced(table.itemAt(cells, at: place).clone()))
+	end 'places'
 	return out
 end 'placedTurnCells'
-
-// placedFillings are the ways that a whole word is filled.
-function placedFillings() returns Array with PlacedWidths
-	var out = [[PlacedWidth.wide] as PlacedWidths]
-	out.push([PlacedWidth.quad, PlacedWidth.quad])
-	out.push([PlacedWidth.quad, PlacedWidth.half, PlacedWidth.narrow, PlacedWidth.flag])
-	out.push([PlacedWidth.half, PlacedWidth.half, PlacedWidth.half, PlacedWidth.half])
-	out.push([PlacedWidth.half, PlacedWidth.narrow, PlacedWidth.flag, PlacedWidth.quad])
-	out.push([PlacedWidth.narrow, PlacedWidth.flag, PlacedWidth.narrow, PlacedWidth.flag, PlacedWidth.half, PlacedWidth.half])
-	return out
-end 'placedFillings'
-
-// placedFields are the fields of a value of words words, whose last word may be filled in part.
-function placedFields(mutates rng Rand, words Count, tuple bool) returns PlacedWidths
-	let fillings = placedFillings()
-	var out = PlacedWidths.create(0)
-	for word in 0 upto words 'words'
-		let last = table.successor(word) == words
-		if last and rng.chance(25) 'part'
-			out.push(chosen(rng, from: [PlacedWidth.quad, PlacedWidth.narrow, PlacedWidth.flag]))
-		end 'part' else 'whole'
-			out.append(table.itemAt(fillings, at: rng.pick(fillings.count())).clone())
-		end 'whole'
-	end 'words'
-	// A tuple has two elements at least, which share the word of a value of one.
-	if tuple and out.count() == 1 'alone'
-		if table.itemAt(out, at: 0) == PlacedWidth.wide then return [PlacedWidth.quad, PlacedWidth.quad]
-		out.push(PlacedWidth.flag)
-	end 'alone'
-	return out
-end 'placedFields'
 
 // PlacedValue is a value as a method makes it: the statements before the one that takes it, and its expression there.
 type PlacedValue
@@ -224,220 +159,44 @@ end 'PlacedNames'
 // PlacedText writes the declarations and the body of a cell, named after the case's helper.
 type PlacedText
 	var cell as PlacedCell
-	var helper as String
-	var rng as Rand
-	var fields as PlacedWidths
-	var tuple as bool
+	var shape as FrameValue
+	var draws as FrameDraws
 	// holderBoxed is whether the record that a case assigns a field of or that keeps the local record is a box, fromField
 	// whether a clone is of a field of a record, and paired whether a returned record is returned in a tuple.
 	var holderBoxed as bool
 	var fromField as bool
 	var paired as bool
-	var drawn as StringList
 
 	static function of(cell PlacedCell, parts Count, helper String) returns PlacedText
-		var rng = Rand.new(parts)
-		let words = chosen(rng, from: placedSizes)
+		var draws = FrameDraws.of(parts)
+		let words = chosen(draws.rng, from: frameSizes)
 		let tuple = match cell.source 'source'
 			tupled gives true
 			built gives false
 			cloned or
-			taken gives rng.chance(50)
+			taken gives draws.rng.chance(50)
 		end 'source'
-		let fields = placedFields(rng, words: words, tuple: tuple)
-		let holderBoxed = rng.chance(50)
-		let fromField = cell.source == PlacedSource.cloned and rng.chance(50)
-		let paired = cell.keeper == PlacedKeeper.returned and cell.beside != PlacedBeside.thrown and rng.chance(33)
-		var out = PlacedText{cell: cell.clone(), helper: helper.clone(), rng: rng, fields: fields, tuple: tuple, holderBoxed: holderBoxed, fromField: fromField, paired: paired, drawn: StringList.create(0)}
-		out.note("of {words} words")
-		out.note("a tuple" if tuple else "a record")
-		if cell.source == PlacedSource.cloned then out.note("cloned from a field" if fromField else "cloned from a value")
-		if cell.keeper == PlacedKeeper.assigned then out.note("assigned in a box" if holderBoxed else "assigned in a local")
-		if cell.keeper == PlacedKeeper.nested then out.note("nested in a box" if holderBoxed else "nested in a record in place")
-		if paired then out.note("returned in a tuple")
-		return out
+		let fields = frameFields(draws.rng, words: words, tuple: tuple)
+		let holderBoxed = draws.rng.chance(50)
+		let fromField = cell.source == PlacedSource.cloned and draws.rng.chance(50)
+		let paired = cell.keeper == PlacedKeeper.returned and cell.beside != PlacedBeside.thrown and draws.rng.chance(33)
+		draws.note("of {words} words")
+		draws.note("a tuple" if tuple else "a record")
+		if cell.source == PlacedSource.cloned then draws.note("cloned from a field" if fromField else "cloned from a value")
+		if cell.keeper == PlacedKeeper.assigned then draws.note("assigned in a box" if holderBoxed else "assigned in a local")
+		if cell.keeper == PlacedKeeper.nested then draws.note("nested in a box" if holderBoxed else "nested in a record in place")
+		if paired then draws.note("returned in a tuple")
+		let shape = FrameValue.make(helper, fields: fields, tuple: tuple)
+		return PlacedText{cell: cell.clone(), shape: shape, draws: draws, holderBoxed: holderBoxed, fromField: fromField, paired: paired}
 	end 'of'
 
-	function note(mutates self, said String)
-		let tag = "[{said}]"
-		if not drawn.contains(tag) then drawn.push(tag)
-	end 'note'
-
-	// noted draws whether to write what said names, and notes which.
-	function noted(mutates self, said String, otherwise String) returns bool
-		let yes = self.rng.chance(50)
-		self.note(said.clone() if yes else otherwise.clone())
-		return yes
-	end 'noted'
-
-	function valueType() returns String
-		return "{helper}Val"
-	end 'valueType'
-
-	function keepType() returns String
-		return "{helper}Keep"
-	end 'keepType'
-
-	function boxType() returns String
-		return "{helper}Box"
-	end 'boxType'
-
 	function outerType() returns String
-		return "{helper}Outer"
+		return "{shape.helper}Outer"
 	end 'outerType'
 
 	function listType() returns String
-		return "{helper}List"
+		return "{shape.helper}List"
 	end 'listType'
-
-	function numberType() returns String
-		return "{helper}Num"
-	end 'numberType'
-
-	function faultType() returns String
-		return "{helper}Fault"
-	end 'faultType'
-
-	function checkedName() returns String
-		return "{helper}Checked"
-	end 'checkedName'
-
-	function typeOf(width PlacedWidth) returns String
-		return "bool" if width == PlacedWidth.flag else "{helper}{width.rawValue}"
-	end 'typeOf'
-
-	// fieldOf is the value of the field at at in a value made of the number n.
-	function fieldOf(at Count, n String) returns String
-		return match table.itemAt(fields, at: at) 'width'
-			wide gives "{n} * 999983 + {at}"
-			quad gives "({n} * 40009 + {at}) {kwMod} 4294967295"
-			half gives "({n} * 251 + {at}) {kwMod} 65536"
-			narrow gives "({n} * 7 + {at}) {kwMod} 200"
-			flag gives "({n} + {at}) {kwMod} 2 == 0"
-		end 'width'
-	end 'fieldOf'
-
-	// turnedField is the value of the field at at of a value made of another, whose fields read names: of the next field of its
-	// width, changed.
-	function turnedField(at Count, read String) returns String
-		let width = table.itemAt(fields, at: at)
-		var from = at
-		for step in 1 to fields.count() 'steps'
-			let next = try (at + step) mod fields.count() otherwise panic("fuzz: a value of no field")
-			if table.itemAt(fields, at: next) != width then continue 'steps'
-			from = next
-			break 'steps'
-		end 'steps'
-		let old = "{read}{from}"
-		return match width 'width'
-			wide gives "({old} + 1) {kwMod} 1000000000000"
-			quad gives "({old} + 1) {kwMod} 4294967295"
-			half gives "({old} + 1) {kwMod} 65536"
-			narrow gives "({old} + 1) {kwMod} 200"
-			flag gives "{kwNot} {old}"
-		end 'width'
-	end 'turnedField'
-
-	function shifted(shift Count) returns String
-		return "((n + {shift}) {kwMod} {placedNumbers})"
-	end 'shifted'
-
-	// fieldName is the name of the field at at as a read of a value writes it.
-	function fieldName(at Count) returns String
-		return "{at}" if tuple else "f{at}"
-	end 'fieldName'
-
-	// made is the expression of the value of the number n, outside the source that a case tests.
-	function made(n String) returns String
-		return "{helper}Make({n})" if tuple else "{self.valueType()}.of({n})"
-	end 'made'
-
-	function textOf(e String) returns String
-		return "{helper}Text({e})" if tuple else "{e}.text()"
-	end 'textOf'
-
-	// shownParts is the text of a String literal that interpolates each of names.
-	function shownParts(names StringList) returns String
-		var out = StringList.create(0)
-		for name in names 'names'
-			out.push(braced(name))
-		end 'names'
-		return out.joined(separator: " ")
-	end 'shownParts'
-
-	// valuesOf is each field of a value of the number n.
-	function valuesOf(n String) returns StringList
-		var out = StringList.create(0)
-		for at in 0 upto fields.count() 'fields'
-			out.push(self.fieldOf(at, n: n))
-		end 'fields'
-		return out
-	end 'valuesOf'
-
-	function turnedValues(read String) returns StringList
-		var out = StringList.create(0)
-		for at in 0 upto fields.count() 'fields'
-			out.push(self.turnedField(at, read: read))
-		end 'fields'
-		return out
-	end 'turnedValues'
-
-	function tupleOf(values StringList) returns String
-		return "({values.joined(separator: ", ")})"
-	end 'tupleOf'
-
-	function literalOf(values StringList) returns String
-		var given = StringList.create(0)
-		for (at, value) in values.enumerated() 'values'
-			given.push("f{at}: {value}")
-		end 'values'
-		return "Self{braced(given.joined(separator: ", "))}"
-	end 'literalOf'
-
-	function numberParameter() returns String
-		return "n {self.numberType()}"
-	end 'numberParameter'
-
-	// destructured declares a local of each field of the tuple read.
-	function destructured(prefix String, read String) returns String
-		return "{kwLet} {self.tupleOf(placedNames(prefix, count: fields.count()))} = {read}.clone()"
-	end 'destructured'
-
-	function valueDeclared() returns Blocks
-		var types = StringList.create(0)
-		for width in PlacedWidth.allCases 'widths'
-			if width != PlacedWidth.flag and fields.contains(width) then types.push(self.typeOf(width))
-		end 'widths'
-		var aliases = [aliased(self.numberType(), to: "int(0 {kwTo} {placedNumbers})")] as StringList
-		for width in PlacedWidth.allCases 'aliases'
-			if not types.contains(self.typeOf(width)) then continue 'aliases'
-			let bound = match width 'width'
-				wide gives "1000000000000"
-				quad gives "4294967295"
-				half gives "65535"
-				narrow gives "200"
-				flag gives panic("fuzz: a bool has no range")
-			end 'width'
-			aliases.push(aliased(self.typeOf(width), to: "int(0 {kwTo} {bound})"))
-		end 'aliases'
-		if tuple 'tuple'
-			var parts = StringList.create(0)
-			for width in fields 'parts'
-				parts.push(self.typeOf(width))
-			end 'parts'
-			aliases.push(aliased(self.valueType(), to: self.tupleOf(parts)))
-			let make = method("{kwFunction} {helper}Make({self.numberParameter()}) {kwReturns} {self.valueType()}", name: "{helper}Make", body: ["{kwReturn} {self.tupleOf(self.valuesOf("n"))}"])
-			let text = method("{kwFunction} {helper}Text(v {self.valueType()}) {kwReturns} String", name: "{helper}Text", body: [self.destructured("a", read: "v"), "{kwReturn} {quoted(self.shownParts(placedNames("a", count: fields.count())))}"])
-			return [aliases, make, text]
-		end 'tuple'
-		var declared = StringList.create(0)
-		for (at, width) in fields.enumerated() 'declared'
-			declared.push("{kwExport} {kwVar} f{at} {kwAs} {self.typeOf(width)}")
-		end 'declared'
-		let factoryOf = method("{kwStatic} {signature("of", receiver: "", parameters: self.numberParameter(), result: "Self")}", name: "of", body: ["{kwReturn} {self.literalOf(self.valuesOf("n"))}"])
-		let turned = method("{kwStatic} {signature("turned", receiver: "", parameters: "old Self", result: "Self")}", name: "turned", body: ["{kwReturn} {self.literalOf(self.turnedValues("old.f"))}"])
-		return [aliases, self.recordType(self.valueType(), declared: declared, shown: self.shownParts(placedNames("f", count: fields.count())), methods: [factoryOf, turned])]
-	end 'valueDeclared'
 
 	// source is the value as the cell's source makes it: of the number n, or, where old names one, of the value old.
 	function source(mutates self, old String) returns PlacedValue
@@ -459,23 +218,23 @@ type PlacedText
 	// is there by then, so that the take needs no try.
 	function takenSource(mutates self, old String) returns PlacedValue
 		if old != "" 'rotated'
-			let way = chosen(self.rng, from: [PlacedTake.first, PlacedTake.swapped])
-			self.note("takes by {way.rawValue} in a loop")
+			let way = chosen(self.draws.rng, from: [PlacedTake.first, PlacedTake.swapped])
+			self.draws.note("takes by {way.rawValue} in a loop")
 			return PlacedValue.make(["list.push({old}.clone())"], expression: "list.{way.rawValue}")
 		end 'rotated'
-		let way = chosen(self.rng, from: PlacedTake.allCases)
-		self.note("takes by {way.rawValue}")
+		let way = chosen(self.draws.rng, from: PlacedTake.allCases)
+		self.draws.note("takes by {way.rawValue}")
 		return PlacedValue.make(StringList.create(0), expression: "{kwTry} list.{way.rawValue} {kwOtherwise} {panicking("taken")}")
 	end 'takenSource'
 
 	// A loop's literal reads the elements where they are: a local for each would be more values than a loop's registers hold.
 	function tupledSource(old String) returns PlacedValue
-		let values = self.valuesOf("n") if old == "" else self.turnedValues("{old}.")
-		return PlacedValue.make(StringList.create(0), expression: "{self.tupleOf(values)} {kwAs} {self.valueType()}")
+		let values = shape.valuesOf("n") if old == "" else shape.turnedValues(old)
+		return PlacedValue.make(StringList.create(0), expression: shape.literalOf(values))
 	end 'tupledSource'
 
 	function builtSource(old String) returns PlacedValue
-		let call = "{self.valueType()}.of(n)" if old == "" else "{self.valueType()}.turned({old})"
+		let call = "{shape.valueType()}.of(n)" if old == "" else "{shape.valueType()}.turned({old})"
 		return PlacedValue.make(StringList.create(0), expression: call)
 	end 'builtSource'
 
@@ -494,12 +253,11 @@ type PlacedText
 	end 'held'
 
 	function valueNames(local String) returns PlacedNames
-		let last = table.predecessor(fields.count())
-		return PlacedNames.make(local.clone(), read: quoted("{braced("{local}.{self.fieldName(0)}")} {braced("{local}.{self.fieldName(last)}")}\\n"), lentTo: "{helper}Lent")
+		return PlacedNames.make(local.clone(), read: shape.ends(local), lentTo: shape.lentName())
 	end 'valueNames'
 
 	function keepNames() returns PlacedNames
-		return PlacedNames.make("p", read: quoted("{braced("p.lead")} {braced("p.tail")}\\n"), lentTo: "{helper}LentKeep")
+		return PlacedNames.make("p", read: quoted("{braced("p.lead")} {braced("p.tail")}\\n"), lentTo: "{shape.helper}LentKeep")
 	end 'keepNames'
 
 	// sourced is the fresh value of the source as the way holds it, in a local of the name v.
@@ -510,11 +268,11 @@ type PlacedText
 
 	// other is a value that a branch stores where the source's value goes.
 	function other() returns String
-		return self.made(self.shifted(placedOtherShift))
+		return shape.made(shiftedNumber(placedOtherShift))
 	end 'other'
 
 	function checkedTail() returns String
-		return "{kwTry} {self.checkedName()}(t)"
+		return "{kwTry} {shape.checkedName()}(t)"
 	end 'checkedTail'
 
 	function chosenText() returns String
@@ -540,7 +298,7 @@ type PlacedText
 	// around is the statements before a keeping, with the branch that stands beside it before or behind them.
 	function around(mutates self, way PlacedHeld, before StringList, branch StringList) returns StringList
 		if branch.count() == 0 then return before.clone()
-		let ahead = way == PlacedHeld.direct or (cell.beside != PlacedBeside.leaves and self.noted("a branch before the value is made", otherwise: "a branch before the value is kept"))
+		let ahead = way == PlacedHeld.direct or (cell.beside != PlacedBeside.leaves and self.draws.noted("a branch before the value is made", otherwise: "a branch before the value is kept"))
 		return joined(branch, after: before) if ahead else joined(before, after: branch)
 	end 'around'
 
@@ -554,24 +312,24 @@ type PlacedText
 	end 'leaving'
 
 	function ownValue(mutates self) returns String
-		let n = self.shifted(placedOtherShift)
-		if self.noted("the branch's own value from a call", otherwise: "the branch's own value from a literal") then return "{helper}Fresh({n})"
-		return "{self.tupleOf(self.valuesOf(n))} {kwAs} {self.valueType()}" if tuple else self.made(n)
+		let n = shiftedNumber(placedOtherShift)
+		if self.draws.noted("the branch's own value from a call", otherwise: "the branch's own value from a literal") then return "{shape.freshName()}({n})"
+		return shape.literalOf(shape.valuesOf(n)) if shape.tuple else shape.made(n)
 	end 'ownValue'
 
 	// recordBody is the body of a method that returns a literal of the type Self, which is the keeper's.
 	function recordBody(mutates self, way PlacedHeld) returns StringList
 		var lead = "n"
-		var tail = self.shifted(placedGivenShift)
+		var tail = shiftedNumber(placedGivenShift)
 		if cell.keeper == PlacedKeeper.boxed then lead = quoted("b{braced("n")}")
 		if cell.beside == PlacedBeside.thrown then tail = self.checkedTail()
 		if cell.beside == PlacedBeside.choice 'choice'
 			if cell.keeper == PlacedKeeper.boxed 'named'
 				lead = self.chosenText()
-			end 'named' else if self.noted("a choice before the value", otherwise: "a choice behind the value") 'before'
-				lead = "n {kwIf} c {kwElse} {placedPassing}"
+			end 'named' else if self.draws.noted("a choice before the value", otherwise: "a choice behind the value") 'before'
+				lead = "n {kwIf} c {kwElse} {framePassing}"
 			end 'before' else 'behind'
-				tail = "n {kwIf} c {kwElse} {placedPassing}"
+				tail = "n {kwIf} c {kwElse} {framePassing}"
 			end 'behind'
 		end 'choice'
 		let leading = "name: {lead}" if cell.keeper == PlacedKeeper.boxed else "lead: {lead}"
@@ -592,7 +350,7 @@ type PlacedText
 	end 'recordBody'
 
 	function returning(e String) returns String
-		if paired then return "{kwReturn} ({e}, {self.shifted(placedElementShift)})"
+		if paired then return "{kwReturn} ({e}, {shiftedNumber(placedElementShift)})"
 		return "{kwReturn} {e}"
 	end 'returning'
 
@@ -606,22 +364,22 @@ type PlacedText
 			if holderBoxed 'name'
 				named = "name: {self.chosenText()}, "
 			end 'name' else 'number'
-				tail = "n {kwIf} c {kwElse} {placedPassing}"
+				tail = "n {kwIf} c {kwElse} {framePassing}"
 			end 'number'
 		end 'choice'
 		if cell.beside == PlacedBeside.loop 'loop'
 			let first = self.source("")
 			let next = self.sourced(way, old: "p.inner")
-			let opening = joined(first.setup, after: ["{kwVar} p = {self.keepType()}.of(n, inner: {first.expression})"])
-			return self.looped(opening, next: next, shown: "p.text()", assigned: "p = {self.keepType()}.of(p.tail, inner: {next.expression})", returned: "{kwReturn} Self{braced("{named}p: p, tail: {tail}")}")
+			let opening = joined(first.setup, after: ["{kwVar} p = {shape.keepType()}.of(n, inner: {first.expression})"])
+			return self.looped(opening, next: next, shown: "p.text()", assigned: "p = {shape.keepType()}.of(p.tail, inner: {next.expression})", returned: "{kwReturn} Self{braced("{named}p: p, tail: {tail}")}")
 		end 'loop'
 		var value = self.source("")
-		if way != PlacedHeld.direct and self.noted("the value in a local before its record", otherwise: "the value made in its record") then value = self.held(PlacedHeld.local, value: value.clone(), names: self.valueNames("w"))
-		let record = PlacedValue.make(value.setup.clone(), expression: "{self.keepType()}.of(n, inner: {value.expression})")
+		if way != PlacedHeld.direct and self.draws.noted("the value in a local before its record", otherwise: "the value made in its record") then value = self.held(PlacedHeld.local, value: value.clone(), names: self.valueNames("w"))
+		let record = PlacedValue.make(value.setup.clone(), expression: "{shape.keepType()}.of(n, inner: {value.expression})")
 		let kept = self.held(way, value: record, names: self.keepNames())
 		var branch = StringList.create(0)
-		if cell.beside == PlacedBeside.stored then branch = self.onFlag(["{kwReturn} Self{braced("{named}p: {self.keepType()}.of(0, inner: {self.other()}), tail: n")}"])
-		if cell.beside == PlacedBeside.leaves then branch = self.leaving(["{kwReturn} Self{braced("{named}p: {self.keepType()}.of(0, inner: own), tail: n")}"])
+		if cell.beside == PlacedBeside.stored then branch = self.onFlag(["{kwReturn} Self{braced("{named}p: {shape.keepType()}.of(0, inner: {self.other()}), tail: n")}"])
+		if cell.beside == PlacedBeside.leaves then branch = self.leaving(["{kwReturn} Self{braced("{named}p: {shape.keepType()}.of(0, inner: own), tail: n")}"])
 		var body = self.around(way, before: kept.setup, branch: branch)
 		body.push("{kwReturn} Self{braced("{named}p: {kept.expression}, tail: {tail}")}")
 		return body
@@ -633,7 +391,7 @@ type PlacedText
 			let first = self.source("")
 			let next = self.sourced(way, old: "x")
 			let opening = joined(first.setup, after: ["{kwVar} x = {first.expression}"])
-			return self.looped(opening, next: next, shown: self.textOf("x"), assigned: "x = {next.expression}", returned: "{kwReturn} x")
+			return self.looped(opening, next: next, shown: shape.textOf("x"), assigned: "x = {next.expression}", returned: "{kwReturn} x")
 		end 'loop'
 		let kept = self.sourced(way)
 		var branch = StringList.create(0)
@@ -653,23 +411,23 @@ type PlacedText
 
 	// storing is the statement of a branch that stores where the value goes: the whole of it, or a field of a record.
 	function storing(mutates self) returns String
-		if tuple or self.noted("a whole value stored by the branch", otherwise: "a field stored by the branch") then return "b.inner = {self.other()}"
-		let at = self.rng.pick(fields.count())
-		return "b.inner.f{at} = {self.fieldOf(at, n: self.shifted(placedOtherShift))}"
+		if shape.tuple or self.draws.noted("a whole value stored by the branch", otherwise: "a field stored by the branch") then return "b.inner = {self.other()}"
+		let at = self.draws.rng.pick(shape.fields.count())
+		return "b.inner.f{at} = {shape.fieldOf(at, n: shiftedNumber(placedOtherShift))}"
 	end 'storing'
 
 	// assignedBody is the body of a function that assigns the value to a field of a record made before.
 	function assignedBody(mutates self, way PlacedHeld) returns StringList
-		let record = "{self.boxType()}.of(n)" if holderBoxed else "{self.keepType()}.of(n, inner: {self.made(self.shifted(placedFirstShift))})"
+		let record = "{shape.boxType()}.of(n)" if holderBoxed else "{shape.keepType()}.of(n, inner: {shape.made(shiftedNumber(placedFirstShift))})"
 		var body = ["{kwVar} b = {record}"] as StringList
 		if cell.beside == PlacedBeside.loop 'loop'
 			let next = self.sourced(way, old: "b.inner")
-			return self.looped(body, next: next, shown: self.textOf("b.inner"), assigned: "b.inner = {next.expression}", returned: "{kwReturn} b")
+			return self.looped(body, next: next, shown: shape.textOf("b.inner"), assigned: "b.inner = {next.expression}", returned: "{kwReturn} b")
 		end 'loop'
 		let kept = self.sourced(way)
 		let branch = match cell.beside 'beside'
-			choice gives ["b.name = {self.chosenText()}" if holderBoxed else "b.lead = n {kwIf} c {kwElse} {placedPassing}"]
-			read gives self.onFlag([printed(self.textOf("b.inner"))])
+			choice gives ["b.name = {self.chosenText()}" if holderBoxed else "b.lead = n {kwIf} c {kwElse} {framePassing}"]
+			read gives self.onFlag([printed(shape.textOf("b.inner"))])
 			stored gives self.onFlag([self.storing()])
 			leaves gives self.leaving(["b.inner = own", "{kwReturn} b"])
 			nothing or
@@ -698,14 +456,14 @@ type PlacedText
 
 	function wayName(way PlacedHeld) returns String
 		let name = "{way.name}Way"
-		return name if self.isMethod() else "{helper}{name}"
+		return name if self.isMethod() else "{shape.helper}{name}"
 	end 'wayName'
 
 	// callPrefix is what a call of a case's method is written after.
 	function callPrefix() returns String
 		return match cell.keeper 'keeper'
-			returned gives "{self.keepType()}."
-			boxed gives "{self.boxType()}."
+			returned gives "{shape.keepType()}."
+			boxed gives "{shape.boxType()}."
 			nested gives "{self.outerType()}."
 			alone or
 			assigned gives ""
@@ -718,16 +476,16 @@ type PlacedText
 
 	function resultType() returns String
 		return match cell.keeper 'keeper'
-			returned gives "({self.keepType()}, {self.numberType()})" if paired else "Self"
+			returned gives "({shape.keepType()}, {shape.numberType()})" if paired else "Self"
 			boxed or
 			nested gives "Self"
-			alone gives self.valueType()
-			assigned gives self.boxType() if holderBoxed else self.keepType()
+			alone gives shape.valueType()
+			assigned gives shape.boxType() if holderBoxed else shape.keepType()
 		end 'keeper'
 	end 'resultType'
 
 	function givenType() returns String
-		return self.keepType() if fromField else self.valueType()
+		return shape.keepType() if fromField else shape.valueType()
 	end 'givenType'
 
 	// throwing is whether the methods of the case throw.
@@ -744,8 +502,8 @@ type PlacedText
 
 	// wayDeclared is the method of the way held, which calls itself in a branch that is not taken where it is to stay a call.
 	function wayDeclared(mutates self, way PlacedHeld) returns StringList
-		var parameters = [self.numberParameter()] as StringList
-		var again = ["n {kwMod} {placedLimit}"] as StringList
+		var parameters = [shape.numberParameter()] as StringList
+		var again = ["n {kwMod} {frameLimit}"] as StringList
 		if cell.beside.branches() 'flag'
 			parameters.push("c bool")
 			again.push("c: c")
@@ -755,7 +513,7 @@ type PlacedText
 			again.push("e: e")
 		end 'second'
 		if cell.beside == PlacedBeside.thrown 'limit'
-			parameters.push("t {self.numberType()}")
+			parameters.push("t {shape.numberType()}")
 			again.push("t: t")
 		end 'limit'
 		match cell.source 'source'
@@ -776,75 +534,45 @@ type PlacedText
 		if self.isMethod() then head = "{kwStatic} {head}"
 		var call = self.wayCall(way, arguments: again.joined(separator: ", "))
 		if self.throwing() 'throws'
-			head = "{head} {kwThrows} {self.faultType()}"
+			head = "{head} {kwThrows} {shape.faultType()}"
 			call = "{kwTry} {call}"
 		end 'throws'
-		if not self.rng.chance(placedGuardedPercent) 'open'
-			self.note("a method that may be copied in")
-			return method(head, name: name, body: body)
-		end 'open'
-		self.note("a method that stays a call")
-		return guardedFunction(head, name: name, again: call, body: body)
+		return self.draws.drawnMethod(head, name: name, again: call, body: body)
 	end 'wayDeclared'
 
-	function lentDeclared(name String, type String, shown String) returns StringList
-		let body = ["{kwIf} n == 999 {kwThen} {name}(v, n: n {kwMod} {placedLimit})", printed(shown)] as StringList
-		return method("{kwFunction} {name}(v {type}, n {self.numberType()})", name: name, body: body)
-	end 'lentDeclared'
-
-	function recordType(type String, declared StringList, shown String, consumes methods Blocks) returns StringList
-		var all = methods
-		all.push(method(signature("text", receiver: "", parameters: "", result: "String"), name: "text", body: ["{kwReturn} {quoted(shown)}"]))
-		return typeDeclaration("{kwType} {type}", name: type, fields: declared, methods: all)
-	end 'recordType'
-
-	function madeBy(parameters String, values String) returns StringList
-		return method("{kwStatic} {signature("of", receiver: "", parameters: parameters, result: "Self")}", name: "of", body: ["{kwReturn} Self{braced(values)}"])
-	end 'madeBy'
-
-	function field(name String, type String) returns String
-		return "{kwExport} {kwVar} {name} {kwAs} {type}"
-	end 'field'
-
 	function declarations(mutates self) returns Blocks
-		var out = self.valueDeclared()
+		var out = shape.declared(Blocks.create(0))
 		var ways = Blocks.create(0)
 		for way in PlacedHeld.allCases 'ways'
 			ways.push(self.wayDeclared(way))
 		end 'ways'
-		let number = self.numberType()
-		let inner = braced(self.textOf("inner"))
-		let innerField = self.field("inner", type: self.valueType())
-		let tailField = self.field("tail", type: number)
+		let number = shape.numberType()
 		let keeps = cell.keeper == PlacedKeeper.nested or (cell.keeper == PlacedKeeper.assigned and not holderBoxed) or (cell.keeper != PlacedKeeper.returned and fromField)
 		let boxes = cell.keeper == PlacedKeeper.boxed or (cell.keeper == PlacedKeeper.assigned and holderBoxed)
-		if cell.source == PlacedSource.taken then out.push([aliased(self.listType(), to: "Array {kwWith} {self.valueType()}")])
-		if cell.beside == PlacedBeside.thrown 'fault'
-			out.push(block("{kwEnum} {self.faultType()} {kwImplements} Error", label: self.faultType(), body: ["past"]))
-			let checks = ["{kwIf} n >= {placedLimit} {kwThen} {kwThrow} {self.faultType()}.past", "{kwReturn} n"] as StringList
-			out.push(guardedThrowing("{kwFunction} {self.checkedName()}({self.numberParameter()}) {kwReturns} {number} {kwThrows} {self.faultType()}", name: self.checkedName(), again: "{self.checkedName()}(n {kwMod} {placedLimit})", body: checks))
-		end 'fault'
-		out.push(self.lentDeclared("{helper}Lent", type: self.valueType(), shown: self.textOf("v")))
-		if cell.beside == PlacedBeside.leaves then out.push(guardedFunction("{kwFunction} {helper}Fresh({self.numberParameter()}) {kwReturns} {self.valueType()}", name: "{helper}Fresh", again: "{helper}Fresh(n {kwMod} {placedLimit})", body: ["{kwReturn} {self.made("n")}"]))
+		if cell.source == PlacedSource.taken then out.push([aliased(self.listType(), to: "Array {kwWith} {shape.valueType()}")])
+		if cell.beside == PlacedBeside.thrown then out.append(shape.checkedDeclared())
+		out.push(shape.lentDeclared(shape.lentName(), type: shape.valueType(), shown: shape.textOf("v")))
+		if cell.beside == PlacedBeside.leaves then out.push(shape.freshDeclared())
 		if keeps or cell.keeper == PlacedKeeper.returned 'keep'
-			var methods = [self.madeBy("{self.numberParameter()}, {kwConsumes} inner {self.valueType()}", values: "lead: n, inner: inner, tail: n {kwMod} {placedLimit}")] as Blocks
+			var methods = [factoryOf("{shape.numberParameter()}, {kwConsumes} inner {shape.valueType()}", literal: "Self{braced("lead: n, inner: inner, tail: n {kwMod} {frameLimit}")}")] as Blocks
 			if cell.keeper == PlacedKeeper.returned then methods.append(ways.clone())
-			out.push(self.recordType(self.keepType(), declared: [self.field("lead", type: number), innerField.clone(), tailField.clone()], shown: "{braced("lead")} {inner} {braced("tail")}", methods: methods))
+			out.push(shape.keeperDeclared(shape.keepType(), boxed: false, methods: methods))
 		end 'keep'
 		if boxes 'box'
-			var methods = [self.madeBy(self.numberParameter(), values: "name: {quoted("box{braced("n")}")}, inner: {self.made(self.shifted(placedFirstShift))}, tail: n")] as Blocks
+			let made = "name: {quoted("box{braced("n")}")}, inner: {shape.made(shiftedNumber(placedFirstShift))}, tail: n"
+			var methods = [factoryOf(shape.numberParameter(), literal: "Self{braced(made)}")] as Blocks
 			if cell.keeper == PlacedKeeper.boxed then methods.append(ways.clone())
-			out.push(self.recordType(self.boxType(), declared: [self.field("name", type: "String"), innerField.clone(), tailField.clone()], shown: "{braced("name")} {inner} {braced("tail")}", methods: methods))
+			out.push(shape.keeperDeclared(shape.boxType(), boxed: true, methods: methods))
 		end 'box'
 		if cell.keeper == PlacedKeeper.nested 'outer'
-			var outer = [self.field("p", type: self.keepType()), tailField.clone()] as StringList
+			var outer = [fieldDeclared("p", type: shape.keepType()), fieldDeclared("tail", type: number)] as StringList
 			var shown = "{braced("p.text()")} {braced("tail")}"
 			if holderBoxed 'named'
-				outer = joined([self.field("name", type: "String")], after: outer)
+				outer = joined([fieldDeclared("name", type: "String")], after: outer)
 				shown = "{braced("name")} {shown}"
 			end 'named'
-			out.push(self.recordType(self.outerType(), declared: outer, shown: shown, methods: ways.clone()))
-			out.push(self.lentDeclared("{helper}LentKeep", type: self.keepType(), shown: "v.text()"))
+			out.push(recordDeclared(self.outerType(), declared: outer, shown: shown, methods: ways.clone()))
+			out.push(shape.lentDeclared("{shape.helper}LentKeep", type: shape.keepType(), shown: "v.text()"))
 		end 'outer'
 		if not self.isMethod() then out.append(ways)
 		return out
@@ -853,11 +581,11 @@ type PlacedText
 	// lendsGiven declares the value that the way's method clones, and prints it after the calls, which leave it as it was.
 	function lendsGiven(way PlacedHeld, n Count, mutates before StringList, mutates arguments StringList, mutates after StringList)
 		let given = "given{way.name}"
-		let value = self.made("{pastNumber(n, by: placedGivenShift)}")
-		let record = "{self.keepType()}.of({n}, inner: {value})" if fromField else value.clone()
+		let lent = shape.made("{pastNumber(n, by: placedGivenShift)}")
+		let record = "{shape.keepType()}.of({n}, inner: {lent})" if fromField else lent.clone()
 		before.push("{kwLet} {given} = {record}")
 		arguments.push("given: {given}")
-		after.push(printed("{given}.text()" if fromField else self.textOf(given)))
+		after.push(printed("{given}.text()" if fromField else shape.textOf(given)))
 	end 'lendsGiven'
 
 	// lendsList declares the array that the way's method takes from, and prints what it holds after the calls.
@@ -865,18 +593,18 @@ type PlacedText
 		let list = "list{way.name}"
 		var values = StringList.create(0)
 		for element in 1 to placedElements 'elements'
-			values.push(self.made("{pastNumber(n, by: element * placedElementShift)}"))
+			values.push(shape.made("{pastNumber(n, by: element * placedElementShift)}"))
 		end 'elements'
 		before.push("{kwVar} {list} = [{values.joined(separator: ", ")}] {kwAs} {self.listType()}")
 		arguments.push("list: {list}")
 		after.push(printed("{list}.count()"))
-		after.append(labelled("{kwFor} each {kwIn} {list}", label: "{way.name}Left", body: [printed(self.textOf("each"))]))
+		after.append(labelled("{kwFor} each {kwIn} {list}", label: "{way.name}Left", body: [printed(shape.textOf("each"))]))
 	end 'lendsList'
 
 	// called is the lines that call the method of the way held and print every word of what it gives, and of what it was lent.
 	// The way is the one at the place at.
 	function called(way PlacedHeld, at Count) returns StringList
-		let n = try (at + 1) * placedVariantStep + placedPassing otherwise panic("fuzz: a number past memory")
+		let n = try (at + 1) * placedVariantStep + framePassing otherwise panic("fuzz: a number past memory")
 		var out = StringList.create(0)
 		var lent = StringList.create(0)
 		var after = StringList.create(0)
@@ -888,7 +616,7 @@ type PlacedText
 		end 'source'
 		var choices = [""] as StringList
 		if cell.beside.branches() then choices = ["c: {kwTrue}", "c: {kwFalse}"]
-		if cell.beside == PlacedBeside.thrown then choices = ["t: {placedPassing}", "t: {placedFailing}"]
+		if cell.beside == PlacedBeside.thrown then choices = ["t: {framePassing}", "t: {frameFailing}"]
 		if cell.beside == PlacedBeside.leaves then choices = ["c: {kwTrue}, e: {kwTrue}", "c: {kwTrue}, e: {kwFalse}", "c: {kwFalse}, e: {kwFalse}"]
 		for (turn, choice) in choices.enumerated() 'choices'
 			var arguments = ["{n}"] as StringList
@@ -903,7 +631,7 @@ type PlacedText
 	// shownCall binds what call gives to a local of name and prints every word of it.
 	function shownCall(call String, name String) returns StringList
 		let given = "r{name}"
-		let shown = self.textOf(given) if cell.keeper == PlacedKeeper.alone else "{given}.text()"
+		let shown = shape.textOf(given) if cell.keeper == PlacedKeeper.alone else "{given}.text()"
 		if self.throwing() 'throws'
 			var out = ["{kwIf} {kwLet} {given} = {kwTry} {call} 'ran{name}'", "{tabs(1)}{printed(shown)}"] as StringList
 			out.push("{kwEnd} 'ran{name}' {kwElse} 'threw{name}'")
@@ -923,5 +651,5 @@ function placedCase(cell PlacedCell, parts Count, helper String) returns CaseTex
 	for (at, way) in PlacedHeld.allCases.enumerated() 'ways'
 		body.append(text.called(way, at: at as Count))
 	end 'ways'
-	return hookCase(body, helpers: declarations, facts: "{cell.text()} {text.drawn.joined(separator: " ")}", verdict: HookVerdict.legal())
+	return hookCase(body, helpers: declarations, facts: "{cell.text()} {text.draws.facts()}", verdict: HookVerdict.legal())
 end 'placedCase'

@@ -1,0 +1,519 @@
+// The door of the ownership lane for the arms of a value: a conditional, a match, a try with a value and a loop that assigns
+// from them, each arm a local made before the branch and moved, a clone of one, a call or a literal, and the whole returned, kept
+// in a local or put in a field. A loop also leaves from a turn with arms of its own, which go where the whole of the cell goes.
+// Arms that are made where the whole is for share that place with whatever lies there before the branch, so a case reads its
+// earlier locals or not, takes every arm, fails a tried call before and after it wrote into its result, and prints every word of
+// what is left. The cells are taken in turn by the seeds, armsCellsEach by each.
+
+// ArmsForm is the form of the whole.
+enum ArmsForm
+	conditional = "a conditional"
+	matched = "a match of three arms"
+	nested = "a conditional in a conditional"
+	tried = "a try with a value"
+	triedChoosing = "a try whose value is a conditional"
+	looped = "a variable that a loop assigns from arms"
+
+	// fits is whether the form has a first arm of the kind: a try's is the call that it tries.
+	function fits(first ArmKind) returns bool
+		return match self 'form'
+			conditional or
+			matched or
+			nested or
+			triedChoosing or
+			looped gives true
+			tried gives first == ArmKind.called
+		end 'form'
+	end 'fits'
+
+	function tries() returns bool
+		return match self 'form'
+			tried or
+			triedChoosing gives true
+			conditional or
+			matched or
+			nested or
+			looped gives false
+		end 'form'
+	end 'tries'
+
+	// choices are the arguments of the calls that between them take every arm and fail a tried call each way it goes on.
+	function choices() returns StringList
+		return match self 'form'
+			conditional or
+			matched or
+			nested gives ["k: 0", "k: 1", "k: 2"]
+			tried gives ["t: {framePassing}", "t: {frameFailing}"]
+			triedChoosing gives ["k: 0, t: {framePassing}", "k: 0, t: {frameFailing}", "k: 1, t: {frameFailing}"]
+			looped gives ["k: 0", "k: 1", "k: 2"]
+		end 'form'
+	end 'choices'
+end 'ArmsForm'
+
+// ArmKind is what an arm gives. In a loop the first arm gives the old value that way: a local made of it and moved, its clone, a
+// call that reads it or a literal of its fields. A turn that leaves the loop clones a local made of the old value.
+enum ArmKind
+	moved = "a local made before the branch"
+	cloned = "a clone of a local made before the branch"
+	called = "a call"
+	literal = "a literal"
+end 'ArmKind'
+
+// ArmsKeeper is where the whole goes.
+enum ArmsKeeper
+	returned = "returned"
+	lent = "kept in a local that is read, lent to a call and returned"
+	inRecord = "put in a field of a record that is returned"
+	inBox = "put in a field of a record in a box"
+
+	// holds is whether a record of the case holds the whole, whose method writes the arms.
+	function holds() returns bool
+		return match self 'keeper'
+			returned or
+			lent gives false
+			inRecord or
+			inBox gives true
+		end 'keeper'
+	end 'holds'
+end 'ArmsKeeper'
+
+// ArmsRead is what reads a local between its making and the branch.
+enum ArmsRead
+	unread = "not read before the branch"
+	printed = "printed before the branch"
+	wordPassed = "with a word passed to a call before the branch"
+	lent = "lent to a call before the branch"
+end 'ArmsRead'
+
+// ArmsCell is a cell of the door.
+type ArmsCell
+	var form as ArmsForm
+	var first as ArmKind
+	var other as ArmKind
+	var keeper as ArmsKeeper
+
+	static function make(form ArmsForm, first ArmKind, other ArmKind, keeper ArmsKeeper) returns ArmsCell
+		return ArmsCell{form: form, first: first, other: other, keeper: keeper}
+	end 'make'
+
+	function text() returns String
+		return "{form.rawValue} of {first.rawValue} and {other.rawValue}, {keeper.rawValue}"
+	end 'text'
+end 'ArmsCell'
+
+typealias ArmsCells = Array with ArmsCell
+
+// armsCellsEach is how many cells a seed's program holds.
+let armsCellsEach = 4 as Count
+
+// armsShiftStep parts the numbers that the values of a method are made of.
+let armsShiftStep = 1111 as Count
+
+// armsTriedShift parts the value of a tried call from those of the arms.
+let armsTriedShift = 500000 as Count
+
+// armsVariantStep parts the numbers that a method is called with, none of them 999, which its guard tests.
+let armsVariantStep = 100 as Count
+
+let armsTurnsOfLoop = 3 as Count
+
+// A loop is left from its last turn, by the calls whose k is below armsLeavingCalls, which between them take both its arms.
+let armsLeavingTurn = 2 as Count
+
+let armsLeavingCalls = 2 as Count
+
+let armsPartwayPercent = 75 as Count
+
+// A local lent whole to a call, or printed behind the whole, stays where it is, so it is drawn less than what leaves it free to
+// be made in the place of the whole.
+let armsLentPercent = 10 as Count
+
+let armsPrintedBehindPercent = 25 as Count
+
+function armsCells() returns ArmsCells
+	var out = ArmsCells.create(0)
+	for form in ArmsForm.allCases 'forms'
+		for first in ArmKind.allCases 'firsts'
+			if not form.fits(first) then continue 'firsts'
+			for other in ArmKind.allCases 'others'
+				for keeper in ArmsKeeper.allCases 'keepers'
+					out.push(ArmsCell.make(form, first: first, other: other, keeper: keeper))
+				end 'keepers'
+			end 'others'
+		end 'firsts'
+	end 'forms'
+	return out
+end 'armsCells'
+
+// armsTurnCells are the cells that a program of the turn holds.
+function armsTurnCells(turn Count) returns TurnCells
+	let cells = armsCells()
+	var out = TurnCells.create(0)
+	for place in groupInTurn(turn, count: cells.count(), each: armsCellsEach) 'places'
+		out.push(TurnCell.ofArms(table.itemAt(cells, at: place).clone()))
+	end 'places'
+	return out
+end 'armsTurnCells'
+
+// ArmsText writes the declarations and the calls of a cell, named after the case's helper.
+type ArmsText
+	var cell as ArmsCell
+	var shape as FrameValue
+	var draws as FrameDraws
+	// alive are the locals that an arm clones, which the method still has behind the whole.
+	var alive as StringList
+	var locals as Count
+	var shift as Count
+	var looping as bool
+	var leaving as bool
+
+	static function of(cell ArmsCell, parts Count, helper String) returns ArmsText
+		var draws = FrameDraws.of(parts)
+		let words = chosen(draws.rng, from: frameSizes)
+		// A literal of a record is written in its own type's methods alone, so a holder's method writes a tuple's.
+		let literals = cell.first == ArmKind.literal or cell.other == ArmKind.literal
+		let tuple = (literals and cell.keeper.holds()) or draws.rng.chance(50)
+		let fields = frameFields(draws.rng, words: words, tuple: tuple)
+		draws.note("of {words} words")
+		draws.note("a tuple" if tuple else "a record")
+		let shape = FrameValue.make(helper, fields: fields, tuple: tuple)
+		return ArmsText{cell: cell.clone(), shape: shape, draws: draws, alive: StringList.create(0), locals: 0, shift: 0, looping: false, leaving: false}
+	end 'of'
+
+	function writesLiterals() returns bool
+		return shape.tuple or not cell.keeper.holds()
+	end 'writesLiterals'
+
+	// nextNumber is the number of a value that no other of the method has, which in a loop is another in every turn.
+	function nextNumber(mutates self) returns String
+		self.shift = pastNumber(shift, by: armsShiftStep)
+		if looping then return "((n + i + {shift}) {kwMod} {frameNumbers})"
+		return shiftedNumber(shift)
+	end 'nextNumber'
+
+	function turnName() returns String
+		return "{shape.helper}Turn"
+	end 'turnName'
+
+	function wordName() returns String
+		return "{shape.helper}Word"
+	end 'wordName'
+
+	function triedName() returns String
+		return "tried" if not shape.tuple else "{shape.helper}Tried"
+	end 'triedName'
+
+	function triedPrefix() returns String
+		return "" if shape.tuple else "{shape.valueType()}."
+	end 'triedPrefix'
+
+	// computed is the call that gives a value: of a number of its own, or, where old names one, of the value old.
+	function computed(mutates self, old String) returns String
+		if old != "" then return "{self.turnName()}({old}, n: n)"
+		let number = self.nextNumber()
+		return "{shape.freshName()}({number})"
+	end 'computed'
+
+	function written(mutates self, old String) returns String
+		var values = StringList.create(0)
+		if old == "" 'anew'
+			let number = self.nextNumber()
+			values = shape.valuesOf(number)
+		end 'anew' else 'turned'
+			values = shape.turnedValues(old)
+		end 'turned'
+		return "({shape.literalOf(values)})" if shape.tuple else shape.literalOf(values)
+	end 'written'
+
+	// localMade is what a local is made of before the branch.
+	function localMade(mutates self, old String) returns String
+		if self.writesLiterals() and self.draws.noted("a local made by a literal", otherwise: "a local made by a call") then return self.written(old)
+		return self.computed(old)
+	end 'localMade'
+
+	// declareLocal declares a local of expression in lines, which may read it there, and gives its name.
+	function declareLocal(mutates self, expression String, mutates lines StringList) returns String
+		self.locals = table.successor(locals)
+		let name = "v{locals}"
+		lines.push("{kwLet} {name} = {expression}")
+		let read = ArmsRead.lent if self.draws.rng.chance(armsLentPercent) else chosen(self.draws.rng, from: [ArmsRead.unread, ArmsRead.printed, ArmsRead.wordPassed])
+		self.draws.note("an earlier local {read.rawValue}")
+		match read 'read'
+			unread then break
+			printed then lines.push("{printCall}{shape.ends(name)}{printClose}")
+			wordPassed then lines.push("{self.wordName()}({name}.{shape.fieldName(0)}, n: n)")
+			lent then lines.push(self.lending(name))
+		end 'read'
+		return name
+	end 'declareLocal'
+
+	function lending(name String) returns String
+		return "{shape.lentName()}({name}, n: n)"
+	end 'lending'
+
+	// arm is the expression of an arm of the kind, whose local, where it has one, lines declares. Where old names a value, the arm
+	// gives that one.
+	function arm(mutates self, kind ArmKind, old String, mutates lines StringList) returns String
+		match kind 'kind'
+			moved then return self.declareLocal(self.localMade(old), lines: lines)
+			cloned then return self.clonedArm(old, lines: lines)
+			called then return self.computed(old)
+			literal then return self.written(old)
+		end 'kind'
+	end 'arm'
+
+	function clonedArm(mutates self, old String, mutates lines StringList) returns String
+		// The old value is a variable's, which lies where it does whatever an arm is made in: a turn that leaves clones a local of it.
+		if old != "" and not leaving then return "{old}.clone()"
+		let name = self.declareLocal(self.localMade(old), lines: lines)
+		self.alive.push(name.clone())
+		return "{name}.clone()"
+	end 'clonedArm'
+
+	function lastArm(mutates self, mutates lines StringList) returns String
+		let kind = cell.other if self.draws.noted("a last arm as the other arms", otherwise: "a last arm that is a call") else ArmKind.called
+		return self.arm(kind, old: "", lines: lines)
+	end 'lastArm'
+
+	function triedCall() returns String
+		return "{kwTry} {self.triedPrefix()}{self.triedName()}(n, t: t)"
+	end 'triedCall'
+
+	// whole is the lines of the expression of the cell's form, whose arms' locals lines declares.
+	function whole(mutates self, mutates lines StringList) returns StringList
+		if cell.form == ArmsForm.tried 'tried'
+			let value = self.arm(cell.other, old: "", lines: lines)
+			return ["{self.triedCall()} {kwOtherwise} {value}"]
+		end 'tried'
+		let first = self.arm(cell.first, old: "", lines: lines)
+		let other = self.arm(cell.other, old: "", lines: lines)
+		match cell.form 'form'
+			conditional then return ["{first} {kwIf} k == 0 {kwElse} {other}"]
+			matched then return self.matchOf("k", first: first, other: other, lines: lines)
+			nested then return self.nestedOf(first, other: other, lines: lines)
+			triedChoosing then return ["{self.triedCall()} {kwOtherwise} ({first} {kwIf} k == 0 {kwElse} {other})"]
+			tried or
+			looped then panic("fuzz: a form of its own")
+		end 'form'
+	end 'whole'
+
+	function matchOf(mutates self, of String, first String, other String, mutates lines StringList) returns StringList
+		let last = self.lastArm(lines)
+		return labelled("{kwMatch} {of}", label: "pick", body: ["0 {kwGives} {first}", "1 {kwGives} {other}", "{kwDefault} {kwGives} {last}"])
+	end 'matchOf'
+
+	function nestedOf(mutates self, first String, other String, mutates lines StringList) returns StringList
+		let last = self.lastArm(lines)
+		if self.draws.noted("the inner conditional behind the else", otherwise: "the inner conditional ahead of the if") then return ["{first} {kwIf} k == 0 {kwElse} ({other} {kwIf} k == 1 {kwElse} {last})"]
+		return ["({other} {kwIf} k == 1 {kwElse} {last}) {kwIf} k > 0 {kwElse} {first}"]
+	end 'nestedOf'
+
+	// holderOpening is the literal of the holder up to the value of its field inner.
+	function holderOpening() returns String
+		let named = "name: {quoted("b{braced("n")}")}" if cell.keeper == ArmsKeeper.inBox else "lead: n"
+		return "Self{openBrace}{named}, inner: "
+	end 'holderOpening'
+
+	function holderClosing() returns String
+		return ", tail: n{closeBrace}"
+	end 'holderClosing'
+
+	function printAlive(mutates lines StringList)
+		for name in alive 'alive'
+			lines.push(printed(shape.textOf(name)))
+		end 'alive'
+	end 'printAlive'
+
+	function givenBack(name String, mutates lines StringList)
+		self.printAlive(lines)
+		lines.push("{kwReturn} {name}")
+	end 'givenBack'
+
+	// keptIn reads the local of name, lends it and returns it.
+	function keptIn(mutates self, name String, mutates lines StringList)
+		lines.push(printed(shape.textOf(name)))
+		lines.push(self.lending(name))
+		if alive.count() > 0 'clones'
+			let behind = self.draws.rng.chance(armsPrintedBehindPercent)
+			self.draws.note("the cloned locals {"" if behind else "not "}printed behind the whole")
+			if behind then self.printAlive(lines)
+		end 'clones'
+		lines.push("{kwReturn} {name}")
+	end 'keptIn'
+
+	// keep writes what the method does with the whole.
+	function keep(mutates self, whole StringList, mutates lines StringList)
+		match cell.keeper 'keeper'
+			returned then lines.append(edged(whole, before: "{kwReturn} ", after: ""))
+			lent then self.keptWhole(whole, lines: lines)
+			inRecord or
+			inBox then lines.append(edged(whole, before: "{kwReturn} {self.holderOpening()}", after: self.holderClosing()))
+		end 'keeper'
+	end 'keep'
+
+	function straightBody(mutates self) returns StringList
+		var lines = StringList.create(0)
+		let whole = self.whole(lines)
+		self.keep(whole, lines: lines)
+		return lines
+	end 'straightBody'
+
+	function keptWhole(mutates self, whole StringList, mutates lines StringList)
+		lines.append(edged(whole, before: "{kwLet} got = ", after: ""))
+		self.keptIn("got", lines: lines)
+	end 'keptWhole'
+
+	// leavingTurn is the turn that leaves the loop with arms of its own, whose locals are made in it alone: a local of the turns
+	// that go on would be written in each of them, on the way to every later one.
+	function leavingTurn(mutates self, variable String) returns StringList
+		var lines = StringList.create(0)
+		let outside = alive.clone()
+		self.leaving = true
+		let first = self.arm(cell.first, old: variable, lines: lines)
+		let other = self.arm(cell.other, old: "", lines: lines)
+		self.leaving = false
+		self.keep(["{first} {kwIf} k == 0 {kwElse} {other}"], lines: lines)
+		self.alive = outside
+		return labelled("{kwIf} i == {armsLeavingTurn} {kwAnd} k < {armsLeavingCalls}", label: "leave", body: lines)
+	end 'leavingTurn'
+
+	function loopBody(mutates self) returns StringList
+		let variable = "x.inner" if cell.keeper.holds() else "x"
+		let start = self.computed("")
+		var lines = ["{kwVar} x = {self.holderOpening()}{start}{self.holderClosing()}" if cell.keeper.holds() else "{kwVar} x = {start}"] as StringList
+		let outside = cell.other == ArmKind.cloned and self.draws.noted("a clone in a loop of a local made before it", otherwise: "a clone in a loop of a local made in its turn")
+		var other = ""
+		if outside then other = self.arm(cell.other, old: "", lines: lines)
+		// A local of a turn ends with it, so those behind the loop are the ones made before it.
+		let before = alive.clone()
+		self.alive = StringList.create(0)
+		self.looping = true
+		var turn = self.leavingTurn(variable)
+		let first = self.arm(cell.first, old: variable, lines: turn)
+		if not outside then other = self.arm(cell.other, old: "", lines: turn)
+		var expression = StringList.create(0)
+		if self.draws.noted("a loop of a match", otherwise: "a loop of a conditional") 'matched'
+			expression = self.matchOf("(i + k) {kwMod} 3", first: first, other: other, lines: turn)
+		end 'matched' else 'chosen'
+			expression = ["{first} {kwIf} (i + k) {kwMod} 2 == 0 {kwElse} {other}"]
+		end 'chosen'
+		self.looping = false
+		turn.append(edged(expression, before: "{variable} = ", after: ""))
+		if self.draws.noted("the variable read in each turn", otherwise: "the variable read behind its loop alone") then turn.push("{printCall}{shape.ends(variable)}{printClose}")
+		if alive.count() > 0 and self.draws.noted("the cloned locals printed at the end of each turn", otherwise: "the cloned locals not printed at the end of a turn") then self.printAlive(turn)
+		self.alive = before
+		lines.append(labelled("{kwFor} i {kwIn} 0 {kwUpto} {armsTurnsOfLoop}", label: "turns", body: turn))
+		match cell.keeper 'keeper'
+			lent then self.keptIn("x", lines: lines)
+			returned or
+			inRecord or
+			inBox then self.givenBack("x", lines: lines)
+		end 'keeper'
+		return lines
+	end 'loopBody'
+
+	function wayName() returns String
+		return "way" if self.isMethod() else "{shape.helper}Way"
+	end 'wayName'
+
+	// isMethod is whether the arms are written in a method: of the holder, or of a record that the whole is.
+	function isMethod() returns bool
+		return cell.keeper.holds() or not shape.tuple
+	end 'isMethod'
+
+	function wayPrefix() returns String
+		return match cell.keeper 'keeper'
+			returned or
+			lent gives "" if shape.tuple else "{shape.valueType()}."
+			inRecord gives "{shape.keepType()}."
+			inBox gives "{shape.boxType()}."
+		end 'keeper'
+	end 'wayPrefix'
+
+	function wayDeclared(mutates self) returns StringList
+		var parameters = [shape.numberParameter()] as StringList
+		var again = ["n {kwMod} {frameLimit}"] as StringList
+		if cell.form != ArmsForm.tried 'choice'
+			parameters.push("k {shape.numberType()}")
+			again.push("k: k")
+		end 'choice'
+		if cell.form.tries() 'failure'
+			parameters.push("t {shape.numberType()}")
+			again.push("t: t")
+		end 'failure'
+		let body = self.loopBody() if cell.form == ArmsForm.looped else self.straightBody()
+		let name = self.wayName()
+		var result = "Self"
+		if not self.isMethod() then result = shape.valueType()
+		var head = signature(name, receiver: "", parameters: parameters.joined(separator: ", "), result: result)
+		if self.isMethod() then head = "{kwStatic} {head}"
+		return self.draws.drawnMethod(head, name: name, again: "{self.wayPrefix()}{name}({again.joined(separator: ", ")})", body: body)
+	end 'wayDeclared'
+
+	// triedDeclared is the call that a try tries, which throws before it writes its result or with the fields before one of them
+	// written.
+	function triedDeclared(mutates self) returns StringList
+		let number = shiftedNumber(armsTriedShift)
+		var values = shape.valuesOf(number)
+		var body = StringList.create(0)
+		let checked = "{kwTry} {shape.checkedName()}(t)"
+		let partway = values.count() > 1 and self.draws.rng.chance(armsPartwayPercent)
+		self.draws.note("a tried call that fails with {"part of its result" if partway else "nothing"} written")
+		if partway 'partway'
+			let last = table.predecessor(values.count())
+			let at = last if self.draws.rng.chance(50) else table.successor(self.draws.rng.pick(last))
+			try values.set(at, value: shape.fieldOf(at, n: "({checked})")) otherwise panic("fuzz: a field past its value")
+		end 'partway' else 'unwritten'
+			body.push("_ = {checked}")
+		end 'unwritten'
+		body.push("{kwReturn} {shape.literalOf(values)}")
+		let name = self.triedName()
+		var head = signature(name, receiver: "", parameters: "{shape.numberParameter()}, t {shape.numberType()}", result: "Self" if not shape.tuple else shape.valueType())
+		if not shape.tuple then head = "{kwStatic} {head}"
+		return guardedThrowing("{head} {kwThrows} {shape.faultType()}", name: name, again: "{self.triedPrefix()}{name}(n {kwMod} {frameLimit}, t: t)", body: body)
+	end 'triedDeclared'
+
+	function turnDeclared() returns StringList
+		let name = self.turnName()
+		let value = shape.literalOf(shape.turnedValues("old")) if shape.tuple else "{shape.valueType()}.turned(old)"
+		return guardedFunction("{kwFunction} {name}(old {shape.valueType()}, {shape.numberParameter()}) {kwReturns} {shape.valueType()}", name: name, again: "{name}(old, n: n {kwMod} {frameLimit})", body: ["{kwReturn} {value}"])
+	end 'turnDeclared'
+
+	function declarations(mutates self) returns Blocks
+		let way = self.wayDeclared()
+		var tried = Blocks.create(0)
+		if cell.form.tries() then tried.push(self.triedDeclared())
+		var methods = Blocks.create(0)
+		if not shape.tuple 'record'
+			methods = tried.clone()
+			if not cell.keeper.holds() then methods.push(way.clone())
+		end 'record'
+		var out = shape.declared(methods)
+		if cell.form.tries() then out.append(shape.checkedDeclared())
+		if shape.tuple then out.append(tried)
+		out.push(shape.freshDeclared())
+		if cell.form == ArmsForm.looped then out.push(self.turnDeclared())
+		out.push(shape.lentDeclared(self.wordName(), type: shape.typeOf(table.itemAt(shape.fields, at: 0)), shown: "v"))
+		out.push(shape.lentDeclared(shape.lentName(), type: shape.valueType(), shown: shape.textOf("v")))
+		if cell.keeper.holds() then out.push(shape.keeperDeclared(shape.boxType() if cell.keeper == ArmsKeeper.inBox else shape.keepType(), boxed: cell.keeper == ArmsKeeper.inBox, methods: [way.clone()]))
+		if not self.isMethod() then out.push(way)
+		return out
+	end 'declarations'
+
+	// calls are the lines that call the method each way and print every word of what it gives.
+	function calls() returns StringList
+		var out = StringList.create(0)
+		for (at, choice) in cell.form.choices().enumerated() 'choices'
+			let number = try at * armsVariantStep + framePassing otherwise panic("fuzz: a number past memory")
+			out.push("{kwLet} r{at} = {self.wayPrefix()}{self.wayName()}({number}, {choice})")
+			out.push(printed("r{at}.text()" if cell.keeper.holds() else shape.textOf("r{at}")))
+		end 'choices'
+		return out
+	end 'calls'
+end 'ArmsText'
+
+function armsCase(cell ArmsCell, parts Count, helper String) returns CaseText
+	var text = ArmsText.of(cell, parts: parts, helper: helper)
+	let declarations = text.declarations()
+	return hookCase(text.calls(), helpers: declarations, facts: "{cell.text()} {text.draws.facts()}", verdict: HookVerdict.legal())
+end 'armsCase'

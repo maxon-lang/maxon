@@ -1,0 +1,344 @@
+// What the doors of the ownership lane say of the value that they hold in a frame: a record or a tuple of fields of drawn widths,
+// what declares, makes and prints it, and the records that keep it. Every name that a value declares is after its case's helper.
+
+// FrameWidth is the type of a field of a value, by the bytes it takes: eight, four, two, one, and a bool.
+enum FrameWidth
+	wide = "Wide"
+	quad = "Quad"
+	half = "Half"
+	narrow = "Byte"
+	flag = "bool"
+end 'FrameWidth'
+
+typealias FrameWidths = Array with FrameWidth
+
+// frameSizes are the sizes in words of the values, of which a case draws one.
+let frameSizes = [1 as Count, 2, 3, 4, 5, 8, 9, 12, 17]
+
+// A value is made of a number below frameNumbers, shifted by what tells it from the other values of its case.
+let frameNumbers = 1000000 as Count
+
+// A failure is thrown for a number from frameLimit up.
+let frameLimit = 500 as Count
+
+let framePassing = 7 as Count
+
+let frameFailing = 900 as Count
+
+let frameStayingPercent = 75 as Count
+
+// pastNumber is the number by more than n.
+function pastNumber(n Count, by Count) returns Count
+	return try n + by otherwise panic("fuzz: a number past memory")
+end 'pastNumber'
+
+// shiftedNumber is the number that a method makes a value of from its parameter n.
+function shiftedNumber(shift Count) returns String
+	return "((n + {shift}) {kwMod} {frameNumbers})"
+end 'shiftedNumber'
+
+// frameFillings are the ways that a whole word is filled.
+function frameFillings() returns Array with FrameWidths
+	var out = [[FrameWidth.wide] as FrameWidths]
+	out.push([FrameWidth.quad, FrameWidth.quad])
+	out.push([FrameWidth.quad, FrameWidth.half, FrameWidth.narrow, FrameWidth.flag])
+	out.push([FrameWidth.half, FrameWidth.half, FrameWidth.half, FrameWidth.half])
+	out.push([FrameWidth.half, FrameWidth.narrow, FrameWidth.flag, FrameWidth.quad])
+	out.push([FrameWidth.narrow, FrameWidth.flag, FrameWidth.narrow, FrameWidth.flag, FrameWidth.half, FrameWidth.half])
+	return out
+end 'frameFillings'
+
+// frameFields are the fields of a value of words words, whose last word may be filled in part.
+function frameFields(mutates rng Rand, words Count, tuple bool) returns FrameWidths
+	let fillings = frameFillings()
+	var out = FrameWidths.create(0)
+	for word in 0 upto words 'words'
+		let last = table.successor(word) == words
+		if last and rng.chance(25) 'part'
+			out.push(chosen(rng, from: [FrameWidth.quad, FrameWidth.narrow, FrameWidth.flag]))
+		end 'part' else 'whole'
+			out.append(table.itemAt(fillings, at: rng.pick(fillings.count())).clone())
+		end 'whole'
+	end 'words'
+	// A tuple has two elements at least, which share the word of a value of one.
+	if tuple and out.count() == 1 'alone'
+		if table.itemAt(out, at: 0) == FrameWidth.wide then return [FrameWidth.quad, FrameWidth.quad]
+		out.push(FrameWidth.flag)
+	end 'alone'
+	return out
+end 'frameFields'
+
+// FrameDraws are a case's own draws and what they drew, which the facts of the case say.
+type FrameDraws
+	var rng as Rand
+	var drawn as StringList
+
+	static function of(parts Count) returns FrameDraws
+		return FrameDraws{rng: Rand.new(parts), drawn: StringList.create(0)}
+	end 'of'
+
+	function note(mutates self, said String)
+		let tag = "[{said}]"
+		if not drawn.contains(tag) then drawn.push(tag)
+	end 'note'
+
+	// noted draws whether to write what said names, and notes which.
+	function noted(mutates self, said String, otherwise String) returns bool
+		let yes = self.rng.chance(50)
+		self.note(said.clone() if yes else otherwise.clone())
+		return yes
+	end 'noted'
+
+	// drawnMethod is the method of the head and name, which calls itself by again in a branch that is not taken where it is to stay
+	// a call.
+	function drawnMethod(mutates self, head String, name String, again String, body StringList) returns StringList
+		if not self.rng.chance(frameStayingPercent) 'open'
+			self.note("a method that may be copied in")
+			return method(head, name: name, body: body)
+		end 'open'
+		self.note("a method that stays a call")
+		return guardedFunction(head, name: name, again: again, body: body)
+	end 'drawnMethod'
+
+	function facts() returns String
+		return drawn.joined(separator: " ")
+	end 'facts'
+end 'FrameDraws'
+
+// FrameValue is the value of a case.
+type FrameValue
+	var helper as String
+	var fields as FrameWidths
+	var tuple as bool
+
+	static function make(helper String, consumes fields FrameWidths, tuple bool) returns FrameValue
+		return FrameValue{helper: helper.clone(), fields: fields, tuple: tuple}
+	end 'make'
+
+	function valueType() returns String
+		return "{helper}Val"
+	end 'valueType'
+
+	function keepType() returns String
+		return "{helper}Keep"
+	end 'keepType'
+
+	function boxType() returns String
+		return "{helper}Box"
+	end 'boxType'
+
+	function numberType() returns String
+		return "{helper}Num"
+	end 'numberType'
+
+	function faultType() returns String
+		return "{helper}Fault"
+	end 'faultType'
+
+	function checkedName() returns String
+		return "{helper}Checked"
+	end 'checkedName'
+
+	function freshName() returns String
+		return "{helper}Fresh"
+	end 'freshName'
+
+	function lentName() returns String
+		return "{helper}Lent"
+	end 'lentName'
+
+	function typeOf(width FrameWidth) returns String
+		return "bool" if width == FrameWidth.flag else "{helper}{width.rawValue}"
+	end 'typeOf'
+
+	// fieldOf is the value of the field at at in a value made of the number n.
+	function fieldOf(at Count, n String) returns String
+		return match table.itemAt(fields, at: at) 'width'
+			wide gives "{n} * 999983 + {at}"
+			quad gives "({n} * 40009 + {at}) {kwMod} 4294967295"
+			half gives "({n} * 251 + {at}) {kwMod} 65536"
+			narrow gives "({n} * 7 + {at}) {kwMod} 200"
+			flag gives "({n} + {at}) {kwMod} 2 == 0"
+		end 'width'
+	end 'fieldOf'
+
+	// turnedField is the value of the field at at of a value made of another, whose fields read names: of the next field of its
+	// width, changed.
+	function turnedField(at Count, read String) returns String
+		let width = table.itemAt(fields, at: at)
+		var from = at
+		for step in 1 to fields.count() 'steps'
+			let next = try (at + step) mod fields.count() otherwise panic("fuzz: a value of no field")
+			if table.itemAt(fields, at: next) != width then continue 'steps'
+			from = next
+			break 'steps'
+		end 'steps'
+		let old = "{read}{from}"
+		return match width 'width'
+			wide gives "({old} + 1) {kwMod} 1000000000000"
+			quad gives "({old} + 1) {kwMod} 4294967295"
+			half gives "({old} + 1) {kwMod} 65536"
+			narrow gives "({old} + 1) {kwMod} 200"
+			flag gives "{kwNot} {old}"
+		end 'width'
+	end 'turnedField'
+
+	// fieldName is the name of the field at at as a read of a value writes it.
+	function fieldName(at Count) returns String
+		return "{at}" if tuple else "f{at}"
+	end 'fieldName'
+
+	// made is the expression of the value of the number n, outside what a case tests.
+	function made(n String) returns String
+		return "{helper}Make({n})" if tuple else "{self.valueType()}.of({n})"
+	end 'made'
+
+	function textOf(e String) returns String
+		return "{helper}Text({e})" if tuple else "{e}.text()"
+	end 'textOf'
+
+	// ends is the text of a print of the first field and the last of the value that local holds.
+	function ends(local String) returns String
+		let last = table.predecessor(fields.count())
+		return quoted("{braced("{local}.{self.fieldName(0)}")} {braced("{local}.{self.fieldName(last)}")}\\n")
+	end 'ends'
+
+	// valuesOf is each field of a value of the number n.
+	function valuesOf(n String) returns StringList
+		var out = StringList.create(0)
+		for at in 0 upto fields.count() 'fields'
+			out.push(self.fieldOf(at, n: n))
+		end 'fields'
+		return out
+	end 'valuesOf'
+
+	// turnedValues is each field of a value made of the one that old names.
+	function turnedValues(old String) returns StringList
+		let read = "{old}." if tuple else "{old}.f"
+		var out = StringList.create(0)
+		for at in 0 upto fields.count() 'fields'
+			out.push(self.turnedField(at, read: read))
+		end 'fields'
+		return out
+	end 'turnedValues'
+
+	// literalOf is the literal of the values: a tuple anywhere, a record in a method of its own type.
+	function literalOf(values StringList) returns String
+		if tuple then return "{tupleOf(values)} {kwAs} {self.valueType()}"
+		return selfLiteral(values)
+	end 'literalOf'
+
+	function numberParameter() returns String
+		return "n {self.numberType()}"
+	end 'numberParameter'
+
+	// destructured declares a local of each field of the tuple read.
+	function destructured(prefix String, read String) returns String
+		return "{kwLet} {tupleOf(placedNames(prefix, count: fields.count()))} = {read}.clone()"
+	end 'destructured'
+
+	// declared are the declarations of the value's type, methods among a record's own: a tuple has none.
+	function declared(consumes methods Blocks) returns Blocks
+		var types = StringList.create(0)
+		for width in FrameWidth.allCases 'widths'
+			if width != FrameWidth.flag and fields.contains(width) then types.push(self.typeOf(width))
+		end 'widths'
+		var aliases = [aliased(self.numberType(), to: "int(0 {kwTo} {frameNumbers})")] as StringList
+		for width in FrameWidth.allCases 'aliases'
+			if not types.contains(self.typeOf(width)) then continue 'aliases'
+			let bound = match width 'width'
+				wide gives "1000000000000"
+				quad gives "4294967295"
+				half gives "65535"
+				narrow gives "200"
+				flag gives panic("fuzz: a bool has no range")
+			end 'width'
+			aliases.push(aliased(self.typeOf(width), to: "int(0 {kwTo} {bound})"))
+		end 'aliases'
+		if tuple 'tuple'
+			if methods.count() > 0 then panic("fuzz: a method of a tuple")
+			var parts = StringList.create(0)
+			for width in fields 'parts'
+				parts.push(self.typeOf(width))
+			end 'parts'
+			aliases.push(aliased(self.valueType(), to: tupleOf(parts)))
+			let make = method("{kwFunction} {helper}Make({self.numberParameter()}) {kwReturns} {self.valueType()}", name: "{helper}Make", body: ["{kwReturn} {tupleOf(self.valuesOf("n"))}"])
+			let text = method("{kwFunction} {helper}Text(v {self.valueType()}) {kwReturns} String", name: "{helper}Text", body: [self.destructured("a", read: "v"), "{kwReturn} {quoted(shownParts(placedNames("a", count: fields.count())))}"])
+			return [aliases, make, text]
+		end 'tuple'
+		var declared = StringList.create(0)
+		for (at, width) in fields.enumerated() 'members'
+			declared.push(fieldDeclared("f{at}", type: self.typeOf(width)))
+		end 'members'
+		var all = [factoryOf(self.numberParameter(), literal: selfLiteral(self.valuesOf("n")))] as Blocks
+		all.push(method("{kwStatic} {signature("turned", receiver: "", parameters: "old Self", result: "Self")}", name: "turned", body: ["{kwReturn} {selfLiteral(self.turnedValues("old"))}"]))
+		all.append(methods)
+		return [aliases, recordDeclared(self.valueType(), declared: declared, shown: shownParts(placedNames("f", count: fields.count())), methods: all)]
+	end 'declared'
+
+	// keeperDeclared is a record of the value between two fields of its own, the first a name where the record is a box.
+	function keeperDeclared(type String, boxed bool, consumes methods Blocks) returns StringList
+		let first = "name" if boxed else "lead"
+		let firstType = "String" if boxed else self.numberType()
+		let declared = [fieldDeclared(first, type: firstType), fieldDeclared("inner", type: self.valueType()), fieldDeclared("tail", type: self.numberType())]
+		return recordDeclared(type, declared: declared, shown: "{braced(first)} {braced(self.textOf("inner"))} {braced("tail")}", methods: methods)
+	end 'keeperDeclared'
+
+	// lentDeclared is the function of name that a value of type is lent to, which prints shown of it and stays a call.
+	function lentDeclared(name String, type String, shown String) returns StringList
+		let body = ["{kwIf} n == 999 {kwThen} {name}(v, n: n {kwMod} {frameLimit})", printed(shown)] as StringList
+		return method("{kwFunction} {name}(v {type}, n {self.numberType()})", name: name, body: body)
+	end 'lentDeclared'
+
+	// freshDeclared is the function that gives a value of a number and stays a call.
+	function freshDeclared() returns StringList
+		let name = self.freshName()
+		return guardedFunction("{kwFunction} {name}({self.numberParameter()}) {kwReturns} {self.valueType()}", name: name, again: "{name}(n {kwMod} {frameLimit})", body: ["{kwReturn} {self.made("n")}"])
+	end 'freshDeclared'
+
+	// checkedDeclared are the error of a case and the function that gives its number back, or throws it from frameLimit up.
+	function checkedDeclared() returns Blocks
+		let name = self.checkedName()
+		let fault = block("{kwEnum} {self.faultType()} {kwImplements} Error", label: self.faultType(), body: ["past"])
+		let checks = ["{kwIf} n >= {frameLimit} {kwThen} {kwThrow} {self.faultType()}.past", "{kwReturn} n"] as StringList
+		let checked = guardedThrowing("{kwFunction} {name}({self.numberParameter()}) {kwReturns} {self.numberType()} {kwThrows} {self.faultType()}", name: name, again: "{name}(n {kwMod} {frameLimit})", body: checks)
+		return [fault, checked]
+	end 'checkedDeclared'
+end 'FrameValue'
+
+// shownParts is the text of a String literal that interpolates each of names.
+function shownParts(names StringList) returns String
+	var out = StringList.create(0)
+	for name in names 'names'
+		out.push(braced(name))
+	end 'names'
+	return out.joined(separator: " ")
+end 'shownParts'
+
+function tupleOf(values StringList) returns String
+	return "({values.joined(separator: ", ")})"
+end 'tupleOf'
+
+// selfLiteral is the literal of Self whose fields f0 on have the values.
+function selfLiteral(values StringList) returns String
+	var given = StringList.create(0)
+	for (at, value) in values.enumerated() 'values'
+		given.push("f{at}: {value}")
+	end 'values'
+	return "Self{braced(given.joined(separator: ", "))}"
+end 'selfLiteral'
+
+function recordDeclared(type String, declared StringList, shown String, consumes methods Blocks) returns StringList
+	var all = methods
+	all.push(method(signature("text", receiver: "", parameters: "", result: "String"), name: "text", body: ["{kwReturn} {quoted(shown)}"]))
+	return typeDeclaration("{kwType} {type}", name: type, fields: declared, methods: all)
+end 'recordDeclared'
+
+// factoryOf is the static method of, which gives the literal.
+function factoryOf(parameters String, literal String) returns StringList
+	return method("{kwStatic} {signature("of", receiver: "", parameters: parameters, result: "Self")}", name: "of", body: ["{kwReturn} {literal}"])
+end 'factoryOf'
+
+function fieldDeclared(name String, type String) returns String
+	return "{kwExport} {kwVar} {name} {kwAs} {type}"
+end 'fieldDeclared'

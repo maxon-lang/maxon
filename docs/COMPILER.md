@@ -10878,6 +10878,11 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   each written where it is kept, held in a local, read again or lent first, beside a choice, a branch that reads or stores the
   place or that may keep a value of its own there and leave, a later failure or a loop that assigns the variable from its old
   value. Every word of every value is printed.
+  So are those of four cases of the arms of a value (`maxon-bin/dev/fuzz/armed.maxon`): a conditional, a match, a conditional in
+  a conditional, a try with a value or with a conditional for one, or a loop that assigns a variable from arms that read its old
+  value, whose arms give a local made before the branch, a clone of one, a call or a literal, a tried call failing with nothing
+  or with part of its result written; the whole is returned, kept in a local or put in a field of a record, as are the arms of a
+  turn that leaves the loop, every arm is taken, and every word of every value is printed.
   One door holds a value in flight (computed for a call, a literal or a message that has not run), a value that
   cannot be dropped, an array or the receiver of a method that consumes it, held in place or in a box, while a failure after
   it is handled, and leaves the handler each way, from a handler inside it and from the arguments of a call in it too, or
