@@ -149,6 +149,16 @@ The compiler reports it as:
 
 The `runtime/` that the compiler read does not declare something that the compiler, or the runtime's own source, names. Either a file of it was edited, or the folder is not the one of this compiler. The message names what is missing and the folder. Where a file of a checkout was edited, declare what the message names, or correct the name at the place where the message says the runtime's own source uses it; the other uses of names that the runtime lacks are not listed. Where the folder is empty, incomplete or of another version, keep the installed directory together, or install it again.
 
+### E1915 — `noSourceInDirectory`
+
+A directory named to `fmt`, `rewrite`, `fix`, `dupescan` or `maxon-dev waitscan` holds no file that the command takes, so it would do nothing, and a mistyped path would pass for a clean one. The walk of a directory leaves out each name that begins with a dot, each `bin` and `obj` directory and each directory with a `.maxonignore` file, and `dupescan` without `--include-generated` leaves out each file a generator writes; the message says which of these leaves the directory with nothing. Name a directory that holds a file the command reads, or the file itself, or add `--include-generated`.
+
+The compiler reports it as:
+
+- `'{path}' holds no file this command reads, which is {kinds}: check the path, or name a directory that holds one`
+- `every file in '{path}' that this command reads is left out of the walk, which skips a name that begins with a dot, a directory named bin or obj and a directory with a .maxonignore file: name such a file or directory itself`
+- `every file that the walk of '{path}' takes is one a generator writes, which the scan leaves out: add {flag} to scan them`
+
 ## Parser (E2xxx)
 
 ### E2001 — `parserUnexpectedToken`

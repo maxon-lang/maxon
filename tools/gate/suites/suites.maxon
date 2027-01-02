@@ -1363,9 +1363,17 @@ export type Suite
 		let check = words("fmt --check .")
 		match checkedFiles 'files'
 			every then try self.compile(check)
-			only(paths) then try CopiedCheck.run(root, compiler: compiler, env: env.clone(), paths: paths, args: check, advice: "")
+			only(paths) then try self.checkLayoutOfFiles(check, paths: paths)
 		end 'files'
 	end 'checkLayout'
+
+	function checkLayoutOfFiles(check StringArray, paths StringArray) throws sys.Failure
+		if not (try walkReadsOne(root, paths: paths)) 'none'
+			print("{layoutStep}: no changed file that `fmt` reads to check\n")
+			return
+		end 'none'
+		try CopiedCheck.run(root, compiler: compiler, env: env.clone(), paths: paths, args: check, advice: "")
+	end 'checkLayoutOfFiles'
 
 	// singleLineIfsAreWritten fails when the rewrite would write a block if of a file that the run checks, of the compiler's trees, as a
 	// single-line if (docs/SUBSET.md, "The subset"), naming each one and the command that writes them. The files of stdlib/ that the
@@ -1395,11 +1403,13 @@ export type Suite
 	function writtenInFiles(mutates check StringArray, paths StringArray, advice String) throws sys.Failure
 		var held = StringArray.create(0)
 		for tree in compilers.compilerTrees() 'trees'
-			let before = held.count()
+			var inTree = StringArray.create(0)
 			for path in paths 'paths'
-				if path.startsWith("{tree}/") then held.push(path.clone())
+				if path.startsWith("{tree}/") then inTree.push(path.clone())
 			end 'paths'
-			if held.count() > before then check.push(tree.clone())
+			if not (try walkReadsOne(root, paths: inTree)) then continue 'trees'
+			held.append(inTree)
+			check.push(tree.clone())
 		end 'trees'
 		if held.count() == 0 'none'
 			print("{singleLineIfStep}: no changed file of {compilers.compilerTrees().joined(separator: ", ")} to check\n")

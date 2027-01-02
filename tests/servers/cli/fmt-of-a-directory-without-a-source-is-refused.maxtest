@@ -1,0 +1,78 @@
+let SourcelessCaseDirName = "cli-fmt-of-a-directory-without-a-source-is-refused"
+
+let SourcelessNotes = "not maxon\n"
+
+let SourcelessUnlaid = "let    a=1\n"
+
+let SourcelessUnparsed = "let a = 1\n/* unterminated\n"
+
+let SourcelessCodeKinds = "a Maxon source (.maxon) or a file of tests (.maxtest)"
+
+let SourcelessFmtKinds = "a Maxon source (.maxon), a file of tests (.maxtest), a driver file (.maxproj or .maxtasks) or a Markdown document (.md)"
+
+// A walk that followed a link back to where it started would never end, so the case holds the compiler to a deadline.
+let SourcelessLinkDeadlineMs = 60000
+
+function holdsNoSource(path String, kinds String) returns String
+	return "error E1915: {path}:1:1: '{path}' holds no file this command reads, which is {kinds}: check the path, or name a directory that holds one\n"
+end 'holdsNoSource'
+
+function leftOutRefusal(path String) returns String
+	return "error E1915: {path}:1:1: every file in '{path}' that this command reads is left out of the walk, which skips a name that begins with a dot, a directory named bin or obj and a directory with a .maxonignore file: name such a file or directory itself\n"
+end 'leftOutRefusal'
+
+// expectSourcelessRefused holds the command of words, given paths over a tree of files, to the refusal, and the tree to its
+// files.
+function expectSourcelessRefused(caseName String, files harness.TreeFileArray, words StringArray, paths StringArray, stderr String)
+	let treeCase = harness.TreeCase.staged(caseName, files: files)
+	var arguments = words.clone()
+	arguments.append(paths.clone())
+	treeCase.expectRun(arguments, exitCode: 1, stdout: "", stderr: stderr, left: files, what: "`maxon {harness.joined(arguments, separator: " ")}` of {caseName}")
+	treeCase.discard()
+end 'expectSourcelessRefused'
+
+function expectFmtRefused(name String, files harness.TreeFileArray, paths StringArray, stderr String)
+	for words in [["fmt"], ["fmt", "--check"]] 'forms'
+		expectSourcelessRefused("{SourcelessCaseDirName}-{name}", files: files, words: words.clone(), paths: paths, stderr: stderr)
+	end 'forms'
+end 'expectFmtRefused'
+
+test 'fmt of an empty directory is refused'
+	expectFmtRefused("empty", files: harness.TreeFileArray.create(0), paths: ["."], stderr: holdsNoSource(".", kinds: SourcelessFmtKinds))
+end 'fmt of an empty directory is refused'
+
+test 'fmt of a directory without a source is refused, naming it as it was given'
+	expectFmtRefused("no-source", files: [harness.TreeFile.make("src/notes.txt", content: SourcelessNotes)], paths: ["src/"], stderr: holdsNoSource("src/", kinds: SourcelessFmtKinds))
+end 'fmt of a directory without a source is refused, naming it as it was given'
+
+test 'fmt of a directory whose every source its walk leaves out says so'
+	for (name, file) in [("dot-file", "src/.x.maxon"), ("dot-directory", "src/.hidden/x.maxon"), ("bin", "src/bin/x.maxon"), ("obj", "src/deep/obj/x.maxon")] 'rules'
+		expectFmtRefused(name, files: [harness.TreeFile.make(file, content: SourcelessUnlaid)], paths: ["src"], stderr: leftOutRefusal("src"))
+	end 'rules'
+	expectFmtRefused("ignored", files: [harness.TreeFile.make("src/vendor/.maxonignore", content: ""), harness.TreeFile.make("src/vendor/V.maxon", content: SourcelessUnlaid)], paths: ["src"], stderr: leftOutRefusal("src"))
+end 'fmt of a directory whose every source its walk leaves out says so'
+
+test 'fmt of two paths of which one holds no source writes nothing'
+	expectFmtRefused("two-paths", files: [harness.TreeFile.make("full/Ugly.maxon", content: SourcelessUnlaid), harness.TreeFile.make("other/notes.txt", content: SourcelessNotes)], paths: ["full", "other"], stderr: holdsNoSource("other", kinds: SourcelessFmtKinds))
+end 'fmt of two paths of which one holds no source writes nothing'
+
+test 'fmt of a directory whose only file does not parse passes'
+	let files = [harness.TreeFile.make("src/Broken.maxon", content: SourcelessUnparsed)]
+	let treeCase = harness.TreeCase.staged("{SourcelessCaseDirName}-unparsed", files: files)
+	let skipped = "skipped  error E1007: src/Broken.maxon:2:1: Unterminated block comment\n"
+	treeCase.expectRun(["fmt", "src"], exitCode: 0, stdout: "{skipped}0 files formatted, 1 left alone because they do not parse\n", stderr: "", left: files, what: "`maxon fmt src` of a file that does not parse")
+	treeCase.expectRun(["fmt", "--check", "src"], exitCode: 0, stdout: "{skipped}0 files not formatted, 1 left alone because they do not parse\n", stderr: "", left: files, what: "`maxon fmt --check src` of a file that does not parse")
+	treeCase.discard()
+end 'fmt of a directory whose only file does not parse passes'
+
+test 'fmt of a directory without a source ends where a directory it leaves out links back to it'
+	let root = harness.freshOutsideCheckoutDir("{SourcelessCaseDirName}-link")
+	let tree = harness.stagedCaseTreeIn(root)
+	let hidden = harness.stagingDir("{tree.join("src").join(".hidden").path}")
+	let link = hidden.join("up")
+	harness.plantedDirectoryLink(link, target: "{tree.join("src").path}")
+	let ran = harness.spawnCompiler(["fmt", "src"], staged: tree, deadline: SourcelessLinkDeadlineMs as WaitDeadlineMs)
+	harness.removeFile(link)
+	harness.discardStagedDir(root)
+	Expect.equal(harness.withoutCarriageReturns(ran.stderr), expected: holdsNoSource("src", kinds: SourcelessFmtKinds), message: "`maxon fmt src` of a directory that holds a link to itself: {ran.status.description()}, stdout: {ran.stdout}")
+end 'fmt of a directory without a source ends where a directory it leaves out links back to it'

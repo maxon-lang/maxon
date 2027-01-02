@@ -1,0 +1,38 @@
+let RewritelessCaseDirName = "cli-rewrite-of-a-directory-without-a-source-is-refused"
+
+let RewritelessConvertedKinds = "a Maxon source (.maxon), a file of tests (.maxtest), a driver file (.maxproj or .maxtasks), a Markdown document (.md), a document with components (.mdx), a file stored as a fixture (.fixture), a fix case or its result (.fix or .fixed) or a fuzz template (.txt)"
+
+let RewritelessBlockIf = "function main() returns ExitCode\n\tlet n = 1\n\tif n == 0 'none'\n\t\treturn 1\n\tend 'none'\n\treturn 0\nend 'main'\n"
+
+let RewritelessOldPolicy = "let P = OverloadPolicy.dropNewest\n"
+
+function expectRewriteRefused(name String, flags StringArray, files harness.TreeFileArray, paths StringArray, stderr String)
+	var words = [RewriteCommandName]
+	words.append(flags.clone())
+	expectSourcelessRefused("{RewritelessCaseDirName}-{name}", files: files, words: words, paths: paths, stderr: stderr)
+end 'expectRewriteRefused'
+
+// expectEachRewriteRefused holds each form of rewrite to the refusal of paths, over a tree whose `full` directory, where a
+// path names it, holds a file that the form would write.
+function expectEachRewriteRefused(name String, extra harness.TreeFileArray, paths StringArray, refused String)
+	let owning = SpawningSource.replace("type Counter", with: "service Counter has stopPolicy Drain")
+	for (form, flags, written, kinds) in [("single-line-if", ["--single-line-if"], RewritelessBlockIf, SourcelessFmtKinds), ("single-line-if-check", ["--single-line-if", "--check"], RewritelessBlockIf, SourcelessFmtKinds), ("keyword", ["--keyword=end=fin"], RewritelessBlockIf, SourcelessFmtKinds), ("clauses", ["--clauses"], RewritelessOldPolicy, RewritelessConvertedKinds), ("owners", ["--owners"], owning, SourcelessCodeKinds), ("services", ["--services"], SpawningSource, SourcelessCodeKinds)] 'forms'
+		var files = extra.clone()
+		if paths.contains("full") then files.push(harness.TreeFile.make("full/Main.maxon", content: written.clone()))
+		expectRewriteRefused("{name}-{form}", flags: flags.clone(), files: files, paths: paths, stderr: holdsNoSource(refused, kinds: kinds))
+	end 'forms'
+end 'expectEachRewriteRefused'
+
+test 'each rewrite of an empty directory is refused'
+	expectEachRewriteRefused("empty", extra: harness.TreeFileArray.create(0), paths: ["."], refused: ".")
+end 'each rewrite of an empty directory is refused'
+
+test 'each rewrite of two paths of which one holds no source writes nothing'
+	expectEachRewriteRefused("two-paths", extra: [harness.TreeFile.make("other/notes.txt", content: SourcelessNotes)], paths: ["full", "other"], refused: "other")
+end 'each rewrite of two paths of which one holds no source writes nothing'
+
+test 'a rewrite of a directory whose every source its walk leaves out says so'
+	for flags in [["--single-line-if"], ["--keyword=end=fin"], ["--clauses"], ["--owners"], ["--services"]] 'forms'
+		expectRewriteRefused("left-out", flags: flags.clone(), files: [harness.TreeFile.make("src/.x.maxon", content: RewritelessBlockIf)], paths: ["src"], stderr: leftOutRefusal("src"))
+	end 'forms'
+end 'a rewrite of a directory whose every source its walk leaves out says so'

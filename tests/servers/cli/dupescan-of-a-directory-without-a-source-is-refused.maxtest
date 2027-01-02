@@ -1,0 +1,46 @@
+let UnscannableCaseDirName = "cli-dupescan-of-a-directory-without-a-source-is-refused"
+
+function dupescanGeneratedAlone(path String) returns String
+	return "error E1915: {path}:1:1: every file that the walk of '{path}' takes is one a generator writes, which the scan leaves out: add --include-generated to scan them\n"
+end 'dupescanGeneratedAlone'
+
+// expectDupescan runs `dupescan` with words over a tree of files, which it leaves as they are.
+function expectDupescan(name String, files harness.TreeFileArray, words StringArray, exitCode Count, stdout String, stderr String)
+	let treeCase = harness.TreeCase.staged("{UnscannableCaseDirName}-{name}", files: files)
+	var arguments = ["dupescan"]
+	arguments.append(words.clone())
+	treeCase.expectRun(arguments, exitCode: exitCode, stdout: stdout, stderr: stderr, left: files, what: "`maxon {harness.joined(arguments, separator: " ")}` of {name}")
+	treeCase.discard()
+end 'expectDupescan'
+
+test 'dupescan of an empty directory is refused'
+	for words in [["."], ["--json", "."], ["--include-generated", "."]] 'forms'
+		expectDupescan("empty", files: harness.TreeFileArray.create(0), words: words.clone(), exitCode: 1, stdout: "", stderr: holdsNoSource(".", kinds: SourcelessCodeKinds))
+	end 'forms'
+end 'dupescan of an empty directory is refused'
+
+test 'dupescan of a directory whose every source its walk leaves out says so'
+	expectDupescan("dot-file", files: [harness.TreeFile.make("src/.x.maxon", content: SourcelessUnlaid)], words: ["src"], exitCode: 1, stdout: "", stderr: leftOutRefusal("src"))
+	expectDupescan("ignored", files: [harness.TreeFile.make("src/vendor/.maxonignore", content: ""), harness.TreeFile.make("src/vendor/V.maxon", content: SourcelessUnlaid)], words: ["src"], exitCode: 1, stdout: "", stderr: leftOutRefusal("src"))
+end 'dupescan of a directory whose every source its walk leaves out says so'
+
+test 'dupescan of a directory of generated files alone names the flag that scans them'
+	let files = [harness.TreeFile.make("src/table_gen.maxon", content: UnscannedGenerated)]
+	expectDupescan("generated", files: files, words: ["src"], exitCode: 1, stdout: "", stderr: dupescanGeneratedAlone("src"))
+	expectDupescan("generated-included", files: files, words: ["--include-generated", "src"], exitCode: 0, stdout: UnscannedGeneratedSummary, stderr: "")
+end 'dupescan of a directory of generated files alone names the flag that scans them'
+
+// A generated file is none that the scan reads without the flag, so one that a rule leaves out too is not what the walk leaves out.
+test 'dupescan of a directory whose generated files its walk leaves out holds no file without the flag'
+	let files = [harness.TreeFile.make("src/bin/table_gen.maxon", content: UnscannedGenerated)]
+	expectDupescan("left-out-generated", files: files, words: ["src"], exitCode: 1, stdout: "", stderr: holdsNoSource("src", kinds: SourcelessCodeKinds))
+	expectDupescan("left-out-generated-included", files: files, words: ["--include-generated", "src"], exitCode: 1, stdout: "", stderr: leftOutRefusal("src"))
+end 'dupescan of a directory whose generated files its walk leaves out holds no file without the flag'
+
+test 'dupescan of two paths of which one holds no source scans nothing'
+	expectDupescan("two-paths", files: [harness.TreeFile.make("full/A.maxon", content: SourcelessUnlaid), harness.TreeFile.make("other/notes.txt", content: SourcelessNotes)], words: ["full", "other"], exitCode: 1, stdout: "", stderr: holdsNoSource("other", kinds: SourcelessCodeKinds))
+end 'dupescan of two paths of which one holds no source scans nothing'
+
+test 'dupescan of a directory whose only file does not lex passes'
+	expectDupescan("unlexed", files: [harness.TreeFile.make("src/Broken.maxon", content: SourcelessUnparsed)], words: ["src"], exitCode: 0, stdout: "skipped  error E1007: src/Broken.maxon:2:1: Unterminated block comment\n\n0 groups of duplicated code in 0 files, 1 skipped because they do not lex\n", stderr: "")
+end 'dupescan of a directory whose only file does not lex passes'

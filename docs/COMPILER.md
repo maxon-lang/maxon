@@ -1055,7 +1055,9 @@ landing and in every round of one: the compiler through C1, `single-line ifs` ov
 hold a changed file, each run in a scratch tree that holds only the changed files that are still there, at their own paths, with the
 `.maxonignore` files above them and the `main.maxon` beside each (`tools/gate/suites/changedfiles.maxon`). The walk is the whole-tree one, so each checks exactly the subset
 of the changed files that CI's run over the whole tree checks: a file below an ignore marker is left out unless the marked directory is a program, and a file that does not parse is
-skipped by `fmt`, where naming it on the command line would read the first and refuse the second.
+skipped by `fmt`, where naming it on the command line would read the first and refuse the second. `fmt` and `rewrite` refuse a directory in
+which they read no file (`E1915`), so a step whose scratch tree would hold none starts no compiler and says that it has nothing to
+check, and `single-line ifs` names no tree in which it would read none.
 
 The paths are those changed since `--since` (the merge base with `origin/main` unless given) and in the working tree, or, on a tip that a
 landing rebased, those its rebase calls for (`rebasedPaths`, below). **The change's own cases** are chosen by one closed table
@@ -15310,7 +15312,8 @@ differs from Maxon" in the same change. A change to the syntax touches many prog
   because they do not parse`. `fmt` proves its output by idempotence (formatting the output again changes nothing) and
   by token equality with the input, as gofmt is tested. A file that does not parse is reported and left alone (over a directory, a corpus
   holds such files on purpose; a file named on the command line that does not parse is an error and exits 1), and a named file of another kind
-  than `.maxon`, `.maxtest`, `.maxproj`, `.maxtasks` or `.md` is refused (`E1909`).
+  than `.maxon`, `.maxtest`, `.maxproj`, `.maxtasks` or `.md` is refused (`E1909`), as is a directory in which `fmt` reads no file
+  (`E1915`).
 - **`maxon qualify <dir>...`** qualifies, in each project, every bare name of another module's declaration, as a
   program must write it: it resolves each module and writes the module's path (`export` for the root's) before each
   name that the module, the standard library and its scopes do not declare and another module does. The name is taken

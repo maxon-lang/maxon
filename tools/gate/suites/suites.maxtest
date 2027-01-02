@@ -941,3 +941,68 @@ test 'a host whose compilers are built elsewhere compares nothing'
 	if not starts.isEmpty() then panic("the step starts {starts.joined(separator: "; ")}")
 	sys.removeTree(stood.suite.root)
 end 'a host whose compilers are built elsewhere compares nothing'
+
+// treeOfFiles is a tree that holds each file, empty but for a main file, which declares a program.
+function treeOfFiles(files StringArray) returns String
+	var texts = StringArray.create(0)
+	for file in files 'files'
+		texts.push("function main() returns ExitCode\n\treturn 0\nend 'main'\n" if file.endsWith("main.maxon") else "")
+	end 'files'
+	return plainTree(files, texts: texts)
+end 'treeOfFiles'
+
+// suiteOfNoCompiler checks the changed files of root by a compiler that is not there, so a step that starts it fails.
+function suiteOfNoCompiler(root String, changed StringArray) returns Suite
+	var suite = Suite.make(root, host: Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: true, part: Part.every), compiler: FilePath.joinedSpelling(root, name: "no-compiler"))
+	suite.checkedFiles = CheckedFiles.only(changed.clone())
+	return suite
+end 'suiteOfNoCompiler'
+
+function checksLayoutByNoCompiler(root String, changed StringArray) returns bool
+	var suite = suiteOfNoCompiler(root, changed: changed)
+	try suite.checkLayout() otherwise return false
+	return true
+end 'checksLayoutByNoCompiler'
+
+function checksSingleLineIfsByNoCompiler(root String, changed StringArray) returns bool
+	var suite = suiteOfNoCompiler(root, changed: changed)
+	try suite.singleLineIfsAreWritten() otherwise return false
+	return true
+end 'checksSingleLineIfsByNoCompiler'
+
+// `fmt` refuses a directory that holds no file it reads, and the copy of a change that holds none is such a directory.
+test 'the layout step starts no compiler for a change that holds no file `fmt` reads'
+	let unread = ["tools/table.tsv", ".claude/skills/land/SKILL.md", "vscode-extension/src/extension.ts", "tools/bin/a.maxon", "tools/.b.maxon", "website/.maxonignore", "website/blog/post.md"]
+	let read = ["maxon-bin/a.maxon", "tools/gate/a.maxtest", "maxon.maxtasks", "docs/a.md"]
+	let program = ["maxon-bin/dev/.maxonignore", "maxon-bin/dev/main.maxon", "maxon-bin/dev/notes.txt"]
+	var files = unread.clone()
+	files.append(read.clone())
+	files.append(program.clone())
+	let root = treeOfFiles(files)
+	if not checksLayoutByNoCompiler(root, changed: unread) then panic("`layout` started `fmt` over {unread.joined(separator: ", ")}")
+	if not checksLayoutByNoCompiler(root, changed: StringArray.create(0)) then panic("`layout` started `fmt` over no file")
+	for file in read 'read'
+		var changed = unread.clone()
+		changed.push(file.clone())
+		if checksLayoutByNoCompiler(root, changed: changed) then panic("`layout` left out `fmt` of {file}")
+	end 'read'
+	// The main file of a marked program goes into the copy with any file below it, and `fmt` reads it.
+	if checksLayoutByNoCompiler(root, changed: ["maxon-bin/dev/notes.txt"]) then panic("`layout` left out `fmt` of a marked program's main file")
+	sys.removeTree(root)
+end 'the layout step starts no compiler for a change that holds no file `fmt` reads'
+
+// `rewrite` refuses a tree in which it reads no file, as `fmt` refuses a directory.
+test 'the single-line ifs step starts no compiler for a change that holds no file of a compiler tree that `rewrite` reads'
+	let unread = ["maxon-bin/diag/codes.tsv", "maxon-bin/bin/a.maxon", "maxon-bin/.b.maxon", "stdlib/files.json", "tools/a.maxon"]
+	let read = ["maxon-bin/a.maxon", "runtime/a.maxtest", "stdlib/a.md"]
+	var files = unread.clone()
+	files.append(read.clone())
+	let root = treeOfFiles(files)
+	if not checksSingleLineIfsByNoCompiler(root, changed: unread) then panic("`single-line ifs` started `rewrite` over {unread.joined(separator: ", ")}")
+	for file in read 'read'
+		var changed = unread.clone()
+		changed.push(file.clone())
+		if checksSingleLineIfsByNoCompiler(root, changed: changed) then panic("`single-line ifs` left out `rewrite` of {file}")
+	end 'read'
+	sys.removeTree(root)
+end 'the single-line ifs step starts no compiler for a change that holds no file of a compiler tree that `rewrite` reads'

@@ -723,6 +723,9 @@ with `--keyword=`, `--clauses` or `--single-line-if`, also go into a marked dire
 `main.maxon` (in any letter case) declares a top-level `main`, for any target. A marked directory inside such a program,
 and a marked directory with no `main.maxon` of its own, stay out.
 
+`maxon fmt`, `maxon rewrite`, `maxon fix`, `maxon dupescan` and `maxon-dev waitscan` refuse a directory they are given in
+which this walk takes no file that they read (`E1915`), so that a mistyped path does not pass for a clean one.
+
 ## The `.maxon/` directory
 
 `.maxon/` holds a project's build products and is safe to delete or ignore in version control:

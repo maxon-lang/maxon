@@ -113,6 +113,50 @@ function collectSourceFiles(path String, kinds SourceKinds, mutates files ast.St
 	end 'walked'
 end 'collectSourceFiles'
 
+// refusesSourceless reports path, a path of the command line, when it is a directory in which the walk takes no file of the
+// kinds, or one that cannot be walked, and is whether it does.
+function refusesSourceless(path String, kinds SourceKinds) returns bool
+	if not project.isDirectoryPath(path) then return false
+	var found = ast.StringList.create(0)
+	var errs = diag.ErrorList.create(0)
+	collectSourceFiles(path, kinds: kinds, files: found, errs: errs)
+	if errs.count() == 0 'walked'
+		if found.count() > 0 then return false
+		pushSourceless(path, kinds: kinds, errs: errs)
+	end 'walked'
+	_ = report(errs)
+	return true
+end 'refusesSourceless'
+
+function pushSourceless(path String, kinds SourceKinds, mutates errs diag.ErrorList)
+	var generated = ast.StringList.create(0)
+	if kinds == SourceKinds.code then collectSourceFiles(path, kinds: SourceKinds.codeWithGenerated, files: generated, errs: errs)
+	var message = diag.directoryHoldsNoSource(path, kinds: readKindsText(kinds))
+	if generated.count() > 0 'generated'
+		message = diag.directoryHoldsOnlyGenerated(path, flag: commandline.includeGeneratedFlag)
+	end 'generated' else if holdsSourceBelow(path, kinds: kinds) 'left'
+		message = diag.directorySourcesLeftOut(path)
+	end 'left'
+	diag.pushLocatedError(errs, code: diag.errNoSourceInDirectory, message: message, file: path.clone(), line: 1 as Count, col: 1 as Count)
+end 'pushSourceless'
+
+// holdsSourceBelow is whether a file of the kinds lies below the directory dir, in the directories that a walk leaves out too. It
+// follows no link, so that a link back to dir cannot keep it going, and a directory that cannot be listed holds none.
+function holdsSourceBelow(dir String, kinds SourceKinds) returns bool
+	let at = try FilePath.from(dir) otherwise return false
+	let entries = try Directory.entries(at) otherwise return false
+	let selection = SourceSelection.ofKinds(kinds)
+	for entry in entries 'entries'
+		let path = FilePath.joinedSpelling(dir, name: entry.name)
+		if entry.kind == FileKind.directory 'directory'
+			if holdsSourceBelow(path, kinds: kinds) then return true
+		end 'directory' else if entry.kind == FileKind.regular or entry.kind == FileKind.irregular 'file'
+			if project.hasTextEnding(path, endings: selection.endings) and walksFile(kinds, path: path) then return true
+		end 'file'
+	end 'entries'
+	return false
+end 'holdsSourceBelow'
+
 // refusesUnreadable reports path, a path of the command line, when it names neither a directory nor a file that can be read,
 // and is whether it does.
 function refusesUnreadable(path String) returns bool
@@ -127,7 +171,7 @@ end 'refusesUnreadable'
 
 // collectSourceFilesOf adds to files the files of the kinds at paths, each a file or a directory to search, sorted by
 // path. Paths may overlap (`. sub`), and a file is added once, under the spelling found first. It reports a path that cannot be
-// read or walked and gives false when one cannot.
+// read or walked, and a directory in which the walk takes no file, and gives false when there is one.
 export function collectSourceFilesOf(paths ast.StringList, kinds SourceKinds, mutates files ast.StringList) returns bool
 	if not collectEachOnce(paths, kinds: kinds, takesNamed: false, files: files) then return false
 	files.sort()
@@ -151,6 +195,7 @@ function collectEachOnce(paths ast.StringList, kinds SourceKinds, takesNamed boo
 				return false
 			end 'unlisted'
 		end 'searched'
+		if found.count() == 0 and refusesSourceless(path, kinds: kinds) then return false
 		for file in found 'files'
 			_ = met.slotOf(file)
 		end 'files'

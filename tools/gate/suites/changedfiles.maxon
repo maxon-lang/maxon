@@ -39,6 +39,60 @@ function markedFilesAbove(root String, paths StringArray) returns StringArray th
 	return found
 end 'markedFilesAbove'
 
+// copiedFiles are the files of the scratch tree that a command walks for the changed paths.
+function copiedFiles(repository String, paths StringArray) returns StringArray throws sys.Failure
+	var copied = paths.clone()
+	for marked in try markedFilesAbove(repository, paths: paths) 'marked'
+		if not copied.contains(marked) then copied.push(marked.clone())
+	end 'marked'
+	return copied
+end 'copiedFiles'
+
+let formattedEndings = [sourceExtension, testFileExtension, projectFileExtension, taskFileExtension, markdownExtension]
+
+// walkReadsOne is whether `fmt` or `rewrite` of a directory of the scratch tree of the changed paths reads a file there. Each
+// refuses a directory in which it reads none.
+function walkReadsOne(repository String, paths StringArray) returns bool throws sys.Failure
+	let copied = try copiedFiles(repository, paths: paths)
+	for path in copied 'paths'
+		if isFormatted(path, copied: copied) then return true
+	end 'paths'
+	return false
+end 'walkReadsOne'
+
+function isFormatted(path String, copied StringArray) returns bool
+	if not hasFormattedEnding(path) then return false
+	var parts = path.split("/")
+	let name = try parts.pop() otherwise panic("gate: a split path has a part")
+	if name.startsWith(".") then return false
+	var dir = ""
+	var inProgram = false
+	for part in parts 'directories'
+		if sys.isLeftOutDirectoryName(part) then return false
+		dir = "{dir}{part}/"
+		if copied.contains("{dir}{sys.ignoreMarkerName}") 'marked'
+			if inProgram or not holdsMainFile(copied, dir: dir) then return false
+			inProgram = true
+		end 'marked'
+	end 'directories'
+	return true
+end 'isFormatted'
+
+function hasFormattedEnding(path String) returns bool
+	for ending in formattedEndings 'endings'
+		if path.endsWith(ending) then return true
+	end 'endings'
+	return false
+end 'hasFormattedEnding'
+
+function holdsMainFile(paths StringArray, dir String) returns bool
+	for path in paths 'paths'
+		let name = try path.cutPrefix(dir) otherwise continue 'paths'
+		if name.toLower() == projectEntry then return true
+	end 'paths'
+	return false
+end 'holdsMainFile'
+
 type CopiedCheck implements sys.DirectoryWork
 	var repository as String
 	var compiler as String
@@ -49,11 +103,7 @@ type CopiedCheck implements sys.DirectoryWork
 	var advice as String
 
 	function runIn(mutates self, root String) throws sys.Failure
-		var copied = paths.clone()
-		for marked in try markedFilesAbove(repository, paths: paths) 'marked'
-			if not copied.contains(marked) then copied.push(marked.clone())
-		end 'marked'
-		try sys.copyFiles(repository, to: root, paths: copied)
+		try sys.copyFiles(repository, to: root, paths: try copiedFiles(repository, paths: paths))
 		let out = try compilers.ran(repository, env: env, name: compiler, args: args, directory: compilers.Working.inDirectory(root.clone()))
 		if not out.succeeded then throw sys.fail("{out.output}{sys.commandText(compiler, args: args)}: {out.ending}{advice}")
 	end 'runIn'
