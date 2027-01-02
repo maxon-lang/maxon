@@ -724,7 +724,9 @@ with `--keyword=`, `--clauses` or `--single-line-if`, also go into a marked dire
 and a marked directory with no `main.maxon` of its own, stay out.
 
 `maxon fmt`, `maxon rewrite`, `maxon fix`, `maxon dupescan` and `maxon-dev waitscan` refuse a directory they are given in
-which this walk takes no file that they read (`E1915`), so that a mistyped path does not pass for a clean one.
+which their walk takes no file that they read (`E1915`), so that a mistyped path does not pass for a clean one. `maxon fix`
+reads the marked programs directly below the directory too. `maxon rewrite --owners` and `--services` go into no marked
+directory below it, so they refuse a directory whose only program is in one.
 
 ## The `.maxon/` directory
 

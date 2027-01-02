@@ -301,7 +301,7 @@ type LoadedSpec
 			return SpecFileLoad.refused(nameFault.message())
 		end 'refused'
 		var errs = diag.ErrorList.create(0)
-		let text = try driver.readFirstText(path, errs: errs) otherwise return SpecFileLoad.refused(driver.diagnosticText(try errs.get(0) otherwise panic("spec: an unread file with no error"), sections: driver.SourceSections.create(0)))
+		let text = try driver.readFirstText(path, errs: errs) otherwise return SpecFileLoad.refused(firstReason(errs))
 		return LoadedSpec.fromText(path, display: display, text: text, grantsStaging: project.grantsStaging(home, path: path))
 	end 'load'
 end 'LoadedSpec'
@@ -981,7 +981,8 @@ function surveySpecs(path String, root String, options SpecOptions, compiling Co
 		return SpecSurvey.refused(commandline.refusedExitCode)
 	end 'unrecording'
 	var walk = project.Walk.new()
-	let paths = driver.specFiles(root, walk: walk)
+	var unlisted = diag.ErrorList.create(0)
+	let paths = try driver.specFiles(root, walk: walk, errs: unlisted) otherwise return SpecSurvey.refused(refusedSpec(firstReason(unlisted)))
 	try onlyNameFault(options, root: root, paths: paths) otherwise (onlyFault) 'only'
 		printError("{commandline.specTestCommandName}: {onlyFault.message()}\n")
 		return SpecSurvey.refused(commandline.refusedExitCode)
@@ -1046,6 +1047,9 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 			refused(message) then return refusedSpec(message)
 		end 'spec'
 	end 'named'
+	// After the read, which says what is wrong with a document whose tests cannot be found. A run that records takes a
+	// directory whose tests are all deleted, to drop their rows.
+	if not options.record and not driver.isSpecPath(root) then return refusedNotSpecs(path)
 	let unmatched = unmatchedFilters(loaded, filters: options.filters)
 	if unmatched.count() > 0 'unmatched'
 		printError("{commandline.specTestCommandName}: no test matched {unmatched.joined(separator: ", ")}\n")
@@ -1100,6 +1104,12 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 	end 'uncopied'
 	return runJobs(runtimes, jobs: jobs, files: files, corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, reports: driver.CaseReports.none(), tally: Tally.spec(tally))
 end 'runSpecs'
+
+// refusedNotSpecs is the end of a run of the spec tests at path, which names no spec files.
+function refusedNotSpecs(path String) returns ExitCode
+	printError("{commandline.specTestCommandName}: {path} is neither a spec file ({driver.specExtension}) nor a directory of them\n")
+	return commandline.refusedExitCode
+end 'refusedNotSpecs'
 
 // refusedSpecRun is the end of a run of the spec tests that could not be readied for the problem: no directory to run them
 // in, or no shipped compiler to compile them.
@@ -1298,6 +1308,11 @@ function refusedSpec(reason String) returns ExitCode
 	printError("test: {reason}\n")
 	return driver.diagnosticsExitCode
 end 'refusedSpec'
+
+// firstReason is what the first error of errs, which a read or a listing of spec files filled, says.
+function firstReason(errs diag.ErrorList) returns String
+	return driver.diagnosticText(try errs.get(0) otherwise panic("spec: an unread spec file with no error"), sections: driver.SourceSections.create(0))
+end 'firstReason'
 
 // keyFile is the name of the spec file of the key, and keyTest its test.
 function keyFile(key String) returns String

@@ -1,0 +1,73 @@
+let DocumentedCaseDirName = "cli-fix-of-a-directory-with-a-document-fixes-the-program"
+
+// A marker quoted in a fence opens no case.
+let DocumentedReadme = "# The program\n\n```text\n## Tests\n\n<!-- test: quoted -->\n```\n"
+
+let DocumentedProgram = "function main() returns ExitCode\n\tlet x = 1\n\tx = 2\n\treturn x\nend 'main'\n"
+
+let DocumentedSpecRefusal = "fix: a spec file is fixed by maxon-dev: maxon-dev fix specs\n"
+
+let DocumentedLeftTally = "left with a diagnostic that has no fix that can be made, or one that is a choice, by the code of the first: E2004 1\n"
+
+let DocumentUnreadableRefusal = "error E1904: proj/README.md:1:1: cannot read 'proj/README.md': the file must exist and be readable\n"
+
+// unlistedLinkRefusal is the refusal of a directory of spec files for the link at path, which spec-test spells whole and fix
+// as it was given.
+function unlistedLinkRefusal(path String) returns String
+	return "test: error E1908: {path}:1:1: '{path}' cannot be listed: nothing that can be listed is there\n"
+end 'unlistedLinkRefusal'
+
+// expectLinkRefused runs the command of words over a tree of files in which the document called name in the directory dir
+// is a link to nothing, and holds it to the refusal and to writing nothing.
+function expectLinkRefused(caseName String, files harness.TreeFileArray, dir String, name String, words StringArray, binary FilePath, stderr String)
+	let root = harness.freshOutsideCheckoutDir("{DocumentedCaseDirName}-{caseName}")
+	let tree = harness.stagedCaseTreeIn(root)
+	harness.stageTree(tree, files: files)
+	let link = harness.stagingDir("{tree.join(dir).path}").join(name)
+	harness.plantedDirectoryLink(link, target: "{tree.join("gone").path}")
+	let ran = harness.spawnCompiler(words, staged: tree, binary: binary)
+	harness.removeFile(link)
+	harness.expectRun(ran, staged: tree, exitCode: 1, stdout: "", stderr: stderr, tree: files, what: "`{harness.joined(words, separator: " ")}` over a link to nothing")
+	harness.discardStagedDir(root)
+end 'expectLinkRefused'
+
+test 'fix of a directory that holds a document with no test and no source of its own fixes the program below it'
+	let files = [harness.TreeFile.make("proj/README.md", content: DocumentedReadme), harness.TreeFile.make("proj/src/main.maxon", content: DocumentedProgram)]
+	let treeCase = harness.TreeCase.staged("{DocumentedCaseDirName}-project", files: files)
+	treeCase.expectRun(["fix", "--check", "proj"], exitCode: 1, stdout: "would fix  proj/src/main.maxon\nwould fix 1 programs, by kind of fix: var 1, in at most 1 rounds of fixes\n{DocumentedLeftTally}", stderr: "", left: files, what: "`maxon fix --check proj` of a project with a README")
+	let fixedFiles = [harness.TreeFile.make("proj/README.md", content: DocumentedReadme), harness.TreeFile.make("proj/src/main.maxon", content: DocumentedProgram.replace("let x", with: "var x"))]
+	treeCase.expectRun(["fix", "proj"], exitCode: 0, stdout: "fixed  proj/src/main.maxon\nfixed 1 programs, by kind of fix: var 1, in at most 1 rounds of fixes\n{DocumentedLeftTally}", stderr: "", left: fixedFiles, what: "`maxon fix proj` of a project with a README")
+	treeCase.discard()
+end 'fix of a directory that holds a document with no test and no source of its own fixes the program below it'
+
+test 'a directory with a document that holds a test and no source of its own is one of spec files'
+	let spec = harness.specFile("markers", cases: [harness.programCase("markers.runs", statements: ["return 0"], blocks: [harness.exitCodeBlock(0)])])
+	let files = [harness.TreeFile.make("specs/README.md", content: DocumentedReadme), spec, harness.TreeFile.make("specs/fixtures/thing.maxon", content: DocumentedProgram)]
+	let treeCase = harness.TreeCase.staged("{DocumentedCaseDirName}-specs", files: files)
+	for words in [["fix", "specs"], ["fix", "--check", "specs"]] 'forms'
+		treeCase.expectRun(words.clone(), exitCode: 2, stdout: "", stderr: DocumentedSpecRefusal, left: files, what: "`maxon {harness.joined(words, separator: " ")}` of a directory of spec files")
+	end 'forms'
+	treeCase.discard()
+end 'a directory with a document that holds a test and no source of its own is one of spec files'
+
+test 'spec-test of a directory that holds a document with no test and no source of its own is refused'
+	let files = [harness.TreeFile.make("proj/README.md", content: DocumentedReadme), harness.TreeFile.make("proj/src/main.maxon", content: DocumentedProgram)]
+	let treeCase = harness.TreeCase.staged("{DocumentedCaseDirName}-spec-test", files: files)
+	treeCase.expectRun([harness.SpecTestCommandWord, "proj"], exitCode: 1, stdout: "", stderr: "spec-test: proj is neither a spec file (.md) nor a directory of them\n", left: files, what: "`maxon-dev spec-test proj` of a project with a README", binary: harness.builtDevelopmentCompiler())
+	treeCase.discard()
+end 'spec-test of a directory that holds a document with no test and no source of its own is refused'
+
+test 'fix of a directory whose document cannot be read is refused naming the document'
+	expectLinkRefused("fix", files: [harness.TreeFile.make("proj/src/main.maxon", content: DocumentedProgram)], dir: "proj", name: "README.md", words: ["fix", "proj"], binary: harness.testedCompilerPath(), stderr: DocumentUnreadableRefusal)
+end 'fix of a directory whose document cannot be read is refused naming the document'
+
+test 'spec-test of a directory whose only document cannot be read is refused naming the document'
+	expectLinkRefused("spec-test", files: harness.TreeFileArray.create(0), dir: "proj", name: "README.md", words: [harness.SpecTestCommandWord, "proj"], binary: harness.builtDevelopmentCompiler(), stderr: DocumentUnreadableRefusal)
+end 'spec-test of a directory whose only document cannot be read is refused naming the document'
+
+test 'spec-test of a directory of spec files that holds a link to nothing is refused naming the link'
+	let spec = harness.specFile("markers", cases: [harness.programCase("markers.runs", statements: ["return 0"], blocks: [harness.exitCodeBlock(0)])])
+	for (name, words, spelled) in [("spec-test-listing", [harness.SpecTestCommandWord, "specs"], "<TREE>/specs/notes.md"), ("fix-listing", ["fix", "specs"], "specs/notes.md")] 'commands'
+		expectLinkRefused(name, files: [spec.clone()], dir: "specs", name: "notes.md", words: words.clone(), binary: harness.builtDevelopmentCompiler(), stderr: unlistedLinkRefusal(spelled))
+	end 'commands'
+end 'spec-test of a directory of spec files that holds a link to nothing is refused naming the link'

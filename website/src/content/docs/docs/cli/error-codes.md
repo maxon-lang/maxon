@@ -151,13 +151,14 @@ The `runtime/` that the compiler read does not declare something that the compil
 
 ### E1915 — `noSourceInDirectory`
 
-A directory named to `fmt`, `rewrite`, `fix`, `dupescan` or `maxon-dev waitscan` holds no file that the command takes, so it would do nothing, and a mistyped path would pass for a clean one. The walk of a directory leaves out each name that begins with a dot, each `bin` and `obj` directory and each directory with a `.maxonignore` file, and `dupescan` without `--include-generated` leaves out each file a generator writes; the message says which of these leaves the directory with nothing. Name a directory that holds a file the command reads, or the file itself, or add `--include-generated`.
+A directory named to `fmt`, `rewrite`, `fix`, `dupescan` or `maxon-dev waitscan` holds no file that the command takes, so it would do nothing, and a mistyped path would pass for a clean one. The walk of a directory leaves out each name that begins with a dot, each `bin` and `obj` directory and each directory with a `.maxonignore` file (`fmt`, `dupescan`, `waitscan` and the forms of `rewrite` that compile nothing go into such a directory that is a program, and `fix` into one directly below the directory named), and `dupescan` without `--include-generated` and `rewrite --clauses` leave out each file a generator writes; the message says which of these leaves the directory with nothing. Name a directory that holds a file the command reads, or the file itself, or add `--include-generated` to `dupescan`.
 
 The compiler reports it as:
 
 - `'{path}' holds no file this command reads, which is {kinds}: check the path, or name a directory that holds one`
 - `every file in '{path}' that this command reads is left out of the walk, which skips a name that begins with a dot, a directory named bin or obj and a directory with a .maxonignore file: name such a file or directory itself`
 - `every file that the walk of '{path}' takes is one a generator writes, which the scan leaves out: add {flag} to scan them`
+- `every file that the walk of '{path}' takes is one a generator writes, which this rewrite leaves out: change what the generator writes`
 
 ## Parser (E2xxx)
 

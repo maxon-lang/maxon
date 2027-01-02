@@ -1246,32 +1246,71 @@ export function projectPrefix() returns String
 	return "{projectRoot}{FilePath.separator()}"
 end 'projectPrefix'
 
-// isSpecPath is whether a path given to test names spec files: one file of the format, or a directory of them. A directory
-// that holds source too is a project whose README is a document, as the runtime's is.
+// isDocumentPath is whether path is a file of the format, or a directory of documents with no source on its own level. A
+// command that takes spec files alone reads such a path before it asks isSpecPath, so that it says what is wrong with a
+// document whose tests it cannot find.
+export function isDocumentPath(path String) returns bool
+	if project.isDirectoryPath(path) then return ownDocuments(path).count() > 0
+	return path.endsWith(specExtension)
+end 'isDocumentPath'
+
+// isSpecPath is whether a path given to a command that also takes programs names spec files: a document path, where for a
+// directory one of its documents holds a test. Any other directory is a project, whose README is a document.
 export function isSpecPath(path String) returns bool
 	if project.isDirectoryPath(path) 'directory'
-		let listed = try Directory.entries(try FilePath.from(path) otherwise return false) otherwise return false
-		var holdsSpec = false
-		for entry in listed 'entries'
-			let kind = project.namedKind(FilePath.joinedSpelling(path, name: entry.name), listed: entry.kind)
-			if project.isLeftOutFileName(entry.name) or project.isSpecialKind(kind) then continue 'entries'
-			if entry.name.endsWith(project.sourceExtension) then return false
-			if entry.name.endsWith(specExtension) then holdsSpec = true
-		end 'entries'
-		return holdsSpec
+		var unread = diag.ErrorList.create(0)
+		return holdsTestDocument(ownDocuments(path), errs: unread)
 	end 'directory'
-	return path.endsWith(specExtension)
+	return isDocumentPath(path)
 end 'isSpecPath'
 
+// refusesUnreadDocument reports path, a path of the command line, when it is a directory that a document which cannot be read
+// leaves open whether it is one of spec files, and is whether it does. A command asks it before it takes isSpecPath's no.
+export function refusesUnreadDocument(path String) returns bool
+	if not project.isDirectoryPath(path) then return false
+	var unread = diag.ErrorList.create(0)
+	if holdsTestDocument(ownDocuments(path), errs: unread) or unread.count() == 0 then return false
+	_ = report(unread)
+	return true
+end 'refusesUnreadDocument'
+
+// ownDocuments are the documents on the own level of the directory dir, in order: none where source lies on that level, or
+// where dir cannot be listed.
+function ownDocuments(dir String) returns ast.StringList
+	var documents = ast.StringList.create(0)
+	let at = try FilePath.from(dir) otherwise return documents
+	let listed = try Directory.entries(at) otherwise return documents
+	for entry in listed 'entries'
+		let path = FilePath.joinedSpelling(dir, name: entry.name)
+		let kind = project.namedKind(path, listed: entry.kind)
+		if project.isLeftOutFileName(entry.name) or project.isSpecialKind(kind) then continue 'entries'
+		if entry.name.endsWith(project.sourceExtension) then return ast.StringList.create(0)
+		if entry.name.endsWith(specExtension) and kind != FileKind.directory then documents.push(path.clone())
+	end 'entries'
+	documents.sort()
+	return documents
+end 'ownDocuments'
+
+// holdsTestDocument is whether one of the documents holds a test of the spec format, by the marker that the runner reads; each
+// one before it that cannot be read is reported in errs.
+function holdsTestDocument(documents ast.StringList, mutates errs diag.ErrorList) returns bool
+	for path in documents 'documents'
+		let text = try readFirstText(path, errs: errs) otherwise continue 'documents'
+		if MarkdownDocument.scan(text).cases.count() > 0 then return true
+	end 'documents'
+	return false
+end 'holdsTestDocument'
+
 // specFiles is the spec files at path in order: the file, or the .md files of the directory, listed through walk's view, so
-// that the language server's store sees a spec file added or removed since its last check.
-export function specFiles(path String, mutates walk project.Walk) returns ast.StringList
+// that the language server's store sees a spec file added or removed since its last check. A directory whose listing is
+// refused, as where a link in it names nothing, is reported in errs.
+export function specFiles(path String, mutates walk project.Walk, mutates errs diag.ErrorList) returns ast.StringList throws Miss
 	if not walk.isDirectory(path) 'file'
 		var files = ast.StringList.create(0)
 		files.push(path.clone())
 		return files
 	end 'file'
-	return try project.listedFilesEndingIn(path, suffix: specExtension, walk: walk) otherwise panic("test: cannot read {path}")
+	return try project.listedFilesEndingIn(path, suffix: specExtension, walk: walk, errs: errs) otherwise throw Miss.notFound
 end 'specFiles'
 
 // gateHonours is what the gate's run of the spec tests honours, whichever host fix runs on, so that fix mends the tests that run
@@ -1284,8 +1323,9 @@ export let gateHonours = RunHonours.make(false, present: HostCapability.allCases
 // error, and the case's files to memory, which the parse reads them from. Each is compiled as the runner compiles it, a file of
 // that module, so that what it names counts as a use of that module's declarations; it is in no tier the lint judges (LintScope),
 // so it gets no finding of its own. Its module's path is below the module it is staged in, as a file of that directory is. A spec
-// file is read with memory, through walk's view, so that the language server's store sees a change to it.
-function loadStagedCases(mutates p ast.Project, target ast.Target, mutates memory project.SourceFiles, mutates walk project.Walk)
+// file is read with memory, through walk's view, so that the language server's store sees a change to it. A directory that
+// cannot be listed or a spec file that cannot be read is refused in errs: the lint would call what its cases use unused.
+function loadStagedCases(mutates p ast.Project, target ast.Target, mutates memory project.SourceFiles, mutates walk project.Walk, mutates errs diag.ErrorList)
 	var dir as String
 	match p.home.specs 'specs'
 		located(found) then dir = found.clone()
@@ -1294,8 +1334,12 @@ function loadStagedCases(mutates p ast.Project, target ast.Target, mutates memor
 	// A case's module is named by its place among every case read, whatever the target: a diagnostic in the case names its
 	// module, and the lint of each target reports a diagnostic they share once.
 	var ordinal = 0 as Count
-	for specPath in specFiles(dir, walk: walk) 'files'
-		let text = try memory.readText(specPath, walk: walk) otherwise panic("driver: the spec file {specPath} cannot be read")
+	let specs = try specFiles(dir, walk: walk, errs: errs) otherwise return
+	for specPath in specs 'files'
+		let text = try memory.readText(specPath, walk: walk) otherwise 'unread'
+			project.pushUnreadableSource(errs, path: specPath)
+			continue 'files'
+		end 'unread'
 		// A case is staged by a comment whose key is the directive's word, which most spec files never write: their parse would be
 		// most of the cost of the load.
 		if not text.contains(project.tierDirective) then continue 'files'

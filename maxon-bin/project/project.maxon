@@ -1894,16 +1894,18 @@ end 'projectFilesIn'
 // cannot be listed holds none.
 export function filesEndingIn(dir String, suffix String, mutates walk Walk) returns ast.StringList
 	if not walk.isDirectory(dir) then return ast.StringList.create(0)
-	return try listedFilesEndingIn(dir, suffix: suffix, walk: walk) otherwise ast.StringList.create(0)
+	var unreported = diag.ErrorList.create(0)
+	return try listedFilesEndingIn(dir, suffix: suffix, walk: walk, errs: unreported) otherwise ast.StringList.create(0)
 end 'filesEndingIn'
 
-// listedFilesEndingIn is filesEndingIn for a directory; one that cannot be listed has none.
-export function listedFilesEndingIn(dir String, suffix String, mutates walk Walk) returns ast.StringList throws Miss
+// listedFilesEndingIn is filesEndingIn for a directory; one that cannot be listed is refused in errs.
+export function listedFilesEndingIn(dir String, suffix String, mutates walk Walk, mutates errs diag.ErrorList) returns ast.StringList throws Miss
 	let key = walk.placeKey(dir)
-	return match consumes walk.view.entries(dir, identity: key, names: EntryNames.endingIn(suffix.clone())) 'listed'
-		listed(entries) gives filesOf(dir, entries: entries)
-		unlistable throws Miss.notFound
+	match consumes walk.view.entries(dir, identity: key, names: EntryNames.endingIn(suffix.clone())) 'listed'
+		listed(entries) then return filesOf(dir, entries: entries)
+		unlistable(refusal) then refusal.push(errs)
 	end 'listed'
+	throw Miss.notFound
 end 'listedFilesEndingIn'
 
 // filesOf are the paths of the entries of dir that are neither directories, special files, nor left-out file names, in order.
@@ -2856,10 +2858,10 @@ export function testFilesIn(dir String) returns ast.StringList
 end 'testFilesIn'
 
 // maxonTextUnder are the files at and under dir that a command which reads files takes, those of each program directory among
-// them.
-export function maxonTextUnder(dir String, endings StringArray, mutates walk Walk, mutates errs diag.ErrorList) returns ast.StringList
+// them where programs says so.
+export function maxonTextUnder(dir String, endings StringArray, mutates walk Walk, mutates errs diag.ErrorList, programs ProgramDirectories = ProgramDirectories.read) returns ast.StringList
 	var found = ast.StringList.create(0)
-	for listed in listedUnder(dir, given: dir, walk: walk, errs: errs, programs: ProgramDirectories.read) 'listed'
+	for listed in listedUnder(dir, given: dir, walk: walk, errs: errs, programs: programs) 'listed'
 		if not listed.walked then continue 'listed'
 		addMaxonText(listed.listing.files, endings: endings, found: found)
 		addMaxonText(listed.listing.tests, endings: endings, found: found)

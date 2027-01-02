@@ -93,10 +93,21 @@ function readKindsText(kinds SourceKinds) returns String
 	return "{selection.descriptions.joined(separator: ", ")} or {last}"
 end 'readKindsText'
 
+// CommandWalk is how a command reads a directory, which decides whether the directory holds a file of it.
+union CommandWalk
+	// Every file of text at and under it, those of a marked program among them (project.maxonTextUnder).
+	text
+	// What a compile of it loads, which goes into no marked directory below it: rewrite --owners and --services.
+	load
+	// What fix reads of it (programPaths): that, and the marked programs directly below it.
+	fix(program ast.ProgramChoice)
+end 'CommandWalk'
+
 // collectSourceFiles adds to files the files of the kinds at path, a file or a directory to search, less those of a directory
-// below it that discovery leaves out of a program: one of a left-out name, or one that holds the ignore marker. A file named as
-// path that is none of the kinds, a directory that cannot be listed, or a place reached a second time, is refused in errs.
-function collectSourceFiles(path String, kinds SourceKinds, mutates files ast.StringList, mutates errs diag.ErrorList)
+// below it that discovery leaves out of a program: one of a left-out name, or one that holds the ignore marker and, where
+// programs says so, is no program. A file named as path that is none of the kinds, a directory that cannot be listed, or a
+// place reached a second time, is refused in errs.
+function collectSourceFiles(path String, kinds SourceKinds, mutates files ast.StringList, mutates errs diag.ErrorList, programs project.ProgramDirectories = project.ProgramDirectories.read)
 	if not project.isDirectoryPath(path) 'file'
 		if readsFile(kinds, path: path) 'read'
 			files.push(path.clone())
@@ -108,18 +119,22 @@ function collectSourceFiles(path String, kinds SourceKinds, mutates files ast.St
 		return
 	end 'file'
 	var walk = project.Walk.new()
-	for file in project.maxonTextUnder(path, endings: SourceSelection.ofKinds(kinds).endings, walk: walk, errs: errs) 'walked'
+	for file in project.maxonTextUnder(path, endings: SourceSelection.ofKinds(kinds).endings, walk: walk, errs: errs, programs: programs) 'walked'
 		if walksFile(kinds, path: file) then files.push(file.clone())
 	end 'walked'
 end 'collectSourceFiles'
 
-// refusesSourceless reports path, a path of the command line, when it is a directory in which the walk takes no file of the
-// kinds, or one that cannot be walked, and is whether it does.
-function refusesSourceless(path String, kinds SourceKinds) returns bool
+// refusesSourceless reports path, a path of the command line, when it is a directory in which walk, the command's, takes no
+// file of the kinds, or one that cannot be walked, and is whether it does.
+function refusesSourceless(path String, kinds SourceKinds, walk CommandWalk) returns bool
 	if not project.isDirectoryPath(path) then return false
 	var found = ast.StringList.create(0)
 	var errs = diag.ErrorList.create(0)
-	collectSourceFiles(path, kinds: kinds, files: found, errs: errs)
+	match walk 'walk'
+		text then collectSourceFiles(path, kinds: kinds, files: found, errs: errs)
+		load then collectSourceFiles(path, kinds: kinds, files: found, errs: errs, programs: project.ProgramDirectories.left)
+		fix(program) then (found, _, _) = programPaths(path, readsTests: true, errs: errs, program: program)
+	end 'walk'
 	if errs.count() == 0 'walked'
 		if found.count() > 0 then return false
 		pushSourceless(path, kinds: kinds, errs: errs)
@@ -129,16 +144,23 @@ function refusesSourceless(path String, kinds SourceKinds) returns bool
 end 'refusesSourceless'
 
 function pushSourceless(path String, kinds SourceKinds, mutates errs diag.ErrorList)
-	var generated = ast.StringList.create(0)
-	if kinds == SourceKinds.code then collectSourceFiles(path, kinds: SourceKinds.codeWithGenerated, files: generated, errs: errs)
 	var message = diag.directoryHoldsNoSource(path, kinds: readKindsText(kinds))
-	if generated.count() > 0 'generated'
-		message = diag.directoryHoldsOnlyGenerated(path, flag: commandline.includeGeneratedFlag)
+	if walksGenerated(path, kinds: kinds, errs: errs) 'generated'
+		message = diag.directoryHoldsOnlyGenerated(path, flag: commandline.includeGeneratedFlag) if kinds == SourceKinds.code else diag.directoryHoldsOnlyGeneratedText(path)
 	end 'generated' else if holdsSourceBelow(path, kinds: kinds) 'left'
 		message = diag.directorySourcesLeftOut(path)
 	end 'left'
 	diag.pushLocatedError(errs, code: diag.errNoSourceInDirectory, message: message, file: path.clone(), line: 1 as Count, col: 1 as Count)
 end 'pushSourceless'
+
+// walksGenerated is whether the walk of the directory path meets a file that the kinds leave out because a generator writes it.
+function walksGenerated(path String, kinds SourceKinds, mutates errs diag.ErrorList) returns bool
+	var walk = project.Walk.new()
+	for file in project.maxonTextUnder(path, endings: SourceSelection.ofKinds(kinds).endings, walk: walk, errs: errs) 'walked'
+		if not readsGenerated(kinds, path: file) then return true
+	end 'walked'
+	return false
+end 'walksGenerated'
 
 // holdsSourceBelow is whether a file of the kinds lies below the directory dir, in the directories that a walk leaves out too. It
 // follows no link, so that a link back to dir cannot keep it going, and a directory that cannot be listed holds none.
@@ -195,7 +217,7 @@ function collectEachOnce(paths ast.StringList, kinds SourceKinds, takesNamed boo
 				return false
 			end 'unlisted'
 		end 'searched'
-		if found.count() == 0 and refusesSourceless(path, kinds: kinds) then return false
+		if found.count() == 0 and refusesSourceless(path, kinds: kinds, walk: CommandWalk.text) then return false
 		for file in found 'files'
 			_ = met.slotOf(file)
 		end 'files'
