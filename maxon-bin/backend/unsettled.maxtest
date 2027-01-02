@@ -1,0 +1,185 @@
+// What a place leaves unsettled for the runs of events that it is named from, and the windows of names that the places of a function share
+// (unsettled.maxon).
+
+// NamedEvents is a function of events alone, which a test names places from, with the unit that lists their names.
+type NamedEvents
+	var f as ir.IrFunction
+	var flow as ReachFlow
+	var events as UnsettledEvents
+	var u as CodeUnit
+	// steps is what the places named so far read for that.
+	var steps as Count
+
+	// of is the events of f's debug list, by block.
+	static function of(consumes f ir.IrFunction, blocks Count) returns NamedEvents
+		var flow = ReachFlow.new()
+		var sources = project.CountList.create(0)
+		var entries = project.CountList.create(0)
+		for i in 0 upto f.debug.count() 'entries'
+			if f.debugAt(i).block == ir.noAnchor then continue 'entries'
+			sources.push(f.debugAt(i).block)
+			entries.push(i)
+		end 'entries'
+		flow.eventsOf.build(sources, targets: entries, nodes: blocks)
+		return NamedEvents{f: f, flow: flow, events: UnsettledEvents.new(), u: CodeUnit.new(), steps: 0}
+	end 'of'
+
+	function placeFrom(mutates self, from Count, to Count) returns DebugPlace
+		events.ready(f, flow: flow)
+		var place = DebugPlace.make(0, span: ir.noSpan, when: mxdbg.MxdbgPlaceWhen.always)
+		steps = addCounts(steps, b: events.leave(place, u: u, f: f, flow: flow, from: [from].clone(), to: [to].clone()))
+		return place
+	end 'placeFrom'
+
+	function namesFrom(mutates self, from Count, to Count) returns String
+		let place = self.placeFrom(from, to: to)
+		var text = "elements" if place.elements else ""
+		for i in place.unsettledFirst upto addCounts(place.unsettledFirst, b: place.unsettledCount) 'names'
+			text = "{text} {u.debugUnsettled.nameAt(i)}"
+		end 'names'
+		return text
+	end 'namesFrom'
+
+	// firstNamesFrom is namesFrom of the first place that is named.
+	function firstNamesFrom(mutates self, from Count, to Count) returns String
+		let named = exchange(events, value: UnsettledEvents.new())
+		let listed = exchange(u, value: CodeUnit.new())
+		let text = self.namesFrom(from, to: to)
+		events = named
+		u = listed
+		return text
+	end 'firstNamesFrom'
+end 'NamedEvents'
+
+// emptyFunction is a function of p with no events, and a register of it.
+function emptyFunction(mutates p ast.Project) returns (ir.IrFunction, ir.Reg)
+	(var b, let span, let v) = paramFunction(p, name: "events")
+	spannedReturn(b, r: v, span: span)
+	return (b.f, v)
+end 'emptyFunction'
+
+// chainedLets is a function of leaves blocks that each hold the definitions of lets locals, as the ways out of a chain with a let between its
+// tests do.
+function chainedLets(lets Count, leaves Count) returns NamedEvents
+	var p = ir.irProject()
+	(var f, let v) = emptyFunction(p)
+	var bindings = project.CountList.create(0)
+	for i in 0 upto lets 'locals'
+		bindings.push(scopedLocal(f, name: "c{i}"))
+	end 'locals'
+	for block in 0 upto leaves 'leaves'
+		for binding in bindings 'lets'
+			ir.holdIn(f, binding: binding, r: v, block: block, offset: 0)
+		end 'lets'
+	end 'leaves'
+	return NamedEvents.of(f, blocks: leaves)
+end 'chainedLets'
+
+// countedNames is what places say that leave the locals from from up to to of chainedLets.
+function countedNames(from Count, to Count) returns String
+	var text = ""
+	for i in from upto to 'names'
+		text = "{text} c{i}"
+	end 'names'
+	return text
+end 'countedNames'
+
+// A statement of the chain leaves on one way out what stands ahead of it, and on the next what stands behind it.
+test 'places that leave in turn what stands ahead of a statement and what stands behind it list each name once'
+	for lets in [8 as Count, 40] 'sizes'
+		let leaves = lets / 4
+		var c = chainedLets(lets, leaves: leaves)
+		for i in 1 upto lets 'statements'
+			for block in 0 upto leaves 'leaves'
+				let start = try (block * lets) as Count otherwise panic("unsettled: an event past memory")
+				table.assertEqStr(c.namesFrom(start, to: addCounts(start, b: i)), expected: countedNames(0, to: i), label: "ahead of statement {i} of {lets}")
+				table.assertEqStr(c.namesFrom(addCounts(start, b: i), to: addCounts(start, b: lets)), expected: countedNames(i, to: lets), label: "behind statement {i} of {lets}")
+			end 'leaves'
+		end 'statements'
+		if c.u.debugUnsettled.count() != lets then panic("the places of {lets} locals list {c.u.debugUnsettled.count()} names")
+	end 'sizes'
+end 'places that leave in turn what stands ahead of a statement and what stands behind it list each name once'
+
+// alternatingSteps bounds what one of those places reads: the names of the first places of each way out are shared out among them.
+let alternatingSteps = 4
+
+test 'places that leave in turn what stands ahead of a statement and what stands behind it read a few events each'
+	for lets in [40 as Count, 160] 'sizes'
+		let leaves = lets / 4
+		var c = chainedLets(lets, leaves: leaves)
+		var places = 0 as Count
+		for i in 1 upto lets 'statements'
+			for block in 0 upto leaves 'leaves'
+				let start = try (block * lets) as Count otherwise panic("unsettled: an event past memory")
+				_ = c.placeFrom(start, to: addCounts(start, b: i))
+				_ = c.placeFrom(addCounts(start, b: i), to: addCounts(start, b: lets))
+				places = addCounts(places, b: 2)
+			end 'leaves'
+		end 'statements'
+		if c.steps > places * alternatingSteps then panic("{places} places of {lets} locals took {c.steps} steps: more than {alternatingSteps} each")
+	end 'sizes'
+end 'places that leave in turn what stands ahead of a statement and what stands behind it read a few events each'
+
+typealias DrawState = int(0 to 2147483647)
+
+// EventDraw draws the events of a case and the runs of them, the same each time.
+type EventDraw
+	var state as DrawState
+
+	static function new() returns EventDraw
+		return EventDraw{state: 7}
+	end 'new'
+
+	function below(mutates self, bound Count) returns Count
+		state = (state * 1103515 + 12345) mod 2147483648
+		return try (state / 1024) mod bound otherwise panic("unsettled: a draw from none")
+	end 'below'
+end 'EventDraw'
+
+// mixedEvents is a function of count events of locals locals in one block: definitions, some of one local after another, ends of a value and
+// ends of scopes, and definitions of what an array holds.
+function mixedEvents(mutates draw EventDraw, locals Count, count Count) returns NamedEvents
+	var p = ir.irProject()
+	(var f, let v) = emptyFunction(p)
+	var bindings = project.CountList.create(0)
+	for i in 0 upto locals 'locals'
+		let binding = scopedLocal(f, name: "c{i / 2}")
+		(try f.debug.get(binding) otherwise panic("the local is not in the debug list")).depth = i mod 5
+		bindings.push(binding)
+	end 'locals'
+	let held = ir.declaredLocal(f, name: "", slot: ir.noBinding)
+	(try f.debug.get(held) otherwise panic("the held word is not in the debug list")).kind = ir.DebugKind.debugHeld
+	for _ in 0 upto count 'events'
+		let binding = table.itemAt(bindings, at: draw.below(locals))
+		let kind = draw.below(12)
+		if kind == 0 'scopes'
+			f.debug.push(ir.DebugEntry.scopesEnd(draw.below(5), block: 0, offset: 0))
+		end 'scopes' else if kind == 1 'ended'
+			f.debug.push(ir.DebugEntry.valueEnd(binding, block: 0, offset: 0))
+		end 'ended' else if kind == 2 'held'
+			ir.holdIn(f, binding: held, r: v, block: 0, offset: 0)
+		end 'held' else 'defined'
+			ir.holdIn(f, binding: binding, r: v, block: 0, offset: 0)
+		end 'defined'
+	end 'events'
+	return NamedEvents.of(f, blocks: 1)
+end 'mixedEvents'
+
+// Few locals are named as their events are met, and many at the end of each place.
+test 'what a place leaves is what its run says, whatever places were named before it'
+	var draw = EventDraw.new()
+	for locals in [6 as Count, 60] 'locals'
+		for round in 0 upto 12 'rounds'
+			let events = 50 as Count
+			var c = mixedEvents(draw, locals: locals, count: events)
+			for n in 0 upto 120 'places'
+				// Few starts and few ends, so that a run often goes on from one named before it or ends with one.
+				let from = draw.below(events / 2) / 6 * 6 if draw.below(3) > 0 else draw.below(events)
+				let room = try (events - from) as Count otherwise panic("unsettled: a run past the events")
+				let length = room - draw.below(room) / 6 * 6 if draw.below(3) > 0 else draw.below(room) + 1
+				let to = addCounts(from, b: length)
+				table.assertEqStr(c.namesFrom(from, to: to), expected: c.firstNamesFrom(from, to: to), label: "place {n} of round {round}, of the events {from} to {to}, {locals} locals")
+			end 'places'
+		end 'rounds'
+	end 'locals'
+end 'what a place leaves is what its run says, whatever places were named before it'

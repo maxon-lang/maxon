@@ -1,0 +1,36 @@
+// The sidecar lists the locals that the places of a chain of tests leave unsettled once, whatever number of ways out of the chain they stand on.
+
+// letsProgram runs a chain of tests tests that each return, with a let that nothing reads ahead of each.
+function letsProgram(tests Count) returns String
+	var chain = ""
+	for i in 0 upto tests 'tests'
+		chain = "{chain}\tlet unread{i} = {i mod 1000 + 1} as Num\n\tif a == {i mod 1000 * 1000} then return (b + {i mod 1000}) mod {i mod 1000 + 1000}\n"
+	end 'tests'
+	return "typealias Num = int(0 to 1000000000)\n\nfunction run(a Num, b Num) returns Num\n{chain}\treturn b\nend 'run'\n\nfunction main() returns ExitCode\n\tvar total = 0 as Num\n\tfor i in 0 to 20 'all'\n\t\ttotal = (total + run(i * 1000, b: i)) mod 1000\n\tend 'all'\n\tprint(\"\{total\}\\n\")\n\treturn 0\nend 'main'\n"
+end 'letsProgram'
+
+// chainedNames is how many names of the locals between the tests the sidecar of letsProgram lists, how many of its places leave only the
+// first of them and how many only the last.
+function chainedNames(tests Count) returns (Count, Count, Count)
+	let reader = builtSidecar(letsProgram(tests), of: "lets{tests}", coverage: false, target: ast.Target.linuxX64())
+	var ahead = 0 as Count
+	var behind = 0 as Count
+	var listed = table.IntMap.new() as table.IntMap with bool
+	for i in 0 upto reader.placeCount() 'places'
+		let window = reader.unsettledWindow(i)
+		for k in window.first upto window.stop 'names'
+			if reader.nameOf(reader.unsettled, i: k).startsWith("unread") then listed.insert(k, value: true)
+		end 'names'
+		if window.first == window.stop then continue 'places'
+		if reader.nameOf(reader.unsettled, i: window.first) == "unread1" then ahead = table.successor(ahead)
+		if reader.nameOf(reader.unsettled, i: table.predecessor(window.stop)) == "unread{table.predecessor(table.predecessor(tests))}" then behind = table.successor(behind)
+	end 'places'
+	return (listed.count(), ahead, behind)
+end 'chainedNames'
+
+test 'the locals between the tests of a chain are listed a few times, however many ways out of it leave them unsettled'
+	let tests = 60 as Count
+	let (listed, ahead, behind) = chainedNames(tests)
+	if ahead < tests or behind < tests / 4 then panic("{ahead} places leave the first of {tests} locals and {behind} the last: the chain has not the two kinds")
+	if listed > tests * 2 then panic("the sidecar lists {listed} names of {tests} locals: more than two of each")
+end 'the locals between the tests of a chain are listed a few times, however many ways out of it leave them unsettled'

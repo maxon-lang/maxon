@@ -19,9 +19,16 @@ function writtenUnit(from CaseNumber, upTo CaseNumber, write FunctionWriter) ret
 	return u
 end 'writtenUnit'
 
-// requireJoined holds each split of the case's functions into runs to the unit that holds them all.
+// RunWriter is a unit of the functions of a case from one on and up to another, as one worker writes them.
+typealias RunWriter = function(CaseNumber, CaseNumber) returns CodeUnit
+
 function requireJoined(write FunctionWriter)
-	let want = unitText(writtenUnit(0, upTo: joinedFunctions, write: write))
+	requireRunsJoined(function(from CaseNumber, upTo CaseNumber) gives writtenUnit(from, upTo: upTo, write: write))
+end 'requireJoined'
+
+// requireRunsJoined holds each split of the case's functions into runs to the unit that holds them all.
+function requireRunsJoined(written RunWriter)
+	let want = unitText(written(0, joinedFunctions))
 	for splits in 1 upto 8 'splits'
 		var from = 0 as CaseNumber
 		var label = "the runs"
@@ -30,7 +37,7 @@ function requireJoined(write FunctionWriter)
 			// Bit k of splits is whether a run ends after function k.
 			if upTo < joinedFunctions and (splits shr (upTo - 1)) mod 2 == 0 then continue 'ends'
 			label = "{label} {from}-{upTo}"
-			runs.push(writtenUnit(from, upTo: upTo, write: write))
+			runs.push(written(from, upTo))
 			from = upTo
 		end 'ends'
 		var join = UnitJoin.empty()
@@ -39,7 +46,7 @@ function requireJoined(write FunctionWriter)
 		end 'runs'
 		table.assertEqStr(unitText(join.finish()), expected: want, label: label)
 	end 'splits'
-end 'requireJoined'
+end 'requireRunsJoined'
 
 function symbolsText(defs SymbolDefList) returns String
 	var text = ""
@@ -362,8 +369,8 @@ function sitesOfCase(n CaseNumber, mutates origins ir.SpanOrigins) returns ir.In
 end 'sitesOfCase'
 
 // writeDebug writes function n with rows in its body and in the copies of n callees, a frame, locals of types that others have, some of
-// constants laid out for the sidecar, held elements and a statement's place.
-function writeDebug(mutates u CodeUnit, n CaseNumber)
+// constants laid out for the sidecar, held elements and places of statements.
+function writeDebug(mutates u CodeUnit, mutates events UnsettledEvents, n CaseNumber)
 	writeOnce(u, symbol: "every", bits: 3)
 	var origins = ir.SpanOrigins.create(0)
 	let sites = sitesOfCase(n, origins: origins)
@@ -396,14 +403,41 @@ function writeDebug(mutates u CodeUnit, n CaseNumber)
 	var passed = DebugPlace.ofChain(target.sum(start, b: 1), first: u.debugChained.count(), count: 2, when: mxdbg.MxdbgPlaceWhen.always)
 	passed.leaves(u.debugUnsettled.count(), count: 0)
 	u.debugPlaces.push(passed)
+	placeLets(u, events: events, at: target.sum(start, b: 1))
 	for delta in [7 as diag.U32, 8] 'chained'
 		u.debugChained.push(ir.movedSpan(ir.spanAtOrigin(n as Count, delta: delta), base: u.originBase))
 	end 'chained'
 	writeOnce(u, symbol: "pair {n mod 2}", bits: n mod 2)
 end 'writeDebug'
 
+// placeLets gives u the places at at of a chain with a let between its tests, of the same locals in every function, whose windows of names
+// share what the function has listed. events is the worker's, which it has for one function after another.
+function placeLets(mutates u CodeUnit, mutates events UnsettledEvents, at Count)
+	let lets = 6 as Count
+	let c = chainedLets(lets, leaves: 2)
+	events.forget()
+	events.ready(c.f, flow: c.flow)
+	for i in 1 upto lets 'statements'
+		for (from, to) in [(0 as Count, i), (addCounts(lets, b: i), lets * 2)] 'ways'
+			var place = DebugPlace.make(at, span: ir.noSpan, when: mxdbg.MxdbgPlaceWhen.always)
+			_ = events.leave(place, u: u, f: c.f, flow: c.flow, from: [from].clone(), to: [to].clone())
+			u.debugPlaces.push(place)
+		end 'ways'
+	end 'statements'
+end 'placeLets'
+
+function debugUnit(from CaseNumber, upTo CaseNumber) returns CodeUnit
+	var events = UnsettledEvents.new()
+	var u = CodeUnit.new()
+	for n in from upto upTo 'functions'
+		writeDebug(u, events: events, n: n)
+	end 'functions'
+	u.asm.endLabels()
+	return u
+end 'debugUnit'
+
 test 'the rows, the inline sites, the frames, the locals and their data of joined units are those of one unit'
-	requireJoined(function(mutates u CodeUnit, n CaseNumber) gives writeDebug(u, n: n))
+	requireRunsJoined(function(from CaseNumber, upTo CaseNumber) gives debugUnit(from, upTo: upTo))
 end 'the rows, the inline sites, the frames, the locals and their data of joined units are those of one unit'
 
 function writeEntrySources(mutates u CodeUnit, n CaseNumber)
