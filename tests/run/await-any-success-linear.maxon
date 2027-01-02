@@ -1,0 +1,85 @@
+//> empty noSuccess
+//> failed noSuccess
+//> array 1
+//> slots 1
+//> opened low
+//> next 2
+//> opened high
+//> failures left noSuccess
+//> refused first
+//> refused second
+//> holes noSuccess
+type Ticket
+	var name as String
+
+	static function make(consumes name String) returns Self
+		return Self{name: name}
+	end 'make'
+
+	function finish(destructs self, outcome String)
+		print("{outcome} {self.name}\n")
+	end 'finish'
+end 'Ticket'
+
+union Refusal implements Error
+	held(ticket Ticket)
+end 'Refusal'
+
+typealias Opening = Promise with (Ticket, Refusal)
+
+typealias Openings = Array with Opening
+
+function open(consumes name String, succeeds bool) returns Ticket throws Refusal
+	let ticket = Ticket.make(name)
+	if not succeeds then throw Refusal.held(ticket)
+	return ticket
+end 'open'
+
+function finish(consumes opening Opening)
+	let ticket = try await opening otherwise (e) 'failed'
+		match consumes e 'why'
+			held(kept) then kept.finish("refused")
+		end 'why'
+		return
+	end 'failed'
+	ticket.finish("opened")
+end 'finish'
+
+function main() returns ExitCode
+	var openings = Openings.create(0)
+	try openings.awaitAnySuccess() otherwise (e) 'empty'
+		print("empty {e.name}\n")
+	end 'empty'
+	openings.push(async open("first", succeeds: false))
+	openings.push(async open("second", succeeds: false))
+	try openings.awaitAnySuccess() otherwise (e) 'failed'
+		print("failed {e.name}\n")
+	end 'failed'
+	// The higher index finishes first, and both successes must be visible to the same scan.
+	var high = async open("high", succeeds: true)
+	if not high.wait(WaitDeadline.none) then panic("the unbounded wait expired")
+	var low = async open("low", succeeds: true)
+	if not low.wait(WaitDeadline.none) then panic("the unbounded wait expired")
+	openings.insert(1, value: high)
+	openings.insert(1, value: low)
+	print("array {try openings.awaitAnySuccess() otherwise panic("both succeeded")}\n")
+	var slots = Slots.from(openings)
+	let first = try slots.awaitAnySuccess() otherwise panic("both are still held")
+	print("slots {first}\n")
+	finish(try slots.take(first) otherwise panic("the winner is held"))
+	let next = try slots.awaitAnySuccess() otherwise panic("one winner remains")
+	print("next {next}\n")
+	finish(try slots.take(next) otherwise panic("the other winner is held"))
+	try slots.awaitAnySuccess() otherwise (e) 'failedSlots'
+		print("failures left {e.name}\n")
+	end 'failedSlots'
+	finish(try slots.take(0) otherwise panic("the first failure is held"))
+	finish(try slots.take(3) otherwise panic("the second failure is held"))
+	try slots.awaitAnySuccess() otherwise (e) 'holes'
+		print("holes {e.name}\n")
+	end 'holes'
+	slots.dropEmpty()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

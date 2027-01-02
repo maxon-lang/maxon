@@ -1375,14 +1375,15 @@ end 'requireConforms'
 
 // requireConformsAsking is requireConforms as one of the questions that one instance asks of what it is made of (asked).
 function requireConformsAsking(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, inFn ast.WithinFunction, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList, brands BoundBrands = BoundBrands.none())
-	if iface == p.builtins.awaitableTy and not typeHasKind(p, ms: ms, t: arg, kind: ast.TypeKind.typeParam) 'awaitable'
-		// Awaitable is a promise's alone: a type has it by being one, and no declaration says it implements it.
-		if not ast.hasTypeKind(ms.types, reads: p.types, t: arg, kind: ast.TypeKind.builtinPromise) 'notPromise'
-			checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "{BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface).subject} must be Awaitable, but only a promise is: use a 'Promise with ...' here", errs: errs)
-		end 'notPromise'
+	if ast.isPromiseBound(p.builtins, iface: iface) and not typeHasKind(p, ms: ms, t: arg, kind: ast.TypeKind.typeParam) 'awaitable'
+		if not ast.meetsPromiseBound(p, ms: ms, t: arg, iface: iface) 'unmet'
+			let names = BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface)
+			let fix = "only a promise is: use a 'Promise with ...' here" if iface == p.builtins.awaitableTy else "only a promise that can fail is: use a 'Promise with (T, E)' here"
+			checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "{names.subject} must be {names.iface}, but {fix}", errs: errs)
+		end 'unmet'
 		return
 	end 'awaitable'
-	if p.builtins.isCapability(iface) and iface != p.builtins.awaitableTy 'structural'
+	if iface == p.builtins.copyableTy or iface == p.builtins.droppableTy 'structural'
 		// A type argument is judged as a part of the values of the generic type, as maxon judges it: a promise is Droppable
 		// there where what it gives is (partLacks), and a promise of its own in a local is must-use.
 		let copies = iface == p.builtins.copyableTy

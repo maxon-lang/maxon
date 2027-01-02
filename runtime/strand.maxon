@@ -177,6 +177,38 @@ end 'waitForStrand'
 		return awaitPromises(array, promise: noGreen, reason: awaitsAnyWaitReason)
 	end 'asyncAwaitAny'
 
+	let promiseNoSuccess = 0 as Count
+
+	// Go's selectgo (select.go) consumes its winning case. Promises keep their outcomes, so the wake
+	// only prompts a scan in slot order, including when a failure won it.
+	function asyncAwaitAnySuccess(array Count, errorAddress __Address) returns Count
+		let g = greenCurrent()
+		var cascaded = false
+		while true 'wait'
+			var pending = false
+			for i in 0 upto awaitedCount(__Raw.addressFromBits(array)) 'scan'
+				let p = awaitedAt(__Raw.addressFromBits(array), promise: __Raw.nullAddress(), index: i)
+				if p == __Raw.nullAddress() then continue 'scan'
+				if not asyncComplete(__Raw.addressBits(p)) 'unfinished'
+					pending = true
+				end 'unfinished' else if asyncError(__Raw.addressBits(p)) == 0 'success'
+					succeed(errorAddress)
+					return i
+				end 'success'
+			end 'scan'
+			if not pending 'exhausted'
+				failWith(errorAddress, errorCase: promiseNoSuccess)
+				return 0
+			end 'exhausted'
+			if not cascaded and isCancelled(g) 'cascade'
+				cancelAwaited(array, promise: noGreen)
+				cascaded = true
+			end 'cascade'
+			let selector = selectRegistered(__Raw.addressBits(g), array: array, promise: noGreen, cancellable: not cascaded, reason: awaitsAnyWaitReason, deadline: eventNoDeadline, successOnly: true)
+			releaseSelector(selector)
+		end 'wait'
+	end 'asyncAwaitAnySuccess'
+
 	// holdsPromise is whether any slot of an array an awaitAny waits on holds a promise, as completedIn and selectPromises read it.
 	function holdsPromise(array Count) returns bool
 		for i in 0 upto awaitedCount(__Raw.addressFromBits(array)) 'each'

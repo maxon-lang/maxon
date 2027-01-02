@@ -1,0 +1,69 @@
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// model-target: x64-windows
+//> the lowest success won after a wake, cancellation reached the pending child, all outcomes remained
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	waitForSuccess(scheduler, firstError: noError, cancel: false)
+	waitForSuccess(scheduler, firstError: replyStoppedError, cancel: false)
+	waitForSuccess(scheduler, firstError: replyStoppedError, cancel: true)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	print("the lowest success won after a wake, cancellation reached the pending child, all outcomes remained\n")
+	return 0
+end 'main'
+
+function waitForSuccess(scheduler __Address, firstError Count, cancel bool)
+	let failed = replyNew(noService, body: noBehaviour)
+	let first = replyNew(noService, body: noBehaviour)
+	let child = greenSpawn(__Raw.codeAddress("finishChild"))
+	let array = arrayApart(3, bytes: 3 * wordBytes, zeroed: false)
+	let slots = collectionData(array)
+	__Raw.storeWordAt(slots, offset: 0, value: failed)
+	__Raw.storeWordAt(slots, offset: wordBytes, value: first)
+	__Raw.storeWordAt(slots, offset: 2 * wordBytes, value: child)
+	let waiter = greenSpawn(__Raw.codeAddress("chooseSuccess"))
+	greenSetArgument(waiter, index: 0, value: __Raw.addressBits(array))
+	greenReady(__Raw.addressFromBits(waiter))
+	awaitParked(waiter)
+	replyGive(__Raw.addressFromBits(failed), value: 0, error: replyStoppedError)
+	awaitParked(waiter)
+	if waitTargetCursor(__Raw.addressFromBits(waiter), from: 0) != 1 then panic("the wait still named a failed reply")
+	if cancel 'cascade'
+		asyncRequestCancel(waiter)
+		awaitParked(waiter)
+		if not isCancelled(__Raw.addressFromBits(child)) then panic("the waiter left the child running")
+	end 'cascade'
+	// The child claims the wake. The earlier slot finishes before the waiter can scan again.
+	holdGreen(scheduler, g: waiter, held: true)
+	greenReady(__Raw.addressFromBits(child))
+	awaitGreenHeld(waiter)
+	replyGive(__Raw.addressFromBits(first), value: set, error: firstError)
+	holdGreen(scheduler, g: waiter, held: false)
+	greenWait(waiter)
+	let failure = asyncError(waiter)
+	let index = greenTake(waiter)
+	if cancel 'exhausted'
+		if failure != promiseNoSuccess + 1 then panic("the wait did not throw noSuccess")
+		// A last failure between the scan and registration leaves no promise to wake a park.
+		let selector = selectRegistered(__Raw.addressBits(greenCurrent()), array: __Raw.addressBits(array), promise: noGreen, cancellable: true, reason: awaitsAnyWaitReason, deadline: eventNoDeadline, successOnly: true)
+		releaseSelector(selector)
+	end 'exhausted' else 'success'
+		let expected = 1 if firstError == noError else 2
+		if failure != noError or index != expected then panic("the wait missed the first success")
+	end 'success'
+	if asyncError(failed) != replyStoppedError or asyncError(first) != firstError then panic("the wait lost a reply error")
+	if asyncError(child) != (replyStoppedError if cancel else noError) then panic("the wait lost the child's outcome")
+	if asyncTake(failed) != 0 or asyncTake(first) != set or asyncTake(child) != set then panic("the wait consumed a result")
+	freeCollection(array)
+end 'waitForSuccess'
+
+function chooseSuccess(g Count) returns Count
+	return asyncAwaitAnySuccess(greenArgument(g, index: 0), errorAddress: __Raw.displace(__Raw.addressFromBits(g), bytes: greenErrorOffset))
+end 'chooseSuccess'
+
+function finishChild(g Count) returns Count
+	if isCancelled(__Raw.addressFromBits(g)) then __Raw.storeWord(g, offset: greenErrorOffset, value: replyStoppedError)
+	return set
+end 'finishChild'

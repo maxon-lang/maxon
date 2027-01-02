@@ -641,44 +641,55 @@ function elementPromise(vm Vm, place Count) returns Count
 	return p
 end 'elementPromise'
 
-// holdsPromise is whether any element of an array holds a promise, as the runtime's awaitAny reads it.
-function holdsPromise(vm Vm, places project.CountList) returns bool
-	for place in places 'each'
-		if elementPromise(vm, place: place) != 0 then return true
-	end 'each'
-	return false
-end 'holdsPromise'
+union PromiseSelection
+	finished(index Count)
+	parked
+	empty
+end 'PromiseSelection'
 
-// entryAsyncAwaitAny gives the index of the first promise of an array that has finished, and else waits as the waiter of
-// each, as the runtime's select does; once readied it takes itself off every promise before it looks again.
-function entryAsyncAwaitAny(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let arr = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: "awaitAny")
+// A wake can be a failure. Remove all registrations before scanning again, even those past a winner.
+function selectPromise(mutates vm Vm, arr Count, successOnly bool) returns PromiseSelection
 	let places = readCells(vm, a: arr, start: 0, count: collectionCount(vm, o: arr))
-	let n = places.count()
-	if not holdsPromise(vm, places: places) then throw trap(vm, message: ir.awaitAnyOfNothing)
-	for i in 0 upto n 'deregister'
-		let p = elementPromise(vm, place: places.get(i))
+	for place in places 'deregister'
+		let p = elementPromise(vm, place: place)
 		if p != 0 then deregisterWaiter(vm, row: vm.h.oDataAt(p))
 	end 'deregister'
-	for i in 0 upto n 'scan'
-		let p = elementPromise(vm, place: places.get(i))
-		if p != 0 and vm.promises.finishedAt(vm.h.oDataAt(p)) 'finished'
-			giveNum(vm, x: x, n: i as ir.Word)
-			return
-		end 'finished'
-	end 'scan'
-	var rows = project.CountList.create(n, zeroed: false)
-	for i in 0 upto n 'register'
-		let p = elementPromise(vm, place: places.get(i))
-		if p != 0 'held'
-			let row = vm.h.oDataAt(p)
-			if vm.promises.waiterAt(row) != 0 then panic("interp: a promise that awaitAny waits on has another waiter")
-			try vm.promises.waiter.set(row, value: vm.cur) otherwise panic("Promises.waiter: an index past the end")
+	var rows = project.CountList.create(0)
+	for (i, place) in places.enumerated() 'scan'
+		let p = elementPromise(vm, place: place)
+		if p == 0 then continue 'scan'
+		let row = vm.h.oDataAt(p)
+		if not vm.promises.finishedAt(row) 'pending'
 			rows.push(row)
-		end 'held'
+		end 'pending' else if not successOnly or (vm.promises.errNAt(row) == 0 and vm.promises.errRAt(row) == 0) 'winner'
+			return PromiseSelection.finished(i as Count)
+		end 'winner'
+	end 'scan'
+	if rows.count() == 0 then return PromiseSelection.empty
+	for row in rows 'register'
+		registerWaiter(vm, row: row)
 	end 'register'
 	parkAwait(vm, rows: rows, reason: ParkKind.awaitsAny, subject: arr)
+	return PromiseSelection.parked
+end 'selectPromise'
+
+function entryAsyncAwaitAny(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let arr = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: "awaitAny")
+	match selectPromise(vm, arr: arr, successOnly: false) 'selection'
+		finished(index) then giveCount(vm, x: x, n: index)
+		parked then return
+		empty then throw trap(vm, message: ir.awaitAnyOfNothing)
+	end 'selection'
 end 'entryAsyncAwaitAny'
+
+function entryAsyncAwaitAnySuccess(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let arr = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: "awaitAnySuccess")
+	match selectPromise(vm, arr: arr, successOnly: true) 'selection'
+		finished(index) then try giveDone(vm, f: f, x: x, n: index)
+		parked then return
+		empty then try failWith(vm, f: f, x: x, errorCase: ast.errorPromiseNoSuccess)
+	end 'selection'
+end 'entryAsyncAwaitAnySuccess'
 
 // quiesceWaiterTakenText is the runtime's abort of a second thread that waits in quiesce while one
 // does (runtime/quiesce.maxon).

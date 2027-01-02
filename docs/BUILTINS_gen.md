@@ -83,6 +83,8 @@ A colon marks an argument label. Pass arguments without a colon by position.
 
 - `mutates Array.awaitAny() returns ElementIndex` Waits for a promise to finish and returns the first completed index without consuming any promise. Skips empty slots and panics if the array holds no promise.
 
+- `mutates Array.awaitAnySuccess() returns ElementIndex throws PromiseError where Element implements FallibleAwaitable` Waits for a success and returns the lowest successful index found on the scan. Keeps every promise and throws `PromiseError.noSuccess` if the array is empty or every promise fails.
+
 ## ArrayView
 
 - `ArrayView.count() returns Count` Returns the number of elements in the view.

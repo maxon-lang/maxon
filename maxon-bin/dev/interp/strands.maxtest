@@ -121,14 +121,18 @@ test 'a promise wait gives completion priority until the waiter resumes'
 	end 'orders'
 end 'a promise wait gives completion priority until the waiter resumes'
 
+function coroutinePromise(mutates vm Vm, t Count) returns Count
+	let row = vm.addPromise(t)
+	vm.threadAt(t).promise = row
+	return row
+end 'coroutinePromise'
+
 test 'a promise wait forwards cancellation and keeps its first deadline'
 	var vm = promiseWaiter()
 	let t = vm.cur
-	let outer = vm.addPromise(t)
-	vm.threadAt(t).promise = outer
+	let outer = coroutinePromise(vm, t: t)
 	let child = vm.addThread(Thread.new(0, behaviour: 0))
-	let row = vm.addPromise(child)
-	vm.threadAt(child).promise = row
+	let row = coroutinePromise(vm, t: child)
 	if not waitUnlessFinished(vm, row: row, ms: 2) then panic("a pending coroutine did not park its waiter")
 	let due = vm.threadAt(t).wakeAt
 	vm.clockNanos = timerDue(vm, ms: 1)
@@ -141,6 +145,102 @@ test 'a promise wait forwards cancellation and keeps its first deadline'
 	wakeDue(vm)
 	if waitUnlessFinished(vm, row: row, ms: 2) then panic("the original deadline did not end the wait")
 end 'a promise wait forwards cancellation and keeps its first deadline'
+
+function selectionChild(mutates vm Vm, arr Count) returns Count
+	let child = vm.addThread(Thread.new(0, behaviour: 0))
+	let row = coroutinePromise(vm, t: child)
+	let o = vm.h.newObject(kindPromise, site: 0)
+	table.setItemAt(vm.h.oData, at: o, value: row)
+	pushOwned(vm, arr: arr, o: o, elementBytes: ir.wordBytes)
+	return row
+end 'selectionChild'
+
+test 'awaitAnySuccess registers and forwards cancellation only to pending children'
+	var vm = promiseWaiter()
+	let t = vm.cur
+	let outer = coroutinePromise(vm, t: t)
+	let arr = vm.h.newArray(0)
+	let failed = selectionChild(vm, arr: arr)
+	let winner = selectionChild(vm, arr: arr)
+	let later = selectionChild(vm, arr: arr)
+	let box = vm.h.newBox(ir.wordBytes, shape: vm.prog.places.finest, site: 0)
+	table.setItemAt(vm.promises.errR, at: failed, value: handleWord(box))
+	finishPromise(vm, row: failed)
+	for cancel in [false, true] 'scans'
+		if cancel then endCoroutineWaits(vm, row: outer)
+		if vm.threadAt(t).parked then panic("the cancelled selector did not wake")
+		match selectPromise(vm, arr: arr, successOnly: true) 'pending'
+			empty then panic("pending promises counted as failures")
+			finished(index) then panic("selected {index} before a success")
+			parked then break
+		end 'pending'
+		if not vm.threadAt(t).parked then panic("the selector did not park")
+		if vm.promises.waiterAt(failed) != 0 or vm.promises.cancelledAt(failed) then panic("waited on a failed child")
+		for row in [winner, later] 'pending'
+			if vm.promises.waiterAt(row) != t or vm.promises.cancelledAt(row) != cancel 'wrong'
+				panic("a pending child missed its waiter or cancellation")
+			end 'wrong'
+		end 'pending'
+	end 'scans'
+	finishPromise(vm, row: winner)
+	if vm.threadAt(t).parked then panic("a success did not wake the selector")
+	let selected = match selectPromise(vm, arr: arr, successOnly: true) 'resumed'
+		empty or
+		parked gives panic("lost a success after cancellation")
+		finished(index) gives index
+	end 'resumed'
+	if selected != 1 then panic("selected {selected} after cancellation")
+	if vm.promises.waiterAt(later) != 0 then panic("a child past the winner kept its waiter")
+	if vm.promises.errRAt(failed) != handleWord(box) then panic("selection consumed a boxed error")
+end 'awaitAnySuccess registers and forwards cancellation only to pending children'
+
+test 'awaitAnySuccess leaves scalar and boxed errors and the winning value for immediate take'
+	var p = ir.irProject()
+	var scalar = Fn.new(p, name: "scalar", convs: ir.convs0())
+	let first = throwsOne(scalar)
+	var boxed = Fn.new(p, name: "boxed", convs: ir.convs0())
+	boxed.sleep(1)
+	let box = boxed.alloc(1)
+	let payload = boxed.konst(37)
+	boxed.storeField(box, src: payload)
+	boxed.b.terminate(boxed.cur, t: ir.newThrow(box))
+	let second = boxed.b.finish()
+	var success = Fn.new(p, name: "success", convs: ir.convs0())
+	success.sleep(2)
+	let value = success.konst(42)
+	let third = success.ret(value)
+	var main = Net.over(Fn.main(p))
+	let arr = main.b.newArray()
+	let args = ir.regs1(arr)
+	_ = main.entry(ir.Rt.rtAsyncAwaitAnySuccess, args: args, kind: ir.IrKind.kindScalar)
+	main.reportError()
+	for target in [third.decl, second.decl, first.decl] 'children'
+		let promise = startAsync(main.b, target: target, args: ir.RegList.create(0))
+		main.b.insertFront(arr, v: promise)
+	end 'children'
+	let index = main.entry(ir.Rt.rtAsyncAwaitAnySuccess, args: args, kind: ir.IrKind.kindScalar)
+	main.report(index)
+	for (i, kind) in [ir.IrKind.kindScalar, ir.IrKind.kindManaged, ir.IrKind.kindScalar].enumerated() 'outcomes'
+		let promise = main.b.runtime(ir.Rt.rtArrayPop, kind: ir.IrKind.kindManaged, args: args)
+		let error = main.b.runtime(ir.Rt.rtAsyncError, kind: kind, args: ir.regs1(promise))
+		let taken = main.b.runtime(ir.Rt.rtAsyncTake, kind: ir.IrKind.kindScalar, args: ir.regs1(promise))
+		if i == 0 'winner'
+			main.b.writeAnswer(taken)
+			_ = main.entry(ir.Rt.rtAsyncAwaitAnySuccess, args: args, kind: ir.IrKind.kindScalar)
+			main.reportError()
+		end 'winner' else if kind == ir.IrKind.kindManaged 'boxed'
+			let field = main.b.loadField(error)
+			main.b.writeAnswer(field)
+			main.b.drop(error)
+		end 'boxed' else 'scalar'
+			main.b.writeAnswer(error)
+		end 'scalar'
+	end 'outcomes'
+	main.b.drop(arr)
+	let out = runWith(p, main: main.b.idle(), others: functions3(first, b: second, c: third), seed: 0, wantFrees: false)
+	let failed = caseWord(ast.errorPromiseNoSuccess)
+	expectOutput("awaitAnySuccess", out: out, wanted: "{failed} 2/0 42 {failed} 37 1 ")
+end 'awaitAnySuccess leaves scalar and boxed errors and the winning value for immediate take'
 
 test 'a promise wait crosses the sign bit and stops at the end of the virtual clock'
 	var vm = promiseWaiter()

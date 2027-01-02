@@ -1,0 +1,43 @@
+// with: waiters
+// with: latches
+//> winner 1
+//> stopped serviceStopped
+//> answer 1
+//> pending 1
+function selectReply(failing Latch.handle, winning Latch.handle, pending Latch.handle)
+	var replies = [try failing.until(1) otherwise panic("the first latch is open")]
+	replies.push(try winning.until(1) otherwise panic("the second latch is open"))
+	replies.push(try pending.until(1) otherwise panic("the third latch is open"))
+	let at = try replies.awaitAnySuccess() otherwise panic("a cancelled waiter still gets the answer")
+	print("winner {at}\n")
+	let last = replies.pop()
+	if last.isComplete() then panic("selection waited for the last reply")
+	try pending.arrived() otherwise panic("the last latch is open")
+	try await replies.remove(0) otherwise (e) 'stopped'
+		print("stopped {e.name}\n")
+	end 'stopped'
+	let answer = try await (try replies.pop() otherwise panic("the winner is held")) otherwise panic("no answer")
+	print("answer {answer}\n")
+	print("pending {try await last otherwise panic("the pending reply was cancelled")}\n")
+end 'selectReply'
+
+function main() returns ExitCode
+	let failing = spawn Latch.create()
+	let winning = spawn Latch.create()
+	let pending = spawn Latch.create()
+	let waiter = async selectReply(failing.handle, winning: winning.handle, pending: pending.handle)
+	// Each quiescence holds the waiter at the selector before the next wake.
+	_ = Scheduler.quiesce()
+	failing.stop()
+	_ = Scheduler.quiesce()
+	waiter.requestCancel()
+	_ = Scheduler.quiesce()
+	if waiter.isComplete() then panic("the waiter ended before an answer")
+	try winning.arrived() otherwise panic("the winning latch is open")
+	await waiter
+	winning.stop()
+	pending.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

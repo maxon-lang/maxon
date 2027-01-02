@@ -1943,6 +1943,9 @@ end 'wrap'
   instance by `check.requireConforms`, no conformance table): a method under `where T implements Awaitable` may call an
   `awaitAny` of a slot array of `T` (`check.checkArrayAwaitAnyArgs` takes a type parameter bounded by it as a promise),
   as `Slots.awaitAny()` does.
+- **FallibleAwaitable** implies `Awaitable` and requires a promise with an error type, including a promise whose
+  work gives no value on success. Both bounds are intrinsic. A source interface that extends either or a type
+  that declares it implements either gets `E3921`. Add the bound to the type parameter using `where`.
 - **A method's `where`.** A method may bound its type's parameters further: `function peek() returns T where T
   implements Copyable` inside `type Stack uses T` is a method that only a `Stack` of copyable elements has, so one
   container serves both kinds of element. The bound holds in that method's body, and a call checks the receiver's type
@@ -4211,6 +4214,10 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   one waiter, so both `Array.awaitAny` and `Slots.awaitAny` take `mutates self`. Declare the collection with `var` or
   lend it through a `mutates` parameter or receiver. The check judges the wait by the promises' origins, as for `await`.
   On an array of anything else the call is `E3004`.
+- **`promises.awaitAnySuccess()`** requires `FallibleAwaitable` elements (`E3017`) and takes `mutates self` on
+  both `Array` and `Slots`. It skips holes and failed promises, returning the lowest successful index found on
+  a scan, or waiting while any promise can succeed. Empty and all-failed collections throw `PromiseError.noSuccess`.
+  The call leaves every promise in place, with its value or error.
 - `get(i)`, `first()` and `last()` of an array of promises lend the element, as every element read does ("A read of an
   element lends it" in "Where it differs from Maxon" in DIFFERENCES.md), and a promise leaves the array only by a door that removes it ("A
   promise leaves an array only by a door that removes it"), where maxon takes it out of its slot at run time.

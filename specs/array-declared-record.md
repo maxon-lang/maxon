@@ -590,5 +590,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/array-declared-record/error.a-program-only-member-is-not-served-on-a-library-array.maxon:17:14: Unsupported: `stdlib.Array` member 'at' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
+error E2015: specs/array-declared-record/error.a-program-only-member-is-not-served-on-a-library-array.maxon:17:14: Unsupported: `stdlib.Array` member 'at' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAny/awaitAnySuccess/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
 ```

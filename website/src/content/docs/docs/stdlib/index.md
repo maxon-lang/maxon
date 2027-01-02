@@ -216,6 +216,7 @@ A program reaches the same facilities through the library:
 | Terminal colour, what a standard stream is open on, raw standard input | `Console.stdoutWantsColor()`, `Console.kind(StandardStream.output)`, `Console.stdin().readBytes(n)` |
 | Whether a promise has finished; the first of several | `p.isComplete()`, `promises.awaitAny()` |
 | Waiting for one promise while keeping its outcome | [`p.wait(deadline)`](/docs/language/async/#waiting-for-one-promise) |
+| Waiting for a successful promise | [`promises.awaitAnySuccess()`](/docs/language/async/#waiting-for-a-success) |
 | Asking a coroutine to end early, its promise still awaited | [`p.requestCancel()`](/docs/language/async/#cancellation-and-dropped-promises) |
 | Driving another process | [Debuggee](/docs/stdlib/io/#debuggee) |
 | Where the program's own CPU time goes | [CpuProfile](/docs/stdlib/io/#cpuprofile) |

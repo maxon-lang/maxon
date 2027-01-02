@@ -7432,11 +7432,27 @@ read it from around the loop (**E3963**). A coroutine that `async` starts runs o
 such a value or lent one. Only the owner of a promise awaits or cancels it, but a borrow, such as one through a closure that a
 parallel loop calls, may ask it `isComplete()` and `requestCancel()`.
 
+### Waiting for a Success
+
+Use `try requests.awaitAnySuccess()` on a writable `Array` or `Slots` of promises whose work can throw,
+including work that returns nothing. The call scans in index order and returns the lowest `ElementIndex`
+it finds with a successful result. It skips empty slots and finished failures. If some work is pending and
+the scan finds no success, it waits and scans again. It throws `PromiseError.noSuccess` when there are no
+promises or every held promise has failed.
+
+The winner and every other promise stay in place. Take the winner and use `try await` to read its result.
+You can still read each failure the same way. A second scan can give the same winner until you remove it.
+Cancellation of the waiter asks the pending coroutines to end early, as for `awaitAny`.
+
+In generic code, `where T implements FallibleAwaitable` admits exactly the promises that can fail.
+It also permits `awaitAny()`. A bound of `Awaitable` alone admits promises that always succeed.
+
 ### Waiting for One Promise
 
 `Promise.wait(mutates self, deadline WaitDeadline) returns bool` waits for completion. Use a `var` or another
 writable place because a promise has room for just one waiter. `WaitDeadline.none` waits without a time limit.
 `WaitDeadline.within(ms)` gives the wait one budget of `ms` positive milliseconds on a monotonic clock.
+The scheduler caps this duration at 2^62 nanoseconds (about 146 years), as for `sleep`.
 For an immediate check use `p.isComplete()`.
 
 - `true` means the work finished, including when it threw. Completion wins if the final check sees both completion

@@ -1507,7 +1507,7 @@ A destructor is declared on a type that has nothing to end, or is passed 'self' 
 
 ### E3921 — `capabilityMisuse`
 
-An argument naming a type's capability is wrong for the type it is given.
+A declaration lists a built-in capability in `implements`, or an interface extends a promise capability. Remove the capability from the clause and require it on a type parameter with `where`.
 
 ### E3922 — `takeApartDestructible`
 

@@ -578,11 +578,15 @@ function refusesUnknownInterface(c Checker, p ast.Project, ms ast.ModuleState, i
 	return false
 end 'refusesUnknownInterface'
 
-function optOutAdvice(p ast.Project, iface ast.TypeID) returns String
-	if iface == p.builtins.copyableTy then return ", and write 'is noncopyable' after the name to opt out"
-	if iface == p.builtins.awaitableTy then return "; a promise is Awaitable, and nothing else is"
-	return ""
-end 'optOutAdvice'
+function capabilityMisuse(b ast.Builtins, iface ast.TypeID, name String, extendsClause bool) returns String
+	if ast.isPromiseBound(b, iface: iface) 'promise'
+		let subject = "a promise" if iface == b.awaitableTy else "a promise that can fail"
+		let clause = "extends" if extendsClause else "implements"
+		return "only {subject} is {name}: remove it from '{clause}' and require it on a type parameter with 'where T implements {name}'"
+	end 'promise'
+	let optOut = ", and write 'is noncopyable' after the name to opt out" if iface == b.copyableTy else ""
+	return "'{name}' is not implemented by saying so: every type has it unless it opts out or holds a part that lacks it; remove it from 'implements'{optOut}"
+end 'capabilityMisuse'
 
 // declareConforms records the interfaces that the declaration decl implements. Copyable and Droppable are no interface to
 // implement, since every type has them unless it opts out or holds a part that lacks them. It is false where it refused one,
@@ -670,8 +674,8 @@ function insteadOfEnds(p ast.Project, ms ast.ModuleState, t ast.TypeID, typeName
 end 'insteadOfEnds'
 
 // conformedInterfaces are the interfaces a declaration or an extension names after 'implements', or an interface after
-// 'extends', up to the first that is not one, and it pushes to places where each is written. Only an interface names a capability, which every type that implements it
-// then has, so that each value of it has it too. selfTy is the type that names them, whose type parameters a generic
+// 'extends', up to the first that is not one, and it pushes to places where each is written. Only an interface names a
+// capability, and only one its conformers can have by their parts. selfTy is the type that names them, whose type parameters a generic
 // written bare among their arguments binds by name (boundByName).
 function conformedInterfaces(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, interfaces diag.U32, capabilities bool, selfTy WithinType, mutates places ast.NodeIDList, mutates errs diag.ErrorList) returns ast.TypeIDList
 	var named = ast.TypeIDList.create(0)
@@ -681,9 +685,9 @@ function conformedInterfaces(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		let tr = ms.tree().listAt(interfaces, index: i) as ast.NodeID
 		let iface = resolveBoundTypeRef(c, p: p, ms: ms, tr: tr, selfTy: selfTy, errs: errs)
 		if failedSince(errs, mark: mark) then return named
-		if p.builtins.isCapability(iface) and not capabilities 'capability'
+		if p.builtins.isCapability(iface) and (not capabilities or ast.isPromiseBound(p.builtins, iface: iface)) 'capability'
 			let name = ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone()
-			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: tr), code: diag.errCapabilityMisuse, msg: "'{name}' is not implemented by saying so: every type has it unless it opts out or holds a part that lacks it; remove it from 'implements'{optOutAdvice(p, iface: iface)}", errs: errs)
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: tr), code: diag.errCapabilityMisuse, msg: capabilityMisuse(p.builtins, iface: iface, name: name, extendsClause: capabilities), errs: errs)
 			continue 'each'
 		end 'capability'
 		if not capabilities and refusesTwoBindings(c, p: p, ms: ms, clause: ReachClause.typeImplements, subject: nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: try selfTy.enclosing() otherwise ast.failedType)), reach: reach, adding: iface, off: offsetOf(c, p: p, ms: ms, node: tr), errs: errs) then return named

@@ -286,6 +286,21 @@ end 'releaseSelector'
 	// wait is (awaitsWaitReason, awaitsAnyWaitReason or dropsWaitReason), and its subject is the promise of an await or a drop
 	// and the selector of an awaitAny, whose array lists the promises in the order the report of a deadlock names them.
 	function selectPromises(g Count, array Count, promise Count, cancellable bool, reason Count, deadline Count = eventNoDeadline) returns bool
+		let selector = selectRegistered(g, array: array, promise: promise, cancellable: cancellable, reason: reason, deadline: deadline, successOnly: false)
+		var expired = false
+		if deadline != eventNoDeadline 'clear'
+			// The timer borrows our reference until the clear has taken its lock.
+			greenTimerClear(__Raw.addressFromBits(g))
+			expired = __Raw.loadAcquireAt(selector, offset: selectorDoneOffset) == selectorExpired
+		end 'clear'
+		releaseSelector(selector)
+		return expired
+	end 'selectPromises'
+
+	// Go's selectgo (select.go) registers under channel locks. A promise can finish during registration, so a
+	// success or the last failure found there must claim the wake. Expansion keeps these checks out of ordinary waits.
+	function selectRegistered(g Count, array Count, promise Count, cancellable bool, reason Count, deadline Count, lazy successOnly bool) returns __Address
+		let skipFailures = successOnly
 		let selector = allocUncounted(selectorBytes)
 		__Raw.storeWord(__Raw.addressBits(selector), offset: selectorGreenOffset, value: g)
 		__Raw.storeWord(__Raw.addressBits(selector), offset: selectorDoneOffset, value: unset)
@@ -298,13 +313,22 @@ end 'releaseSelector'
 		end 'timed'
 		var early = cancellable and not registerSelector(g, offset: greenCancelOffset, tagged: tagged, ended: cancelled)
 		let n = awaitedCount(__Raw.addressFromBits(array))
+		var registered = false
 		for i in 0 upto n 'register'
 			if early then break 'register'
 			let p = awaitedAt(__Raw.addressFromBits(array), promise: __Raw.addressFromBits(promise), index: i)
 			if p == __Raw.nullAddress() then continue 'register'
 			if __Raw.loadWord(__Raw.addressBits(p), offset: greenKindOffset) == greenBehaviour then panic("a green thread that is not awaited is awaited")
 			early = not registerSelector(__Raw.addressBits(p), offset: greenWaiterOffset, tagged: tagged, ended: greenFinished)
+			if skipFailures 'outcome'
+				if early 'finished'
+					early = asyncError(__Raw.addressBits(p)) == 0
+				end 'finished' else 'pending'
+					registered = true
+				end 'pending'
+			end 'outcome'
 		end 'register'
+		if skipFailures and not registered then early = true
 		if not early or __Raw.compareExchange(__Raw.addressBits(selector), offset: selectorDoneOffset, expected: unset, desired: set) != unset 'wait'
 			schedTraceBlock(traceGoBlockRecv if array == onePromise else traceGoBlockSelect)
 			let subject = __Raw.addressFromBits(promise) if array == onePromise else selector
@@ -315,15 +339,8 @@ end 'releaseSelector'
 			if p != __Raw.nullAddress() then deregisterSelector(__Raw.addressBits(p), offset: greenWaiterOffset, tagged: tagged)
 		end 'deregister'
 		if cancellable then deregisterSelector(g, offset: greenCancelOffset, tagged: tagged)
-		var expired = false
-		if deadline != eventNoDeadline 'clear'
-			// The timer borrows our reference until the clear has taken its lock.
-			greenTimerClear(__Raw.addressFromBits(g))
-			expired = __Raw.loadAcquireAt(selector, offset: selectorDoneOffset) == selectorExpired
-		end 'clear'
-		releaseSelector(selector)
-		return expired
-	end 'selectPromises'
+		return selector
+	end 'selectRegistered'
 
 	// registerSelector makes a tagged selector the waiter in the word at offset of a record, a promise's waiter word or a
 	// coroutine's cancel word, holding the selector for it, and says whether it did: not where the word already holds ended, the

@@ -1,0 +1,35 @@
+//> verified 8
+enum Rejected implements Error
+	denied
+	closed
+end 'Rejected'
+
+function check(allowed bool) throws Rejected
+	if not allowed then throw Rejected.closed
+end 'check'
+
+function main() returns ExitCode
+	var verified = [false, false, false, false, false, false, false, false]
+	parallel done in verified 'each'
+		var checks = [async check(false), async check(true)]
+		let winner = try checks.awaitAnySuccess() otherwise panic("one check succeeds")
+		if winner != 1 then panic("the rejected check won")
+		var slots = Slots.from(checks)
+		let again = try slots.awaitAnySuccess() otherwise panic("the successful check is held")
+		if again != winner then panic("the winner moved")
+		try await (try slots.take(again) otherwise panic("the winner is held")) otherwise panic("the winner failed")
+		try slots.awaitAnySuccess() otherwise (e) 'none'
+			if e != PromiseError.noSuccess then panic("unexpected selection error")
+			try await (try slots.take(0) otherwise panic("the failure is held")) otherwise (reason) 'failed'
+				done = reason == Rejected.closed
+			end 'failed'
+		end 'none'
+	end 'each'
+	for done in verified 'all'
+		if not done then panic("the rejected check lost its error")
+	end 'all'
+	print("verified {verified.count()}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

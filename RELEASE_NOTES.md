@@ -18,6 +18,11 @@ release's version as its heading when the release is cut.
 
 #### Concurrency
 
+- An interface that extends `Awaitable` gets `E3921`. In 0.8.0 a type implementing that interface could pass for a
+  promise in a generic wait.
+  Fix: remove `extends Awaitable` from the interface and keep its other requirements. Where a generic function needs
+  both, write `where T implements Ready and Awaitable` for an interface named `Ready`.
+
 - Timers due at the same moment fire in the order they were armed, a reset or a rearm of a `Timer` and a cancel that ends
   a sleep counting as arms. 0.8.0 could fire the last before the second.
   Fix: nothing, for a program that orders its work by its own awaits and messages; one that relied on the old order orders

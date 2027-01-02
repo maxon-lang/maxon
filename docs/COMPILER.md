@@ -14656,6 +14656,13 @@ across a preemption, a blocking call handed off, timers and a completion of the 
   a pending coroutine to stop once and the wait keeps its original monotonic deadline. After taking the strand
   back and clearing the registrations, the waiter checks for a finish even when the timer claimed the wake.
 
+  `rt.async.awaitAnySuccess` scans in slot order, reading an error only after the promise publishes its finish.
+  The first success gives its index. With no success and no pending promise the call throws `PromiseError.noSuccess`.
+  The selector registers on pending promises in the original array. If registration finds a success or runs
+  out of pending promises, it claims the wake or waits for the wake already claimed. Every wake prompts a
+  fresh scan, so a failure can wake the waiter without deciding the result. Cancellation reaches the children
+  once. The deadlock report follows only pending promises because a failed reply's service may already be gone.
+
 - **The parallel loop's fork-join** (`runtime/parallel.maxon`, `parallelRun`, which the language's parallel loop lowers to,
   see "The parallel loop" in SUBSET.md). A loop of `count` indices is cut into chunks of consecutive indices, at most
   8 for each processor, and one job holds a part for the caller and one for each other processor that may help, the
