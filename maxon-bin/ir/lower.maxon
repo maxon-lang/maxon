@@ -174,12 +174,24 @@ function lendsForScope(l Lowerer, p ast.Project, loc ast.LocalEntry) returns boo
 	return not iterates and not drainsAt(p, module: l.fnModule, node: loc.definedAt)
 end 'lendsForScope'
 
+// inDeclarationOrder are the locals in the order that the source declares them, which the debug list has them in and a debugger shows
+// (backend.orderLocals): those that one declaration makes in their own order, and what a closure captures where that is declared.
+function inDeclarationOrder(p ast.Project, module diag.ModuleID, ids ast.LocalIDList) returns ast.LocalIDList
+	var order = ids.clone()
+	order.sortBy(function(a ast.LocalID, b ast.LocalID) gives table.countOrderAfter(table.countOrder(declaredFrom(p, module: module, id: a), b: declaredFrom(p, module: module, id: b)), a: a as Count, b: b as Count))
+	return order
+end 'inDeclarationOrder'
+
+function declaredFrom(p ast.Project, module diag.ModuleID, id ast.LocalID) returns Count
+	return p.moduleAt(ast.modIndex(module)).tree.startOf(localEntry(p, module: module, id: id).declaredAt) as Count
+end 'declaredFrom'
+
 // declareBindings names, for the debug info, each local of the function that a parameter, a closure's environment or a slot
 // holds, with its type as the instance has it (bindings.maxon).
 function declareBindings(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, ids ast.LocalIDList)
 	l.lentNames.clear()
-	for i in 0 upto ids.count() 'each'
-		let loc = localEntry(p, module: l.fnModule, id: ids.get(i))
+	for id in inDeclarationOrder(p, module: l.fnModule, ids: ids) 'each'
+		let loc = localEntry(p, module: l.fnModule, id: id)
 		// A lazy parameter has no word of its own: its reads are the caller's code, copied there.
 		if loc.name == "_" or loc.isLazy or loc.unshown then continue 'each'
 		let ty = applyType(l, p: p, ms: ms, t: loc.ty)

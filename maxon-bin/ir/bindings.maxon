@@ -202,6 +202,12 @@ export type DebugEntry
 		return kind == DebugKind.debugLocal and binding != noBinding and piece == noPiece
 	end 'namesAgain'
 
+	// shareDeclaration makes the debugLocal another entry of the variable whose own one is at of in the list (IrFunction.declarationOf),
+	// which its offset, that no local has use of, says.
+	export function shareDeclaration(mutates self, of Count)
+		offset = table.successor(of)
+	end 'shareDeclaration'
+
 	// placeOffset is how far past the address its definitions give the place of a parameter by reference is.
 	export function placeOffset() returns Count
 		return 0 if piece == noPiece else piece
@@ -1792,6 +1798,16 @@ export function renameBound(mutates f IrFunction, repl RegList)
 end 'renameBound'
 
 extension IrFunction
+	// declarationOf is the entry that stands in the debug list where the source declares the variable of the debugLocal at binding, which
+	// its pieces and its second names, that the passes add behind, share (shareDeclaration).
+	export function declarationOf(binding Count) returns Count
+		var at = binding
+		while self.debugAt(at).offset != 0 'shared'
+			at = table.predecessor(self.debugAt(at).offset)
+		end 'shared'
+		return at
+	end 'declarationOf'
+
 	// definesByReference is whether entry i of the debug list gives a binding by reference the address of its place. A place
 	// that holds the address of a captured variable is not the variable's, so no slot or box of it may stand for the binding.
 	function definesByReference(i Count) returns bool
@@ -2056,6 +2072,7 @@ function nameHolders(mutates f IrFunction, fields Array with Count)
 		if inField and table.itemAt(second, at: first) == noBinding 'names'
 			var local = f.debugAt(first).clone()
 			local.binding = first
+			local.shareDeclaration(first)
 			local.piece = offset
 			local.captured = false
 			table.setItemAt(second, at: first, value: f.debug.count())
@@ -2135,6 +2152,7 @@ export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocati
 		local.byAddress = callee.debugAt(i).byAddress
 		local.lentForScope = callee.debugAt(i).lentForScope
 		if callee.debugAt(i).binding != noBinding then local.binding = carriedBinding(carried, binding: callee.debugAt(i).binding)
+		if callee.debugAt(i).offset != 0 then local.shareDeclaration(carriedBinding(carried, binding: callee.declarationOf(i)))
 		f.debug.push(local)
 	end 'locals'
 	let anchoredFirst = f.debug.count()

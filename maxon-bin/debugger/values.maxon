@@ -564,20 +564,28 @@ type LocalScope
 	end 'declares'
 end 'LocalScope'
 
-// renderLocals is the locals of a scope that hold a value at its offset, each name once, in the order the sidecar lists them.
+// renderLocals is the locals of a scope, each name once, in the order the sidecar lists them, that of their declarations. A name that
+// two locals have stands where the one of them that holds at the offset does (localRecords), and the last where none does.
 function renderLocals(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading Reading) uses M returns ValueTree where M implements ProgramMemory
 	var tree = ValueTree.new()
-	var names = StringArray.create(0)
+	var shown = table.StringMap.new() as table.StringMap with Count
 	let held = reader.windowOf(reader.funcs, i: scope.func, firstField: mxdbg.MxdbgFuncLocalFirst, countField: mxdbg.MxdbgFuncLocalCount)
 	for k in held.first upto held.stop 'locals'
 		if not scope.declares(reader, k: k) then continue 'locals'
-		let localName = reader.nameOf(reader.locals, i: k)
-		if not names.contains(localName) then names.push(localName.clone())
+		let name = reader.nameOf(reader.locals, i: k)
+		if let slot = try shown.find(name) 'again'
+			if holdsAt(reader, k: k, offset: scope.offset) or not holdsAt(reader, k: shown.valueAt(slot), offset: scope.offset) then shown.insert(name.clone(), value: k)
+		end 'again' else 'first'
+			shown.insert(name.clone(), value: k)
+		end 'first'
 	end 'locals'
-	for i in 0 upto names.count() 'names'
-		let index = renderLocal(tree, host: host, reader: reader, scope: scope, reading: reading, name: names.get(i))
+	for k in held.first upto held.stop 'shown'
+		if not scope.declares(reader, k: k) then continue 'shown'
+		let name = reader.nameOf(reader.locals, i: k)
+		if shown.valueAt(try shown.find(name) otherwise panic("debugger: a local of a scope that is not listed")) != k then continue 'shown'
+		let index = renderLocal(tree, host: host, reader: reader, scope: scope, reading: reading, name: name)
 		tree.roots.push(index)
-	end 'names'
+	end 'shown'
 	return tree
 end 'renderLocals'
 

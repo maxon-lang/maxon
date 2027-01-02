@@ -5459,7 +5459,12 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
 - **Names in the IR.** A build that keeps spans ("Spans", below) gives a function the list of the locals and parameters of its source,
   in the one debug list that holds its inline sites too (`IrFunction.debug`, `maxon-bin/ir/bindings.maxon`), so a build that keeps
   none makes nothing more per function: each one's name and type as the instance has it, and what holds it as the
-  passes go. Lowering names the slot of each local and the place of each parameter; SSA construction names each register a
+  passes go. Lowering lists them in the order that the source declares them (`inDeclarationOrder`), what a closure captures where the captured
+  variable is declared, and a pass that adds an entry for a piece or a second name of one says whose declaration it shares
+  (`DebugEntry.shareDeclaration`); `LocalHarvest.orderLocals` puts the records of a function's locals in that order, each inlined copy's
+  behind the function's own, and the sidecar, `--dump-info` and a stop's `locals` keep it. A name that two scopes declare stands in a
+  stop's list where the one that holds there is declared.
+  Lowering names the slot of each local and the place of each parameter; SSA construction names each register a
   store to a promoted slot gives it and each block parameter it places for one, and renumbers the slot of each that stays in the
   frame (each run of it, as later passes make slots and run it again); the
   fold, CSE and copy elision rename those registers with the instructions that read them. A definition is `joined`

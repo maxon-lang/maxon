@@ -1,0 +1,63 @@
+// The locals of a function are listed in the sidecar, and so at every stop, in the order that the source declares them, whatever the
+// passes have made of its code.
+
+// localsListed are the names of the locals that each body in the function named of declares, its own first and then each copy in it, in the
+// order of their records: one for the records of one name that follow each other.
+function localsListed(reader mxdbg.MxdbgReader, of String) returns ast.StringList
+	var bodies = table.IntMap.new() as table.IntMap with Count
+	var listed = ast.StringList.create(0)
+	var last = ast.StringList.create(0)
+	for f in 0 upto reader.functionCount() 'functions'
+		if reader.nameOf(reader.funcs, i: f) != of then continue 'functions'
+		let window = reader.windowOf(reader.funcs, i: f, firstField: mxdbg.MxdbgFuncLocalFirst, countField: mxdbg.MxdbgFuncLocalCount)
+		for k in window.first upto window.stop 'locals'
+			let body = table.placeFor(bodies, key: reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalSite) as Count, fresh: listed.count())
+			if body == listed.count() 'first'
+				listed.push("")
+				last.push("")
+			end 'first'
+			let name = reader.nameOf(reader.locals, i: k)
+			if table.itemAt(last, at: body) == name then continue 'locals'
+			table.setItemAt(listed, at: body, value: name.clone() if table.itemAt(listed, at: body) == "" else "{table.itemAt(listed, at: body)} {name}")
+			table.setItemAt(last, at: body, value: name.clone())
+		end 'locals'
+	end 'functions'
+	return listed
+end 'localsListed'
+
+// testsProgram calls a function small enough to be copied, whose locals stand before tests tests in turn. How many statements those leave on
+// each way past them says how the passes leave the debug list of the function.
+function testsProgram(tests Count) returns String
+	var chain = ""
+	for i in 0 upto tests 'tests'
+		let number = i mod 100
+		chain = "{chain}\tif b == {number * 500} then return (b + a + {number * 3 + 8}) mod {97 + number}\n"
+	end 'tests'
+	return "typealias Num = int(0 to 1000000)\n\nfunction run(a Num, b Num) returns Num\n\tvar s = b mod 1000\n\tvar t = a mod 500\n\tfor k in 0 upto b mod 5 'sums'\n\t\ts = (b + b + 38) mod 7\n\tend 'sums'\n{chain}\tif a == 2 then s = (b + b + 6) mod 1000\n\treturn (s + t) mod 1000\nend 'run'\n\nfunction main() returns ExitCode\n\tlet args = CommandLine.args()\n\tvar total = (args.count() mod 3) as Num\n\tfor i in 0 to 40 'all'\n\t\ttotal = (total + run(i * 500, b: i mod 13) + run(i, b: 5)) mod 100000\n\tend 'all'\n\tprint(\"\{total\}\\n\")\n\treturn 0\nend 'main'\n"
+end 'testsProgram'
+
+test 'the locals of a copied function are listed as it declares them, however many tests stand behind them'
+	for tests in [5 as Count, 6, 9] 'tests'
+		let reader = builtSidecar(testsProgram(tests), of: "tests", coverage: false, target: ast.Target.linuxX64())
+		var copies = 0 as Count
+		for names in localsListed(reader, of: "export::main") 'bodies'
+			if not names.contains("k") then continue 'bodies'
+			copies = table.successor(copies)
+			table.assertEqStr(names, expected: "a b s t k", label: "the locals of copy {copies} at {tests} tests")
+		end 'bodies'
+		if copies != 2 then panic("main has {copies} copies of the function, and not two")
+	end 'tests'
+end 'the locals of a copied function are listed as it declares them, however many tests stand behind them'
+
+// Two loops of run each declare an i, and its block a between of its own; pair is split into its fields, a closure reads what run declares, and
+// the body of a parallel loop reads a parameter and a local of the function around it.
+let declaredProgram = "typealias Num = int(0 to 1000000)\n\ntypealias Nums = Array with Num\n\ntypealias Maps = function(Num) returns Num\n\ntype Pair\n\texport var left as Num\n\texport var right as Num\n\n\tstatic function make(left Num, right Num) returns Pair\n\t\treturn Pair\{left: left, right: right\}\n\tend 'make'\nend 'Pair'\n\nfunction apply(f Maps, n Num) returns Num\n\treturn f(n)\nend 'apply'\n\nfunction run(a Num, mutates list Nums, b Num) returns Num\n\tvar s = b mod 1000\n\tfor i in 0 upto a mod 3 'first'\n\t\ts = (s + i) mod 1000\n\tend 'first'\n\tlet between = (s + 3) mod 77\n\tfor i in 0 upto b mod 4 'second'\n\t\tlet inner = (i + between) mod 99\n\t\ts = (s + inner) mod 1000\n\t\tlist.push(inner)\n\tend 'second'\n\tvar pair = Pair.make(s, right: between)\n\tif a == 3 'three'\n\t\tlet between = pair.left\n\t\tlet tail = (between + pair.right) mod 1000\n\t\tprint(\"\{tail\}\\n\")\n\tend 'three'\n\tlet given = apply(function(n Num) gives (n + s + between + a) mod 1000, n: s)\n\treturn (given + pair.right) mod 1000\nend 'run'\n\nfunction spread(a Num, b Num) returns Num\n\tvar all = [1, 2, 3, 4, 5, 6, 7, 8] as Nums\n\tlet add = b mod 9\n\tparallel (i, one) in all.enumerated() 'each'\n\t\tlet before = one\n\t\tone = ((before mod 1000) * add + a + (i mod 8) as Num) mod 1000\n\tend 'each'\n\treturn try all.get(3) otherwise 0\nend 'spread'\n\nfunction main() returns ExitCode\n\tlet args = CommandLine.args()\n\tvar total = (args.count() mod 3) as Num\n\tvar list = Nums.create(0)\n\tfor i in 0 to 5 'all'\n\t\ttotal = (total + run(i, list: list, b: i mod 4) + spread(i, b: 2)) mod 100000\n\tend 'all'\n\tprint(\"\{total\} \{list.count()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'parameters, names of two scopes, captures and the locals of a parallel loop are listed as they are declared'
+	let reader = builtSidecar(declaredProgram, of: "declared", coverage: false, target: ast.Target.linuxX64())
+	for (name, want) in [("export::run", "a list b s i between i inner pair between tail given"), ("export::run$fn0", "a s between n"), ("export::spread", "a b all add"), ("export::spread$fn0", "a add i one before"), ("export::main", "args total list i")] 'functions'
+		let bodies = localsListed(reader, of: name)
+		if bodies.isEmpty() then panic("the sidecar has no locals of {name}")
+		table.assertEqStr(table.itemAt(bodies, at: 0), expected: want, label: "the locals of {name}")
+	end 'functions'
+end 'parameters, names of two scopes, captures and the locals of a parallel loop are listed as they are declared'

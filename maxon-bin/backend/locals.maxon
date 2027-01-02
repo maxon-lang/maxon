@@ -56,9 +56,11 @@ export type DebugLocal implements Cloneable
 	export var byAddress as bool
 	export var isPayload as bool
 	export var payloadCase as Count
+	// declared is, until orderLocals has put the records of the function in order, where its debug list has the variable's declaration.
+	var declared as Count
 
-	static function make(consumes name String, ty Count, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, inData bool, start Count, stop Count, second bool, byRef bool, body Count, piece Count, given Count = 0, ofParam bool = false, byAddress bool = false, isPayload bool = false, payloadCase Count = 0) returns DebugLocal
-		return DebugLocal{name: name, ty: ty, kind: kind, value: value, inData: inData, start: start, stop: stop, second: second, byRef: byRef, body: body, piece: piece, given: given, ofParam: ofParam, byAddress: byAddress, isPayload: isPayload, payloadCase: payloadCase}
+	static function make(consumes name String, ty Count, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, inData bool, start Count, stop Count, second bool, byRef bool, body Count, piece Count, given Count = 0, ofParam bool = false, byAddress bool = false, isPayload bool = false, payloadCase Count = 0, declared Count = 0) returns DebugLocal
+		return DebugLocal{name: name, ty: ty, kind: kind, value: value, inData: inData, start: start, stop: stop, second: second, byRef: byRef, body: body, piece: piece, given: given, ofParam: ofParam, byAddress: byAddress, isPayload: isPayload, payloadCase: payloadCase, declared: declared}
 	end 'make'
 end 'DebugLocal'
 
@@ -74,7 +76,7 @@ function pushLocal(mutates u CodeUnit, f ir.IrFunction, binding Count, ty Count,
 	end 'splitPiece'
 	// How far a place lies past an address is told of the register or slot that holds it, and an optimized-out record has neither.
 	if entry.byRef and held.kind == mxdbg.MxdbgLocKind.optimizedOut then piece = ir.noPiece
-	u.debugLocals.push(DebugLocal.make(entry.name.clone(), ty: ty, kind: held.kind, value: held.value, inData: held.inData, start: start, stop: stop, second: isSecond, byRef: entry.byRef, body: body, piece: piece, given: entry.given, ofParam: entry.ofParam, byAddress: entry.byAddress, isPayload: isPayload, payloadCase: payloadCase))
+	u.debugLocals.push(DebugLocal.make(entry.name.clone(), ty: ty, kind: held.kind, value: held.value, inData: held.inData, start: start, stop: stop, second: isSecond, byRef: entry.byRef, body: body, piece: piece, given: entry.given, ofParam: entry.ofParam, byAddress: entry.byAddress, isPayload: isPayload, payloadCase: payloadCase, declared: f.declarationOf(binding)))
 end 'pushLocal'
 
 // pushReach adds to u a record of f's binding that names the binding and def: an optimized-out stretch from start up to stop
@@ -937,6 +939,19 @@ type LocalHarvest
 		heldHarvest.finish(u, f: f, fn: fn, lay: lay)
 		self.spareConstants = constants
 	end 'finish'
+
+	// orderLocals puts the records of u from firstRecord on, all of one function, in the order that its source declares their variables,
+	// the function's own before those of each copy in it, and those of one variable as they were: a sidecar lists them so, and every
+	// reader takes their order from it. It comes once the code that is repeated has records of its own (ReplayRows.projectRows).
+	function orderLocals(mutates self, mutates u CodeUnit, firstRecord Count)
+		placedStart.clear()
+		for r in firstRecord upto u.debugLocals.count() 'records'
+			placedStart.push(table.itemAt(u.debugLocals, at: r).declared)
+		end 'records'
+		if ascending(placedStart) then return
+		orderByCount(order, counts: placedStart, moved: scratch, tally: tally)
+		table.permuteFrom(u.debugLocals, first: firstRecord, source: order)
+	end 'orderLocals'
 
 	// lendWords says of each variable whose word a call takes back (ir.DebugKind.debugLent) that the function called has it from the
 	// call's start on until it returns: a frame that stands in the call reads it there, and one that stands at the call, which has

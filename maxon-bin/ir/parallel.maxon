@@ -289,20 +289,24 @@ function mirrorFrame(l Lowerer, mutates inner Lowerer, outerSlots Count)
 	if inner.b.keepsSpans then declareChunkBindings(l.b.f, chunk: inner, outerSlots: outerSlots)
 end 'mirrorFrame'
 
-// declareChunkBindings names in a chunk the locals of the function around it that the chunk holds in the same slots, and
-// keeps the entries of the parameters that no slot holds for the slots that chunkParam makes.
+// declareChunkBindings names in a chunk the locals of the function around it that the chunk holds in the same slots, and, as held
+// elsewhere, each parameter that no slot holds: one that the body reads gets its slot from chunkParam, and its place in the list
+// stays that of its declaration.
 function declareChunkBindings(outer IrFunction, mutates chunk Lowerer, outerSlots Count)
 	for i in 0 upto outer.debug.count() 'entries'
 		let entry = outer.debug.get(i)
 		if entry.kind != DebugKind.debugLocal then continue 'entries'
 		if entry.param != noBinding and (entry.slot == noBinding or entry.given > 0) 'param'
-			chunk.chunk.outerParams.push(entry.clone())
+			var elsewhere = DebugEntry.local(entry.name.clone(), ty: entry.ty, param: entry.param, slot: noBinding, byRef: entry.byRef, body: entry.body)
+			elsewhere.kind = DebugKind.debugHeldElsewhere
+			// A parameter of the function around the loop is no parameter word of the chunk.
+			elsewhere.ofParam = false
+			pushDebug(chunk.b.f, entry: elsewhere)
 		end 'param' else if entry.slot != noBinding and entry.slot < outerSlots 'slotted'
 			// The chunk's scopes count only what it declares, so none of them ends a local of the function around it.
 			var held = entry.clone()
 			held.depth = noBinding
 			held.param = noBinding
-			// A parameter of the function around the loop is no parameter word of the chunk.
 			held.ofParam = false
 			held.lentForScope = false
 			pushDebug(chunk.b.f, entry: held)
@@ -313,15 +317,17 @@ end 'declareChunkBindings'
 
 // nameChunkParam names, in a chunk, the parameter index of the function around it by the slot that holds it there.
 function nameChunkParam(mutates l Lowerer, index Count, slot Count)
-	for i in 0 upto l.chunk.outerParams.count() 'params'
-		let entry = l.chunk.outerParams.get(i)
-		if entry.param != index then continue 'params'
-		let binding = l.b.f.debug.count()
-		l.b.f.debug.push(DebugEntry.local(entry.name.clone(), ty: entry.ty, param: noBinding, slot: slot, byRef: entry.byRef, body: entry.body))
+	for i in 0 upto l.b.f.debug.count() 'params'
+		if l.b.f.debugAt(i).kind != DebugKind.debugHeldElsewhere or l.b.f.debugAt(i).param != index then continue 'params'
+		var named = l.b.f.debugAt(i).clone()
+		named.kind = DebugKind.debugLocal
+		named.param = noBinding
+		named.slot = slot
+		try l.b.f.debug.set(i, value: named) otherwise panic("ir: a parameter past the debug list")
 		while l.slotBindings.count() <= slot 'grow'
 			l.slotBindings.push(noBinding)
 		end 'grow'
-		table.setItemAt(l.slotBindings, at: slot, value: binding)
+		table.setItemAt(l.slotBindings, at: slot, value: i)
 		return
 	end 'params'
 end 'nameChunkParam'
