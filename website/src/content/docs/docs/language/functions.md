@@ -195,9 +195,9 @@ end 'main'
 ## Preconditions
 
 A function states a precondition with `requires` [clauses](/docs/language/overview/#clauses), which end its header, and every call proves it at
-compile time. The body knows the clauses from its first statement, and nothing tests them when the program runs. An
-interface states the clauses of a requirement at the end of its signature, after `throws`. A `while`'s invariant is a
-`requires` clause too, before the loop's label.
+compile time. The body knows the clauses from its first statement, as the code after an `if` that tests them does, and nothing
+tests them when the program runs. An interface states the clauses of a requirement at the end of its signature, after
+`throws`. A `while`'s invariant is a `requires` clause too, before the loop's label.
 
 ```maxon
 typealias Index = int(0 to 1000)

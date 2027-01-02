@@ -176,6 +176,13 @@ release's version as its heading when the release is cut.
   What the branch assigns is not joined with what follows it, so a `try` there that can then not fail is `E3944`. 0.8.0 kept
   what the test contradicts beside it: it compiled `(a - b) + (b - a)` in such a branch with no guard, and refused `a - b - 1`.
   Fix: remove the branch, or test in it what its statements need, and remove a `try` that cannot fail, or run `maxon fix`.
+- A `requires` clause tells the body of its function what the same test tells the code after a guard. In 0.8.0 a clause
+  that compared two values lost the bound that the comparison gave one of them: under `requires a + 2 <= b` it refused
+  `b as From2`, and compiled a `try` around it, which is now `E3944`. It also bounded a value through a third that an
+  earlier comparison had bounded, as no guard does: under `requires b <= c and c <= 5 and a <= b` it took `a` to be 5 at
+  most, and `a as To5` there is now `E3057`.
+  Fix: remove a `try` that cannot fail, or run `maxon fix`; state the comparison that bounds first
+  (`requires c <= 5 and b <= c and a <= b`), or test the bound in the body.
 
 #### Closures
 

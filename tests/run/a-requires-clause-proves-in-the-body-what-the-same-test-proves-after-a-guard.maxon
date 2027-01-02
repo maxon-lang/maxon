@@ -1,0 +1,155 @@
+//> 13 13 13 13 13 13 22 22 12 12
+//> 8 8 12 12 0 13 13 3
+// A 'requires' clause proves in the body what the same test proves in the code after a guard, whatever way round the
+// comparison is written: each function below states a comparison as a clause, and the one beside it tests it, and both
+// bodies cast their parameters to the ranges that it leaves them, with no 'try'.
+typealias Num = int(0 to 1000) implements Count
+
+typealias From2 = int(2 to 1000)
+
+typealias To998 = int(0 to 998)
+
+typealias Pair = int(0 to 2000)
+
+typealias Nums = Array with Num
+
+typealias Twos = int(2 to u64.max)
+
+// sum takes a value of each of the two ranges, which the casts at its calls prove.
+function sum(low To998, high From2) returns Pair
+	return low as Pair + high as Pair
+end 'sum'
+
+function atMost(a Num, b Num) returns Pair requires a + 2 <= b
+	return sum(a as To998, high: b as From2)
+end 'atMost'
+
+function atMostGuarded(a Num, b Num) returns Pair
+	if a + 2 > b then return 0
+	return sum(a as To998, high: b as From2)
+end 'atMostGuarded'
+
+function atLeast(a Num, b Num) returns Pair requires b >= a + 2
+	return sum(a as To998, high: b as From2)
+end 'atLeast'
+
+function atLeastGuarded(a Num, b Num) returns Pair
+	if b < a + 2 then return 0
+	return sum(a as To998, high: b as From2)
+end 'atLeastGuarded'
+
+function below(a Num, b Num) returns Pair requires a + 1 < b
+	return sum(a as To998, high: b as From2)
+end 'below'
+
+function belowGuarded(a Num, b Num) returns Pair
+	if a + 1 >= b then return 0
+	return sum(a as To998, high: b as From2)
+end 'belowGuarded'
+
+function above(a Num, b Num) returns Pair requires a > b + 1
+	return sum(b as To998, high: a as From2)
+end 'above'
+
+function aboveGuarded(a Num, b Num) returns Pair
+	if a <= b + 1 then return 0
+	return sum(b as To998, high: a as From2)
+end 'aboveGuarded'
+
+function equal(a Num, b Num) returns Pair requires a == b + 2
+	return sum(b as To998, high: a as From2)
+end 'equal'
+
+function equalGuarded(a Num, b Num) returns Pair
+	if a != b + 2 then return 0
+	return sum(b as To998, high: a as From2)
+end 'equalGuarded'
+
+// A constant on either side, and two comparisons joined by 'and'.
+function between(a Num, b Num) returns Pair requires 2 <= a and b + 1 <= 999
+	return sum(b as To998, high: a as From2)
+end 'between'
+
+function betweenGuarded(a Num, b Num) returns Pair
+	if not (2 <= a and b + 1 <= 999) then return 0
+	return sum(b as To998, high: a as From2)
+end 'betweenGuarded'
+
+// The way that no value takes: 'k' is 0 and 'b' is 2 or more, so the join keeps what the other way wrote.
+function joined(a Num, b Num, v Num) returns Num requires a + 2 <= b
+	let k = 0 as Count
+	var out = 0 as Count
+	if k != b 'other'
+		out = v + 5
+	end 'other' else 'same'
+		out = v + 10
+	end 'same'
+	return (out - v - 5) as Num
+end 'joined'
+
+function joinedGuarded(a Num, b Num, v Num) returns Num
+	if a + 2 > b then return 0
+	let k = 0 as Count
+	var out = 0 as Count
+	if k != b 'other'
+		out = v + 5
+	end 'other' else 'same'
+		out = v + 10
+	end 'same'
+	return (out - v - 5) as Num
+end 'joinedGuarded'
+
+// A count and a field of the receiver.
+function counted(xs Nums, i Num) returns Twos requires i + 2 <= xs.count()
+	return xs.count() as Twos
+end 'counted'
+
+type Span
+	var low as Num
+	var high as Num
+
+	static function create(low Num, high Num) returns Span
+		return Span{low: low, high: high}
+	end 'create'
+
+	function width() returns Pair requires self.low + 2 <= self.high
+		return sum(self.low as To998, high: self.high as From2)
+	end 'width'
+end 'Span'
+
+// A method that meets a requirement has the requirement's clauses.
+interface Cut
+	function cut(from Num, until Num) returns Pair requires from + 2 <= until
+end 'Cut'
+
+type Ends implements Cut
+	var unused as Num
+
+	static function create() returns Ends
+		return Ends{unused: 0}
+	end 'create'
+
+	function cut(from Num, until Num) returns Pair
+		return sum(from as To998, high: until as From2)
+	end 'cut'
+end 'Ends'
+
+function main() returns ExitCode
+	print("{atMost(3, b: 10)} {atMostGuarded(3, b: 10)} {atLeast(3, b: 10)} {atLeastGuarded(3, b: 10)} ")
+	print("{below(3, b: 10)} {belowGuarded(3, b: 10)} {above(12, b: 10)} {aboveGuarded(12, b: 10)} ")
+	print("{equal(7, b: 5)} {equalGuarded(7, b: 5)}\n")
+	let xs = [1, 2, 3] as Nums
+	let span = Span.create(3, high: 10)
+	let ends = Ends.create()
+	print("{between(5, b: 3)} {betweenGuarded(5, b: 3)} {joined(1, b: 3, v: 7) + 12} {joinedGuarded(1, b: 3, v: 7) + 12} ")
+	var held = 2 as Twos
+	if xs.count() >= 3 'three'
+		held = counted(xs, i: 1)
+	end 'three'
+	var width = 0 as Pair
+	if span.low + 2 <= span.high 'apart'
+		width = span.width()
+	end 'apart'
+	print("{joined(1, b: 3, v: 7)} {width} {ends.cut(3, until: 10)} {held}\n")
+	return 0
+end 'main'

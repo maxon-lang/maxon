@@ -1,0 +1,126 @@
+// expect-error: E3057 at 28:11 containing the value may not fit To5
+// expect-error: E3057 at 33:11 containing the value may not fit To5
+// expect-error: E3057 at 38:11 containing the value may not fit To5
+// expect-error: E3976 at 58:13 containing it never runs, since the tests on the way to it leave no value
+// expect-error: E3976 at 62:14 containing does not prove 'a > 1000'
+// expect-error: E3976 at 63:14 containing does not prove 'a < b'
+// expect-error: E3976 at 64:16 containing does not prove 'a < a'
+// expect-error: E3976 at 65:15 containing does not prove 'a >= 2'
+// expect-error: E3976 at 66:15 containing does not prove 'a > 1000'
+// expect-error: E3976 at 74:15 containing does not prove 'a + 2 <= b'
+// expect-error: E3976 at 79:15 containing does not prove 'a + 2 <= b'
+// expect-error: E3976 at 86:15 containing does not prove 'a + 2 <= b'
+// expect-error: E3976 at 90:15 containing does not prove 'a + 2 <= b'
+// expect-error: E3976 at 94:15 containing does not prove 'a + 2 <= b'
+// expect-error: E3976 at 98:15 containing where 'a' is 'y' and 'b' is 'x'
+// expect-error: E3976 at 118:16 containing does not prove 'from + 2 <= until'
+
+// What the body of a function knows from its 'requires' clauses is what the same tests tell the code after a guard: a
+// bound reaches a third name through neither, where the comparison with it comes after. A clause that no value meets
+// refuses every call of its function, and no call is proven by less than the clause asks.
+typealias Num = int(0 to 1000) implements Count
+
+typealias From2 = int(2 to 1000)
+
+typealias To5 = int(0 to 5)
+
+function chain(a Num, b Num, c Num) returns To5 requires b <= c and c <= 5 and a <= b
+	return a as To5
+end 'chain'
+
+function chainGuarded(a Num, b Num, c Num) returns To5
+	if b > c or c > 5 or a > b then return 0
+	return a as To5
+end 'chainGuarded'
+
+function either(a Num) returns To5
+	if a >= 5 and a <= 10 then return 0
+	return a as To5
+end 'either'
+
+function over(a Num) returns Num requires a > 1000
+	return a
+end 'over'
+
+function ring(a Num, b Num) returns Num requires a < b and b < a
+	return a + 0 * b
+end 'ring'
+
+function itself(a Num) returns Num requires a < a
+	return a
+end 'itself'
+
+function types(a Num) returns Num requires a >= 2 and a <= 1
+	return a
+end 'types'
+
+function relays(a Num) returns Num requires a > 1000
+	return over(a)
+end 'relays'
+
+function callers(x Num, y Num) returns Num
+	print("{over(5)}\n")
+	print("{ring(x, b: y)}\n")
+	print("{itself(x)}\n")
+	print("{types(x)}\n")
+	return relays(x)
+end 'callers'
+
+function gapped(a Num, b Num) returns From2 requires a + 2 <= b
+	return b as From2
+end 'gapped'
+
+function unknown(x Num, y Num) returns From2
+	return gapped(x, b: y)
+end 'unknown'
+
+function weaker(x Num, y Num) returns From2
+	if x + 1 > y then return 2
+	return gapped(x, b: y)
+end 'weaker'
+
+function reassigned(x Num, y Num) returns From2
+	var v = y
+	if x + 2 > v then return 2
+	v = x
+	return gapped(x, b: v)
+end 'reassigned'
+
+function ownWeaker(x Num, y Num) returns From2 requires x < y
+	return gapped(x, b: y)
+end 'ownWeaker'
+
+function onlyBound(x Num, y Num) returns From2 requires y >= 2
+	return gapped(x, b: y)
+end 'onlyBound'
+
+function swapped(x Num, y Num) returns From2 requires x + 2 <= y
+	return gapped(y, b: x)
+end 'swapped'
+
+interface Cut
+	function cut(from Num, until Num) returns From2 requires from + 2 <= until
+end 'Cut'
+
+type Ends implements Cut
+	var unused as Num
+
+	static function create() returns Ends
+		return Ends{unused: 0}
+	end 'create'
+
+	function cut(from Num, until Num) returns From2
+		return until as From2
+	end 'cut'
+end 'Ends'
+
+function through(cut Cut, x Num, y Num) returns From2
+	return cut.cut(x, until: y)
+end 'through'
+
+function main() returns ExitCode
+	print("{chain(1, b: 2, c: 3)} {chainGuarded(1, b: 2, c: 3)} {either(1)} {callers(1, y: 2)}\n")
+	print("{unknown(1, y: 5)} {weaker(1, y: 5)} {reassigned(1, y: 5)} {ownWeaker(1, y: 5)} {onlyBound(1, y: 5)} {swapped(1, y: 5)}\n")
+	print("{through(Ends.create(), x: 1, y: 5)}\n")
+	return 0
+end 'main'

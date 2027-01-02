@@ -212,8 +212,9 @@ function flippedComparison(op String) returns String
 end 'flippedComparison'
 
 // Offset is an expression whose value is a place moved by a constant: the place itself, 'p + c', 'p - c' or 'c + p'. node
-// is the operand that names the place. exact is whether the sum is computed exactly, so that wherever its value is reached
-// it is the place's moved by the constant: checked arithmetic fails past its word instead, and a bit pattern wraps.
+// is the operand that names the place, 0 for a side of a precondition, which no expression of the body names. exact is
+// whether the sum is computed exactly, so that wherever its value is reached it is the place's moved by the constant:
+// checked arithmetic fails past its word instead, and a bit pattern wraps.
 type Offset
 	export var at as Place
 	export var node as ast.NodeID
@@ -362,14 +363,21 @@ end 'rangeCompareDifference'
 function rangeCompareAt(mutates r Ranges, p ast.Project, ms ast.ModuleState, mutates st Count, from Count, ox Offset, op String, y ast.NodeID, since Count)
 	if ruledOut(r, st: st, from: from) then return
 	let oy = rangeFollowedOffset(r, p: p, ms: ms, e: y, since: since)
-	match oy 'y'
-		followed(o) then rangeRelateOffsets(r, st: st, from: from, x: ox, op: op, y: o)
-		unfollowed then break
-	end 'y'
 	let cur = rangeSpanAt(r, p: p, ms: ms, s: st, place: ox.at, t: bareTypeOf(r, ms: ms, e: ox.node))
 	let other = rangeSidePeek(r, p: p, ms: ms, s: st, e: y, side: oy, since: since)
-	rangeRefineAt(r, st: st, from: from, place: ox.at, cur: cur, next: comparedSpan(cur, op: op, other: other, dx: ox.by, exact: ox.exact))
+	rangeCompareOffsets(r, st: st, from: from, x: ox, cur: cur, op: op, y: oy, other: other)
 end 'rangeCompareAt'
+
+// rangeCompareOffsets records what 'x op y' says, where x is an offset of a place of the span cur and y is a side of the
+// span other: how far the two places lie apart, where y is a place, and what it leaves of cur. A condition that holds and a
+// precondition in the body that states it narrow by this alone, so that they prove the same.
+function rangeCompareOffsets(mutates r Ranges, mutates st Count, from Count, x Offset, cur Span, op String, y FollowedOffset, other Span)
+	match y 'y'
+		followed(o) then rangeRelateOffsets(r, st: st, from: from, x: x, op: op, y: o)
+		unfollowed then break
+	end 'y'
+	rangeRefineAt(r, st: st, from: from, place: x.at, cur: cur, next: comparedSpan(cur, op: op, other: other, dx: x.by, exact: x.exact))
+end 'rangeCompareOffsets'
 
 // rangeSidePeek is the span of the operand e of a comparison as the comparison read it: its place's moved by its constant where
 // side is an exact offset, and what rangePeek knows otherwise.

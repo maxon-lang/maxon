@@ -184,7 +184,7 @@ function rangeAssumeTerm(mutates r Ranges, p ast.Project, ms ast.ModuleState, te
 	let x = try ownSide(r, p: p, ms: ms, side: term.x) otherwise return
 	let y = try ownSide(r, p: p, ms: ms, side: term.y) otherwise return
 	let before = rangeKeep(r)
-	rangeAssumeBoth(r, x: x, op: term.op, y: y)
+	rangeAssumeBoth(r, p: p, ms: ms, term: term)
 	if not ruledOut(r, st: r.st, from: before) then return
 	r.st = before
 	if again then return
@@ -201,17 +201,21 @@ end 'rangeAssumeTerm'
 function rangeAssumedClause(mutates r Ranges, p ast.Project, ms ast.ModuleState, from Count, term ast.RequireTerm) returns Count
 	r.st = from
 	_ = rangeKeep(r)
-	let left = try ownSide(r, p: p, ms: ms, side: term.x) otherwise panic("ranges: a side of a precondition is no longer followed")
-	let right = try ownSide(r, p: p, ms: ms, side: term.y) otherwise panic("ranges: a side of a precondition is no longer followed")
-	rangeAssumeBoth(r, x: left, op: term.op, y: right)
+	rangeAssumeBoth(r, p: p, ms: ms, term: term)
 	return r.st
 end 'rangeAssumedClause'
 
-// rangeAssumeBoth makes 'x op y' known in the current state of the places of both sides.
-function rangeAssumeBoth(mutates r Ranges, x CompareSide, op String, y CompareSide)
-	rangeAssume(r, x: x, op: op, y: y)
-	rangeAssume(r, x: y, op: flippedComparison(op), y: x)
+// rangeAssumeBoth makes the comparison term of the walked function's precondition known in the current state of the places of
+// both sides. Each side is read for each direction, since the first may have narrowed a span that the second reads.
+function rangeAssumeBoth(mutates r Ranges, p ast.Project, ms ast.ModuleState, term ast.RequireTerm)
+	rangeAssume(r, x: followedSide(r, p: p, ms: ms, side: term.x), op: term.op, y: followedSide(r, p: p, ms: ms, side: term.y))
+	rangeAssume(r, x: followedSide(r, p: p, ms: ms, side: term.y), op: flippedComparison(term.op), y: followedSide(r, p: p, ms: ms, side: term.x))
 end 'rangeAssumeBoth'
+
+// followedSide is ownSide of a side that the walk has found it follows.
+function followedSide(r Ranges, p ast.Project, ms ast.ModuleState, side ast.RequireSide) returns CompareSide
+	return try ownSide(r, p: p, ms: ms, side: side) otherwise panic("ranges: a side of a precondition is no longer followed")
+end 'followedSide'
 
 // ownSide is a side of the precondition of the function being walked, as its body sees it where it starts.
 function ownSide(r Ranges, p ast.Project, ms ast.ModuleState, side ast.RequireSide) returns CompareSide throws ast.Miss
@@ -258,23 +262,22 @@ function placedSide(r Ranges, p ast.Project, ms ast.ModuleState, at Place, side 
 	return CompareSide.placed(place, span: span, by: by)
 end 'placedSide'
 
-// rangeAssume makes 'x op y' known in the current state, as a condition that holds narrows it: the span of x's place, and
-// how far it lies from y's.
+// rangeAssume makes 'x op y' known in the current state of x's place, as a condition that holds does
+// (rangeCompareOffsets), where x and y have the spans their places have there.
 function rangeAssume(mutates r Ranges, x CompareSide, op String, y CompareSide)
 	if not x.at.isPlaced() then return
-	let at = x.place()
+	var other = FollowedOffset.unfollowed
+	if y.at.isPlaced() then other = FollowedOffset.followed(statedOffset(y))
 	var st = r.st
 	let from = r.st
-	if y.at.isPlaced() and not y.place().same(at) 'relation'
-		if let gap = try comparedGap(op, dx: x.by, dy: y.by, exact: true) 'gap'
-			rangeRelateBy(r, st: st, from: from, x: at, y: y.place(), gap: gap)
-		end 'gap'
-	end 'relation'
-	let cur = r.states.tightened(st, p: at, cur: x.span)
-	let other = shiftedSpan(r.states.sideSpan(st, side: y), by: y.by)
-	rangeRefineAt(r, st: st, from: from, place: at, cur: cur, next: comparedSpan(cur, op: op, other: other, dx: x.by, exact: true))
+	rangeCompareOffsets(r, st: st, from: from, x: statedOffset(x), cur: x.span, op: op, y: other, other: shiftedSpan(y.span, by: y.by))
 	r.st = st
 end 'rangeAssume'
+
+// statedOffset is the offset of a side of a precondition that has a place, which no expression of the body names.
+function statedOffset(side CompareSide) returns Offset
+	return Offset.make(side.place(), node: 0 as ast.NodeID, by: side.by.clone(), exact: true)
+end 'statedOffset'
 
 // rangeProvePreconditions proves at the call e each comparison of the precondition of the function it calls, from what the
 // state knows of the arguments: those of info, and the receiver, which are the places and values written since since. A

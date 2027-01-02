@@ -760,7 +760,7 @@ end 'sealInPlace'
 
 The declaration lowers the clauses into comparisons of the parameters (`ast.RequireTerm`, the entry's `preconditions`), which
 callers in every module read as they read its signature: the clauses are part of the module's public text, so a change of
-one recompiles the callers. The body knows them from its first statement on, as a condition that holds. Every call proves each
+one recompiles the callers. The body knows them from its first statement on, as a condition that holds (`check.rangeCompareOffsets`). Every call proves each
 comparison from what the analysis knows of its arguments where it is made, the receiver included, with the parameters
 replaced by the arguments: a guard, a loop's invariant, the caller's own `requires`, a constant or an argument's span; one it
 cannot prove is `E3976`, which names the comparison, its line, the function and what each parameter is at the call. A clause is
