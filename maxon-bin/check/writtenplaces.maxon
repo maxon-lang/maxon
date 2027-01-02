@@ -4,9 +4,10 @@
 union WrittenPlace
 	// named is the typealias declared at node of the tuple or instance t.
 	named(node ast.NodeID, t ast.TypeID)
-	// part is the one at index among the types that the declaration at node writes: an interface's parent, or a position of a
-	// typealias of a function type.
+	// part is the position at index of the typealias of a function type that is declared at node.
 	part(node ast.NodeID, index Count, t ast.TypeID)
+	// parent is the interface t, which the interface child, declared at node, extends as the one at index.
+	parent(node ast.NodeID, index Count, child ast.TypeID, t ast.TypeID)
 	// head is the one at at of the heads that the stage typed.
 	head(at Count)
 	// bound is the bound at at of the type parameter param, which the declaration at node writes.
@@ -35,6 +36,7 @@ function writtenAt(p ast.Project, mutates ms ast.ModuleState, place WrittenPlace
 	return match place 'place'
 		named(node, t) gives PlacedBrand.make(t, brand: recordedBranding(p, ms: ms, module: ms.module, node: node, index: wholePart), node: node)
 		part(node, index, t) gives PlacedBrand.make(t, brand: recordedBranding(p, ms: ms, module: ms.module, node: node, index: index), node: node)
+		parent(node, index, _, t) gives PlacedBrand.make(t, brand: recordedBranding(p, ms: ms, module: ms.module, node: node, index: index), node: node)
 		head(at) gives headAt(p, ms: ms, at: at)
 		bound(param, at, node) gives PlacedBrand.ofBound(ast.typeEntry(ms.types, reads: p.types, t: param).boundAt(at), node: node)
 		given(fn, at, node) gives PlacedBrand.ofBound(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).boundAt(at), node: node)
@@ -46,15 +48,49 @@ function headAt(p ast.Project, mutates ms ast.ModuleState, at Count) returns Pla
 	return PlacedBrand.make(head.head, brand: head.brand, node: ast.declNodeID(p, ref: ast.DeclRef.make(ms.module, ordinal: head.ordinal)))
 end 'headAt'
 
-// A FillCell is a place, written in the code of scope, and the views (FillGraph) that show what it holds.
+// impliedAt are the bounds that the one at place, or the parent of an interface there, implies (impliedBounds).
+function impliedAt(c Checker, p ast.Project, mutates ms ast.ModuleState, place WrittenPlace) returns BoundArrivals
+	var owner = ast.noType
+	match place 'place'
+		parent(_, _, child, _) then owner = child
+		bound(param, _, _) then owner = param
+		given(fn, at, _) then owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).boundAt(at).paramTy
+		named(_, _) then return BoundArrivals.create(0)
+		part(_, _, _) then return BoundArrivals.create(0)
+		head(_) then return BoundArrivals.create(0)
+	end 'place'
+	let written = writtenAt(p, ms: ms, place: place)
+	return impliedBounds(c, p: p, ms: ms, owner: owner, iface: written.ty, brand: written.brand, off: 0 as diag.U32)
+end 'impliedAt'
+
+// An ImpliedClaim is the bound at at of those that the place of the cell cell implies.
+type ImpliedClaim
+	var cell as Count
+	var at as Count
+
+	static function make(cell Count, at Count) returns Self
+		return Self{cell: cell, at: at}
+	end 'make'
+end 'ImpliedClaim'
+
+typealias ImpliedClaims = Array with ImpliedClaim
+
+// A FillCell is a place, written in the code of scope, the views (FillGraph) that show what it holds, the bounds that it implies as
+// it was last filled, and those that others imply of it.
 type FillCell
 	var place as WrittenPlace
 	var scope as ScopeGuard
 	var shownBy as table.Places
+	var implies as BoundArrivals
+	var claims as ImpliedClaims
 
 	static function make(place WrittenPlace, scope ScopeGuard, consumes shownBy table.Places) returns Self
-		return Self{place: place.clone(), scope: scope.clone(), shownBy: shownBy}
+		return Self{place: place.clone(), scope: scope.clone(), shownBy: shownBy, implies: BoundArrivals.create(0), claims: ImpliedClaims.create(0)}
 	end 'make'
+
+	function joinsImplied() returns bool
+		return not implies.isEmpty() or not claims.isEmpty()
+	end 'joinsImplied'
 end 'FillCell'
 
 typealias FillCells = Array with FillCell
@@ -69,10 +105,38 @@ end 'FillNode'
 
 typealias FillNodes = Array with FillNode
 
+typealias PlaceMaps = Array with PlaceByDeclaration
+
+// BoundPlaces are places by the type parameter and the interface declaration of a bound.
+type BoundPlaces
+	var params as PlaceByDeclaration
+	var declarations as PlaceMaps
+
+	static function empty() returns Self
+		return Self{params: PlaceByDeclaration.new(), declarations: PlaceMaps.create(0)}
+	end 'empty'
+
+	// placeFor is the place of the bound of param to origin, which is fresh where it has none.
+	function placeFor(mutates self, param ast.TypeID, origin ast.TypeID, fresh Count) returns Count
+		if let known = try self.find(param, origin: origin) 'known'
+			return known
+		end 'known'
+		let of = table.placeFor(params, key: param as Count, fresh: declarations.count())
+		if of == declarations.count() then declarations.push(PlaceByDeclaration.new())
+		(try declarations.get(of) otherwise panic("check: a parameter with no places of its bounds")).insert(origin as Count, value: fresh)
+		return fresh
+	end 'placeFor'
+
+	function find(param ast.TypeID, origin ast.TypeID) returns Count throws ast.Miss
+		let of = try params.get(param as Count) otherwise throw ast.Miss.notFound
+		return try table.itemAt(declarations, at: of).get(origin as Count) otherwise throw ast.Miss.notFound
+	end 'find'
+end 'BoundPlaces'
+
 // FillGraph leads from each place that a bound may fill to what fills it, and from each view to what it shows. A view is of a
 // type or of a typealias of the module, and shows what the module writes of it: a typealias the parts it is of, a type its
 // heads, an interface its parents, and a type parameter, as the generic type that declares it, its bounds. A place is filled
-// through the views that its type and its brand name.
+// through the views that its type and its brand name, and a bound that others imply by these too.
 type FillGraph
 	var cells as FillCells
 	var nodes as FillNodes
@@ -128,6 +192,29 @@ type FillGraph
 		end 'given'
 	end 'addGiven'
 
+	// linkImplied notes of each bound among the cells from first on, those of one declaration, which of these imply it.
+	function linkImplied(mutates self, c Checker, p ast.Project, mutates ms ast.ModuleState, first Count)
+		var implying = false
+		for at in first upto cells.count() 'implied'
+			let implied = impliedAt(c, p: p, ms: ms, place: table.itemAt(cells, at: at).place)
+			if implied.isEmpty() then continue 'implied'
+			implying = true
+			cells.get(at).implies = implied
+		end 'implied'
+		if not implying then return
+		var places = BoundPlaces.empty()
+		for at in first upto cells.count() 'bounds'
+			let bound = try boundPlaced(p, ms: ms, place: table.itemAt(cells, at: at).place) otherwise continue 'bounds'
+			_ = places.placeFor(bound.paramTy, origin: ast.originOf(ms.types, reads: p.types, t: bound.ifaceTy), fresh: at)
+		end 'bounds'
+		for giver in first upto cells.count() 'claims'
+			for (at, arrival) in table.itemAt(cells, at: giver).implies.clone().enumerated() 'arrivals'
+				let target = try places.find(arrival.bound.paramTy, origin: ast.originOf(ms.types, reads: p.types, t: arrival.bound.ifaceTy)) otherwise continue 'arrivals'
+				(try cells.get(target) otherwise panic("check: no cell {target} of a fill")).claims.push(ImpliedClaim.make(giver, at: at as Count))
+			end 'arrivals'
+		end 'claims'
+	end 'linkImplied'
+
 	// named are the views that the type t, held with the brand b, names at any depth.
 	function named(mutates self, p ast.Project, ms ast.ModuleState, t ast.TypeID, b ast.Branding) returns table.Places
 		var views = table.Places.create(0)
@@ -166,21 +253,24 @@ type FillGraph
 	// connect leads each view to the places that it shows, each of these that a bound may fill to the views that it names, and each
 	// view to those too, as a part of what it shows. It is whether a bound may fill any.
 	function connect(mutates self, mutates c Checker, p ast.Project, mutates ms ast.ModuleState) returns bool
-		var fillable = ByteArray.create(0)
-		for cell in cells 'judge'
-			let written = writtenAt(p, ms: ms, place: cell.place)
-			fillable.push(1 if hasFillableParts(c, p: p, ms: ms, t: written.ty) else 0)
+		var filled = PlaceByDeclaration.new()
+		for at in 0 upto cells.count() 'judge'
+			let written = writtenAt(p, ms: ms, place: table.itemAt(cells, at: at).place)
+			if not table.itemAt(cells, at: at).joinsImplied() and not hasFillableParts(c, p: p, ms: ms, t: written.ty) then continue 'judge'
+			filled.insert(at, value: self.addNode(FillNode.cell(try at as PlaceOfCell otherwise panic("check: too many places to fill"))))
 		end 'judge'
-		if not fillable.contains(1) then return false
+		if filled.count() == 0 then return false
 		for at in 0 upto cells.count() 'cells'
 			let written = writtenAt(p, ms: ms, place: table.itemAt(cells, at: at).place)
 			let named = self.named(p, ms: ms, t: written.ty, b: written.brand)
 			var readers = table.itemAt(cells, at: at).shownBy.clone()
-			if table.itemAt(fillable, at: at) == 1 'filled'
-				let node = self.addNode(FillNode.cell(try at as PlaceOfCell otherwise panic("check: too many places to fill")))
+			if let node = try filled.get(at) 'filled'
 				for view in readers 'shown'
 					self.lead(view, to: node)
 				end 'shown'
+				for claim in table.itemAt(cells, at: at).claims.clone() 'claims'
+					self.lead(node, to: filled.expect(claim.cell, what: "check: a bound implied by a place with no node"))
+				end 'claims'
 				readers.push(node)
 			end 'filled'
 			for reader in readers 'readers'
@@ -193,17 +283,33 @@ type FillGraph
 	end 'connect'
 end 'FillGraph'
 
+// boundPlaced is the bound that place is. It misses for any other place.
+function boundPlaced(p ast.Project, ms ast.ModuleState, place WrittenPlace) returns ast.ParamBound throws ast.Miss
+	return match place 'place'
+		bound(param, at, _) gives ast.typeEntry(ms.types, reads: p.types, t: param).boundAt(at).clone()
+		given(fn, at, _) gives ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).boundAt(at).clone()
+		named(_, _) throws ast.Miss.notFound
+		part(_, _, _) throws ast.Miss.notFound
+		parent(_, _, _, _) throws ast.Miss.notFound
+		head(_) throws ast.Miss.notFound
+	end 'place'
+end 'boundPlaced'
+
 // completeWrittenBrands fills the open parts of what the aliases stage recorded while bounds and heads were still to come: the
 // module's typealiases, the heads of its conformances, the parents of its interfaces, the bounds of its types and the 'where's of
 // its extensions. It is the end of that stage, so that every later reader, of this module and of one that names it, finds them
 // filled.
 function completeWrittenBrands(mutates c Checker, p ast.Project, mutates ms ast.ModuleState)
 	var graph = FillGraph.empty()
+	var guards = ast.FuncIDList.create(0)
 	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'decls'
+		let first = graph.cells.count()
 		let ref = ast.DeclRef.make(c.modID, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations"))
 		if let xd = try ast.extensionOf(p.moduleAt(c.modIdx).declAt(i)) 'extension'
 			if let guard = try ast.extensionGuard(p, ms: ms, module: c.modID, site: xd.id) 'conditional'
 				graph.addGiven(p, ms: ms, fn: guard, node: xd.id, scope: clauseGuard(xd))
+				graph.linkImplied(c, p: p, ms: ms, first: first)
+				guards.push(guard)
 			end 'conditional'
 			continue 'decls'
 		end 'extension'
@@ -219,6 +325,7 @@ function completeWrittenBrands(mutates c Checker, p ast.Project, mutates ms ast.
 			constDecl or
 			extensionDecl then break
 		end 'k'
+		graph.linkImplied(c, p: p, ms: ms, first: first)
 	end 'decls'
 	for (at, head) in ms.tables.openHeads().clone().enumerated() 'heads'
 		let scope = try ScopeGuard.guarded(try writerScope(p, writer: ast.DeclRef.make(c.modID, ordinal: head.ordinal))) otherwise ScopeGuard.unguarded
@@ -226,6 +333,9 @@ function completeWrittenBrands(mutates c Checker, p ast.Project, mutates ms ast.
 		graph.addCell(WrittenPlace.head(at as Count), scope: scope, shownBy: [view])
 	end 'heads'
 	fillPlaces(c, p: p, ms: ms, graph: graph)
+	for guard in guards 'guards'
+		settleExtensionGuard(p, ms: ms, guard: guard)
+	end 'guards'
 end 'completeWrittenBrands'
 
 function addAliasCells(mutates graph FillGraph, p ast.Project, ms ast.ModuleState, ad ast.AliasDecl, ref ast.DeclRef, t ast.TypeID)
@@ -244,7 +354,7 @@ end 'addAliasCells'
 function addInterfaceCells(mutates graph FillGraph, p ast.Project, ms ast.ModuleState, node ast.NodeID, t ast.TypeID)
 	let view = graph.viewOfType(p, ms: ms, t: t)
 	for (i, parent) in ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).conforms.enumerated() 'parents'
-		graph.addCell(WrittenPlace.part(node, index: i as Count, t: parent), scope: ScopeGuard.unguarded, shownBy: [view])
+		graph.addCell(WrittenPlace.parent(node, index: i as Count, child: t, t: parent), scope: ScopeGuard.unguarded, shownBy: [view])
 	end 'parents'
 	addTypeBounds(graph, p: p, ms: ms, node: node, t: t)
 end 'addInterfaceCells'
@@ -254,14 +364,17 @@ function addTypeBounds(mutates graph FillGraph, p ast.Project, ms ast.ModuleStat
 	graph.addBounds(p, ms: ms, params: instanceParams(p, ms: ms, t: t), node: node, scope: ScopeGuard.unguarded, shownBy: [view])
 end 'addTypeBounds'
 
-// fillFunctionBounds fills the open parts of the bounds that the 'where' of the function fn, written at node, gives its own type
-// parameters params and those of its type: one may be pinned by a bound that the 'where' writes after it.
-function fillFunctionBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, params ast.TypeIDList, node ast.NodeID)
+// settleFunctionBounds fills the open parts of the bounds that the 'where' of the function fn, written at node, gives its own type
+// parameters params and those of its type: one may be pinned by a bound that the 'where' writes after it. Then it judges them
+// (refuseFunctionBrands).
+function settleFunctionBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, params ast.TypeIDList, node ast.NodeID, mutates errs diag.ErrorList)
 	var graph = FillGraph.empty()
 	graph.addBounds(p, ms: ms, params: params, node: node, scope: c.extensionScope, shownBy: table.Places.create(0))
 	graph.addGiven(p, ms: ms, fn: fn, node: node, scope: c.extensionScope)
+	graph.linkImplied(c, p: p, ms: ms, first: 0)
 	fillPlaces(c, p: p, ms: ms, graph: graph)
-end 'fillFunctionBounds'
+	refuseFunctionBrands(c, p: p, ms: ms, fn: fn, params: params, errs: errs)
+end 'settleFunctionBounds'
 
 // fillPlaces fills the places of graph until none has more to gain: each once all that fills it is filled, and those that fill each
 // other again as one of them gains a brand.
@@ -301,7 +414,7 @@ end 'readersOf'
 // fillCycle fills the places among cycle, the nodes of one component. A place that gains a brand has those that read it, through
 // any views, filled again. A brand that a place gained may name a typealias that no edge says, so the places are all looked at
 // once more where none is left to fill.
-function fillCycle(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, graph FillGraph, cycle table.Places, component table.Places, readers table.NodeEdges)
+function fillCycle(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates graph FillGraph, cycle table.Places, component table.Places, readers table.NodeEdges)
 	var waiting = cycle.clone()
 	var isWaiting = BoolIntMap.new()
 	for node in cycle 'all'
@@ -350,24 +463,48 @@ function cellsReading(graph FillGraph, node Count, component table.Places, reade
 end 'cellsReading'
 
 // fillsNode fills the open parts of the place that node is, and is whether it gained one.
-function fillsNode(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, graph FillGraph, node Count) returns bool
-	match table.itemAt(graph.nodes, at: node) 'k'
-		cell(at) then return fillsCell(c, p: p, ms: ms, cell: table.itemAt(graph.cells, at: at as Count))
+function fillsNode(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates graph FillGraph, node Count) returns bool
+	match table.itemAt(graph.nodes, at: node).clone() 'k'
+		cell(at) then return fillsImplied(c, p: p, ms: ms, graph: graph, at: at as Count)
 		view then return false
 	end 'k'
 end 'fillsNode'
 
-function fillsCell(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cell FillCell) returns bool
+// fillsImplied is fillsCell of the cell at at, with the bounds that others imply of its place. It has gained a brand too where a
+// bound that its place implies has.
+function fillsImplied(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates graph FillGraph, at Count) returns bool
+	var given = ast.BrandColumn.create(0)
+	for claim in table.itemAt(graph.cells, at: at).claims 'claims'
+		given.push(table.itemAt(table.itemAt(graph.cells, at: claim.cell).implies, at: claim.at).bound.brand.clone())
+	end 'claims'
+	let gained = fillsCell(c, p: p, ms: ms, cell: table.itemAt(graph.cells, at: at), given: given)
+	if table.itemAt(graph.cells, at: at).implies.isEmpty() then return gained
+	let implied = impliedAt(c, p: p, ms: ms, place: table.itemAt(graph.cells, at: at).place)
+	var passed = false
+	for (i, before) in table.itemAt(graph.cells, at: at).implies.enumerated() 'implied'
+		if not table.itemAt(implied, at: i as Count).bound.brand.equals(before.bound.brand) then passed = true
+	end 'implied'
+	if passed then (try graph.cells.get(at) otherwise panic("check: no cell {at} of a fill")).implies = implied
+	return gained or passed
+end 'fillsImplied'
+
+// fillsCell fills the open parts of the place of cell, which others imply at the brands given, and is whether it gained one.
+function fillsCell(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cell FillCell, given ast.BrandColumn) returns bool
 	ms.funcs.noteCompared(1)
 	let scope = c.extensionScope.clone()
 	c.extensionScope = cell.scope.clone()
 	let written = writtenAt(p, ms: ms, place: cell.place)
-	let filled = filledBrand(c, p: p, ms: ms, t: written.ty, b: written.brand, at: written.node)
+	var said = written.brand.clone()
+	for claim in given 'given'
+		said = joinedBound(c, p: p, ms: ms, held: said, implied: claim)
+	end 'given'
+	let filled = filledBrand(c, p: p, ms: ms, t: written.ty, b: said, at: written.node)
 	c.extensionScope = scope.clone()
 	if filled.equals(written.brand) then return false
 	match cell.place 'place'
 		named(alias, t) then recordFilledAlias(p, ms: ms, node: alias, t: t, written: written.brand, filled: filled)
 		part(writer, index, _) then notePartBrand(ms, node: writer, index: index, branding: filled)
+		parent(writer, index, _, _) then notePartBrand(ms, node: writer, index: index, branding: filled)
 		head(place) then ms.tables.fillHead(place, b: filled)
 		bound(param, place, _) then (try ms.types.openEntry(param).bounds.get(place) otherwise panic("check: no bound {place}")).brand = filled.clone()
 		given(fn, place, _) then (try ms.funcs.openEntry(fn).bounds.get(place) otherwise panic("check: no bound {place}")).brand = filled.clone()

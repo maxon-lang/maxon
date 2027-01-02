@@ -131,44 +131,58 @@ function holdsBound(mutates c Checker, p ast.Project, ms ast.ModuleState, param 
 	return false
 end 'holdsBound'
 
+// PlaceByDeclaration is a place in a list for an interface declaration.
+typealias PlaceByDeclaration = table.IntMap with Count
+
 // WrittenBounds are the bounds of one type parameter as they are written, its declaration's and then those of the 'where' of the
-// function whose code asks, with the first of them that reaches each declaration.
+// function whose code asks, with those that reach each declaration, and what they say together of each that was asked.
 type WrittenBounds
 	var bounds as ast.ParamBoundList
-	var first as ast.FirstReaching
+	var reached as ast.PlacesByOrigin
+	var seen as SeenThrough
 
 	static function of(tt ast.TypeSlot, reads ast.TypeTable, consumes bounds ast.ParamBoundList) returns Self
-		let first = ast.FirstReaching.ofBounds(tt, reads: reads, bounds: bounds)
-		return Self{bounds: bounds, first: first}
+		var ifaces = ast.TypeIDList.create(0)
+		for bound in bounds 'bounds'
+			ifaces.push(bound.ifaceTy)
+		end 'bounds'
+		let reached = ast.placesByOrigin(tt, reads: reads, ifaces: ifaces)
+		return Self{bounds: bounds, reached: reached, seen: SeenThrough.none()}
 	end 'of'
 
-	function find(t ast.TypeID, root ast.TypeID) returns ast.ParamBound throws ast.Miss
-		let at = try first.find(t, origin: root) otherwise throw ast.Miss.notFound
-		return table.itemAt(bounds, at: at).clone()
-	end 'find'
+	function reaching(root ast.TypeID) returns ast.ParamBoundList
+		var found = ast.ParamBoundList.create(0)
+		let slot = try reached.find(root as Count) otherwise return found
+		for at in reached.valueAt(slot) 'places'
+			found.push(table.itemAt(bounds, at: at).clone())
+		end 'places'
+		return found
+	end 'reaching'
 end 'WrittenBounds'
 
 typealias WrittenBoundsList = Array with WrittenBounds
 
-// writtenBoundsOf are the bounds of the declaration of the type parameter t and then those of the 'where' of the function
-// boundedFn, those of other parameters among them.
+// writtenBoundsOf are the bounds that the declaration of the type parameter t gives it and then those that the 'where' of the
+// function boundedFn does.
 function writtenBoundsOf(p ast.Project, ms ast.ModuleState, boundedFn ast.BoundsInForce, t ast.TypeID) returns ast.ParamBoundList
 	var out = ast.typeEntry(ms.types, reads: p.types, t: t).bounds.clone()
 	let giver = try boundedFn.giver() otherwise return out
-	out.append(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: giver).bounds.clone())
+	for bound in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: giver).bounds 'given'
+		if bound.paramTy == t then out.push(bound.clone())
+	end 'given'
 	return out
 end 'writtenBoundsOf'
 
-// scannedBound is the first of the bounds that the type parameter t has in the code of c.boundedFn (writtenBoundsOf) that is the
-// interface declaration root or extends it, looked for one by one.
-function scannedBound(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, root ast.TypeID) returns ast.ParamBound throws ast.Miss
+// scannedBounds are the bounds that the type parameter t has in the code of c.boundedFn (writtenBoundsOf) that are the interface
+// declaration root or extend it, looked for one by one.
+function scannedBounds(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, root ast.TypeID) returns ast.ParamBoundList
+	var found = ast.ParamBoundList.create(0)
 	for bound in writtenBoundsOf(p, ms: ms, boundedFn: c.boundedFn, t: t) 'each'
-		if bound.paramTy != t then continue 'each'
 		ms.funcs.noteCompared(1)
-		if ast.reachesInterface(ms.types, reads: p.types, have: bound.ifaceTy, want: root) then return bound.clone()
+		if ast.reachesInterface(ms.types, reads: p.types, have: bound.ifaceTy, want: root) then found.push(bound.clone())
 	end 'each'
-	throw ast.Miss.notFound
-end 'scannedBound'
+	return found
+end 'scannedBounds'
 
 // TypeAncestors are the indexes of the bounds of the type parameters that the code of one function was asked of.
 type TypeAncestors
@@ -181,8 +195,8 @@ type TypeAncestors
 		return Self{places: table.IntMap.new(), held: AncestorBoundsList.create(0), writtenPlaces: table.IntMap.new(), written: WrittenBoundsList.create(0)}
 	end 'empty'
 
-	// reaching is scannedBound by an index.
-	function reaching(mutates self, p ast.Project, mutates ms ast.ModuleState, boundedFn ast.BoundsInForce, t ast.TypeID, root ast.TypeID) returns ast.ParamBound throws ast.Miss
+	// boundsOf is the place in written of the index of the bounds of t.
+	function boundsOf(mutates self, p ast.Project, mutates ms ast.ModuleState, boundedFn ast.BoundsInForce, t ast.TypeID) returns Count
 		let at = table.placeFor(writtenPlaces, key: t as Count, fresh: written.count())
 		if at == written.count() 'first'
 			let bounds = writtenBoundsOf(p, ms: ms, boundedFn: boundedFn, t: t)
@@ -190,8 +204,8 @@ type TypeAncestors
 			written.push(WrittenBounds.of(ms.types, reads: p.types, bounds: bounds))
 		end 'first'
 		ms.funcs.noteCompared(1)
-		return try table.itemAt(written, at: at).find(t, root: root)
-	end 'reaching'
+		return at
+	end 'boundsOf'
 
 	// extend is whether a bound of t, in the code of the function boundedFn, is the interface iface or extends it.
 	function extend(mutates self, p ast.Project, ms ast.ModuleState, boundedFn ast.BoundsInForce, t ast.TypeID, iface ast.TypeID) returns bool
@@ -210,6 +224,16 @@ end 'TypeAncestors'
 typealias AncestorBoundsList = Array with ast.AncestorBounds
 
 typealias TypeAncestorsList = Array with TypeAncestors
+
+// IndexedBounds is where GivenAncestors hold the index of the bounds of one type parameter.
+type IndexedBounds
+	var code as Count
+	var param as Count
+
+	static function make(code Count, param Count) returns Self
+		return Self{code: code, param: param}
+	end 'make'
+end 'IndexedBounds'
 
 // GivenAncestors are the indexes of the bounds that the bodies and the verify have asked, by the function whose code asked. They
 // are held only while open, since an index is of bounds and of parents of interfaces that stand still.
@@ -233,10 +257,23 @@ export type GivenAncestors
 		return (try functions.get(at) otherwise panic("check: a function whose bounds were not indexed")).extend(p, ms: ms, boundedFn: boundedFn, t: t, iface: iface)
 	end 'extend'
 
-	function reaching(mutates self, p ast.Project, mutates ms ast.ModuleState, boundedFn ast.BoundsInForce, t ast.TypeID, root ast.TypeID) returns ast.ParamBound throws ast.Miss
+	// boundsOf is where the index of the bounds of t in the code of the function boundedFn is.
+	function boundsOf(mutates self, p ast.Project, mutates ms ast.ModuleState, boundedFn ast.BoundsInForce, t ast.TypeID) returns IndexedBounds
 		let at = self.placeOf(boundedFn)
-		return try (try functions.get(at) otherwise panic("check: a function whose bounds were not indexed")).reaching(p, ms: ms, boundedFn: boundedFn, t: t, root: root)
+		return IndexedBounds.make(at, param: (try functions.get(at) otherwise panic("check: a function whose bounds were not indexed")).boundsOf(p, ms: ms, boundedFn: boundedFn, t: t))
+	end 'boundsOf'
+
+	function reaching(at IndexedBounds, root ast.TypeID) returns ast.ParamBoundList
+		return table.itemAt(table.itemAt(functions, at: at.code).written, at: at.param).reaching(root)
 	end 'reaching'
+
+	function known(at IndexedBounds, root ast.TypeID) returns Through throws ast.Miss
+		return try table.itemAt(table.itemAt(functions, at: at.code).written, at: at.param).seen.known(root)
+	end 'known'
+
+	function note(mutates self, at IndexedBounds, root ast.TypeID, through Through)
+		(try (try functions.get(at.code) otherwise panic("check: a function whose bounds were not indexed")).written.get(at.param) otherwise panic("check: a parameter whose bounds were not indexed")).seen.note(root, through: through)
+	end 'note'
 
 	function placeOf(mutates self, boundedFn ast.BoundsInForce) returns Count
 		let at = table.placeFor(places, key: boundedFn.key(), fresh: functions.count())
@@ -256,11 +293,24 @@ function indexesBoundsOf(c Checker, p ast.Project, ms ast.ModuleState, t ast.Typ
 	return bounds > fewBounds
 end 'indexesBoundsOf'
 
-// reachingBound is scannedBound, by an index where there is one (indexesBoundsOf).
-function reachingBound(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, root ast.TypeID) returns ast.ParamBound throws ast.Miss
-	if not indexesBoundsOf(c, p: p, ms: ms, t: t) then return try scannedBound(c, p: p, ms: ms, t: t, root: root)
-	return try c.givenAncestors.reaching(p, ms: ms, boundedFn: c.boundedFn, t: t, root: root)
-end 'reachingBound'
+// reachingBounds are scannedBounds, by an index where there is one (indexesBoundsOf).
+function reachingBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, root ast.TypeID) returns ast.ParamBoundList
+	if not indexesBoundsOf(c, p: p, ms: ms, t: t) then return scannedBounds(c, p: p, ms: ms, t: t, root: root)
+	let at = c.givenAncestors.boundsOf(p, ms: ms, boundedFn: c.boundedFn, t: t)
+	return c.givenAncestors.reaching(at, root: root)
+end 'reachingBounds'
+
+// reachingThrough is what the bounds of the type parameter t that reach root say of it (boundedThrough), which an index keeps.
+function reachingThrough(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, root ast.TypeID) returns Through throws ast.Miss
+	if not indexesBoundsOf(c, p: p, ms: ms, t: t) then return try scannedThrough(c, p: p, ms: ms, t: t, root: root)
+	let at = c.givenAncestors.boundsOf(p, ms: ms, boundedFn: c.boundedFn, t: t)
+	if let known = try c.givenAncestors.known(at, root: root) 'known'
+		return known
+	end 'known'
+	let found = try boundedThrough(c, p: p, ms: ms, bounds: c.givenAncestors.reaching(at, root: root), root: root)
+	c.givenAncestors.note(at, root: root, through: found)
+	return found
+end 'reachingThrough'
 
 // isBoundedHere is ast.isBounded of a question that the code of c.boundedFn asks (askedHere), by an index where there is one
 // (indexesBoundsOf).

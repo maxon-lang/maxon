@@ -8,16 +8,18 @@
 
 typealias BrandNames = table.StringMap with bool
 
+typealias BrandSites = Array with String
+
 let sitesProgram = "../../tests/errors/every-way-a-value-is-read-keeps-its-brand-to-where-it-goes.maxon"
 
 // BrandHolding is how a member of a set is held: by the function of the sites program named site, in which it occurs, or through
-// it by the function `via`, in which the member occurs and site has the error; or, of a declaration that writes a head, by the
-// function named site, which reads what such a head pins; or not at all, for the reason or the row of the table of doors that it
-// names.
+// it by the function `via`, in which the member occurs and site has the error; or, of a declaration that writes a head, by each
+// of sites, a function that reads what such a head pins or a declaration whose head is refused; or not at all, for the reason or the row of the table of doors
+// that it names.
 union BrandHolding
 	site(name String)
 	through(site String, via String)
-	headed(site String)
+	headed(sites BrandSites)
 	listed(reason String)
 	waits(row String)
 end 'BrandHolding'
@@ -40,12 +42,12 @@ function nodeHolding(kind ast.NodeKind) returns BrandHolding
 		typeRef or
 		typeParam or
 		funcSig gives BrandHolding.listed("a declaration, which writes the places that values go to")
-		typeDecl gives BrandHolding.headed("typeHeaded")
-		enumDecl gives BrandHolding.headed("enumHeaded")
-		unionDecl gives BrandHolding.headed("unionHeaded")
-		extensionDecl gives BrandHolding.headed("extensionHeaded")
-		interfaceDecl gives BrandHolding.headed("parentHeaded")
-		constraint gives BrandHolding.headed("boundHeaded")
+		typeDecl gives BrandHolding.headed(["typeHeaded", "Tied"])
+		enumDecl gives BrandHolding.headed(["enumHeaded"])
+		unionDecl gives BrandHolding.headed(["unionHeaded"])
+		extensionDecl gives BrandHolding.headed(["extensionHeaded", "TiedLater"])
+		interfaceDecl gives BrandHolding.headed(["parentHeaded", "parentsJoined", "TiedNear"])
+		constraint gives BrandHolding.headed(["boundHeaded", "boundImplied", "boundsJoined", "boundTied"])
 		funcType or
 		funcTypeParam gives BrandHolding.listed("a declaration, which a call of a value of it is held to: call callValue, type funcTy")
 		discardStmt or
@@ -275,8 +277,12 @@ function cellOf(row String, at Count) returns String
 	return (try row.split("\t").get(at) otherwise panic("a row of {row.split("\t").count()} cells has no cell {at}")).clone()
 end 'cellOf'
 
-// functionAt is the name of the function of the sites program that line of it is in: `Type.function` for one of a type.
+// functionAt is the name of the function of the sites program that line of it is in: `Type.function` for one of a type, and
+// the declaration for the line of its head.
 function functionAt(lines StringArray, line Count) returns String
+	let header = (try lines.get(table.predecessor(line)) otherwise panic("no line {line}")).split(" ")
+	let introducer = try header.get(0) otherwise panic("an empty line")
+	if ["type", "extension", "interface"].contains(introducer) then return (try header.get(1) otherwise panic("a declaration with no name")).clone()
 	var name = ""
 	var i = line
 	while i > 0 'back'
@@ -345,7 +351,7 @@ function unheld(what String, consumes holding BrandHolding, reached BrandNames, 
 	return match consumes holding 'holding'
 		site(name) gives unheldAt(what, site: name, via: name, reached: reached, refused: refused)
 		through(site, via) gives unheldAt(what, site: site, via: via, reached: reached, refused: refused)
-		headed(site) gives "" if refused.has(site) else unrefused(what, site: site)
+		headed(sites) gives unheldHead(what, sites: sites, refused: refused)
 		listed or
 		waits gives ""
 	end 'holding'
@@ -354,6 +360,14 @@ end 'unheld'
 function unrefused(what String, site String) returns String
 	return "{what}: '{site}' of the sites program has no error\n"
 end 'unrefused'
+
+function unheldHead(what String, sites BrandSites, refused BrandNames) returns String
+	var wrong = ""
+	for site in sites 'sites'
+		if not refused.has(site) then wrong = "{wrong}{unrefused(what, site: site)}"
+	end 'sites'
+	return wrong
+end 'unheldHead'
 
 function unheldAt(what String, site String, via String, reached BrandNames, refused BrandNames) returns String
 	if not refused.has(site) then return unrefused(what, site: site)

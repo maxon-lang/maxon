@@ -193,6 +193,7 @@ end 'repeatedNames'
 // A region word (ast.regionWordOf) names no interface: only a generic type's own 'where' may write one, so site decides
 // whether it bounds its parameter or is refused.
 function whereBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, constraints ast.ConstraintList, site WhereSite, mutates bounds ast.ParamBoundList, mutates errs diag.ErrorList) returns bool
+	c.whereReaches = BoundArrivals.create(0)
 	if constraints.count() == 0 then return true
 	let mark = errs.count()
 	let deferred = site == WhereSite.genericType or site == WhereSite.interface
@@ -212,15 +213,17 @@ function whereBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			let iface = resolveBoundTypeRef(c, p: p, ms: ms, tr: tr, selfTy: WithinType.outside, errs: errs)
 			if failedSince(errs, mark: mark) then return false
 			let off = offsetOf(c, p: p, ms: ms, node: tr)
+			holdClause(c, p: p, ms: ms, off: off, iface: iface, written: tr)
 			let bound = ast.ParamBound.make(constrained, ifaceTy: iface, brand: filledBrandOfTypeRef(c, p: p, ms: ms, tr: tr, t: iface))
 			var arriving = BoundArrivals.create(0)
 			arriving.push(BoundArrival.make(bound.clone(), givenBy: BoundOrigin.written, off: off))
-			arriving.append(impliedBounds(p, ms: ms, owner: constrained, iface: iface, off: off))
+			arriving.append(impliedBounds(c, p: p, ms: ms, owner: constrained, iface: iface, brand: bound.brand, off: off))
 			for arrival in arriving 'arriving'
 				if deferred 'later'
 					c.boundReaches.push(arrival.clone())
 					continue 'arriving'
 				end 'later'
+				c.whereReaches.push(arrival.clone())
 				if not clauses.has(arrival.bound.paramTy) then clauses.startDeclared(p, ms: ms, param: arrival.bound.paramTy)
 				if refusesBoundAtTwoBindings(c, p: p, ms: ms, arrival: arrival, clauses: clauses, errs: errs) then return false
 			end 'arriving'
@@ -309,7 +312,7 @@ function completeImpliedBounds(mutates c Checker, p ast.Project, mutates ms ast.
 		for reach in c.boundReaches.clone() 'reaches'
 			// A bound that reaches an interface at a second binding is left off its parameter, and implies nothing.
 			if not holdsBound(c, p: p, ms: ms, param: reach.bound.paramTy, iface: reach.bound.ifaceTy) then continue 'reaches'
-			let implied = impliedBounds(p, ms: ms, owner: reach.bound.paramTy, iface: reach.bound.ifaceTy, off: reach.off)
+			let implied = impliedBounds(c, p: p, ms: ms, owner: reach.bound.paramTy, iface: reach.bound.ifaceTy, brand: reach.bound.brand, off: reach.off)
 			if takesArrivals(c, p: p, ms: ms, arrivals: implied) then changed = true
 		end 'reaches'
 	end 'settle'
@@ -340,7 +343,8 @@ function takesInheritedBounds(mutates c Checker, p ast.Project, mutates ms ast.M
 	for i in 0 upto parents.count() 'parents'
 		let tr = ms.tree().listAt(refs, index: i) as ast.NodeID
 		let off = offsetOf(c, p: p, ms: ms, node: tr)
-		let inherited = impliedBounds(p, ms: ms, owner: tid, iface: parents.get(i), off: off)
+		let brand = ast.headBrandAt(p, ms: ms, origin: tid, place: i as Count)
+		let inherited = impliedBounds(c, p: p, ms: ms, owner: tid, iface: parents.get(i), brand: brand, off: off)
 		if takesArrivals(c, p: p, ms: ms, arrivals: inherited) then took = true
 	end 'parents'
 	return took
@@ -396,48 +400,81 @@ end 'declareRegionBound'
 function declareBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, constraints ast.ConstraintList, site WhereSite, mutates errs diag.ErrorList)
 	var bounds = ast.ParamBoundList.create(0)
 	_ = whereBounds(c, p: p, ms: ms, constraints: constraints, site: site, bounds: bounds, errs: errs)
-	for bound in bounds 'declare'
-		declareParamBound(c, p: p, ms: ms, bound: bound.clone())
-	end 'declare'
+	for bound in bounds 'written'
+		addWrittenBound(c, p: p, ms: ms, bound: bound.clone())
+	end 'written'
+	// What a 'where' writes stands before what it implies, so that of two brands that conflict the written one is kept.
+	for bound in bounds 'implied'
+		for implied in impliedBounds(c, p: p, ms: ms, owner: bound.paramTy, iface: bound.ifaceTy, brand: bound.brand, off: 0 as diag.U32) 'each'
+			addBound(c, p: p, ms: ms, bound: implied.bound.clone())
+		end 'each'
+	end 'implied'
 end 'declareBounds'
 
-// declareParamBound gives the parameter of bound that bound, and the bounds that its interface implies.
-function declareParamBound(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, consumes bound ast.ParamBound)
-	let param = bound.paramTy
-	let iface = bound.ifaceTy
-	addBound(c, p: p, ms: ms, bound: bound)
-	declareImpliedBounds(c, p: p, ms: ms, owner: param, iface: iface)
-end 'declareParamBound'
-
-// declareImpliedBounds gives each type parameter that a bound of owner binds to an associated type of the interface the
-// bounds that impliedBounds finds.
-function declareImpliedBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, iface ast.TypeID)
-	for implied in impliedBounds(p, ms: ms, owner: owner, iface: iface, off: 0 as diag.U32) 'each'
-		addBound(c, p: p, ms: ms, bound: implied.bound.clone())
-	end 'each'
-end 'declareImpliedBounds'
+// addWrittenBound gives the parameter of bound that bound, which a 'where' writes, once at each brand.
+function addWrittenBound(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, consumes bound ast.ParamBound)
+	if not bound.brand.isBranded() or not holdsBound(c, p: p, ms: ms, param: bound.paramTy, iface: bound.ifaceTy) 'atOnce'
+		addBound(c, p: p, ms: ms, bound: bound)
+		return
+	end 'atOnce'
+	for held in ast.typeEntry(ms.types, reads: p.types, t: bound.paramTy).bounds 'held'
+		if held.brand.equals(bound.brand) and ast.sameType(ms.types, reads: p.types, a: held.ifaceTy, b: bound.ifaceTy) then return
+	end 'held'
+	ms.types.openEntry(bound.paramTy).bounds.push(bound)
+end 'addWrittenBound'
 
 // addBound gives the parameter of bound that bound, once.
 function addBound(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, consumes bound ast.ParamBound)
 	if not holdsBound(c, p: p, ms: ms, param: bound.paramTy, iface: bound.ifaceTy) then ms.types.openEntry(bound.paramTy).bounds.push(bound)
 end 'addBound'
 
+// giveImpliedHere gives what written, the bounds of the 'where' of a method or of an extension, implies: to one of own, the
+// parameters that the method declares, as a bound of it, and to a parameter of the type that has the bound already as one of given,
+// the bounds that hold in the method or the extension alone, for the brand that it carries there (dropOpenImplied).
+function giveImpliedHere(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, written ast.ParamBoundList, own ast.TypeIDList, mutates given ast.ParamBoundList)
+	for bound in written 'written'
+		for implied in impliedBounds(c, p: p, ms: ms, owner: bound.paramTy, iface: bound.ifaceTy, brand: bound.brand, off: 0 as diag.U32) 'implied'
+			let arrived = implied.bound.clone()
+			if own.contains(arrived.paramTy) 'own'
+				addBound(c, p: p, ms: ms, bound: arrived)
+				continue 'implied'
+			end 'own'
+			if not holdsBound(c, p: p, ms: ms, param: arrived.paramTy, iface: arrived.ifaceTy) then continue 'implied'
+			for held in given 'given'
+				if held.paramTy == arrived.paramTy and ast.sameType(ms.types, reads: p.types, a: held.ifaceTy, b: arrived.ifaceTy) then continue 'implied'
+			end 'given'
+			given.push(arrived)
+		end 'implied'
+	end 'written'
+end 'giveImpliedHere'
+
+// dropOpenImplied drops of the bounds of the function fn those after the first written, which giveImpliedHere added, that carry no
+// brand: they say nothing that the type's own do not.
+function dropOpenImplied(mutates ms ast.ModuleState, fn ast.FuncID, written Count)
+	var kept = ast.ParamBoundList.create(0)
+	for (at, bound) in ms.funcs.openEntry(fn).bounds.enumerated() 'bounds'
+		if at < written or bound.brand.isBranded() then kept.push(bound.clone())
+	end 'bounds'
+	ms.funcs.openEntry(fn).bounds = kept
+end 'dropOpenImplied'
+
 // impliedBounds are the bounds that the 'where' of the interface iface, and of each interface it extends, states for an
 // associated type, given to each type parameter that owner binds to it in a bound or an extends clause:
 // 'S implements Iterable with (E, I)' gives I the bound 'Iterator with E' of Iterable's 'where Iter implements Iterator with
-// Element', which every conformance meets. Each says the interface whose 'where' gave it, and is written at off.
-function impliedBounds(p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, iface ast.TypeID, off diag.U32) returns BoundArrivals
+// Element', which every conformance meets. Each has the brand that the 'where' writes, seen through brand, that of iface in the
+// bound or the clause, says the interface whose 'where' gave it, and is written at off.
+function impliedBounds(c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, iface ast.TypeID, brand ast.Branding, off diag.U32) returns BoundArrivals
 	var out = BoundArrivals.create(0)
 	if ast.typeKind(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: iface)) != ast.TypeKind.interfaceTy then return out
 	for link in ast.interfaceLinks(ms.types, reads: p.types, iface: iface, bindings: ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs)) 'links'
-		out.append(impliedByLink(p, ms: ms, owner: owner, link: link, off: off))
+		out.append(impliedByLink(c, p: p, ms: ms, owner: owner, iface: iface, brand: brand, link: link, off: off))
 	end 'links'
 	return out
 end 'impliedBounds'
 
 // impliedByLink is what impliedBounds finds in the 'where' of the interface that link is, at the types its associated types
 // stand for there.
-function impliedByLink(p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, link ast.InterfaceLink, off diag.U32) returns BoundArrivals
+function impliedByLink(c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, iface ast.TypeID, brand ast.Branding, link ast.InterfaceLink, off diag.U32) returns BoundArrivals
 	var out = BoundArrivals.create(0)
 	let associated = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: link.origin).typeParams)
 	if associated.count() != link.bindings.count() then return out
@@ -448,9 +485,12 @@ function impliedByLink(p ast.Project, mutates ms ast.ModuleState, owner ast.Type
 			continue 'each'
 		end 'notParam'
 		let stated = ast.typeEntry(ms.types, reads: p.types, t: associated.get(k)).bounds.clone()
+		if stated.isEmpty() then continue 'each'
+		let seen = try boundThrough(c, p: p, ms: ms, iface: iface, brand: brand, root: link.origin) otherwise panic("check: an interface does not reach what it extends")
 		for b in 0 upto stated.count() 'bounds'
 			let implied = ast.substituteType(ms.types, reads: p.types, t: stated.get(b).ifaceTy, params: associated, args: link.bindings)
-			out.push(BoundArrival.make(ast.ParamBound.make(held, ifaceTy: implied, brand: stated.get(b).brand), givenBy: BoundOrigin.impliedBy(link.origin), off: off))
+			let carried = composedSeenBrand(p, ms: ms, t: stated.get(b).ifaceTy, declared: stated.get(b).brand, through: seen)
+			out.push(BoundArrival.make(ast.ParamBound.make(held, ifaceTy: implied, brand: carried), givenBy: BoundOrigin.impliedBy(link.origin), off: off))
 		end 'bounds'
 	end 'each'
 	return out
@@ -684,6 +724,7 @@ function conformedInterfaces(mutates c Checker, p ast.Project, mutates ms ast.Mo
 			continue 'each'
 		end 'capability'
 		if not capabilities and refusesTwoBindings(c, p: p, ms: ms, clause: ReachClause.typeImplements, subject: nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: try selfTy.enclosing() otherwise ast.failedType)), reach: reach, adding: iface, off: offsetOf(c, p: p, ms: ms, node: tr), errs: errs) then return named
+		if capabilities then holdClause(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: tr), iface: iface, written: tr)
 		named.push(iface)
 		places.push(tr)
 	end 'each'
@@ -730,12 +771,12 @@ end 'failTwoBindings'
 
 // reachVia is how the entry root of a clause reaches the interface declaration origin: through the 'where' of the interface
 // that implied it as a bound, directly where it is the entry, else through it.
-function reachVia(c Checker, p ast.Project, mutates ms ast.ModuleState, root ast.TypeID, givenBy BoundOrigin, origin ast.TypeID) returns String
+function reachVia(c Checker, p ast.Project, mutates ms ast.ModuleState, root ast.TypeID, brand ast.Branding = ast.Branding.unbranded, givenBy BoundOrigin, origin ast.TypeID) returns String
 	if let iface = try givenBy.implier() 'implied'
 		return "through '{qualifiedName(c, p: p, ms: ms, t: iface)}'s where"
 	end 'implied'
 	if ast.originOf(ms.types, reads: p.types, t: root) == origin then return "directly"
-	return "through '{spelled(c, p: p, ms: ms, iface: root)}'"
+	return "through '{spelled(c, p: p, ms: ms, iface: root, brand: brand)}'"
 end 'reachVia'
 
 // paramSpecs resolves a parameter list, which a function and an interface's method are both written with, into one spec per

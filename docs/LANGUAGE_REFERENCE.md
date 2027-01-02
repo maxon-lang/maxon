@@ -1360,6 +1360,14 @@ no cost, and `return` re-brands implicitly.
   written: with `union Hold uses S, I where S implements Source with I`, `Hold with (YSrc, Array with Integer)` is
   `Hold with (YSrc, Ys)`, so its `I` goes where a `Ys` is wanted and is **E3005** where an `Xs` is. So does a bound fill
   what another bound needs, in any order, and two bounds that give one part two brands refuse the instance (**E3005**).
+- The `where` of an interface is held at the brands that are written of the interface. With `interface Links uses E, M
+  where M implements Source with E` and a `YSrc` that implements `Source with Ys`, a type that `implements Links with
+  (Xs, YSrc)` is **E3005**, as are an extension, an `extends`, a bound and a typealias that write it (and **E3017** each
+  where the type does not implement the interface at all). Under `where L
+  implements Links with (Xs, M)` a value of `M` gives an `Xs`, and a call whose `M` is a `YSrc` is **E3005**.
+- Two bounds of one type parameter, or two interfaces that an interface extends, that reach one interface count together:
+  what either writes of a part is what both have. Two that write two typealiases for one part are **E3005** at the later,
+  because no type meets both: write one typealias in both, or drop one of them.
 - A head, an `extends` and a bound count by the brands of their arguments alone, however they are written: with
   `typealias SA = Source with Xs` and `typealias SB = Source with Xs`, a type that `implements SA` meets `SB` as a place
   and as a bound, since it is no value of either and none can be re-branded to the other. A value whose own type is the

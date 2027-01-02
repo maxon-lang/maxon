@@ -12,6 +12,7 @@ function extensionConditions(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	c.extensionScope = ScopeGuard.unguarded
 	if not conditioned or xd.whereList.count() == 0 then return conditioned
 	let guard = try ast.extensionGuard(p, ms: ms, module: c.modID, site: xd.id) otherwise panic("check: the aliases stage refused the 'where' of an extension that the declare stage accepts")
+	refuseFunctionBrands(c, p: p, ms: ms, fn: guard, params: ast.TypeIDList.create(0), errs: errs)
 	conditions.append(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: guard).bounds.clone())
 	return true
 end 'extensionConditions'
@@ -30,7 +31,10 @@ function declareExtensionGuards(mutates c Checker, p ast.Project, mutates ms ast
 		var dropped = diag.ErrorList.create(0)
 		let conditioned = whereBounds(c, p: p, ms: ms, constraints: xd.whereList, site: WhereSite.extension, bounds: conditions, errs: dropped)
 		endUnreported(c, typing: typing)
-		if conditioned then declareExtensionGuard(c, p: p, ms: ms, xd: xd, conditions: conditions)
+		if not conditioned then continue 'decls'
+		let written = conditions.clone()
+		giveImpliedHere(c, p: p, ms: ms, written: written, own: ast.TypeIDList.create(0), given: conditions)
+		declareExtensionGuard(c, p: p, ms: ms, xd: xd, conditions: conditions, written: written.count())
 	end 'decls'
 end 'declareExtensionGuards'
 
@@ -45,15 +49,23 @@ function guardedType(p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl) re
 	return (try extendedPrimitive(ms.tree(), xd: xd)).familyIn(p.builtins)
 end 'guardedType'
 
-// declareExtensionGuard keeps conditions, the 'where' of the extension xd, for what its declarations write (ast.ExtGuard).
-function declareExtensionGuard(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, conditions ast.ParamBoundList)
+// declareExtensionGuard keeps conditions, the 'where' of the extension xd, for what its declarations write (ast.ExtGuard). The
+// first written of them are its own, and the others what these imply, until settleExtensionGuard.
+function declareExtensionGuard(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, conditions ast.ParamBoundList, written Count)
 	// A digest names each function of a module by its name, which two guards may not share, and which an edit of a body is not
 	// to change.
 	var guard = ast.FuncEntry.make("{ast.extensionName} {ms.tables.extGuardCount()}", visibility: "", module: c.modID, nodeID: xd.id)
 	guard.bounds = conditions.clone()
-	guard.conditionalBounds = conditions.count()
+	guard.conditionalBounds = written
 	ms.tables.pushExtGuard(ast.ExtGuard.make(xd.id, fn: ast.allocFunc(ms.funcs, module: c.modID, f: guard)))
 end 'declareExtensionGuard'
+
+// settleExtensionGuard leaves guard, once its bounds are filled, the conditions that a use of what it guards is held to.
+function settleExtensionGuard(p ast.Project, mutates ms ast.ModuleState, guard ast.FuncID)
+	dropOpenImplied(ms, fn: guard, written: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: guard).conditionalBounds)
+	let held = ms.funcs.openEntry(guard).bounds.count()
+	ms.funcs.openEntry(guard).conditionalBounds = held
+end 'settleExtensionGuard'
 
 // clauseScope is the scope that the 'implements' and 'where' clauses of the extension xd are checked in. It misses where xd
 // has no 'where'.

@@ -93,7 +93,7 @@ function brandOf(matter Matter, tag String, other bool, depth Count) returns Bra
 	let home = homeMark
 	return match matter 'matter'
 		arrays gives Brand.make(tag.clone(), written: "{home}{tag}", open: "Array {kwWith} Count", value: "{home}{tag} {kwFrom} [1]")
-		unions gives Brand.make(tag.clone(), written: "{home}{tag}", open: "Cell {kwWith} Inner", value: "{home}{tag}.held({home}Inner {kwFrom} [1])")
+		unions gives Brand.make(tag.clone(), written: "{home}{tag}", open: "{home}Cell {kwWith} {home}Inner", value: "{home}{tag}.held({home}Inner {kwFrom} [1])")
 		written gives Brand.make(tag.clone(), written: "Array {kwWith} {home}{tag}Item", open: "Array {kwWith} Array {kwWith} Count", value: "[{home}{tag}Item {kwFrom} [1]] {kwAs} Array {kwWith} {home}{tag}Item")
 		members gives Brand.make(tag.clone(), written: "{home}{tag}Pool.Idx", open: "{home}{tag}Pool.Idx", value: "3 {kwAs} {home}{tag}Pool.Idx")
 		messages gives Brand.make(tag.clone(), written: "{home}{tag}Desk.Idx", open: "{home}{tag}Desk.Idx", value: "3 {kwAs} {home}{tag}Desk.Idx")
@@ -257,6 +257,15 @@ enum BrandDoor
 	conformerAlone
 	conformerBeside
 	conformerBound
+	// impliedBound reads a conformer of the brand had in a function that the case declares, where the 'where' of an interface that
+	// bounds another type parameter alone says which brand the conformer gives.
+	impliedBound
+	// joinedBounds reads one in a function that the case declares, where two bounds of one parameter reach one interface and only
+	// one of them writes the brand.
+	joinedBounds
+	// heldHead declares a type with a head, a function with a bound or an interface with a parent, each of an interface whose 'where'
+	// asks for a conformer of the brand wanted.
+	heldHead
 	// Each of the filled doors passes the value through an instance that leaves its part open, where a bound gives it the brand
 	// wanted: of a typealias, and written out as a result and as a parameter.
 	filledTypealias
@@ -589,6 +598,9 @@ type CaseWriter
 			conformerAlone gives self.bind("{self.named("passed", brand: wanted)}({home}pulled({self.conformer(wanted, given: given)}))")
 			conformerBeside gives self.besideInterface(wanted, given: given)
 			conformerBound gives self.inferred(wanted, call: "{home}bounded({self.kind(given.had, word: "Giver")}.create({given.own})){given.cast}")
+			impliedBound gives self.implied(wanted, given: given)
+			joinedBounds gives self.joined(wanted, given: given)
+			heldHead gives self.headed(wanted, given: given)
 			filledTypealias gives self.bind("{self.bind("{self.kind(wanted, word: "Filled")}.create({self.giver(wanted, made: made)}, last: {owned})")}.last.clone()")
 			filledResult gives self.refilled("filled", wanted: wanted, made: made, owned: owned)
 			filledParameter gives self.bind("{self.named("given", brand: wanted)}({home}Filled.create({self.giver(wanted, made: made)}, last: {owned}))")
@@ -624,9 +636,12 @@ type CaseWriter
 	// conformer is a conformer of the value at the brand had; a calm case makes it at the brand wanted, of the value cast to
 	// it, since its brand is that of its head.
 	function conformer(wanted Brand, given BrandGiven) returns String
-		let conforms = given.had.clone() if given.cast == "" else wanted.clone()
-		return "{self.kind(conforms, word: "Giver")}.create({given.owned()})"
+		return "{self.kind(self.conforming(wanted, given: given), word: "Giver")}.create({given.owned()})"
 	end 'conformer'
+
+	function conforming(wanted Brand, given BrandGiven) returns Brand
+		return given.had.clone() if given.cast == "" else wanted.clone()
+	end 'conforming'
 
 	// besideInterface gives one type parameter a value of the interface at the brand wanted and a conformer at the brand had.
 	function besideInterface(mutates self, wanted Brand, given BrandGiven) returns String
@@ -769,6 +784,43 @@ type CaseWriter
 		declared = "{declared}{kwType} {name}\n\t{kwVar} held {kwAs} {had}\n\n{made}{read}{kwEnd} '{name}'\n\n"
 		return self.bind("{self.bind("{name}.create({given.own})")}.give()")
 	end 'fieldName'
+
+	function implied(mutates self, wanted Brand, given BrandGiven) returns String
+		let bound = "L {kwImplements} {home}Sourced {kwWith} (G, {self.typeOf(given.had)})"
+		let name = self.givingBy("g G, l L", bounds: "G, L {kwReturns} {self.typeOf(wanted)} {kwWhere} {bound}", wanted: wanted, cast: given.cast)
+		let giver = "{self.kind(given.had, word: "Giver")}.create({given.own})"
+		return self.bind("{name}({giver}, l: {self.kind(given.had, word: "Sourcing")}.create())")
+	end 'implied'
+
+	function joined(mutates self, wanted Brand, given BrandGiven) returns String
+		let open = "G {kwImplements} {home}Gives {kwWith} ({self.here(given.had.open)})"
+		let branded = "G {kwImplements} {home}FirstGives {kwWith} ({self.typeOf(given.had)})"
+		let bounds = "{open}, {branded}" if rng.chance(50) else "{branded}, {open}"
+		let name = self.givingBy("g G", bounds: "G {kwReturns} {self.typeOf(wanted)} {kwWhere} {bounds}", wanted: wanted, cast: given.cast)
+		return self.bind("{name}({self.kind(given.had, word: "FirstGiver")}.create({given.own}))")
+	end 'joined'
+
+	// givingBy declares a function that gives what its parameter g gives where the brand wanted is, and is its name.
+	function givingBy(mutates self, parameters_ String, bounds String, wanted Brand, cast String) returns String
+		let name = "giving{number}{self.local()}"
+		let given = "{self.named("passed", brand: wanted)}(g.give(){cast})"
+		declared = "{declared}{kwFunction} {name}({parameters_}) {kwUses} {bounds}\n\t{kwReturn} {given}\n{kwEnd} '{name}'\n\n"
+		return name
+	end 'givingBy'
+
+	function headed(mutates self, wanted Brand, given BrandGiven) returns String
+		let name = "Headed{number}{self.local()}"
+		let giver = self.kind(self.conforming(wanted, given: given), word: "Giver")
+		let asked = "{home}Sourced {kwWith} ({giver}, {self.typeOf(wanted)})"
+		let hint = "\t{kwFunction} sizeHint() {kwReturns} Count\n\t\t{kwReturn} 1\n\t{kwEnd} 'sizeHint'\n"
+		let held = match rng.pick(3) 'writer'
+			0 gives "{kwType} {name} {kwImplements} {asked}\n{hint}{kwEnd} '{name}'"
+			1 gives "{kwFunction} by{name}(x T) {kwUses} T {kwReturns} Count {kwWhere} T {kwImplements} {asked}\n\t{kwReturn} x.sizeHint()\n{kwEnd} 'by{name}'"
+			default gives "{kwInterface} {name} {kwExtends} {asked}\n{kwEnd} '{name}'"
+		end 'writer'
+		declared = "{declared}{held}\n\n"
+		return self.bind("{given.own} {kwAs} {self.typeOf(wanted)}")
+	end 'headed'
 
 	function changedBox(mutates self, brand Brand, made String, before String, owned String, after String) returns String
 		let box = self.box(brand, owned: made)

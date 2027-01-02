@@ -1584,34 +1584,41 @@ export function isBounded(tt TypeSlot, reads TypeTable, asked BoundsAsked, t Typ
 	return boundsExtend(tt, reads: reads, bounds: paramBounds(tt, reads: reads, given: asked.given, t: t), iface: iface)
 end 'isBounded'
 
+// PlacesByOrigin are the places in a list of what belongs to each interface declaration.
+export typealias PlacesByOrigin = table.IntMap with table.Places
+
+// placesByOrigin are the places of ifaces by each declaration that one of them is or extends.
+export function placesByOrigin(tt TypeSlot, reads TypeTable, ifaces TypeIDList) returns PlacesByOrigin
+	var places = PlacesByOrigin.new()
+	for (at, iface) in ifaces.enumerated() 'interfaces'
+		for origin in interfaceOrigins(tt, reads: reads, iface: iface) 'origins'
+			table.pushPlace(places, key: origin as Count, place: at as Count)
+		end 'origins'
+	end 'interfaces'
+	return places
+end 'placesByOrigin'
+
 // AncestorBounds are the bounds of one type parameter by each declaration that one of them is or extends, so that whether one of
 // them extends an interface asks those alone that reach its declaration. It holds only while the parameter's bounds and the
 // parents of interfaces stand still.
 export type AncestorBounds
-	var places as table.IntMap with Count
-	var lists as TypeIDLists
+	var bounds as TypeIDList
+	var reaching as PlacesByOrigin
 
 	// of are the bounds that isBounded would judge t by in code that puts the bounds given on its type parameters.
 	export static function of(tt TypeSlot, reads TypeTable, given ParamBoundList, t TypeID) returns Self
-		var out = Self{places: table.IntMap.new(), lists: TypeIDLists.create(0)}
-		for bound in paramBounds(tt, reads: reads, given: given, t: t) 'bounds'
-			for origin in interfaceOrigins(tt, reads: reads, iface: bound) 'origins'
-				out.add(origin, bound: bound)
-			end 'origins'
-		end 'bounds'
-		return out
+		let bounds = paramBounds(tt, reads: reads, given: given, t: t)
+		let reaching = placesByOrigin(tt, reads: reads, ifaces: bounds)
+		return Self{bounds: bounds, reaching: reaching}
 	end 'of'
-
-	function add(mutates self, origin TypeID, bound TypeID)
-		let at = table.placeFor(places, key: origin as Count, fresh: lists.count())
-		if at == lists.count() then lists.push(TypeIDList.create(0))
-		(try lists.get(at) otherwise panic("ast: a place past the lists of bounds")).push(bound)
-	end 'add'
 
 	// extend is whether one of the bounds is the interface iface or extends it.
 	export function extend(tt TypeSlot, reads TypeTable, iface TypeID) returns bool
-		let slot = try places.find(originOf(tt, reads: reads, t: iface) as Count) otherwise return false
-		return boundsExtend(tt, reads: reads, bounds: table.itemAt(lists, at: places.valueAt(slot)), iface: iface)
+		let slot = try reaching.find(originOf(tt, reads: reads, t: iface) as Count) otherwise return false
+		for at in reaching.valueAt(slot) 'reaching'
+			if extendsInterface(tt, reads: reads, have: table.itemAt(bounds, at: at), want: iface) then return true
+		end 'reaching'
+		return false
 	end 'extend'
 end 'AncestorBounds'
 

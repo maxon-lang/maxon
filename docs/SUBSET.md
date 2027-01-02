@@ -1417,7 +1417,13 @@ conformance, an `extends` and a bound write brands as any type does, by a typeal
 `ast.ExtConform.brand`, `ast.ParamBound.brand`), and a type that implements an interface has at it the brand of its head,
 seen through the value (`check.implementedThrough`), never that of its own arguments: a place of the interface, a bound, a
 merge and the requirement that a method meets are judged by it, and a generic body sees the members of its parameter through
-the bound's. A typealias of the interface's instance that a head, an `extends` or a bound names counts by the brands of its
+the bound's. The `where` of an interface says its bounds at the brands of what names the interface: a head, an `extends`, a
+bound or a typealias that writes `Links with (Xs, YSrc)`, where `interface Links uses E, M where M implements Source with E`
+and `YSrc` implements `Source with Ys`, is `E3005`, and a type parameter that a bound names there, the `M` of `L implements
+Links with (Xs, M)`, is bound by `Source with Xs` (`check.impliedBounds`), also through an interface that the named one
+extends. Two bounds of one parameter, written or so implied, and two parents of one interface that reach one interface are
+joined at it part by part, in no order (`check.agreedThrough`), and two that write two typealiases for one part are `E3005`
+at the later (`check.refuseClaims`), since no type meets both. A typealias of the interface's instance that a head, an `extends` or a bound names counts by the brands of its
 arguments alone
 (`check.argumentsAlone`), so what meets it is no other to a second typealias of that instance. A member that an
 extension of the interface adds is seen through the same brand, a written `Self` excepted, which stays the receiver's
@@ -1783,7 +1789,8 @@ end 'wrap'
   `Iter` has `Iterator`'s methods, typed by `Element`, and a generic bound `where S implements Iterable with (E, I)` gives
   `I` the bound `Iterator with E` as well. A conformance that binds an associated type to a type that breaks the bound
   is refused at the conformance (`E3017` where the type does not implement the bound's interface, `E3133` where it binds
-  it otherwise), so the bound holds wherever the conformance is used. The `where` of an interface that it extends bounds the
+  it otherwise), so the bound holds wherever the conformance is used. A bound or an `extends` that binds one to such a type is
+  refused the same, where it is written (`check.holdClause`); a type parameter that it binds has the bound instead. The `where` of an interface that it extends bounds the
   types it binds there as well, and a type parameter that it passes there has that bound in the interface itself, substituted
   and transitively: in an extension of `interface Walkable uses E, I extends Iterable with (E, I)` a value of `I` has
   `Iterator`'s methods, as if `Walkable`'s own `where` wrote the bound. A generic bound of the interface gives the parameters

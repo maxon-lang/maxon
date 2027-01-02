@@ -355,6 +355,7 @@ function checkInterface(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		if link.bindings.isEmpty() then continue 'links'
 		let associated = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: link.origin).typeParams)
 		if link.bindings.count() != associated.count() then continue 'links'
+		let seen = try boundThrough(c, p: p, ms: ms, iface: iface, brand: headBrand, root: link.origin) otherwise panic("check: a head does not reach what its interface extends")
 		var args as ast.TypeIDList
 		var inherited = ast.TypeIDList.create(0)
 		if not declared 'refused'
@@ -365,7 +366,7 @@ function checkInterface(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 			args = ast.substituteTypes(ms.types, reads: p.types, ts: link.bindings, params: names, args: bindings)
 			inherited = link.bindings.clone()
 		end 'parent'
-		queueBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: site), callee: ast.Callee.noCall, params: associated, args: args, inherited: inherited)
+		queueBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: site), callee: ast.Callee.noCall, params: associated, args: args, inherited: inherited, arguments: seen.brand)
 	end 'links'
 	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
 	let declaredOnly = ast.reachesLibraryInterface(p, tt: ms.types, reads: p.types, have: iface, want: ast.LibraryInterface.anyInterface)
@@ -432,7 +433,7 @@ end 'refusedAsDeclared'
 function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, nt ast.TypeID, own ast.TypeID, req ast.Requirement, consumes head Through, inherited bool, conditions ast.ParamBoundList, declaredOnly bool, mutates lacks Shortfall, mutates errs diag.ErrorList) returns bool
 	let iface = req.iface
 	let sig = req.sig
-	let want = requirementThrough(p, ms: ms, own: own, req: req, head: head)
+	let want = requirementThrough(c, p: p, ms: ms, own: own, req: req, head: head)
 	let sigName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name.clone()
 	let typeName = ast.typeEntry(ms.types, reads: p.types, t: nt).name.clone()
 	let ifaceName = ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone()
@@ -529,9 +530,9 @@ end 'requireImplements'
 // requirementThrough is ast.requirementAt whose brands are those that a type writes: what the requirement declares, seen
 // through head, the interface that the type says it implements, and what each 'extends' on the way to the requirement's
 // interface writes (extendedThrough). A written 'Self' stays one.
-function requirementThrough(p ast.Project, mutates ms ast.ModuleState, own ast.TypeID, req ast.Requirement, consumes head Through) returns ast.RequirementAt
+function requirementThrough(c Checker, p ast.Project, mutates ms ast.ModuleState, own ast.TypeID, req ast.Requirement, consumes head Through) returns ast.RequirementAt
 	var want = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: own, req: req)
-	let seen = try extendedThrough(p, ms: ms, at: head, want: ast.originOf(ms.types, reads: p.types, t: req.iface)) otherwise return want
+	let seen = try extendedThrough(c, p: p, ms: ms, at: head, want: ast.originOf(ms.types, reads: p.types, t: req.iface)) otherwise return want
 	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).params.clone()
 	for i in 0 upto want.specs.count() 'params'
 		var spec = want.specs.get(i).clone()
@@ -1738,19 +1739,20 @@ function extensionTargetName(p ast.Project, ms ast.ModuleState, t ast.TypeID) re
 	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).name.clone()
 end 'extensionTargetName'
 
-// spelled is how code in this module names an interface, at the binding it writes: qualified when another module declares it.
-function spelled(c Checker, p ast.Project, ms ast.ModuleState, iface ast.TypeID, asSource bool = false) returns String
+// spelled is how code in this module names an interface, at the binding it writes, with the brand brand: qualified when another
+// module declares it.
+function spelled(c Checker, p ast.Project, ms ast.ModuleState, iface ast.TypeID, brand ast.Branding = ast.Branding.unbranded, asSource bool = false) returns String
 	let name = qualifiedName(c, p: p, ms: ms, t: iface)
 	if ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs.count() == 0 then return name
 	var words = ast.TypeWords.new()
-	let part = interfacePart(p, ms: ms, words: words, name: name, iface: iface)
+	let part = interfacePart(p, ms: ms, words: words, name: name, iface: iface, brand: brand)
 	return words.source(ms.types, reads: p.types, part: part) if asSource else words.spell(ms.types, reads: p.types, part: part)
 end 'spelled'
 
-function interfacePart(p ast.Project, ms ast.ModuleState, mutates words ast.TypeWords, name String, iface ast.TypeID) returns Count
+function interfacePart(p ast.Project, ms ast.ModuleState, mutates words ast.TypeWords, name String, iface ast.TypeID, brand ast.Branding = ast.Branding.unbranded) returns Count
 	var args = ast.PartPlaces.create(0)
-	for arg in ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs 'args'
-		args.push(namedTypePart(p, ms: ms, words: words, t: arg))
+	for (i, arg) in ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs.enumerated() 'args'
+		args.push(namedTypePart(p, ms: ms, words: words, t: arg, b: declaredPartBrand(p, ms: ms, b: brand, index: i as Count)))
 	end 'args'
 	return words.instance(name, args: args)
 end 'interfacePart'

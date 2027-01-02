@@ -150,6 +150,16 @@ release's version as its heading when the release is cut.
   head, the interface's parent or the bound that gives the typealias is itself written by a typealias, `typealias
   YSource = Source with Ys`, or stands under the `where` of an extension. 0.8.0 accepted each of these.
   Fix: take the value as the typealias that the bound gives, or re-brand it with `as` (`h.last as Xs`).
+- The `where` of an interface counts typealiases. With `interface Links uses E, M where M implements Source with E` and a
+  `YSrc` that implements `Source with Ys`, a type or an extension that `implements Links with (Xs, YSrc)` is `E3005`, and
+  under `where L implements Links with (Xs, M)` a value of `M` gives an `Xs`: where a `Ys` is wanted it is `E3005`, and so
+  is a call whose `M` is a `YSrc`. Two bounds of one type parameter, or two interfaces that an interface extends, that
+  reach one interface with two typealiases for one part are `E3005` at the later, and where one alone writes a typealias it
+  counts for both. By type too, a bound and an `extends` are now held to the `where` of the interface that they name:
+  under `interface Need uses K where K implements Comparable`, `where T implements Need with Rough` is `E3017` where
+  `Rough` is not `Comparable`. 0.8.0 accepted each of these.
+  Fix: write one typealias in the head, the bounds and the parents, or re-brand the value with `as`; give the type the
+  conformance that the `where` asks, or drop the bound, which no type can meet.
 - A merge of two values that each carry a part's brand that the other does not, as a conditional of `(xs, [1])` and
   `([1], ys)` or the errors of one type that a `try` block catches, carries both, in either order and within a merge that
   holds it, also where one is of a typealias that brands only some arguments of an instance, or none: the merge keeps that

@@ -1887,26 +1887,127 @@ function conflictNames(mutates c Checker, p ast.Project, ms ast.ModuleState, a a
 	throw BrandConflict.clash(clashNames(c, p: p, ms: ms, a: a, b: b, aBrand: aBrand, bBrand: bBrand))
 end 'conflictNames'
 
+typealias Throughs = Array with Through
+
+// SeenThrough is what one thing is seen through as a value of each interface declaration that was asked.
+type SeenThrough
+	var asked as PlaceByDeclaration
+	var throughs as Throughs
+
+	static function none() returns Self
+		return Self{asked: PlaceByDeclaration.new(), throughs: Throughs.create(0)}
+	end 'none'
+
+	function known(root ast.TypeID) returns Through throws ast.Miss
+		return table.itemAt(throughs, at: try asked.get(root as Count) otherwise throw ast.Miss.notFound).clone()
+	end 'known'
+
+	function note(mutates self, root ast.TypeID, through Through)
+		asked.insert(root as Count, value: throughs.count())
+		throughs.push(through.clone())
+	end 'note'
+end 'SeenThrough'
+
+// agreedThrough is what ways, each of which says what one thing is seen through as a value of one interface, say of it together
+// (agreedBrand). It misses where there is none.
+function agreedThrough(c Checker, p ast.Project, mutates ms ast.ModuleState, ways Throughs) returns Through throws ast.Miss
+	var seen = (try ways.get(0) otherwise throw ast.Miss.notFound).clone()
+	if ways.count() == 1 then return seen
+	var claims = ast.BrandColumn.create(0)
+	for way in ways 'ways'
+		claims.push(way.brand.clone())
+	end 'ways'
+	var joins = JoinedBrands.new()
+	seen.brand = agreedBrand(c, p: p, ms: ms, claims: claims, joins: joins)
+	return seen
+end 'agreedThrough'
+
 // extendedThrough is what a value of the interface of at is seen through as a value of the interface declaration want, which
 // that interface is or extends: the brand of the parts that each 'extends' on the way writes (ast.headBrandAt), seen through
-// the one before.
-function extendedThrough(p ast.Project, mutates ms ast.ModuleState, consumes at Through, want ast.TypeID) returns Through throws ast.Miss
+// the one before, and where several ways lead there, what they say together.
+function extendedThrough(c Checker, p ast.Project, mutates ms ast.ModuleState, consumes at Through, want ast.TypeID) returns Through throws ast.Miss
 	var seen = at
-	var reached = try seen.ty.known()
-	while ast.originOf(ms.types, reads: p.types, t: reached) != want 'up'
-		let origin = ast.originOf(ms.types, reads: p.types, t: reached)
-		for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: origin).conforms.count() 'parents'
-			let parent = ast.typeEntry(ms.types, reads: p.types, t: origin).conformAt(i)
-			if not ast.reachesInterface(ms.types, reads: p.types, have: parent, want: want) then continue 'parents'
-			let carried = composedSeenBrand(p, ms: ms, t: parent, declared: ast.headBrandAt(p, ms: ms, origin: origin, place: i), through: seen)
-			seen = Through.make(argumentsAlone(p, ms: ms, b: carried), ty: parent)
-			reached = parent
-			continue 'up'
+	var origin = ast.originOf(ms.types, reads: p.types, t: try seen.ty.known())
+	while origin != want 'up'
+		var places = table.Places.create(0)
+		for (i, parent) in ast.typeEntry(ms.types, reads: p.types, t: origin).conforms.enumerated() 'parents'
+			if ast.reachesInterface(ms.types, reads: p.types, have: parent, want: want) then places.push(i as Count)
 		end 'parents'
-		throw ast.Miss.notFound
+		if places.count() > 1 'several'
+			var above = AncestorWays.above(p, ms: ms, base: origin, seen: seen)
+			return try ancestorThrough(c, p: p, ms: ms, above: above, origin: want)
+		end 'several'
+		let place = try places.get(0) otherwise throw ast.Miss.notFound
+		seen = parentThrough(p, ms: ms, origin: origin, place: place, seen: seen)
+		origin = ast.originOf(ms.types, reads: p.types, t: try seen.ty.known())
 	end 'up'
 	return seen
 end 'extendedThrough'
+
+// parentThrough is what a value of the interface declaration origin, seen through seen, is seen through as a value of the one at
+// place among those that it extends.
+function parentThrough(p ast.Project, mutates ms ast.ModuleState, origin ast.TypeID, place Count, seen Through) returns Through
+	let parent = ast.typeEntry(ms.types, reads: p.types, t: origin).conformAt(place)
+	let carried = composedSeenBrand(p, ms: ms, t: parent, declared: ast.headBrandAt(p, ms: ms, origin: origin, place: place), through: seen)
+	return Through.make(argumentsAlone(p, ms: ms, b: carried), ty: parent)
+end 'parentThrough'
+
+// An AncestorWay leads to an interface declaration from child, which extends it at place.
+type AncestorWay
+	var child as ast.TypeID
+	var place as Count
+
+	static function make(child ast.TypeID, place Count) returns Self
+		return Self{child: child, place: place}
+	end 'make'
+end 'AncestorWay'
+
+typealias AncestorWayList = Array with AncestorWay
+
+// AncestorWays are the ways to each interface declaration that one extends, and what it is seen through at those found so far,
+// each once, however many ways lead through it.
+type AncestorWays
+	var ways as AncestorWayList
+	var leading as ast.PlacesByOrigin
+	var seen as SeenThrough
+
+	static function above(p ast.Project, ms ast.ModuleState, base ast.TypeID, seen Through) returns Self
+		var ways = AncestorWayList.create(0)
+		var leading = ast.PlacesByOrigin.new()
+		for origin in ast.interfaceOrigins(ms.types, reads: p.types, iface: base) 'origins'
+			for (i, parent) in ast.typeEntry(ms.types, reads: p.types, t: origin).conforms.enumerated() 'parents'
+				table.pushPlace(leading, key: ast.originOf(ms.types, reads: p.types, t: parent) as Count, place: ways.count())
+				ways.push(AncestorWay.make(origin, place: i as Count))
+			end 'parents'
+		end 'origins'
+		var above = Self{ways: ways, leading: leading, seen: SeenThrough.none()}
+		above.seen.note(base, through: seen)
+		return above
+	end 'above'
+
+	function waysTo(origin ast.TypeID) returns AncestorWayList throws ast.Miss
+		let slot = try leading.find(origin as Count) otherwise throw ast.Miss.notFound
+		var found = AncestorWayList.create(0)
+		for at in leading.valueAt(slot) 'places'
+			found.push(table.itemAt(ways, at: at).clone())
+		end 'places'
+		return found
+	end 'waysTo'
+end 'AncestorWays'
+
+function ancestorThrough(c Checker, p ast.Project, mutates ms ast.ModuleState, mutates above AncestorWays, origin ast.TypeID) returns Through throws ast.Miss
+	if let known = try above.seen.known(origin) 'known'
+		return known
+	end 'known'
+	var said = Throughs.create(0)
+	for way in try above.waysTo(origin) 'ways'
+		let seen = try ancestorThrough(c, p: p, ms: ms, above: above, origin: way.child)
+		said.push(parentThrough(p, ms: ms, origin: way.child, place: way.place, seen: seen))
+	end 'ways'
+	let agreed = try agreedThrough(c, p: p, ms: ms, ways: said)
+	above.seen.note(origin, through: agreed)
+	return agreed
+end 'ancestorThrough'
 
 // argumentsAlone is the brand that a head, an 'extends' or a bound written with the brand b gives what meets it: a typealias
 // of the interface's instance counts by the brands of its arguments, since what implements it is no value of the
@@ -1924,53 +2025,58 @@ end 'argumentsAlone'
 // implementedThrough is what a value of the type t, of the brand own, is seen through as a value of the interface want, which
 // t is, implements or is bounded by: the brand of the parts of the interface that the head, the 'extends' or the bound on the
 // way writes, seen through what holds it. It throws where nothing says t reaches want. A value of a type says it in its head
-// alone, never in the arguments it is written with. Of several heads that say it (ast.headsSeen) it is what they agree on
-// (agreedBrand), and every stage has the one answer: before the conformances are declared it reads the heads of the aliases stage.
+// alone, never in the arguments it is written with. Of several heads that say it (ast.headsSeen), or several bounds, it is what
+// they agree on (agreedThrough), and every stage has the one answer: before the conformances are declared it reads the heads of
+// the aliases stage.
 function implementedThrough(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, own ast.Branding, want ast.TypeID) returns Through throws ast.Miss
 	if t == ast.failedType then throw ast.Miss.notFound
 	let root = ast.originOf(ms.types, reads: p.types, t: want)
-	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.typeParam) 'bounded'
-		let bound = try scannedBound(c, p: p, ms: ms, t: t, root: root)
-		return try boundThrough(p, ms: ms, bound: bound, root: root)
-	end 'bounded'
+	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.typeParam) then return try scannedThrough(c, p: p, ms: ms, t: t, root: root)
 	if typeHasKind(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: t), kind: ast.TypeKind.interfaceTy) 'interfaceValue'
 		if not ast.reachesInterface(ms.types, reads: p.types, have: t, want: root) then throw ast.Miss.notFound
-		return try extendedThrough(p, ms: ms, at: Through.make(own, ty: t), want: root)
+		return try extendedThrough(c, p: p, ms: ms, at: Through.make(own, ty: t), want: root)
 	end 'interfaceValue'
-	let heads = ast.headsSeen(p, ms: ms, from: c.modID, t: t, iface: want, boundedFn: c.boundedFn)
-	let first = try heads.get(0) otherwise throw ast.Miss.notFound
-	var seen = try headThrough(p, ms: ms, t: t, own: own, written: first.iface, declared: first.brand, root: root)
-	if heads.count() == 1 then return seen
-	var claims = ast.BrandColumn.create(0)
-	for head in heads 'heads'
-		claims.push((try headThrough(p, ms: ms, t: t, own: own, written: head.iface, declared: head.brand, root: root)).brand.clone())
+	var ways = Throughs.create(0)
+	for head in ast.headsSeen(p, ms: ms, from: c.modID, t: t, iface: want, boundedFn: c.boundedFn) 'heads'
+		ways.push(try headThrough(c, p: p, ms: ms, t: t, own: own, written: head.iface, declared: head.brand, root: root))
 	end 'heads'
-	var joins = JoinedBrands.new()
-	seen.brand = agreedBrand(c, p: p, ms: ms, claims: claims, joins: joins)
-	return seen
+	return try agreedThrough(c, p: p, ms: ms, ways: ways)
 end 'implementedThrough'
 
 // headThrough is implementedThrough of a type t whose declaration, or an extension of it, writes the interface written, with
 // the brand declared, where that is or extends the interface declaration root.
-function headThrough(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, own ast.Branding, written ast.TypeID, declared ast.Branding, root ast.TypeID) returns Through throws ast.Miss
+function headThrough(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, own ast.Branding, written ast.TypeID, declared ast.Branding, root ast.TypeID) returns Through throws ast.Miss
 	let carried = composedSeenBrand(p, ms: ms, t: written, declared: declared, through: Through.make(own, ty: t))
 	let head = argumentsAlone(p, ms: ms, b: carried)
-	return try extendedThrough(p, ms: ms, at: Through.make(head, ty: written), want: root)
+	return try extendedThrough(c, p: p, ms: ms, at: Through.make(head, ty: written), want: root)
 end 'headThrough'
 
-// implementedByIndex is implementedThrough for a question asked of each of many bounds: it looks up the bound of a type
-// parameter (reachingBound).
+// implementedByIndex is implementedThrough for a question asked of each of many bounds: it looks up the bounds of a type
+// parameter (reachingThrough).
 function implementedByIndex(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, own ast.Branding, want ast.TypeID) returns Through throws ast.Miss
 	if not typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.typeParam) then return try implementedThrough(c, p: p, ms: ms, t: t, own: own, want: want)
-	let root = ast.originOf(ms.types, reads: p.types, t: want)
-	let bound = try reachingBound(c, p: p, ms: ms, t: t, root: root)
-	return try boundThrough(p, ms: ms, bound: bound, root: root)
+	return try reachingThrough(c, p: p, ms: ms, t: t, root: ast.originOf(ms.types, reads: p.types, t: want))
 end 'implementedByIndex'
 
-// boundThrough is implementedThrough of a type parameter by bound, the first of its bounds that reaches root.
-function boundThrough(p ast.Project, mutates ms ast.ModuleState, bound ast.ParamBound, root ast.TypeID) returns Through throws ast.Miss
-	let alone = argumentsAlone(p, ms: ms, b: bound.brand)
-	return try extendedThrough(p, ms: ms, at: Through.make(alone, ty: bound.ifaceTy), want: root)
+function scannedThrough(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, root ast.TypeID) returns Through throws ast.Miss
+	let bounds = scannedBounds(c, p: p, ms: ms, t: t, root: root)
+	return try boundedThrough(c, p: p, ms: ms, bounds: bounds, root: root)
+end 'scannedThrough'
+
+// boundedThrough is implementedThrough of a type parameter by bounds, those of its bounds that reach root.
+function boundedThrough(c Checker, p ast.Project, mutates ms ast.ModuleState, bounds ast.ParamBoundList, root ast.TypeID) returns Through throws ast.Miss
+	var ways = Throughs.create(0)
+	for bound in bounds 'bounds'
+		ways.push(try boundThrough(c, p: p, ms: ms, iface: bound.ifaceTy, brand: bound.brand, root: root))
+	end 'bounds'
+	return try agreedThrough(c, p: p, ms: ms, ways: ways)
+end 'boundedThrough'
+
+// boundThrough is what a bound or an 'extends' that writes iface with the brand brand says of the interface declaration root, which
+// iface is or extends.
+function boundThrough(c Checker, p ast.Project, mutates ms ast.ModuleState, iface ast.TypeID, brand ast.Branding, root ast.TypeID) returns Through throws ast.Miss
+	let alone = argumentsAlone(p, ms: ms, b: brand)
+	return try extendedThrough(c, p: p, ms: ms, at: Through.make(alone, ty: iface), want: root)
 end 'boundThrough'
 
 // madeCursorThrough is what the cursor that factory, a requirement of a bound, makes of a value seen through collection is
@@ -1983,7 +2089,7 @@ function madeCursorThrough(c Checker, p ast.Project, mutates ms ast.ModuleState,
 		if not ast.reachesInterface(ms.types, reads: p.types, have: bound.ifaceTy, want: root) then continue 'each'
 		let carried = composedSeenBrand(p, ms: ms, t: bound.ifaceTy, declared: bound.brand, through: source)
 		let head = argumentsAlone(p, ms: ms, b: carried)
-		return try extendedThrough(p, ms: ms, at: Through.make(head, ty: bound.ifaceTy), want: root)
+		return try extendedThrough(c, p: p, ms: ms, at: Through.make(head, ty: bound.ifaceTy), want: root)
 	end 'each'
 	throw ast.Miss.notFound
 end 'madeCursorThrough'
