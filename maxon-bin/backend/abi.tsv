@@ -1337,7 +1337,7 @@ field	green	greenMarkOffset	count	-	-	-	runtime	where a task parked on a service
 field	green	greenTimerHeapOffset	dataAddress	-	-	-	runtime	where a green thread holds the processor whose timers' heap holds its timer, live or dead (Go's t.ts), 0 while it is on none, written under that processor's timers' lock and the green thread's timer lock.
 field	green	greenTimerLockOffset	word	-	-	-	runtime	where a green thread holds the lock of its timer (Go's t.mu): 1 while a thread holds it. It guards its wake (greenWhenOffset), its place in arm order (greenTimerSeqOffset) and the when its slot says (greenTimerKeyedOffset), and the clear of its state word's address after a wait with a deadline, against the claim of the deadline's wake; it comes after the lock of the heap its timer is on.
 field	green	greenTimerKeyedOffset	count	-	-	-	runtime	where a green thread holds when the slot of its timer on a heap says it is due, written under that heap's lock and its timer lock.
-field	green	greenSemTimedOffset	dataAddress	-	-	-	runtime	where a green thread that waits for a semaphore until a deadline holds the semaphore's address, 0 in every other wait: its timer then takes it off the semaphore's queue in place of readying a sleeper, and a cancel leaves the timer. It is written before the timer is armed and cleared under the timer lock (greenTimerLockOffset).
+field	green	greenTimedWaitOffset	dataAddress	-	-	-	runtime	where a green thread holds a semaphore address or a tagged selector for its timer to claim, 0 in every other wait. A cancel leaves this timer alone. The word is written before the timer is armed and cleared under the timer lock (greenTimerLockOffset).
 # What a debugger reads of every green thread (docs/COMPILER.md, "Green threads"): the list of every record ever carved, the
 # record's id and its hold.
 field	green	greenIdOffset	word	-	-	-	runtime debugger model	where a green thread holds its id, which newGreen takes from its processor's batch (procGreenIdNextOffset) before it stores the status, so a record that is reused gets a new one; noGreenId in a record that has never held a green thread.
@@ -1426,10 +1426,9 @@ const	returnSlotLink	1	plain	runtime debugger	-	what greenReturnSlotOffset holds
 const	walkRoot	1	plain	runtime	-	what greenWalkOffset holds for a green thread the walk of the report of a deadlock starts at, which is no record's address.
 const	walkFinished	2	plain	runtime	-	the bit greenWalkOffset holds once the walk of the report of a deadlock has left the green thread, with the link it was reached from: a record's address and walkRoot have no such bit, and a green thread reached and not finished is on the walk's path.
 
-# A selector: the record of an await or an awaitAny that waits, which every promise it waits on names as its waiter, tagged,
-# and so does the cancel word of the coroutine that waits, as the one sudog of Go's select that every case shares.
+# A selector holds the wake claim shared by the cases of a promise wait, as Go's g.selectDone does for a select.
 const	selectorGreenOffset	0	words	runtime	-	where a selector holds the green thread that waits.
-const	selectorDoneOffset	1	words	runtime	-	where a selector holds 1 once a finish or a cancel has claimed the wake of its green thread, by a compare-exchange from 0.
+const	selectorDoneOffset	1	words	runtime	-	where a selector holds the claim on its green thread's wake, exchanged from 0 to 1 for a finish or cancel, or to selectorExpired for a deadline.
 const	selectorRefsOffset	2	words	runtime	-	where a selector holds how many hold it, the green thread and each word it is the waiter in, stepped atomically: the last to let it go frees it.
 const	selectorArrayOffset	3	words	runtime	-	where a selector holds the array of the promises it waits on, an awaitAny's, so that the report of a deadlock lists them in the array's order: the subject of the park of an awaitAny is the selector, and onePromise stands for the array of an await.
 const	selectorBytes	4	words	runtime	-	the size of a selector.

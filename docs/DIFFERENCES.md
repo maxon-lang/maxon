@@ -614,13 +614,14 @@
   takes no other promise (`E3212`). A result that holds a borrow (a view, a record or tuple that holds one, an iterator) is
   held, from its await, to what the call was lent, as the call's result is, with the same rules for its promise. An async call passes nothing that is not `Droppable` to be owned by the coroutine (`E2015`: a `consumes` parameter, or a temporary or a managed default at a `let` one where the statement does not await the call at once; `await async conn.close()` may end one), which maxon passes. A promise whose result or error is not `Droppable` is not cancelled (`E3017`), dropped or overwritten
   as a part of what holds it, or discarded as a reply (`E3919`, `E3017` at a bound), where maxon's cancel and its drop lose the value: `p.requestCancel()` ends
-  such a promise's work early and leaves its value to the `await`. `p.cancel()` waits for a coroutine that has started, as maxon's does for a tied
+  such a promise's work early and leaves its value to the `await`. `p.wait(deadline)` gives the caller a way to wait for
+  completion while keeping the promise. Expiry ends only the wait. `p.cancel()` waits for a coroutine that has started, as maxon's does for a tied
   promise, where maxon's returns at once for any other and lets the coroutine run on behind it: what the coroutine prints
   after its cancel comes before what the caller prints after it. So does the drop of a promise in a container, which
   cancels it as `p.cancel()` does, where maxon's returns at once; an array's or a record's drop cancels all of its
   promises before it waits for one, so a coroutine there that has not started never starts, but in a container of
   containers a coroutine that has not started may start while the drop waits for one before it that has. A cancel
-  reaches the coroutines the cancelled one waits on in an `await` or an `awaitAny`, parked there or entered after the
+  reaches the coroutines the cancelled one waits on in an `await`, `p.wait` or `awaitAny`, parked there or entered after the
   cancel, and on down the chain, as a Go context cancels the contexts derived from it, where maxon's leaves them to run to
   their natural end; one of them that has not started still runs its function, as a goroutine started under a cancelled
   context does. A cancel of a coroutine that waits in a run of a child process ends the wait and leaves the child running

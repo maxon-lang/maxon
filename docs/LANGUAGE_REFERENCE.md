@@ -7156,7 +7156,8 @@ is awaited as a statement: `await p`. `await` of what is not a promise is **E300
 A promise is consumed exactly once. Awaiting it again, or using it after `.cancel()`, is **E3142**; awaiting inside a
 loop a promise that was started outside the loop is **E3100**. `p.isComplete()` asks whether the coroutine has
 finished, without waiting and without consuming the promise, and `p.requestCancel()` asks it to end early and consumes
-nothing either ([Cancellation and Dropped Promises](#cancellation-and-dropped-promises)).
+nothing either ([Cancellation and Dropped Promises](#cancellation-and-dropped-promises)). To give the work time to
+finish before deciding whether to ask it to stop, use [`p.wait(deadline)`](#waiting-for-one-promise).
 
 **A conditional or a `match`.** An `await` of one is the conditional or the `match` of the awaits: `await (X if c else Y)`
 awaits `X` where `c` holds and `Y` where it does not, and so for the value of each `gives` arm, through any nesting and
@@ -7441,6 +7442,21 @@ read it from around the loop (**E3963**). A coroutine that `async` starts runs o
 such a value or lent one. Only the owner of a promise awaits or cancels it, but a borrow, such as one through a closure that a
 parallel loop calls, may ask it `isComplete()` and `requestCancel()`.
 
+### Waiting for One Promise
+
+`Promise.wait(mutates self, deadline WaitDeadline) returns bool` waits for completion. Use a `var` or another
+writable place because a promise has room for just one waiter. `WaitDeadline.none` waits without a time limit.
+`WaitDeadline.within(ms)` gives the wait one budget of `ms` positive milliseconds on a monotonic clock.
+For an immediate check use `p.isComplete()`.
+
+- `true` means the work finished, including when it threw. Completion wins if the final check sees both completion
+  and expiry. An `await` can take the result or throw the error immediately.
+- `false` means the wait expired. **The deadline ends only the wait.** The work can finish later. You can wait
+  again, ask it to stop with `p.requestCancel()`, or go straight to `await`.
+
+Either way you keep the promise. Even a successful wait leaves every loan in force until `await` or `cancel()`.
+The [example below](#cancellation-and-dropped-promises) gives a session time to open before requesting cancellation.
+
 ### Cancellation and Dropped Promises
 
 `promise.cancel()` consumes a promise as `await` does, and waits for the coroutine if it has started. Dropping a
@@ -7476,14 +7492,16 @@ gives those bounds (`extension Promise implements Stops where T implements Dropp
   blocks its OS thread instead (a regular file's read or write, standard input or output) is not interrupted; the
   cancel waits for it to return. The coroutine runs on to the end of its own code, so a linear value it holds is still
   ended by that code.
-- The cancel reaches the coroutines the cancelled one waits on. When it is parked in an `await` or an `awaitAny`, or
+- The cancel reaches the coroutines the cancelled one waits on. When it is parked in an `await`, `p.wait` or `awaitAny`, or
   enters one after the cancel, each coroutine it waits on there is cancelled too, and so on down the chain: their waits
   end early and they run to the end of their own code, one that had not started included, since the `await` still takes
   what it gives. The `await` returns that coroutine's result, and the `awaitAny`
-  gives the index of one that finished, as each does without a cancel. A coroutine that must finish whatever happens is
+  gives the index of one that finished, as each does without a cancel. A `p.wait` asks pending work to end early once
+  and keeps its original deadline. This request leaves a service reply or a watch of a service's end alone.
+  A coroutine that must finish whatever happens is
   awaited outside the coroutine that may be cancelled. A service's message runs on whatever cancels its reply's awaiter.
 - The cancel reaches the iterations of a parallel loop the coroutine runs, on every processor, as it reaches the coroutine's own
-  code: a `sleep` or a wait on the event queue in one ends early, an `await` or an `awaitAny` in one cancels what it waits on, a
+  code: a `sleep` or a wait on the event queue in one ends early, an `await`, `p.wait` or `awaitAny` in one cancels what it waits on, a
   send that would park for backpressure (in a task's loop) fails with `SendError.cancelled`, and `Scheduler.quiesce()` returns
   at once with the count as it stands. The cancel skips no iteration, and the loop returns, or throws what an iteration
   throws, as any loop does. A loop whose iterations must wait whatever happens runs outside the coroutine that may be cancelled, where nothing cancels it: a coroutine that the cancelled one awaits, or
@@ -7516,8 +7534,8 @@ type Session
 end 'Session'
 
 function main() returns ExitCode
-	let opening = async Session.open(80)
-	opening.requestCancel()
+	var opening = async Session.open(80)
+	if not opening.wait(WaitDeadline.within(10)) then opening.requestCancel()
 	let session = await opening
 	session.close()
 	return 0
@@ -7529,7 +7547,7 @@ opened 80
 closed 80
 ```
 
-The request ends the sleep. A `Session` has a destructor, so `opening.cancel()`
+If the wait expires, the request ends the sleep. A `Session` has a destructor, so `opening.cancel()`
 would be **E3017**, and the `await` gives the session to be closed.
 
 ### Yielding

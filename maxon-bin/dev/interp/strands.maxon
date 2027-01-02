@@ -8,7 +8,7 @@
 // run of sleeps takes no time and orders its timers as their deadlines do. A timer that posts a message is set on the same
 // clock (posted.maxon).
 
-// longestSleepNanos is the most a sleep waits, as the runtime's: about 146 years, so a deadline stays inside a word.
+// longestSleepNanos is the most a sleep waits, as the runtime's: about 146 years.
 let longestSleepNanos = 4611686018427387904 as Count
 
 // serviceClosed is what a shutdown adds to a service's gate, above every count of messages.
@@ -209,12 +209,12 @@ function advanceClock(mutates vm Vm)
 	var earliest = vm.timers.earliest()
 	if vm.sleepers.count() > 0 'sleeping'
 		let at = vm.threadAt(sleeperAt(vm, at: 0)).wakeAt
-		if earliest == noTimer or at < earliest then earliest = at
+		if at < earliest then earliest = at
 	end 'sleeping'
-	if vm.stopAt != noTimer and (earliest == noTimer or vm.stopAt < earliest) then earliest = vm.stopAt
+	if vm.stopAt < earliest then earliest = vm.stopAt
 	if earliest == noTimer or earliest <= vm.clockNanos then return
 	vm.idleNanos = try vm.idleNanos + (earliest - vm.clockNanos) otherwise panic("interp: the idle time is past a word")
-	vm.clockNanos = earliest
+	moveClock(vm, toTime: earliest)
 end 'advanceClock'
 
 // timersSet is whether a timer is set on the clock: a sleep's, or one that posts a message.
@@ -307,7 +307,7 @@ function finishPromise(mutates vm Vm, row Count)
 	try vm.promises.finished.set(row, value: true) otherwise panic("Promises.finished: an index past the end")
 	let w = vm.promises.waiterAt(row)
 	try vm.promises.waiter.set(row, value: 0) otherwise panic("Promises.waiter: an index past the end")
-	if w != 0 then readyThread(vm, t: w)
+	if w != 0 then readyOffClock(vm, t: w)
 end 'finishPromise'
 
 // requireStrandEnded is a violation where the thread t, which has nothing more to run, is the root of a strand whose coroutine still
@@ -360,6 +360,10 @@ function registerWaiter(mutates vm Vm, row Count)
 	try vm.promises.waiter.set(row, value: vm.cur) otherwise panic("Promises.waiter: an index past the end")
 end 'registerWaiter'
 
+function deregisterWaiter(mutates vm Vm, row Count)
+	if vm.promises.waiterAt(row) == vm.cur then table.setItemAt(vm.promises.waiter, at: row, value: 0)
+end 'deregisterWaiter'
+
 // parkAwait parks the thread that runs in an await or an awaitAny of the promises at rows, none finished, at the instruction
 // that runs, as the runtime's awaitPromises: a coroutine whose promise was cancelled asks each coroutine among them to end
 // early first, and one whose promise was not is parked so that its cancel readies it (endCoroutineWaits), its entry, run again, asking
@@ -388,6 +392,7 @@ end 'cancelPromise'
 // and theirs, as the runtime's cancel reaches a green thread's cancel children (cancelChildren). A reply and a stop watch are no
 // coroutine, and are left as they are. A second cancel finds every wait ended already.
 function endCoroutineWaits(mutates vm Vm, row Count)
+	if vm.promises.cancelledAt(row) then return
 	var rows = project.CountList.create(0)
 	rows.push(row)
 	while rows.count() > 0 'rows'
@@ -410,7 +415,11 @@ end 'endCoroutineWaits'
 function endThreadWaits(mutates vm Vm, row Count, t Count)
 	try vm.promises.cancelled.set(row, value: true) otherwise panic("Promises.cancelled: an index past the end")
 	if socketWaitCancelled(vm, t: t) or watchWaitCancelled(vm, t: t) or sendWaitCancelled(vm, t: t) then return
-	if vm.threadAt(t).wakeAt > vm.clockNanos then armTimer(vm, t: t, wake: vm.clockNanos)
+	// Cancellation wakes a promise waiter once to forward the request. Its original deadline still bounds the wait.
+	let wake = vm.threadAt(t).wakeAt
+	if wake != noTimer and wake > vm.clockNanos and vm.threadAt(t).parkedOn != ParkKind.awaits 'sleep'
+		armTimer(vm, t: t, wake: vm.clockNanos)
+	end 'sleep'
 	if t == vm.quiescer then answerQuiescer(vm)
 	if vm.threadAt(t).awaits then readyThread(vm, t: t)
 end 'endThreadWaits'
@@ -534,9 +543,18 @@ function giveValue(mutates vm Vm, f ir.IrFunction, x ir.Instr, row Count)
 	try vm.promises.valueR.set(row, value: 0) otherwise panic("Promises.valueR: an index past the end")
 end 'giveValue'
 
-// waitUnlessFinished waits for the promise row where it has not finished, and says whether it did.
-function waitUnlessFinished(mutates vm Vm, row Count) returns bool
+// A finish after the timer fires but before the waiter resumes still wins. Take the wake in either case so it cannot end
+// a later sleep.
+function waitUnlessFinished(mutates vm Vm, row Count, ms Count = 0) returns bool
+	let expired = ms != 0 and wakeTaken(vm)
 	if vm.promises.finishedAt(row) then return false
+	if expired 'timeout'
+		if isCancelled(vm) then endCoroutineWaits(vm, row: row)
+		deregisterWaiter(vm, row: row)
+		return false
+	end 'timeout'
+	let t = vm.cur
+	if ms != 0 and vm.threadAt(t).wakeAt == noTimer then armTimer(vm, t: t, wake: timerDue(vm, ms: ms))
 	registerWaiter(vm, row: row)
 	var rows = project.CountList.create(1, zeroed: false)
 	rows.push(row)
@@ -556,6 +574,15 @@ function entryAsyncWait(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let o = try promiseArg(vm, f: f, x: x, what: "an await")
 	_ = waitUnlessFinished(vm, row: vm.h.oDataAt(o))
 end 'entryAsyncWait'
+
+function entryAsyncWaitFor(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let o = try promiseOrHandleArg(vm, f: f, x: x, what: "wait")
+	let row = vm.h.oDataAt(o)
+	let ms = countArg(vm, f: f, x: x, i: 1)
+	if waitUnlessFinished(vm, row: row, ms: ms) then return
+	let finished = vm.promises.finishedAt(row)
+	giveFlag(vm, x: x, b: finished)
+end 'entryAsyncWaitFor'
 
 function entryAsyncError(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let o = try promiseArg(vm, f: f, x: x, what: "the error of an await")
@@ -631,7 +658,7 @@ function entryAsyncAwaitAny(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws H
 	if not holdsPromise(vm, places: places) then throw trap(vm, message: ir.awaitAnyOfNothing)
 	for i in 0 upto n 'deregister'
 		let p = elementPromise(vm, place: places.get(i))
-		if p != 0 and vm.promises.waiterAt(vm.h.oDataAt(p)) == vm.cur then try vm.promises.waiter.set(vm.h.oDataAt(p), value: 0) otherwise panic("Promises.waiter: an index past the end")
+		if p != 0 then deregisterWaiter(vm, row: vm.h.oDataAt(p))
 	end 'deregister'
 	for i in 0 upto n 'scan'
 		let p = elementPromise(vm, place: places.get(i))
@@ -712,7 +739,7 @@ end 'promiseCancelled'
 function entrySleep(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	if sleepEnded(vm) then return
 	let ms = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))
-	sleepTill(vm, wake: try vm.clockNanos + sleepNanos(ms) otherwise panic("interp: a sleep past the end of the clock"))
+	sleepTill(vm, wake: timerDue(vm, ms: ms))
 end 'entrySleep'
 
 // sleepEnded is whether the running thread's sleep is over before it parks: the sleep it woke from, or the yield it came
@@ -742,7 +769,7 @@ end 'wakeTaken'
 // armTimer sets the timer of the clock that readies the thread t at wake, moving the one it is parked on: every sleep and
 // every deadline of a wait is armed here, and a cancel that ends one arms it anew. sleepers is in the order the runtime's heap
 // fires them, which wakeDue goes by: by when they are due, and at one time in the order of their arms.
-function armTimer(mutates vm Vm, t Count, wake ir.Word)
+function armTimer(mutates vm Vm, t Count, wake Count)
 	if vm.threadAt(t).wakeAt != noTimer then _ = takeOut(vm.sleepers, value: t)
 	vm.threadAt(t).wakeAt = wake
 	var at = vm.sleepers.count()
@@ -754,16 +781,16 @@ function armTimer(mutates vm Vm, t Count, wake ir.Word)
 end 'armTimer'
 
 // sleepTill parks the running thread on a timer of the clock due at wake.
-function sleepTill(mutates vm Vm, wake ir.Word)
+function sleepTill(mutates vm Vm, wake Count)
 	armTimer(vm, t: vm.cur, wake: wake)
 	waitHere(vm, reason: ParkKind.sleep, subject: noParkSubject)
 end 'sleepTill'
 
 // sleepNanos is how long a sleep or a timer of a number of milliseconds waits, at most longestSleepNanos.
-function sleepNanos(ms Count) returns ir.Word
-	var nanos = try ms * (nanosPerMillisecond as Count) otherwise longestSleepNanos
+function sleepNanos(ms Count) returns Count
+	var nanos = try ms * nanosPerMillisecond otherwise longestSleepNanos
 	if nanos > longestSleepNanos then nanos = longestSleepNanos
-	return nanos as ir.Word
+	return nanos
 end 'sleepNanos'
 
 // entryYield lets the members of the strand that wait run first, else the other threads.
@@ -2001,7 +2028,7 @@ end 'enqueuedAtOf'
 
 // stampEnqueued gives behaviour b the time it is queued at as its enqueue time.
 function stampEnqueued(mutates vm Vm, b Count)
-	try vm.behaviours.capturesNAt(b).set(enqueuedCapture, value: vm.clockNanos) otherwise panic("capturesNAt: index out of range")
+	try vm.behaviours.capturesNAt(b).set(enqueuedCapture, value: ir.wordOfBits(vm.clockNanos)) otherwise panic("capturesNAt: index out of range")
 end 'stampEnqueued'
 
 // stateService is the service whose state the address an entry is given is.

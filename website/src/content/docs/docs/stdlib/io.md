@@ -1730,6 +1730,10 @@ union WaitDeadline
 end 'WaitDeadline'
 ```
 
+[`Promise.wait(mutates self, deadline WaitDeadline) returns bool`](/docs/language/async/#waiting-for-one-promise)
+waits for a promise to finish. `none` waits indefinitely. `within(timeoutMs)` limits only the wait, leaving the work
+running on expiry. The call returns `true` for completion including failure and `false` for expiry. Both keep the promise.
+
 How long a `StreamingSubprocess.wait` or a `waitExit` waits: `none` until the process ends, `within(timeoutMs)` at most
 `timeoutMs` milliseconds, which is at least one (`WaitDeadlineMs` is `int(1 to u64.max)`, so a `Count` takes `as WaitDeadlineMs`
 to be one). `setDeadline` of a foreign value takes one too, the [time that each later call of a C function may

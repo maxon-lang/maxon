@@ -200,6 +200,14 @@ function awaited(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, d
 	end 'result'
 end 'awaited'
 
+function lowerPromiseWait(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	// The runtime takes the milliseconds unchanged, with the one spare word for an unbounded wait.
+	let t = p.builtins.waitDeadlineTy
+	let none = try ast.typeEntry(ms.types, reads: p.types, t: t).findCase("none") otherwise panic("ir: WaitDeadline has no none")
+	if ast.unionForm(ms.types, reads: p.types, t: t) != ast.UnionForm.unionNiche or ast.carriedPayload(ms.types, reads: p.types, t: t) != p.builtins.waitDeadlineMsTy or emptyWord(p, tt: ms.types, t: t, caseIndex: none) != 0 then panic("ir: WaitDeadline must hold the milliseconds or zero")
+	return entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtAsyncWaitFor, kind: IrKind.kindScalar, args: argsOf2(recv, b: argAt(args, index: 0)))
+end 'lowerPromiseWait'
+
 // lowerPromiseCancel cancels the coroutine of a promise and waits for it, as maxon's cancel of a tied promise does: one that
 // has not started never runs, and one that has runs on with its sleeps ending at once. What its function gave, a value or
 // an error, is dropped, but a place it lent.

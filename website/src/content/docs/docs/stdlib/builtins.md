@@ -395,6 +395,8 @@ A colon marks an argument label. Pass arguments without a colon by position.
 
 - `Promise.isComplete() returns bool` Returns whether the promise has finished without waiting or consuming it.
 
+- `mutates Promise.wait(deadline WaitDeadline) returns bool` Returns true when the promise finishes, including failure, or false if the deadline expires first. Keeps the promise and its loans. Expiry leaves the work running.
+
 - `Promise.requestCancel()` Asks a coroutine to finish early without waiting or consuming its promise. Awaiting still gives the coroutine's result.
 
 ## Reply

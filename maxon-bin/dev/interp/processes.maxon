@@ -31,12 +31,6 @@ function entryOsProcessNamespace(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	giveRef(vm, x: x, o: given)
 end 'entryOsProcessNamespace'
 
-// processStart is the start of the process as an open of it reads it: the calendar's first second, in nanoseconds, and the
-// instant on the machine's clock that the process was started at.
-function processStart(vm Vm) returns ir.Word
-	return try interpretedEpochSeconds * nanosPerSecond + vm.startNanos otherwise panic("interp: a process start past a word")
-end 'processStart'
-
 // haltAtOtherProcessWait ends a child's run, that has nothing left to run, at the row that parks a thread on a socket or a lock of
 // a file that only another process could end, which no process the interpreter runs answers while the child runs whole. It says
 // whether it did: a root run has no other process, and a wait that a thread of the process itself could end is the deadlock the
@@ -69,7 +63,7 @@ function entryOsProcessOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws H
 	let start = argNum(vm, f: f, x: x, i: 1)
 	let check = argNum(vm, f: f, x: x, i: 2)
 	if pid != vm.pid then throw unmodelled(vm, why: casewords.HaltReason.hostProcesses, row: "rt.os.processOpen", reached: Reaching.naming("the process {pid}"))
-	if check != 0 and start != processStart(vm) 'other'
+	if check != 0 and start != (try calendarNanos(vm, since: vm.startNanos)) 'other'
 		giveNum(vm, x: x, n: processNotFoundWord)
 		return
 	end 'other'
@@ -100,7 +94,8 @@ end 'entryOsProcessIdentityPid'
 
 function entryOsProcessIdentityStart(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	_ = try openProcess(vm, f: f, x: x, absent: processNotFoundWord) otherwise return
-	giveNum(vm, x: x, n: processStart(vm))
+	let start = try calendarNanos(vm, since: vm.startNanos) otherwise return
+	giveNum(vm, x: x, n: start)
 end 'entryOsProcessIdentityStart'
 
 // entryOsProcessSignalOpen sends the machine's process a signal by its host number, which is the program interrupting itself.

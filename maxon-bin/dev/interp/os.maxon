@@ -130,8 +130,8 @@ let machineCpuWordBytes = 8 as Count
 function entryOsMachineCpu(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindBytes, what: "the machine's processor time")
 	let now = stepClock(vm)
-	try putWord(vm, b: b, at: 0, word: try (now - vm.idleNanos) as Count otherwise panic("interp: the machine idle for longer than its clock"))
-	try putWord(vm, b: b, at: machineCpuIdleOffset, word: try vm.idleNanos as Count otherwise panic("interp: the idle time is past a count"))
+	try putWord(vm, b: b, at: 0, word: try now - vm.idleNanos otherwise panic("interp: the machine idle for longer than its clock"))
+	try putWord(vm, b: b, at: machineCpuIdleOffset, word: vm.idleNanos)
 	giveNum(vm, x: x, n: ir.wordOfBits(machineCpuRead))
 end 'entryOsMachineCpu'
 
@@ -159,11 +159,11 @@ end 'entryOsProcessId'
 let interpretedWorkers = 1 as ir.Word
 
 // clockStepNanos is how far one reading moves the interpreter's clock.
-let clockStepNanos = 1000 as ir.Word
+let clockStepNanos = 1000 as Count
 
 function entryOsClockNanos(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let now = stepClock(vm)
-	giveNum(vm, x: x, n: now)
+	giveNum(vm, x: x, n: ir.wordOfBits(now))
 end 'entryOsClockNanos'
 
 // workTickSteps and workTickNanos move the clock with the work a run does, so that time passes while threads keep the one
@@ -173,26 +173,35 @@ end 'entryOsClockNanos'
 // of a program that sleeps while little else runs as they are, and of one that measures its own work close to its native ones.
 let workTickSteps = 1000 as Count
 
-let workTickNanos = 1000 as ir.Word
+let workTickNanos = 1000 as Count
 
 // stepClock is a reading of the interpreter's clock.
-function stepClock(mutates vm Vm) returns ir.Word
-	moveClock(vm, by: clockStepNanos)
+function stepClock(mutates vm Vm) returns Count
+	moveClock(vm, toTime: clockAfter(vm.clockNanos, by: clockStepNanos))
 	return vm.clockNanos
 end 'stepClock'
 
 // workClock moves the clock for the step just counted (workTickSteps).
 function workClock(mutates vm Vm)
-	if vm.steps mod workTickSteps == 0 then moveClock(vm, by: workTickNanos)
+	if vm.steps mod workTickSteps == 0 then moveClock(vm, toTime: clockAfter(vm.clockNanos, by: workTickNanos))
 end 'workClock'
 
-function moveClock(mutates vm Vm, by ir.Word)
-	vm.clockNanos = try vm.clockNanos + by otherwise panic("interp: the clock is past a word")
+// A deadline beyond the clock may still be cancelled. Only reaching clockEnd exhausts the run.
+let clockEnd = maxCount - 1
+
+function clockAfter(now Count, by Count) returns Count
+	let at = try now + by otherwise clockEnd
+	return clockEnd if at == noTimer else at
+end 'clockAfter'
+
+function moveClock(mutates vm Vm, toTime Count)
+	vm.clockNanos = toTime
+	if toTime == clockEnd then _ = timeout(vm)
 end 'moveClock'
 
-let nanosPerMillisecond = 1000000 as ir.Word
+let nanosPerMillisecond = 1000000 as Count
 
-let nanosPerSecond = 1000000000 as ir.Word
+let nanosPerSecond = 1000000000 as Count
 
 // interpretedEpochSeconds is the second, since 1970, that the interpreter's calendar starts at, so that a run reads the same
 // time every time: 2027-01-01T00:00:00Z.
@@ -224,27 +233,33 @@ let secondsPerMinute = 60 as Count
 // wallSecond is a reading of the interpreter's calendar, in whole seconds since 1970.
 function wallSecond(mutates vm Vm) returns ir.Word
 	let since = stepClock(vm)
-	return interpretedEpochSeconds + since / nanosPerSecond
+	return interpretedEpochSeconds + ((since / nanosPerSecond) as ir.Word)
 end 'wallSecond'
+
+function calendarNanos(mutates vm Vm, since Count) returns ir.Word throws Halt
+	let nanos = try (interpretedEpochSeconds as Count) * nanosPerSecond + since otherwise throw timeout(vm)
+	return ir.wordOfBits(nanos)
+end 'calendarNanos'
 
 function entryOsClockMillis(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let since = stepClock(vm)
-	giveNum(vm, x: x, n: since / nanosPerMillisecond)
+	giveCount(vm, x: x, n: since / nanosPerMillisecond)
 end 'entryOsClockMillis'
 
 function entryOsTickMillis(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let since = stepClock(vm)
-	giveNum(vm, x: x, n: since / nanosPerMillisecond)
+	giveCount(vm, x: x, n: since / nanosPerMillisecond)
 end 'entryOsTickMillis'
 
 function entryOsThreadCpuTicks(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let ticks = stepClock(vm)
-	giveNum(vm, x: x, n: ticks)
+	giveNum(vm, x: x, n: ir.wordOfBits(ticks))
 end 'entryOsThreadCpuTicks'
 
 function entryOsUnixNanos(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let since = stepClock(vm)
-	giveNum(vm, x: x, n: try interpretedEpochSeconds * nanosPerSecond + since otherwise panic("interp: the calendar is past a word"))
+	let now = try calendarNanos(vm, since: since) otherwise return
+	giveNum(vm, x: x, n: now)
 end 'entryOsUnixNanos'
 
 // entryOsHttpDateInto writes the calendar's second as an IMF-fixdate over the httpDateBytes bytes of a byte array from an index,

@@ -209,6 +209,7 @@ A program reaches the same facilities through the library:
 | A float's IEEE 754 bits | `Math.bitsOf(x)`, `Math.fromBits(bits)`; of a float32, `Math.float32BitsOf(x)`, `Math.float32FromBits(bits)` |
 | Terminal colour, what a standard stream is open on, raw standard input | `Console.stdoutWantsColor()`, `Console.kind(StandardStream.output)`, `Console.stdin().readBytes(n)` |
 | Whether a promise has finished; the first of several | `p.isComplete()`, `promises.awaitAny()` |
+| Waiting for one promise while keeping its outcome | [`p.wait(deadline)`](LANGUAGE_REFERENCE.md#waiting-for-one-promise) |
 | Asking a coroutine to end early, its promise still awaited | [`p.requestCancel()`](LANGUAGE_REFERENCE.md#cancellation-and-dropped-promises) |
 | Driving another process | [Debuggee](#debuggee) |
 | Where the program's own CPU time goes | [CpuProfile](#cpuprofile) |
@@ -4114,6 +4115,10 @@ union WaitDeadline
 	within(timeoutMs WaitDeadlineMs)
 end 'WaitDeadline'
 ```
+
+[`Promise.wait(mutates self, deadline WaitDeadline) returns bool`](LANGUAGE_REFERENCE.md#waiting-for-one-promise)
+waits for a promise to finish. `none` waits indefinitely. `within(timeoutMs)` limits only the wait, leaving the work
+running on expiry. The call returns `true` for completion including failure and `false` for expiry. Both keep the promise.
 
 How long a `StreamingSubprocess.wait` or a `waitExit` waits: `none` until the process ends, `within(timeoutMs)` at most
 `timeoutMs` milliseconds, which is at least one (`WaitDeadlineMs` is `int(1 to u64.max)`, so a `Count` takes `as WaitDeadlineMs`

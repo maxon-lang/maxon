@@ -141,6 +141,28 @@ end 'waitForStrand'
 		_ = awaitPromises(onePromise, promise: promise, reason: awaitsWaitReason)
 	end 'asyncWait'
 
+	// Go's selectgo (select.go) with a timer and a context's Done. The timer claims only the wake. A finish
+	// visible after the waiter has taken the strand again wins, since the promise still holds its outcome.
+	function asyncWaitFor(promise Count, deadlineMs Count) returns bool
+		if deadlineMs == noDeadline 'unbounded'
+			asyncWait(promise)
+			return true
+		end 'unbounded'
+		let deadline = eventDeadline(sleepNanos(deadlineMs))
+		let g = greenCurrent()
+		var cascaded = false
+		var expired = false
+		while true 'wait'
+			if asyncComplete(promise) then return true
+			if not cascaded and isCancelled(g) 'cascade'
+				asyncRequestCancel(promise)
+				cascaded = true
+			end 'cascade'
+			if expired or deadline <= nanotime(__Raw.threadContextRecord()) then return asyncComplete(promise)
+			expired = selectPromises(__Raw.addressBits(g), array: onePromise, promise: promise, cancellable: not cascaded, reason: awaitsWaitReason, deadline: deadline)
+		end 'wait'
+	end 'asyncWaitFor'
+
 	// asyncDropWait is the wait of a promise that was dropped (asyncDrop), which its settle routine makes: asyncWait with the
 	// reason dropsWaitReason, which the report of a deadlock words as a drop.
 	function asyncDropWait(promise Count)
@@ -181,7 +203,7 @@ end 'waitForStrand'
 				cancelAwaited(array, promise: promise)
 				cascaded = true
 			end 'cascade'
-			selectPromises(__Raw.addressBits(g), array: array, promise: promise, cancellable: not cascaded, reason: reason)
+			_ = selectPromises(__Raw.addressBits(g), array: array, promise: promise, cancellable: not cascaded, reason: reason)
 			woken = true
 		end 'wait'
 	end 'awaitPromises'

@@ -4171,6 +4171,12 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   finished coroutine and one to a reply, whose message runs on, change nothing. The library's dial ends its losing racer so,
   and closes the connection that the racer made all the same.
   So every coroutine ends before the frames that lent it anything do, and its borrows are those frames' own.
+- **`p.wait(deadline)`** takes `mutates self` for the promise's single waiter slot. Even a tied promise may wait
+  because the call cannot replace it. The promise and its loans stay with the caller until await or cancel.
+  `WaitDeadline.none` waits indefinitely. `WaitDeadline.within(ms)` gives the wait one positive budget in monotonic
+  milliseconds. `rt.async.waitFor` returns true for completion including failure visible at the final check, and false
+  for expiry with the work still pending. Expiry leaves the work alone. Cancellation of the waiter asks a pending
+  coroutine to end early once and keeps the deadline. Service replies and stop watches ignore the request.
 - **In the IR** an async call is one instruction, `%p = async f(%a, %b)`, whose arguments are lowered as the call's
   would be; the backend makes the coroutine with the address of the function's thunk (`async <f>`, written in each unit
   that starts `f`, the link keeping one), writes the words into it and queues it in the strand. An await is the
@@ -4285,7 +4291,7 @@ What the body may do is proved by the checker from the borrow rules, with no run
   for its own iterations, and a body that awaits a reply makes the handler `E3221` as any wait in it does.
 - A cancel of the coroutine that runs the loop reaches every iteration, on whichever processor it runs, and the iterations of a
   loop that one of them runs: every cancellation point of the coroutine's own code (see `p.cancel()`) ends as it does there. A
-  sleep or a wait on the event queue that one is in or makes ends at once, an await or an awaitAny in one asks what it waits on
+  sleep or a wait on the event queue that one is in or makes ends at once, an `await`, `p.wait` or `awaitAny` in one asks what it waits on
   to end early, a send that would park for backpressure (in a task's loop) fails with `SendError.cancelled`, and
   `Scheduler.quiesce()` returns at once with the count as it stands. The cancel skips no iteration, and the loop returns, or throws what an iteration throws, as any
   loop does; the loop's wait for its iterations is no wait that a cancel ends.

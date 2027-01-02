@@ -9996,7 +9996,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   work as on a machine whose instruction takes about a nanosecond, and a sleeper wakes while another thread spins; a sleep
   sets a timer on it, and when no thread can run the scheduler moves the clock to the earliest
   timer, so a run of sleeps takes no time and wakes threads in the order of their deadlines (those due at once in the order
-  their timers were armed, a cancel that ends a sleep arming it anew). Every time a program reads comes from this clock, so
+  their timers were armed, a cancel that ends a sleep arming it anew). The virtual clock counts unsigned nanoseconds.
+  A deadline beyond its range can still lose to completion or cancellation. Reaching the end of the clock
+  ends the run with the same timeout as exhausting its steps. Every time a program reads comes from this clock, so
   an interval means the same on each: a reading of the monotonic clock, of a thread's processor time or of the calendar
   (which starts at 2027-01-01T00:00:00Z, the second a response's Date field gives first) moves it by 1000 ns,
   and `Process.machineCpu` is the time of one processor (`Scheduler.machineCpuCount()` is 1), idle for the clock's skips to
@@ -14632,6 +14634,13 @@ trap on any thread writes its line, a stack trace and exits with 2 at once.
 with `green-` hold the scheduler to many green threads ping-ponging, a busy loop stopped for another, a loop in the runtime's calls (the clock, allocation) giving way
 about once a slice, the float state
 across a preemption, a blocking call handed off, timers and a completion of the event queue.
+
+- **Waiting for a promise.** `rt.async.waitFor` leaves the promise and its result or error with the caller. With
+  `WaitDeadline.none` it uses the wait of an ordinary await. With a deadline the waiter's timer, its cancellation
+  and the promise's finish compete for one wake on the same selector (`selectPromises`, Go's `selectgo`).
+  The timer borrows the selector until the waiter clears its timer under the timer lock. Cancellation asks
+  a pending coroutine to stop once and the wait keeps its original monotonic deadline. After taking the strand
+  back and clearing the registrations, the waiter checks for a finish even when the timer claimed the wake.
 
 - **The parallel loop's fork-join** (`runtime/parallel.maxon`, `parallelRun`, which the language's parallel loop lowers to,
   see "The parallel loop" in SUBSET.md). A loop of `count` indices is cut into chunks of consecutive indices, at most

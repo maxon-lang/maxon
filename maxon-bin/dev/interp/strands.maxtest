@@ -94,6 +94,96 @@ test 'a timer pass readies its sleepers by deadline and then by arm'
 	if got != wanted then panic("readied {got}, not {wanted}")
 end 'a timer pass readies its sleepers by deadline and then by arm'
 
+function promiseWaiter() returns Vm
+	var vm = vmOfSeed(0)
+	let t = vm.addThread(Thread.new(0, behaviour: 0))
+	vm.cur = t
+	return vm
+end 'promiseWaiter'
+
+test 'a promise wait gives completion priority until the waiter resumes'
+	for finish in [false, true] 'orders'
+		var vm = promiseWaiter()
+		let t = vm.cur
+		let row = vm.addPromise(0)
+		if not waitUnlessFinished(vm, row: row, ms: 1) then panic("a pending reply did not park its waiter")
+		advanceClock(vm)
+		wakeDue(vm)
+		if finish then finishPromise(vm, row: row)
+		if waitUnlessFinished(vm, row: row, ms: 1) then panic("a fired wait rearmed")
+		if vm.promises.finishedAt(row) != finish or vm.promises.waiterAt(row) != 0 or wakeTaken(vm) 'left'
+			panic("a promise wait lost its outcome or kept its waiter or wake")
+		end 'left'
+		if finish then continue 'orders'
+		if not waitUnlessFinished(vm, row: row, ms: 1) then panic("a second wait did not park")
+		finishPromise(vm, row: row)
+		if timersSet(vm) or vm.threadAt(t).parked then panic("a finish left its waiter or deadline")
+	end 'orders'
+end 'a promise wait gives completion priority until the waiter resumes'
+
+test 'a promise wait forwards cancellation and keeps its first deadline'
+	var vm = promiseWaiter()
+	let t = vm.cur
+	let outer = vm.addPromise(t)
+	vm.threadAt(t).promise = outer
+	let child = vm.addThread(Thread.new(0, behaviour: 0))
+	let row = vm.addPromise(child)
+	vm.threadAt(child).promise = row
+	if not waitUnlessFinished(vm, row: row, ms: 2) then panic("a pending coroutine did not park its waiter")
+	let due = vm.threadAt(t).wakeAt
+	vm.clockNanos = timerDue(vm, ms: 1)
+	endCoroutineWaits(vm, row: outer)
+	if vm.threadAt(t).parked then panic("a cancellation left the waiter parked")
+	if not waitUnlessFinished(vm, row: row, ms: 2) then panic("a cancellation ended the wait")
+	if not vm.promises.cancelledAt(row) or vm.promises.unwantedAt(row) then panic("the child must run cancelled")
+	advanceClock(vm)
+	if vm.clockNanos != due then panic("cancellation changed the wait deadline")
+	wakeDue(vm)
+	if waitUnlessFinished(vm, row: row, ms: 2) then panic("the original deadline did not end the wait")
+end 'a promise wait forwards cancellation and keeps its first deadline'
+
+test 'a promise wait crosses the sign bit and stops at the end of the virtual clock'
+	var vm = promiseWaiter()
+	let reply = vm.addPromise(0)
+	let maximum = u64.max as Count
+	for i in 0 upto 3 'waits'
+		if not waitUnlessFinished(vm, row: reply, ms: maximum) then panic("a pending reply did not park its waiter")
+		advanceClock(vm)
+		wakeDue(vm)
+		if waitUnlessFinished(vm, row: reply, ms: maximum) then panic("a maximum deadline did not expire")
+		if vm.clockNanos != (i + 1) * longestSleepNanos then panic("a wait lost part of its budget")
+	end 'waits'
+	if vm.idleNanos != vm.clockNanos then panic("a timeout counted as work")
+	if not waitUnlessFinished(vm, row: reply, ms: maximum) then panic("a pending reply did not park after the clock crossed the sign bit")
+	finishPromise(vm, row: reply)
+	if timersSet(vm) or vm.fatal != fatalNone then panic("a finish must still be able to beat the maximum deadline")
+	let pending = vm.addPromise(0)
+	if not waitUnlessFinished(vm, row: pending, ms: maximum) then panic("the last deadline wrapped")
+	advanceClock(vm)
+	if vm.fatal != fatalTimeout then panic("advancing past the end of the virtual clock did not stop the run")
+end 'a promise wait crosses the sign bit and stops at the end of the virtual clock'
+
+test 'a promise wait leaves the result for a second wait and await'
+	var p = ir.irProject()
+	var child = Fn.new(p, name: "child", convs: ir.convs0())
+	child.sleep(2)
+	let cancelled = child.runtime(ir.Rt.rtAsyncCancelled, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+	child.write("finished;")
+	let body = child.ret(cancelled)
+	var b = Fn.main(p)
+	let promise = startAsync(b, target: body.decl, args: ir.RegList.create(0))
+	let handle = b.runtime(ir.Rt.rtAsyncHandle, kind: ir.IrKind.kindScalar, args: ir.regs1(promise))
+	for ms in [1 as ir.Word, 0, 1] 'waits'
+		let budget = b.konst(ms)
+		let done = b.runtime(ir.Rt.rtAsyncWaitFor, kind: ir.IrKind.kindScalar, args: ir.regs2(handle, b: budget))
+		b.writeNumber(done)
+	end 'waits'
+	let result = b.runtime(ir.Rt.rtAsyncAwait, kind: ir.IrKind.kindScalar, args: ir.regs1(promise))
+	b.writeNumber(result)
+	let out = runWith(p, main: b.idle(), others: others1(body), seed: 0, wantFrees: false)
+	expectOutput("wait", out: out, wanted: "0finished;110")
+end 'a promise wait leaves the result for a second wait and await'
+
 let machineCpuBufferBytes = 16 as ir.Word
 
 // writeMachineCpu reads the machine's processor time into the buffer and writes its bytes in decimal, each followed by a comma.

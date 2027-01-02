@@ -1,0 +1,43 @@
+//> timed out
+//> closed late result
+//> updated
+service Gate has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Gate'
+
+type Token
+	let text as String
+
+	static function make(consumes text String) returns Self
+		return Self{text: text}
+	end 'make'
+
+	function close(destructs self)
+		print("closed {self.text}\n")
+	end 'close'
+end 'Token'
+
+function held(gate Gate.handle, mutates state String) returns Token
+	await gate.stopped()
+	state = "updated"
+	return Token.make("late result")
+end 'held'
+
+function main() returns ExitCode
+	let gate = spawn Gate.create()
+	var state = "pending"
+	var work = async held(gate.handle, state: state)
+	if work.wait(WaitDeadline.within(1)) then panic("the gate is still open")
+	if work.isComplete() then panic("the work finished before its release")
+	print("timed out\n")
+	gate.requestStop()
+	if not work.wait(WaitDeadline.none) then panic("an unbounded wait expired")
+	(await work).close()
+	print("{state}\n")
+	gate.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

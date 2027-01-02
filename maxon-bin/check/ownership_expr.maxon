@@ -2276,7 +2276,8 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 			noteStartEnded(o, p: p, ms: ms, at: e, promise: receiver, s: out)
 		end 'cancel'
 		if call.selfConv == ast.Convention.convMutates then requireWholeStays(o, p: p, ms: ms, call: call, position: 0, arg: receiver)
-		out = argument(o, p: p, ms: ms, e: receiver, conv: ast.Convention.convConsumes if table.hasArg(owned, place: ast.subjectPlace(call), wide: o.c.typing.asyncWide) else call.selfConv, dest: dest, s: out)
+		// A wait needs the only waiter slot but cannot exchange the promise that holds the caller's loans.
+		out = argument(o, p: p, ms: ms, e: receiver, conv: ast.Convention.convConsumes if table.hasArg(owned, place: ast.subjectPlace(call), wide: o.c.typing.asyncWide) else call.selfConv, dest: dest, s: out, mayReplace: call.intrinsic != ast.Intrinsic.intrPromiseWait)
 		if n > 0 'more'
 			hold(o, p: p, ms: ms, place: receiver, kind: OwnProjectionKind.projectArgument, byAddress: ast.isByAddress(call.selfConv))
 		end 'more'
@@ -2532,10 +2533,10 @@ end 'release'
 
 // argument passes an expression as the convention says: a let borrows it, mutates borrows it to change, and consumes takes
 // it.
-function argument(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, conv ast.Convention, consumes dest OwnDest, consumes s OwnState) returns OwnState
+function argument(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, conv ast.Convention, consumes dest OwnDest, consumes s OwnState, mayReplace bool = true) returns OwnState
 	let out = match conv 'conv'
 		convLet gives expr(o, p: p, ms: ms, e: e, s: s)
-		convMutates gives mutatesArgument(o, p: p, ms: ms, e: e, dest: dest, s: s)
+		convMutates gives mutatesArgument(o, p: p, ms: ms, e: e, dest: dest, s: s, mayReplace: mayReplace)
 		convConsumes gives consume(o, p: p, ms: ms, e: e, dest: dest, s: s)
 		convDestructs gives consume(o, p: p, ms: ms, e: e, dest: OwnDest.make(OwnDestKind.destDestructor, name: dest.name.clone()), s: s)
 	end 'conv'
@@ -2643,8 +2644,7 @@ function mayCaptureToChange(mutates o Ownership, p ast.Project, mutates ms ast.M
 	let path = changedArgument(o, p: p, ms: ms, e: ref, dest: dest, s: s)
 	if not path.isPlace() then return false
 	let may = not refusesGuardedWrite(o, p: p, ms: ms, path: path) and requireMutable(o, p: p, ms: ms, site: site, path: path, call: CalledValue.noCall, change: ChangeKind.inPlace)
-	// What changes a variable in place may take the promise out of it, as an exchange does.
-	if path.steps.count() == 0 and o.lendArena.hasWith(s, local: path.rootLocal(), side: LendSide.holder) then failTied(o, p: p, holder: path.rootLocal(), site: site, s: s)
+	requireReplaceablePromise(o, p: p, ms: ms, e: ref, path: path, s: s)
 	return may
 end 'mayCaptureToChange'
 
@@ -2688,13 +2688,16 @@ function refusesThreadBoundCapture(mutates o Ownership, p ast.Project, mutates m
 	return false
 end 'refusesThreadBoundCapture'
 
-function mutatesArgument(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, dest OwnDest, consumes s OwnState) returns OwnState
+function requireReplaceablePromise(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, path AccessPath, s OwnState)
+	if path.steps.count() == 0 and o.lendArena.hasWith(s, local: path.rootLocal(), side: LendSide.holder) then failTied(o, p: p, holder: path.rootLocal(), site: offsetOfOwn(o, p: p, ms: ms, node: e), s: s)
+end 'requireReplaceablePromise'
+
+function mutatesArgument(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, dest OwnDest, consumes s OwnState, mayReplace bool) returns OwnState
 	let out = eval(o, p: p, ms: ms, e: e, s: s)
 	let path = changedArgument(o, p: p, ms: ms, e: e, dest: dest, s: out)
 	if not path.isPlace() then return out
 	requireChangedApart(o, p: p, ms: ms, e: e, path: path, call: CalledValue.noCall, s: out)
-	// What changes a variable in place may take the promise out of it, as an exchange does.
-	if path.steps.count() == 0 and o.lendArena.hasWith(out, local: path.rootLocal(), side: LendSide.holder) then failTied(o, p: p, holder: path.rootLocal(), site: offsetOfOwn(o, p: p, ms: ms, node: e), s: out)
+	if mayReplace then requireReplaceablePromise(o, p: p, ms: ms, e: e, path: path, s: out)
 	return out
 end 'mutatesArgument'
 

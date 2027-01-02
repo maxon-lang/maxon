@@ -276,7 +276,7 @@ function armCleaned(scheduler __Address, freed __Address, adjusted Count)
 end 'armCleaned'
 
 // greenTimerClear is the clear of the timer of the running green thread g, whose wake came another way (an event before
-// its deadline): a timer still due is marked dead where it is, and the address of what the wait was on, a state word or a semaphore,
+// its deadline): a timer still due is marked dead where it is, and the address of what the wait was on, a state word, semaphore or selector,
 // is cleared under g's timer lock, which runTimers holds while it claims the wake, so after any claim.
 function greenTimerClear(g __Address)
 	lockEntry(g)
@@ -285,7 +285,7 @@ function greenTimerClear(g __Address)
 		countDead(entryHeap(g), change: 1)
 	end 'live'
 	__Raw.storeTaggedRelease(g, offset: greenEventOffset, value: __Raw.nullTagged())
-	__Raw.storeAddress(g, offset: greenSemTimedOffset, value: __Raw.nullAddress())
+	__Raw.storeAddress(g, offset: greenTimedWaitOffset, value: __Raw.nullAddress())
 	unlockEntry(g)
 end 'greenTimerClear'
 
@@ -326,14 +326,14 @@ end 'greenTimerClear'
 
 // expireSleep makes the sleep of g, if it has one due later, due now, as Go's modtimer moves a timer earlier, under g's
 // timer lock alone: the heap's earliest modified when is lowered, and the next search for work on any processor readies g. The
-// deadline of a wait that no cancel ends stays: one for a semaphore, or of the event queue (waitsThroughCancel).
+// deadline of a semaphore, a selector or an event kept from cancel (waitsThroughCancel) stays.
 function expireSleep(context __Address, g __Address)
 	let scheduler = __Raw.loadAddress(context, offset: contextSchedulerOffset)
 	if scheduler == __Raw.nullAddress() then return
 	let now = nanotime(context)
 	lockEntry(g)
 	let wake = __Raw.loadWordAt(g, offset: greenWhenOffset)
-	if wake == noTimer or wake <= now or __Raw.loadAddress(g, offset: greenSemTimedOffset) != __Raw.nullAddress() or waitsThroughCancel(g) 'notSleeping'
+	if wake == noTimer or wake <= now or __Raw.loadAddress(g, offset: greenTimedWaitOffset) != __Raw.nullAddress() or waitsThroughCancel(g) 'notSleeping'
 		unlockEntry(g)
 		return
 	end 'notSleeping'
@@ -507,11 +507,16 @@ end 'timerDropDead'
 	end 'runTimers'
 
 	// deadlineWakes is whether a timer that fell due readies its green thread g, under g's timer lock: not where what g waits for until the
-	// deadline came first (semDeadlineClaimed, claimEventWake).
+	// deadline came first. Go's selectgo (select.go) waits on a timer channel. Here the timer takes the same claim
+	// directly, since the timer lock keeps the selector alive until greenTimerClear.
 	function deadlineWakes(g Count) returns bool
-		let semaphore = __Raw.loadWord(g, offset: greenSemTimedOffset)
-		if semaphore != 0 then return semDeadlineClaimed(g, address: semaphore)
-		return claimEventWake(__Raw.addressFromBits(g), claim: eventClaimedByDeadline)
+		let target = __Raw.loadAddress(__Raw.addressFromBits(g), offset: greenTimedWaitOffset)
+		if target == __Raw.nullAddress() then return claimEventWake(__Raw.addressFromBits(g), claim: eventClaimedByDeadline)
+		if isSelector(target) 'selector'
+			let selector = __Raw.displaceBack(target, bytes: selectorTag)
+			return __Raw.compareExchangeAt(selector, offset: selectorDoneOffset, expected: unset, desired: selectorExpired) == unset
+		end 'selector'
+		return semDeadlineClaimed(g, address: __Raw.addressBits(target))
 	end 'deadlineWakes'
 
 	// runTimersAt is runTimers at a time now on a processor's heap, its own (own) or another's: the moved entries are put in

@@ -136,15 +136,15 @@ type Child
 	var endsTree as bool
 	var dumpGrace as Count
 	// spawnedAt is the instant on the machine's clock that the child was started at, which its own clock starts at.
-	var spawnedAt as ir.Word
+	var spawnedAt as Count
 	var collector as Count
-	var stopAt as ir.Word
+	var stopAt as Count
 	var statusKind as Count
 	var statusCode as ir.Word
-	var endedAt as ir.Word
+	var endedAt as Count
 	// collectedAt is the instant on the machine's clock that the wait for the child ended at.
-	var collectedAt as ir.Word
-	var userNanos as ir.Word
+	var collectedAt as Count
+	var userNanos as Count
 
 	// vacant is the child of row 0, which no word names.
 	static function vacant(windows bool) returns Child
@@ -152,7 +152,7 @@ type Child
 	end 'vacant'
 
 	// started is a child that has not run, started at an instant of the machine's clock.
-	static function started(pid ir.Word, consumes row String, consumes argv ast.StringList, working Count, consumes environment MachineEnvironment, input InputKind, consumes inputBytes ByteArray, consumes streams Destinations, endsTree bool, spawnedAt ir.Word) returns Child
+	static function started(pid ir.Word, consumes row String, consumes argv ast.StringList, working Count, consumes environment MachineEnvironment, input InputKind, consumes inputBytes ByteArray, consumes streams Destinations, endsTree bool, spawnedAt Count) returns Child
 		return Child{pid: pid, phase: ChildPhase.spawned, row: row, argv: argv, working: working, environment: environment, input: input, inputBytes: inputBytes, output: (try streams.get(0) otherwise panic("interp: a child without an output")).clone(), errors: (try streams.get(1) otherwise panic("interp: a child without an error")).clone(), endsTree: endsTree, dumpGrace: 0, spawnedAt: spawnedAt, collector: 0, stopAt: noTimer, statusKind: resultExited, statusCode: 0, endedAt: 0, collectedAt: 0, userNanos: 0}
 	end 'started'
 end 'Child'
@@ -592,16 +592,10 @@ function blobHoldsTokens(blob ByteArray, argc Count) returns bool
 	return textsOfBlock(blob).count() == argc and (try blob.get(table.predecessor(blob.count())) otherwise panic("interp: a byte past a blob")) == 0
 end 'blobHoldsTokens'
 
-// stopOf is the instant a collect's deadline of ms milliseconds, 0 for none, ends the child at, from now.
-function stopOf(vm Vm, ms Count) returns ir.Word
-	if ms == 0 then return noTimer
-	return try vm.clockNanos + sleepNanos(ms) otherwise panic("interp: a deadline past the end of the clock")
-end 'stopOf'
-
 // beginCollect asks for the end of a child and parks the thread that runs until the instant it ends, which the scheduler arms
 // once the child has run (armCollector); the entry runs again then.
 function beginCollect(mutates vm Vm, row Count, ms Count)
-	let stop = stopOf(vm, ms: ms)
+	let stop = deadlineAfter(vm, ms: ms)
 	vm.children.childAt(row).phase = ChildPhase.collecting
 	vm.children.childAt(row).collector = vm.cur
 	vm.children.childAt(row).stopAt = stop

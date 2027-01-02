@@ -1,0 +1,32 @@
+// with: waiters
+// with: latches
+//> reply=1
+//> stopped
+function observe(latch Latch.handle)
+	var answer = try latch.until(1) otherwise panic("the latch is open")
+	if answer.wait(WaitDeadline.within(1)) then panic("nothing has arrived")
+	answer.requestCancel()
+	try latch.arrived() otherwise panic("the latch takes the arrival")
+	if not answer.wait(WaitDeadline.none) then panic("an unbounded reply wait expired")
+	let arrivals = try await answer otherwise panic("the reply was cancelled")
+	print("reply={arrivals}\n")
+	var watch = latch.stopped()
+	if watch.wait(WaitDeadline.within(1)) then panic("the latch has not stopped")
+	watch.requestCancel()
+	if watch.isComplete() then panic("a stop watch was detached")
+	latch.requestStop()
+	if not watch.wait(WaitDeadline.none) then panic("an unbounded stop wait expired")
+	await watch
+	print("stopped\n")
+end 'observe'
+
+function main() returns ExitCode
+	let latch = spawn Latch.create()
+	let observer = async observe(latch.handle)
+	observer.requestCancel()
+	await observer
+	latch.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

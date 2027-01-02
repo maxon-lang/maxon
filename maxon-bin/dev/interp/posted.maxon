@@ -148,19 +148,19 @@ end 'PostedWatches'
 type Timers
 	var pool as RowPool
 	var ended as BoolList
-	var whens as ir.WordList
-	var periods as ir.WordList
+	var whens as project.CountList
+	var periods as project.CountList
 	var armedRecords as project.CountList
 	var inFlights as project.CountList
 	var seqs as project.CountList
 	var heap as project.CountList
 	var heapPlaces as project.CountList
 	var arms as Count
-	var next as ir.Word
+	var next as Count
 	var armedCount as Count
 
 	static function new() returns Timers
-		var t = Timers{pool: RowPool.new(), ended: BoolList.create(0), whens: ir.WordList.create(0), periods: ir.WordList.create(0), armedRecords: project.CountList.create(0), inFlights: project.CountList.create(0), seqs: project.CountList.create(0), heap: project.CountList.create(0), heapPlaces: project.CountList.create(0), arms: 0, next: noTimer, armedCount: 0}
+		var t = Timers{pool: RowPool.new(), ended: BoolList.create(0), whens: project.CountList.create(0), periods: project.CountList.create(0), armedRecords: project.CountList.create(0), inFlights: project.CountList.create(0), seqs: project.CountList.create(0), heap: project.CountList.create(0), heapPlaces: project.CountList.create(0), arms: 0, next: noTimer, armedCount: 0}
 		t.heap.push(0)
 		t.writeRow(PutRow.row, id: 0)
 		return t
@@ -175,8 +175,8 @@ type Timers
 
 	function writeRow(mutates self, row Row, id Count) uses Row where Row implements RowWrite
 		row.flag(ended, at: id, value: false)
-		row.number(whens, at: id, value: 0)
-		row.number(periods, at: id, value: 0)
+		row.count(whens, at: id, value: 0)
+		row.count(periods, at: id, value: 0)
 		row.count(armedRecords, at: id, value: 0)
 		row.count(inFlights, at: id, value: 0)
 		row.count(seqs, at: id, value: 0)
@@ -193,12 +193,12 @@ type Timers
 		return try ended.get(t) otherwise panic("interp: no timer {t}")
 	end 'hasEnded'
 
-	function when(t Count) returns ir.Word
+	function when(t Count) returns Count
 		return try whens.get(t) otherwise panic("interp: no timer {t}")
 	end 'when'
 
 	// setWhen arms timer t anew at at: it takes the last place in the order of the arms, and moves on the heap while it is on it.
-	function setWhen(mutates self, t Count, at ir.Word)
+	function setWhen(mutates self, t Count, at Count)
 		try whens.set(t, value: at) otherwise panic("interp: no timer {t}")
 		arms = table.successor(arms)
 		try seqs.set(t, value: arms) otherwise panic("interp: no timer {t}")
@@ -207,11 +207,11 @@ type Timers
 		if place != 0 then self.reseat(place)
 	end 'setWhen'
 
-	function period(t Count) returns ir.Word
+	function period(t Count) returns Count
 		return try periods.get(t) otherwise panic("interp: no timer {t}")
 	end 'period'
 
-	function setPeriod(mutates self, t Count, period ir.Word)
+	function setPeriod(mutates self, t Count, period Count)
 		try periods.set(t, value: period) otherwise panic("interp: no timer {t}")
 	end 'setPeriod'
 
@@ -228,12 +228,12 @@ type Timers
 	end 'setInFlight'
 
 	// lowerNext makes next no later than at.
-	function lowerNext(mutates self, at ir.Word)
-		if next == noTimer or at < next then next = at
+	function lowerNext(mutates self, at Count)
+		if at < next then next = at
 	end 'lowerNext'
 
 	// arm arms timer t with record at at.
-	function arm(mutates self, t Count, record Count, at ir.Word)
+	function arm(mutates self, t Count, record Count, at Count)
 		if self.armed(t) == 0 then armedCount = table.successor(armedCount)
 		try armedRecords.set(t, value: record) otherwise panic("interp: no timer {t}")
 		self.setWhen(t, at: at)
@@ -249,7 +249,7 @@ type Timers
 
 	// takeDue takes the armed timers due at now off the heap, in the order they are due, those due at once in the order of
 	// their arms; next becomes the earliest of those left.
-	function takeDue(mutates self, now ir.Word) returns project.CountList
+	function takeDue(mutates self, now Count) returns project.CountList
 		var due = project.CountList.create(0)
 		while self.heap.count() > 1 and self.when(self.top()) <= now 'due'
 			let t = self.top()
@@ -261,7 +261,7 @@ type Timers
 	end 'takeDue'
 
 	// earliest is when the earliest armed timer is due, or noTimer, which next becomes.
-	function earliest(mutates self) returns ir.Word
+	function earliest(mutates self) returns Count
 		var at = noTimer
 		if self.heap.count() > 1 then at = self.when(self.top())
 		next = at
@@ -363,17 +363,23 @@ end 'Timers'
 
 // timerGrid is the next tick of a periodic timer whose last tick was at last: the first of last plus a whole number of periods
 // that is past now, or now for a period of 0 (runtime/timers.maxon's timerGrid).
-function timerGrid(last ir.Word, period ir.Word, now ir.Word) returns ir.Word
+function timerGrid(last Count, period Count, now Count) returns Count
 	if period == 0 then return now
-	let late = (try now - last otherwise panic("interp: a tick past the clock")) if now > last else 0
-	let skipped = late - late mod period
-	return try last + skipped + period otherwise panic("interp: a timer past the end of the clock")
+	let late = now - last if now > last else 0
+	let skipped = try late - late mod period otherwise panic("interp: a remainder past the elapsed time")
+	let tick = try last + skipped otherwise panic("interp: a skipped tick past the clock")
+	return clockAfter(tick, by: period)
 end 'timerGrid'
 
 // timerDue is when a timer of a number of milliseconds from now is due.
-function timerDue(vm Vm, ms Count) returns ir.Word
-	return try vm.clockNanos + sleepNanos(ms) otherwise panic("interp: a timer past the end of the clock")
+function timerDue(vm Vm, ms Count) returns Count
+	return clockAfter(vm.clockNanos, by: sleepNanos(ms))
 end 'timerDue'
+
+function deadlineAfter(vm Vm, ms Count) returns Count
+	if ms == 0 then return noTimer
+	return timerDue(vm, ms: ms)
+end 'deadlineAfter'
 
 // makePosted is a `when` that gives its record: the record of a posted message to its service, which is not
 // queued, and which takes its count on the service at rt.service.postedNew.
@@ -593,7 +599,7 @@ end 'listArmed'
 // armed with dropped, as is a fire queued and not started; or, on its grid, at its next tick past due, now, with the period
 // it has, where a timer that holds a record, armed or fired and queued, keeps it and the record given is dropped, since a
 // ticker has one message outstanding at most (runtime/timers.maxon's timerArm).
-function timerArm(mutates vm Vm, t Count, record Count, due ir.Word, period ir.Word, onGrid bool)
+function timerArm(mutates vm Vm, t Count, record Count, due Count, period Count, onGrid bool)
 	vm.posted.set(record, bit: postedOnTimerBit)
 	vm.posted.setTimer(record, timer: t)
 	if not listArmed(vm, record: record) 'ended'

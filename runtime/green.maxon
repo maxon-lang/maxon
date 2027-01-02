@@ -233,10 +233,11 @@ end 'goyield'
 	end 'greenWait'
 #endif
 
-// A waiter word may name a selector, the record of an await or an awaitAny that waits (Go's select, whose one sudog every
-// case shares), tagged with selectorTag, and so may the cancel word of the coroutine that waits: a box's address is a
-// multiple of a word, and greenFinished, cancelled and noGreen are no tagged address.
+// A waiter, a cancel word and a timer may name the same selector, tagged with selectorTag. Boxes and semaphore
+// words are aligned, and greenFinished, cancelled and noGreen are no tagged address.
 let selectorTag = 1 as Count
+
+let selectorExpired = 2 as Count
 
 // noneFinished is what completedIn gives when no promise of the array has finished: no index, since an array's length
 // is below it.
@@ -250,8 +251,8 @@ function isSelector(waiter __Address) returns bool
 end 'isSelector'
 
 // wakeWaiter is what a finish does for the waiter it exchanged greenFinished for, and a cancel for the selector it exchanged
-// cancelled for (asyncCancel): a green thread is readied, and a selector's green thread is, by the finish or the cancel that
-// claims it first (Go's selectDone, which a case's wake claims before its goready); each then lets the selector go.
+// cancelled for (asyncCancel). Go's waitq.dequeue (chan.go) claims g.selectDone. A wake here can outlive the park,
+// since no channel lock holds the waiter back, so each park has its own claim.
 function wakeWaiter(context __Address, waiter __Address, finishingStrand __Address = __Raw.nullAddress())
 	if waiter == __Raw.nullAddress() then return
 	if isSelector(waiter) 'selector'
@@ -275,7 +276,7 @@ function releaseSelector(selector __Address)
 end 'releaseSelector'
 
 #if not os(Wasi)
-	// selectPromises is Go's selectgo for an await or an awaitAny that found no promise finished: the running green thread g
+	// selectPromises is Go's selectgo (select.go) for a wait that found no promise finished: the running green thread g
 	// parks, registered through one selector as the waiter of each promise it waits on, an awaitAny's array's or the one of an
 	// await (onePromise), and where cancellable in its own cancel word too, a case that its cancel (asyncCancel) wakes as a
 	// finish wakes a promise's, as Go's select on a context's Done channel has it. The first wake claims the selector and readies
@@ -284,13 +285,17 @@ end 'releaseSelector'
 	// promise that another waits for is a broken invariant, since only its owner awaits it. The park's reason says what the
 	// wait is (awaitsWaitReason, awaitsAnyWaitReason or dropsWaitReason), and its subject is the promise of an await or a drop
 	// and the selector of an awaitAny, whose array lists the promises in the order the report of a deadlock names them.
-	function selectPromises(g Count, array Count, promise Count, cancellable bool, reason Count)
+	function selectPromises(g Count, array Count, promise Count, cancellable bool, reason Count, deadline Count = eventNoDeadline) returns bool
 		let selector = allocUncounted(selectorBytes)
 		__Raw.storeWord(__Raw.addressBits(selector), offset: selectorGreenOffset, value: g)
 		__Raw.storeWord(__Raw.addressBits(selector), offset: selectorDoneOffset, value: unset)
 		__Raw.storeWord(__Raw.addressBits(selector), offset: selectorRefsOffset, value: 1)
 		__Raw.storeWord(__Raw.addressBits(selector), offset: selectorArrayOffset, value: array)
 		let tagged = __Raw.wrappingAdd(__Raw.addressBits(selector), right: selectorTag)
+		if deadline != eventNoDeadline 'timed'
+			__Raw.storeWord(g, offset: greenTimedWaitOffset, value: tagged)
+			_ = greenTimerArm(__Raw.threadContextRecord(), g: __Raw.addressFromBits(g), due: deadline, checkCancel: false)
+		end 'timed'
 		var early = cancellable and not registerSelector(g, offset: greenCancelOffset, tagged: tagged, ended: cancelled)
 		let n = awaitedCount(__Raw.addressFromBits(array))
 		for i in 0 upto n 'register'
@@ -310,7 +315,14 @@ end 'releaseSelector'
 			if p != __Raw.nullAddress() then deregisterSelector(__Raw.addressBits(p), offset: greenWaiterOffset, tagged: tagged)
 		end 'deregister'
 		if cancellable then deregisterSelector(g, offset: greenCancelOffset, tagged: tagged)
+		var expired = false
+		if deadline != eventNoDeadline 'clear'
+			// The timer borrows our reference until the clear has taken its lock.
+			greenTimerClear(__Raw.addressFromBits(g))
+			expired = __Raw.loadAcquireAt(selector, offset: selectorDoneOffset) == selectorExpired
+		end 'clear'
 		releaseSelector(selector)
+		return expired
 	end 'selectPromises'
 
 	// registerSelector makes a tagged selector the waiter in the word at offset of a record, a promise's waiter word or a

@@ -1,0 +1,77 @@
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// model-target: x64-windows
+//> a finish beat a claimed deadline, a cancel kept the deadline, a timeout left the promise
+
+let farMs = 3600000 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let reply = replyNew(noService, body: noBehaviour)
+	let held = startWait(reply)
+	// The deadline owns the wake, but the waiter cannot inspect the promise until the reply has failed.
+	holdGreen(scheduler, g: held, held: true)
+	expireWait(held)
+	awaitGreenHeld(held)
+	replyGive(__Raw.addressFromBits(reply), value: 0, error: replyStoppedError)
+	holdGreen(scheduler, g: held, held: false)
+	if greenAwait(held) != set then panic("the deadline hid a completed reply")
+	asyncWait(reply)
+	if asyncError(reply) != replyStoppedError then panic("the wait lost the failure")
+	_ = asyncTake(reply)
+	testTimeout(true)
+	testTimeout(false)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	print("a finish beat a claimed deadline, a cancel kept the deadline, a timeout left the promise\n")
+	return 0
+end 'main'
+
+function testTimeout(cancel bool)
+	// Only this caller can start the child, so neither wait can finish early.
+	let child = greenSpawn(__Raw.codeAddress("lateChild"))
+	let waiter = startWait(child)
+	if cancel 'cancel'
+		let deadline = __Raw.loadAcquire(waiter, offset: greenWhenOffset)
+		asyncRequestCancel(waiter)
+		awaitParked(waiter)
+		if not isCancelled(__Raw.addressFromBits(child)) then panic("the wait did not pass on cancellation")
+		if __Raw.loadAcquire(waiter, offset: greenWhenOffset) != deadline then panic("cancellation changed the deadline")
+	end 'cancel'
+	expireWait(waiter)
+	if greenAwait(waiter) != unset then panic("the wait reported an unfinished child")
+	if __Raw.loadAcquire(child, offset: greenWaiterOffset) != noGreen then panic("the child kept the waiter")
+	if isCancelled(__Raw.addressFromBits(child)) != cancel then panic("timeout changed the child's cancellation")
+	let again = startWait(child)
+	greenReady(__Raw.addressFromBits(child))
+	if greenAwait(again) != set then panic("the second wait lost the finish")
+	if asyncAwait(child) != set then panic("the wait lost the result")
+end 'testTimeout'
+
+function startWait(promise Count) returns Count
+	let waiter = greenSpawn(__Raw.codeAddress("waitForPromise"))
+	greenSetArgument(waiter, index: 0, value: promise)
+	greenReady(__Raw.addressFromBits(waiter))
+	awaitParked(waiter)
+	return waiter
+end 'startWait'
+
+function expireWait(waiter Count)
+	let g = __Raw.addressFromBits(waiter)
+	lockEntry(g)
+	if __Raw.loadWordAt(g, offset: greenWhenOffset) == noTimer then panic("the wait armed no timer")
+	greenTimerMove(schedulerOfThread(), g: g, due: nanotime(__Raw.threadContextRecord()))
+end 'expireWait'
+
+function waitForPromise(g Count) returns Count
+	let done = asyncWaitFor(greenArgument(g, index: 0), deadlineMs: farMs)
+	if __Raw.loadAcquire(g, offset: greenWhenOffset) != noTimer then panic("a promise wait left a live timer")
+	if __Raw.loadWord(g, offset: greenTimedWaitOffset) != noGreen then panic("a promise wait left its timer's selector")
+	if isSelector(__Raw.loadAddressAcquire(__Raw.addressFromBits(g), offset: greenCancelOffset)) then panic("a promise wait left its cancel selector")
+	return set if done else unset
+end 'waitForPromise'
+
+function lateChild(g Count) returns Count
+	if __Raw.loadWord(g, offset: greenUnwantedOffset) != unset then panic("a wait consumed its promise")
+	return set
+end 'lateChild'

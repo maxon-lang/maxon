@@ -1,13 +1,13 @@
 // ListedTimers is the store of the armed timers as a list in the order of their arms, swept by a scan: the order in which Timers makes timers due is the one
 // that this holds it to, whatever Timers keeps them in.
 type ListedTimers
-	var whens as ir.WordList
+	var whens as project.CountList
 	var armedRecords as project.CountList
 	var list as project.CountList
-	var next as ir.Word
+	var next as Count
 
 	static function new(timers Count) returns ListedTimers
-		var t = ListedTimers{whens: ir.WordList.create(0), armedRecords: project.CountList.create(0), list: project.CountList.create(0), next: noTimer}
+		var t = ListedTimers{whens: project.CountList.create(0), armedRecords: project.CountList.create(0), list: project.CountList.create(0), next: noTimer}
 		while t.whens.count() <= timers 'rows'
 			t.whens.push(0)
 			t.armedRecords.push(0)
@@ -15,7 +15,7 @@ type ListedTimers
 		return t
 	end 'new'
 
-	function when(t Count) returns ir.Word
+	function when(t Count) returns Count
 		return try whens.get(t) otherwise panic("timers: no timer {t}")
 	end 'when'
 
@@ -23,13 +23,13 @@ type ListedTimers
 		return try armedRecords.get(t) otherwise panic("timers: no timer {t}")
 	end 'armed'
 
-	function setWhen(mutates self, t Count, at ir.Word)
+	function setWhen(mutates self, t Count, at Count)
 		try whens.set(t, value: at) otherwise panic("timers: no timer {t}")
 		if takeOut(list, value: t) then list.push(t)
 		if next == noTimer or at < next then next = at
 	end 'setWhen'
 
-	function arm(mutates self, t Count, record Count, at ir.Word)
+	function arm(mutates self, t Count, record Count, at Count)
 		try armedRecords.set(t, value: record) otherwise panic("timers: no timer {t}")
 		_ = takeOut(list, value: t)
 		list.push(t)
@@ -40,7 +40,7 @@ type ListedTimers
 		try armedRecords.set(t, value: 0) otherwise panic("timers: no timer {t}")
 	end 'disarm'
 
-	function takeDue(mutates self, now ir.Word) returns project.CountList
+	function takeDue(mutates self, now Count) returns project.CountList
 		var due = project.CountList.create(0)
 		var kept = project.CountList.create(0)
 		var earliest = noTimer
@@ -69,7 +69,7 @@ type ListedTimers
 		return sorted
 	end 'takeDue'
 
-	function earliest(mutates self) returns ir.Word
+	function earliest(mutates self) returns Count
 		var at = noTimer
 		for t in list 'timers'
 			if self.armed(t) != 0 and (at == noTimer or self.when(t) < at) then at = self.when(t)
@@ -111,11 +111,11 @@ test 'timers come due in the order that a swept list gives'
 		if timers.add() != table.successor(i) then panic("timers: a new timer is not the next row")
 	end 'make'
 	var rng = Rng.new(7)
-	var now = 0 as ir.Word
+	var now = maxCount / 2
 	for step in 0 upto 6000 'steps'
 		let t = table.successor(rng.intN(timerCount))
 		let choice = rng.intN(10)
-		let at = (try now + (rng.intN(6) as ir.Word) otherwise panic("timers: a time past a word"))
+		let at = (try now + rng.intN(6) otherwise panic("timers: a time past a word"))
 		if choice < 5 'arm'
 			timers.arm(t, record: table.successor(step), at: at)
 			listed.arm(t, record: table.successor(step), at: at)
@@ -132,7 +132,7 @@ test 'timers come due in the order that a swept list gives'
 		end 'move' else if choice == 7 'earliest'
 			if timers.earliest() != listed.earliest() then panic("step {step}: the earliest timer is due at another time")
 		end 'earliest' else 'sweep'
-			now = try now + (rng.intN(3) as ir.Word) otherwise panic("timers: a time past a word")
+			now = try now + rng.intN(3) otherwise panic("timers: a time past a word")
 			if listed.next != noTimer and listed.next <= now 'due'
 				expectSameDue(step, got: timers.takeDue(now), wanted: listed.takeDue(now))
 			end 'due'
