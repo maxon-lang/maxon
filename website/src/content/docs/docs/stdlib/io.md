@@ -3071,7 +3071,35 @@ pages of its own, and a holder that has it only through a borrow adds to it.
 | `noteRefused(address DebuggeeAddress, count DebuggeeByteCount)` | — | — | A read of `count` bytes at `address` that was refused; nothing is kept outside `begin` and `taken`. |
 | `taken()` | `JournalReads` | `ReadJournalError` | The reads noted since `begin`, in their order, after which nothing is kept until the next `begin`: `overflowed` where more was noted than the journal holds, `notKept` where the system refused its pages. |
 
-`JournalRead` is `read(address, bytes)` or `refused(address, count)`, and `JournalReads` an array of them.
+### JournalRead
+
+```maxon
+union JournalRead
+	read(address DebuggeeAddress, bytes ByteArray)
+	refused(address DebuggeeAddress, count DebuggeeByteCount)
+end 'JournalRead'
+```
+
+One read that a `ReadJournal` holds: `read` (the bytes it gave) or `refused` (how many bytes it asked for).
+
+### JournalReads
+
+```maxon
+typealias JournalReads = Array with JournalRead
+```
+
+The reads that `ReadJournal.taken` gives, in the order they were made.
+
+### ReadJournalError
+
+```maxon
+enum ReadJournalError implements Error
+	notKept
+	overflowed
+end 'ReadJournalError'
+```
+
+Why a `ReadJournal` has no reads to give: `notKept` (the system refused its pages) or `overflowed` (more was noted than it holds).
 
 ### DebugPort
 
