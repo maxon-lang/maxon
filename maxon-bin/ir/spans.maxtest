@@ -123,7 +123,7 @@ test 'carryLocals preserves piece and remaps body depth reg slot and block'
 	let carriedVal = caller.debugAt(table.successor(before))
 	if carriedVal.kind != DebugKind.debugValue then panic("carried value has wrong kind")
 	if carriedVal.binding != before then panic("carried value binding is {carriedVal.binding}, not {before}")
-	if carriedVal.reg != regOf(11) then panic("carried value reg is %{carriedVal.reg}, not %11")
+	if carriedVal.reg.required() != regOf(11) then panic("carried value reg is %{carriedVal.reg.required()}, not %11")
 	if carriedVal.slot != 3 then panic("carried value slot is {carriedVal.slot}, not 3")
 	if carriedVal.block != 5 then panic("carried value block is b{carriedVal.block}, not b5")
 	if carriedVal.offset != 1 then panic("carried value offset is {carriedVal.offset}, not 1")
@@ -139,8 +139,8 @@ test 'carryLocals gives the second name of a parameter by reference the copy s f
 	var caller = keptFunction(1)
 	_ = declaredLocal(caller, name: "own", slot: noBinding)
 	var callee = keptFunction(2)
-	let calleeFirst = passedAddress(callee, name: "passed", r: noReg, offset: 0)
-	_ = passedField(callee, first: calleeFirst, offset: wordBytes, r: noReg, before: 0)
+	let calleeFirst = declaredLocal(callee, name: "passed", slot: noBinding, byRef: true)
+	_ = declaredField(callee, first: calleeFirst, offset: wordBytes)
 	let rel = Relocation.make(RegList.create(0), blocks: BlockIDList.create(0), args: 0, cases: 0, slots: 0, bodies: 0, frameBoxes: 0, strings: 0, types: 0, callees: 0, places: 0, datums: Array.create(0), tables: Array.create(0))
 	let first = caller.debug.count()
 	var places = AnchorMoves.new()
@@ -149,13 +149,27 @@ test 'carryLocals gives the second name of a parameter by reference the copy s f
 	if second.binding != first or second.piece != wordBytes or not second.byRef then panic("the second name is of entry {second.binding}, {second.piece} bytes past, not of {first}")
 end 'carryLocals gives the second name of a parameter by reference the copy s first one'
 
-test 'carryLocals gives a parameter the argument at the copy s entry'
-	var callee = keptFunction(2)
-	callee.blocks.push(Block.make(0, endAt: 0, params: 0, paramCount: 0, term: newRet(noReg), origin: originOfBlock(0)))
+function returnFirstParameter(mutates f IrFunction) returns Reg
+	let first = f.newReg(IrKind.kindScalar)
+	f.instrs.push(newLoadParam(first, param: 0))
+	f.blocks.push(Block.make(0, endAt: f.instrs.count(), params: 0, paramCount: 0, term: newRet(first), origin: originOfBlock(0)))
+	return first
+end 'returnFirstParameter'
+
+function parameterCallee(decl ast.FuncID, byRef bool) returns IrFunction
+	var callee = keptFunction(decl)
 	for name in ["changed", "given"] 'params'
-		var local = DebugEntry.local(name.clone(), ty: ast.noType, param: callee.debug.count(), slot: noBinding, byRef: true, body: ownBody)
-		callee.debug.push(local)
+		callee.debug.push(DebugEntry.local(name.clone(), ty: ast.noType, param: callee.debug.count(), slot: noBinding, byRef: byRef, body: ownBody))
 	end 'params'
+	callee.paramCount = callee.debug.count()
+	let first = returnFirstParameter(callee)
+	let result = retValue(callee.blockAt(0).term)
+	if result != first or regIndex(result) >= callee.regs.count() then panic("the callee does not return its first parameter")
+	return callee
+end 'parameterCallee'
+
+test 'carryLocals gives a parameter the argument at the copy s entry'
+	let callee = parameterCallee(2, byRef: true)
 	var caller = keptFunction(1)
 	let rel = Relocation.make(RegList.create(0), blocks: BlockIDList from [blockOf(0)], args: 0, cases: 0, slots: 0, bodies: 0, frameBoxes: 0, strings: 0, types: 0, callees: 0, places: 0, datums: Array.create(0), tables: Array.create(0))
 	var places = AnchorMoves.new()
@@ -165,20 +179,16 @@ test 'carryLocals gives a parameter the argument at the copy s entry'
 	var text = ""
 	for i in 0 upto caller.debug.count() 'entries'
 		let e = caller.debugAt(i)
-		if e.anchored() then text = "{text}{caller.debugAt(e.binding).name} %{e.reg};"
+		if e.anchored() then text = "{text}{caller.debugAt(e.binding).name} %{e.reg.required()};"
 	end 'entries'
 	if text != "changed %4;given %5;" then panic("the copy's entry says '{text}'")
 end 'carryLocals gives a parameter the argument at the copy s entry'
 
 // A variable whose word the call lends has what the copy gives its parameter, which is no value where the parameter is in the copy's slot.
 test 'carryLocals gives a lent variable each value of the parameter it is lent for'
-	var callee = keptFunction(3)
-	callee.blocks.push(Block.make(0, endAt: 0, params: 0, paramCount: 0, term: newRet(noReg), origin: originOfBlock(0)))
-	for name in ["changed", "given"] 'params'
-		callee.debug.push(DebugEntry.local(name.clone(), ty: ast.noType, param: callee.debug.count(), slot: noBinding, byRef: false, body: ownBody))
-	end 'params'
-	callee.debug.push(DebugEntry.value(0, reg: regOf(0), block: 0, offset: 0))
-	callee.debug.push(DebugEntry.value(1, reg: noReg, block: 0, offset: 0))
+	var callee = parameterCallee(3, byRef: false)
+	callee.debug.push(DebugEntry.value(0, reg: retValue(callee.blockAt(0).term), block: 0, offset: 0))
+	callee.debug.push(DebugEntry.definition(1, reg: DebugRegister.absent, block: 0, offset: 0))
 	callee.debug.push(DebugEntry.lent(0, word: 0, block: 0, offset: 0))
 	var caller = keptFunction(4)
 	let level = declaredLocal(caller, name: "level", slot: noBinding)
@@ -191,7 +201,7 @@ test 'carryLocals gives a lent variable each value of the parameter it is lent f
 	var text = ""
 	for i in 0 upto caller.debug.count() 'entries'
 		let e = caller.debugAt(i)
-		if e.anchored() and (e.binding == level or e.binding == rest) then text = "{text}{caller.debugAt(e.binding).name} {e.kind} %{e.reg};"
+		if e.anchored() and (e.binding == level or e.binding == rest) then text = "{text}{caller.debugAt(e.binding).name} {e.kind} {"%{e.reg.required()}" if e.reg.present() else "absent"};"
 	end 'entries'
-	if text != "level debugValue %3;rest debugEnd %{noReg};level debugLent %{noReg};" then panic("the lent variables are said '{text}'")
+	if text != "level debugValue %3;rest debugEnd absent;level debugLent absent;" then panic("the lent variables are said '{text}'")
 end 'carryLocals gives a lent variable each value of the parameter it is lent for'

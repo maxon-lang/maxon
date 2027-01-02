@@ -523,7 +523,7 @@ test 'a slot that stays is defined at its store where no slot is promoted'
 	if ssa.promoted != 0 then panic("{ssa.promoted} slots promoted, not 0")
 	for i in 0 upto f.debug.count() 'entries'
 		let entry = f.debugAt(i)
-		if entry.kind == ir.DebugKind.debugValue and entry.binding == 0 and entry.reg == ir.noReg and entry.block == 0 and entry.offset == store then return
+		if entry.kind == ir.DebugKind.debugValue and entry.binding == 0 and not entry.holdsRegister() and entry.block == 0 and entry.offset == store then return
 	end 'entries'
 	panic("the slot x stays in has no definition at its store")
 end 'a slot that stays is defined at its store where no slot is promoted'
@@ -531,7 +531,7 @@ end 'a slot that stays is defined at its store where no slot is promoted'
 test 'a promoted slot declared with no value has none from its declaration'
 	(var f, let slot) = slotLocalFunction("declared", paramCount: 0)
 	// Lowering defines a local declared with no value at its declaration, to its slot.
-	f.debug.push(ir.DebugEntry.value(0, reg: ir.noReg, block: 0, offset: 0))
+	f.debug.push(ir.DebugEntry.definition(0, reg: ir.DebugRegister.absent, block: 0, offset: 0))
 	let read = loadedSlot(f, slot: slot, kind: ir.IrKind.kindScalar)
 	endInOneBlock(f, ret: read)
 	var ssa = Ssa.new()
@@ -853,6 +853,21 @@ function threaded(mutates f ir.IrFunction) returns bool
 	return threader.thread(f)
 end 'threaded'
 
+test 'threading distinguishes a missing reload and an undecided merge from register zero'
+	let zero = ir.regOf(0)
+	if let r = try EdgeProof.exact.reloaded() 'unexpected'
+		panic("an edge without a reload names %{r}")
+	end 'unexpected'
+	let loaded = try EdgeProof.reload(zero).reloaded() otherwise panic("missing reload")
+	if loaded != zero then panic("the wrong register was reloaded")
+	let merge = ParameterMerge.pending.passing(zero).passing(zero)
+	let target = try merge.target() otherwise panic("a repeated register did not merge")
+	if target != zero then panic("a merge changed register zero")
+	if let r = try merge.passing(ir.regOf(1)).passing(zero).target() 'disagreed'
+		panic("conflicting edges merged into %{r}")
+	end 'disagreed'
+end 'threading distinguishes a missing reload and an undecided merge from register zero'
+
 // goesTo is whether an edge of block from's terminator enters block to.
 function goesTo(f ir.IrFunction, from ir.BlockID, to ir.BlockID) returns bool
 	var edges = ir.SuccessorVisitor.new()
@@ -1091,11 +1106,11 @@ test 'an edge threaded past a block takes the definitions anchored in it'
 	let side = ir.blockIndex(j.onTrue)
 	let defined = f.debugAt(held).clone()
 	if defined.kind != ir.DebugKind.debugValue or defined.binding != 0 then panic("anchors: the edge past the join took no definition of x")
-	if defined.reg == j.param or defined.reg == ir.noReg then panic("anchors: x is not what the edge passed for the join's parameter")
+	if not defined.holdsRegister() or defined.reg.required() == j.param then panic("anchors: x is not what the edge passed for the join's parameter")
 	if defined.block != side or defined.offset != f.blockAt(side).endAt - f.blockAt(side).first then panic("anchors: the definition is not at the end of the true side")
 	let carried = f.debugAt(held + 1).clone()
 	let entry = ir.blockIndex(j.entry)
-	if carried.kind != ir.DebugKind.debugValue or carried.binding != 0 or carried.reg != defined.reg then panic("anchors: the entry's edge past the true side does not define x as the true side did")
+	if carried.kind != ir.DebugKind.debugValue or carried.binding != 0 or carried.reg.required() != defined.reg.required() then panic("anchors: the entry's edge past the true side does not define x as the true side did")
 	if carried.block != entry or carried.edge != 0 then panic("anchors: x's definition is not on the entry's true edge alone")
 end 'an edge threaded past a block takes the definitions anchored in it'
 
@@ -1232,9 +1247,9 @@ function saidAt(f ir.IrFunction, block Count, param ir.Reg) returns String
 			text = "end"
 			continue 'entries'
 		end 'ended'
-		let place = table.itemAt(constants, at: ir.regIndex(e.reg))
+		let place = table.itemAt(constants, at: ir.regIndex(e.reg.required()))
 		if place == ir.notConstant 'register'
-			text = "param" if e.reg == param else "other"
+			text = "param" if e.reg.required() == param else "other"
 		end 'register' else 'constant'
 			text = "{ir.constValue(f.constantAt(place))}"
 		end 'constant'
@@ -1395,7 +1410,7 @@ test 'a definition in a chain the switch pass lowers is on each lowered edge tha
 			if entry.kind != ir.DebugKind.debugEnd then panic("chain: the arm of 1 and 2 takes v's definition, which the path of 1 never ran")
 			low = low + 1
 		end 'low' else 'ran'
-			if entry.kind != ir.DebugKind.debugValue or entry.reg != w then panic("chain: an edge only paths that ran v's definition take does not define v as w")
+			if entry.kind != ir.DebugKind.debugValue or entry.reg.required() != w then panic("chain: an edge only paths that ran v's definition take does not define v as w")
 			if given == w 'high'
 				high = high + 1
 			end 'high' else 'fallback'
@@ -1669,7 +1684,7 @@ test 'each copy of an unrolled body takes the definitions anchored in the body, 
 	for d in 0 upto f.debug.count() 'entries'
 		let entry = f.debugAt(d)
 		if entry.kind != ir.DebugKind.debugValue or entry.binding != 0 or entry.block == ir.noAnchor then continue 'entries'
-		if entry.reg != x then panic("unroll: v is defined to register {entry.reg}, not to x")
+		if entry.reg.required() != x then panic("unroll: v is defined to register {entry.reg.required()}, not to x")
 		let at = f.blockAt(entry.block).first + entry.offset
 		if at >= f.blockAt(entry.block).endAt or f.instrAt(at).op != ir.Opcode.opBin then panic("unroll: v's definition in block {entry.block} is not before the copy of the add it comes before in the body")
 		defined = defined + 1

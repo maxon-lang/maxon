@@ -128,20 +128,20 @@ end 'SwitchOut'
 
 // SwitchTest is what a block that ends in a branch on the equality of a register and a constant tests, and where it goes.
 type SwitchTest
-	export var valid as bool
 	export var value as ir.Reg
 	export var constant as ir.Word
 	export var yes as SwitchEdge
 	export var no as SwitchEdge
 
-	static function none() returns SwitchTest
-		return SwitchTest{valid: false, value: ir.noReg, constant: 0, yes: SwitchEdge.make(ir.noBlock, start: 0, count: 0), no: SwitchEdge.make(ir.noBlock, start: 0, count: 0)}
-	end 'none'
-
-	static function make(value ir.Reg, constant ir.Word, yes SwitchEdge, no SwitchEdge) returns SwitchTest
-		return SwitchTest{valid: true, value: value, constant: constant, yes: yes.clone(), no: no.clone()}
+	static function make(value ir.Reg, constant ir.Word, consumes yes SwitchEdge, consumes no SwitchEdge) returns SwitchTest
+		return SwitchTest{value: value, constant: constant, yes: yes, no: no}
 	end 'make'
 end 'SwitchTest'
+
+union SwitchLink
+	stops
+	tests(r ir.Reg)
+end 'SwitchLink'
 
 // SwitchYield is what an arm that only gives a constant is: the constant, and whether the arm's block returns it or jumps
 // with it, as the one argument of its edge, to the block join.
@@ -167,17 +167,12 @@ export type Switches
 	var definedAt as Array with Count
 	var isConst as Array with bool
 	var constant as ir.WordList
-	// By block: how many edges enter it, whether it is a pure test (a chain may pass through it), and whether a chain passes
-	// through it from another test.
+	// The test a chain may pass through in each block, before lowering changes any terminator.
 	var entries as Array with Count
-	var pure as Array with bool
+	var links as Array with SwitchLink
 	var inner as Array with bool
-	// By block: the register it tests plus 1 where it ends in a test of one against a constant, as it was before the pass
-	// changed any block, and 0 where it does not.
-	var testsReg as Array with Count
-	// The switch being lowered: the register, its arms, the registers the arms pass, the fallback, the cases and the arm each
+	// The switch being lowered: its arms, the registers the arms pass, the fallback, the cases and the arm each
 	// goes to (a number plus 1), the cases' places in the order of their values, and the runs they make.
-	var value as ir.Reg
 	var arms as SwitchEdges
 	var pool as ir.RegList
 	var fallback as SwitchEdge
@@ -243,7 +238,7 @@ export type Switches
 	export var work as Count
 
 	export static function new() returns Switches
-		return Switches{editor: Editor.new(), reads: Array.create(0), definedAt: Array.create(0), isConst: Array.create(0), constant: ir.WordList.create(0), entries: Array.create(0), pure: Array.create(0), inner: Array.create(0), testsReg: Array.create(0), value: ir.noReg, arms: SwitchEdges.create(0), pool: ir.RegList.create(0), fallback: SwitchEdge.make(ir.noBlock, start: 0, count: 0), caseValue: ir.WordList.create(0), caseArm: Array.create(0), order: Array.create(0), scratch: Array.create(0), runs: SwitchRuns.create(0), regs: ir.RegList.create(0), none: ir.RegList.create(0), before: 0, origin: ir.originUnmarked, counters: Array.create(0), caseCounted: Array.create(0), fallbackCounted: 0, rungs: Array.create(0), countersCopied: Array.create(0), chain: Array.create(0), anchors: ir.PastAnchors.new(), heldEntry: Array.create(0), heldSlot: Array.create(0), outs: Array.create(0), yieldBody: ir.noBlock, outcomeArm: Array.create(0), listed: Array.create(0), outcomesByArm: table.Csr.new(), outGroup: Array.create(0), outsByArm: table.Csr.new(), runRanFrom: Array.create(0), runEntry: 0, runNumber: 1, outRun: Array.create(0), runSettled: 0, leastCase: 0, chainOf: Array.create(0), casePlaces: table.IntMap.new(), casesMapped: 0, armByHash: table.IntMap.new(), armSameHash: Array.create(0), armsMapped: 0, listedArm: Array.create(0), work: 0}
+		return Switches{editor: Editor.new(), reads: Array.create(0), definedAt: Array.create(0), isConst: Array.create(0), constant: ir.WordList.create(0), entries: Array.create(0), links: Array.create(0), inner: Array.create(0), arms: SwitchEdges.create(0), pool: ir.RegList.create(0), fallback: SwitchEdge.make(ir.noBlock, start: 0, count: 0), caseValue: ir.WordList.create(0), caseArm: Array.create(0), order: Array.create(0), scratch: Array.create(0), runs: SwitchRuns.create(0), regs: ir.RegList.create(0), none: ir.RegList.create(0), before: 0, origin: ir.originUnmarked, counters: Array.create(0), caseCounted: Array.create(0), fallbackCounted: 0, rungs: Array.create(0), countersCopied: Array.create(0), chain: Array.create(0), anchors: ir.PastAnchors.new(), heldEntry: Array.create(0), heldSlot: Array.create(0), outs: Array.create(0), yieldBody: ir.noBlock, outcomeArm: Array.create(0), listed: Array.create(0), outcomesByArm: table.Csr.new(), outGroup: Array.create(0), outsByArm: table.Csr.new(), runRanFrom: Array.create(0), runEntry: 0, runNumber: 1, outRun: Array.create(0), runSettled: 0, leastCase: 0, chainOf: Array.create(0), casePlaces: table.IntMap.new(), casesMapped: 0, armByHash: table.IntMap.new(), armSameHash: Array.create(0), armsMapped: 0, listedArm: Array.create(0), work: 0}
 	end 'new'
 
 	// lower lowers the chains and the switches of f. f is in SSA form, and is left as the edit makes it, with no fold after:
@@ -257,29 +252,22 @@ export type Switches
 		let original = f.blocks.count()
 		for b in 0 upto original 'blocks'
 			if table.itemAt(inner, at: b) then continue 'blocks'
-			if not self.collect(f, head: b) then continue 'blocks'
+			let tested = try self.collect(f, head: b) otherwise continue 'blocks'
 			self.before = b
 			self.origin = f.blockAt(b).origin
 			if table.successor(b) < original then self.before = table.successor(b)
-			let tested = self.testOf(f, head: b)
+			let term = f.blockAt(b).term.clone()
 			if f.keepsSpans then self.holdEdges(f, head: b)
-			if self.lowerCases(f, head: b) 'lowered'
-				if tested != ir.noReg then self.dropTest(f, cond: tested)
+			if self.lowerCases(f, head: b, tested: tested) 'lowered'
+				if term.kind == ir.TermKind.termBranch then self.dropTest(f, cond: ir.branchCond(term))
 				if f.keepsSpans then self.carryChain(f, head: b)
-				if rungs.count() > 0 then self.emitCounts(f, head: b)
+				if rungs.count() > 0 then self.emitCounts(f, head: b, tested: tested)
 			end 'lowered' else if f.keepsSpans 'kept'
 				self.releaseEdges(f)
 			end 'kept'
 		end 'blocks'
 		editor.finish(f)
 	end 'lower'
-
-	// testOf is the register that the branch ending block head is on, and ir.noReg where the block ends in anything else.
-	function testOf(f ir.IrFunction, head Count) returns ir.Reg
-		let t = f.blockAt(head).term.clone()
-		if t.kind != ir.TermKind.termBranch then return ir.noReg
-		return ir.branchCond(t)
-	end 'testOf'
 
 	// dropTest removes the comparison that made cond, the register the branch of a block that was lowered was on, and the
 	// constants that only it read: nothing reads them once the block ends in the lowered code.
@@ -309,7 +297,6 @@ export type Switches
 		table.resetCounts(chainOf, n: f.instrs.count())
 		ir.resetFlags(isConst, n: nRegs)
 		table.resetCounts(entries, n: nBlocks)
-		ir.resetFlags(pure, n: nBlocks)
 		ir.resetFlags(inner, n: nBlocks)
 		while constant.count() < nRegs 'grow'
 			constant.push(0)
@@ -318,7 +305,7 @@ export type Switches
 			let block = f.blockAt(b)
 			for k in block.first upto block.endAt 'instrs'
 				let x = f.instrAt(k)
-				if x.dst != ir.noReg then table.setItemAt(definedAt, at: ir.regIndex(x.dst), value: table.successor(k))
+				if ir.hasResult(x) then table.setItemAt(definedAt, at: ir.regIndex(x.dst), value: table.successor(k))
 				if x.op == ir.Opcode.opConst 'const'
 					table.setItemAt(isConst, at: ir.regIndex(x.dst), value: true)
 					table.setItemAt(constant, at: ir.regIndex(x.dst), value: ir.constValue(x))
@@ -335,17 +322,18 @@ export type Switches
 			ir.visitBlock(editor.edges, f: f, b: b)
 			self.enterEdges()
 		end 'blocks'
-		for b in 0 upto nBlocks 'pure'
-			table.setItemAt(pure, at: b, value: self.isPure(f, b: b))
-		end 'pure'
-		table.resetCounts(testsReg, n: nBlocks)
+		links.clear()
 		for b in 0 upto nBlocks 'tested'
-			let t = self.parseTest(f, b: b)
-			if t.valid then table.setItemAt(testsReg, at: b, value: table.successor(ir.regIndex(t.value)))
+			let t = try self.parseTest(f, b: b) otherwise 'untested'
+				links.push(SwitchLink.stops)
+				continue 'tested'
+			end 'untested'
+			let link = SwitchLink.tests(t.value) if self.isPure(f, b: b) else SwitchLink.stops
+			links.push(link)
 		end 'tested'
 		for b in 0 upto nBlocks 'inner'
-			let t = self.parseTest(f, b: b)
-			if t.valid and self.passesThrough(f, b: b, t: t) then table.setItemAt(inner, at: ir.blockIndex(t.no.target), value: true)
+			let t = try self.parseTest(f, b: b) otherwise continue 'inner'
+			if self.passesThrough(b, t: t) then table.setItemAt(inner, at: ir.blockIndex(t.no.target), value: true)
 		end 'inner'
 	end 'facts'
 
@@ -366,6 +354,17 @@ export type Switches
 		table.countUp(entries, at: ir.blockIndex(target))
 	end 'enter'
 
+	function lastComparison(f ir.IrFunction, b Count) returns (ir.Reg, ir.Reg) throws Miss
+		let block = f.blockAt(b)
+		var k = block.endAt
+		while k > block.first 'back'
+			k = table.predecessor(k)
+			let x = f.instrAt(k)
+			if x.op == ir.Opcode.opCmp then return (ir.cmpLeft(x), ir.cmpRight(x))
+		end 'back'
+		throw Miss.notFound
+	end 'lastComparison'
+
 	// isPure is whether block b holds nothing but constants, counters and one comparison for equality, which the branch that
 	// ends it is on, and no register it defines is read but by them: a chain may pass through such a block, since no edge
 	// goes to it once the chain is lowered, and its counters go with the paths that ran past it (emitCounts).
@@ -373,15 +372,7 @@ export type Switches
 		let block = f.blockAt(b)
 		if block.paramCount != 0 or block.term.kind != ir.TermKind.termBranch then return false
 		var compares = 0 as Count
-		var left = ir.noReg
-		var right = ir.noReg
-		for k in block.first upto block.endAt 'instrs'
-			let x = f.instrAt(k)
-			if x.op == ir.Opcode.opCmp 'compared'
-				left = ir.cmpLeft(x)
-				right = ir.cmpRight(x)
-			end 'compared'
-		end 'instrs'
+		let (left, right) = try self.lastComparison(f, b: b) otherwise return false
 		for k in block.first upto block.endAt 'instrs'
 			let x = f.instrAt(k)
 			if x.op == ir.Opcode.opConst 'const'
@@ -393,7 +384,7 @@ export type Switches
 				compares = table.successor(compares)
 			end 'compare' else if ir.isCounter(x) 'counter'
 				continue 'instrs'
-			end 'counter' else if removable(x) and x.dst != ir.noReg and table.itemAt(reads, at: ir.regIndex(x.dst)) == 0 'dead'
+			end 'counter' else if removable(x) and ir.hasResult(x) and table.itemAt(reads, at: ir.regIndex(x.dst)) == 0 'dead'
 				// Nothing reads it: it goes with the block, which the lowered chain leaves unreached.
 				continue 'instrs'
 			end 'dead' else 'other'
@@ -405,20 +396,20 @@ export type Switches
 
 	// parseTest is what block b tests, if it ends in a branch on the equality of a register of a scalar and a constant that
 	// a comparison in b makes.
-	function parseTest(f ir.IrFunction, b Count) returns SwitchTest
+	function parseTest(f ir.IrFunction, b Count) returns SwitchTest throws Miss
 		let block = f.blockAt(b)
 		let t = block.term.clone()
-		if t.kind != ir.TermKind.termBranch then return SwitchTest.none()
+		if t.kind != ir.TermKind.termBranch then throw Miss.notFound
 		let defined = table.itemAt(definedAt, at: ir.regIndex(ir.branchCond(t)))
-		if defined == 0 then return SwitchTest.none()
+		if defined == 0 then throw Miss.notFound
 		let k = defined - 1
-		if k < block.first or k >= block.endAt then return SwitchTest.none()
+		if k < block.first or k >= block.endAt then throw Miss.notFound
 		let x = f.instrAt(k)
-		if x.op != ir.Opcode.opCmp or ir.cmpOp(x) != ir.CmpOp.cmpEq then return SwitchTest.none()
+		if x.op != ir.Opcode.opCmp or ir.cmpOp(x) != ir.CmpOp.cmpEq then throw Miss.notFound
 		let left = ir.regIndex(ir.cmpLeft(x))
 		let right = ir.regIndex(ir.cmpRight(x))
-		var tested = ir.noReg
-		var against = 0 as ir.Word
+		var tested as ir.Reg
+		var against as ir.Word
 		if table.itemAt(isConst, at: right) and not table.itemAt(isConst, at: left) 'rightConst'
 			tested = ir.cmpLeft(x)
 			against = table.itemAt(constant, at: right)
@@ -426,9 +417,9 @@ export type Switches
 			tested = ir.cmpRight(x)
 			against = table.itemAt(constant, at: left)
 		end 'leftConst' else 'neither'
-			return SwitchTest.none()
+			throw Miss.notFound
 		end 'neither'
-		if kindOf(f, r: tested) != ir.IrKind.kindScalar then return SwitchTest.none()
+		if kindOf(f, r: tested) != ir.IrKind.kindScalar then throw Miss.notFound
 		let yes = SwitchEdge.make(ir.branchIfTrue(t), start: ir.branchTrueArgsStart(t), count: ir.branchTrueArgsCount(t))
 		let no = SwitchEdge.make(ir.branchIfFalse(t), start: ir.branchFalseArgsStart(t), count: ir.branchFalseArgsCount(t))
 		return SwitchTest.make(tested, constant: against, yes: yes, no: no)
@@ -436,15 +427,18 @@ export type Switches
 
 	// passesThrough is whether the false edge of the test t of block b goes to a pure block that nothing else enters, passing
 	// nothing, and that tests the register t does: where a chain goes on.
-	function passesThrough(f ir.IrFunction, b Count, t SwitchTest) returns bool
+	function passesThrough(b Count, t SwitchTest) returns bool
 		let next = ir.blockIndex(t.no.target)
-		if next == b or t.no.count != 0 or not table.itemAt(pure, at: next) or table.itemAt(entries, at: next) != 1 then return false
-		return table.itemAt(testsReg, at: next) == table.successor(ir.regIndex(t.value))
+		if next == b or t.no.count != 0 or table.itemAt(entries, at: next) != 1 then return false
+		return match table.itemAt(links, at: next) 'link'
+			stops gives false
+			tests(r) gives r == t.value
+		end 'link'
 	end 'passesThrough'
 
 	// collect reads the chain of tests that starts at block head, or the Switch that ends it, into the cases, the arms and the
-	// fallback, and gives whether it is one to lower: a Switch that is not indexed, or a chain of minChainTests tests or more.
-	function collect(mutates self, f ir.IrFunction, head Count) returns bool
+	// fallback, and gives the register they test for a non-indexed Switch or a chain of at least minChainTests tests.
+	function collect(mutates self, f ir.IrFunction, head Count) returns ir.Reg throws Miss
 		caseValue.clear()
 		caseArm.clear()
 		self.clearArms()
@@ -457,12 +451,11 @@ export type Switches
 		chain.clear()
 		outs.clear()
 		yieldBody = ir.noBlock
-		if f.blockAt(head).term.kind == ir.TermKind.termSwitch then return self.collectSwitch(f, head: head)
+		if f.blockAt(head).term.kind == ir.TermKind.termSwitch then return try self.collectSwitch(f, head: head)
 		var cur = head
-		var t = self.parseTest(f, b: cur)
-		if not t.valid then return false
-		value = t.value
-		while t.valid and t.value == value and not self.hasCase(t.constant) 'chain'
+		var t = try self.parseTest(f, b: cur)
+		let value = t.value
+		while t.value == value and not self.hasCase(t.constant) 'chain'
 			caseValue.push(t.constant)
 			chain.push(cur)
 			let arm = self.armOf(f, e: t.yes)
@@ -471,12 +464,13 @@ export type Switches
 			let kept = self.intern(f, e: t.no)
 			fallback = kept
 			fallbackCounted = counters.count()
-			if not self.passesThrough(f, b: cur, t: t) then break 'chain'
+			if not self.passesThrough(cur, t: t) then break 'chain'
 			cur = ir.blockIndex(t.no.target)
 			if editor.holdsCounter(f, b: cur) then counters.push(cur)
-			t = self.parseTest(f, b: cur)
+			t = try self.parseTest(f, b: cur) otherwise break 'chain'
 		end 'chain'
-		return caseValue.count() >= minChainTests
+		if caseValue.count() < minChainTests then throw Miss.notFound
+		return value
 	end 'collect'
 
 	// holdEdges holds the entries of head's debug list on one edge of its terminator alone on every path through head while
@@ -616,7 +610,7 @@ export type Switches
 			return
 		end 'statement'
 		let upTo = table.successor(hi)
-		let lost = self.lost(f, r: f.debugAt(i).reg, head: head)
+		let lost = f.debugAt(i).holdsRegister() and self.lost(f, r: f.debugAt(i).reg.required(), head: head)
 		if lo != hi 'range'
 			self.closeRun(f, head: head, endOffset: endOffset)
 			for o in 0 upto outs.count() 'outs'
@@ -645,7 +639,7 @@ export type Switches
 		if ran == 0 then return
 		let exact = ran == self.takers(kind, arm: arm, lo: 0, upTo: outcomeArm.count()) and not lost
 		if exact or not f.debugAt(i).marksStatements() then self.settleOut(f, o: o, head: head, endOffset: endOffset)
-		anchors.carry(f, i: i, block: block, offset: endOffset if block == head else 0, edge: slot, exact: exact, reg: f.debugAt(i).reg, joined: false)
+		anchors.carry(f, i: i, block: block, offset: endOffset if block == head else 0, edge: slot, exact: exact, reg: f.debugAt(i).reg.clone(), joined: false)
 	end 'carryTo'
 
 	// listRan adds the statement i, which the outcomes from lo on ran, to the run of them that no other entry to every out comes
@@ -683,7 +677,7 @@ export type Switches
 		let slot = table.itemAt(outs, at: o).slot
 		let offset = endOffset if block == head else 0
 		if ran == 1 'one'
-			anchors.carry(f, i: runEntry, block: block, offset: offset, edge: slot, exact: true, reg: ir.noReg, joined: false)
+			anchors.carry(f, i: runEntry, block: block, offset: offset, edge: slot, exact: true, reg: ir.DebugRegister.absent, joined: false)
 			return
 		end 'one'
 		let first = try f.chained.count() - runRanFrom.count() otherwise panic("opt: a run of more statements than are chained")
@@ -735,7 +729,6 @@ export type Switches
 	// lost is whether the instruction that defines r is one the lowered code no longer has: in a block of head's chain past
 	// head, or the test the lowering removed.
 	function lost(f ir.IrFunction, r ir.Reg, head Count) returns bool
-		if r == ir.noReg then return false
 		let defined = table.itemAt(definedAt, at: ir.regIndex(r))
 		if defined == 0 then return false
 		let k = table.predecessor(defined)
@@ -772,10 +765,9 @@ export type Switches
 	end 'hasCase'
 
 	// collectSwitch reads the Switch that ends block head into the cases, the arms and the fallback.
-	function collectSwitch(mutates self, f ir.IrFunction, head Count) returns bool
+	function collectSwitch(mutates self, f ir.IrFunction, head Count) returns ir.Reg throws Miss
 		let t = f.blockAt(head).term.clone()
-		if ir.switchIndexed(t) then return false
-		value = ir.switchValue(t)
+		if ir.switchIndexed(t) then throw Miss.notFound
 		let first = ir.switchCasesStart(t)
 		for i in 0 upto ir.switchCasesCount(t) 'cases'
 			let c = f.caseAt(sum(first, b: i))
@@ -785,7 +777,7 @@ export type Switches
 		end 'cases'
 		let kept = self.intern(f, e: SwitchEdge.make(ir.switchFallback(t), start: ir.switchFallbackArgsStart(t), count: ir.switchFallbackArgsCount(t)))
 		fallback = kept
-		return true
+		return ir.switchValue(t)
 	end 'collectSwitch'
 
 	// intern copies the registers an edge of f passes into the pool, and gives the edge as it is there.
@@ -868,10 +860,9 @@ export type Switches
 
 	// lowerCases lowers the switch that collect read, in block head, and gives whether it changed f: a chain of at most
 	// maxRangeRuns tests of one value each that nothing better serves is already the code the tests make, and is left as it is.
-	function lowerCases(mutates self, mutates f ir.IrFunction, head Count) returns bool
+	function lowerCases(mutates self, mutates f ir.IrFunction, head Count, tested ir.Reg) returns bool
 		self.sortCases()
 		self.makeRuns()
-		let tested = value
 		let fb = fallback.clone()
 		let r = runs.count()
 		if r >= minValueRuns and self.emitYielding(f, head: head, tested: tested, fb: fb) then return true
@@ -921,8 +912,7 @@ export type Switches
 	// emitCounts ends head, whose chain is lowered in the block that decides, with the way to the rung of each value. It takes the place
 	// of the cases and the arms, which carryChain reads. Its code is none that the program wrote, and holds the value where a build that
 	// counts nothing no longer does, so its origin keeps it out of E5001.
-	function emitCounts(mutates self, mutates f ir.IrFunction, head Count)
-		let tested = value
+	function emitCounts(mutates self, mutates f ir.IrFunction, head Count, tested ir.Reg)
 		self.origin = ir.originCount
 		f.blockAt(head).origin = origin
 		self.clearArms()
@@ -1017,7 +1007,8 @@ export type Switches
 		for run in runs 'runs'
 			covered = sum(covered, b: table.successor(distanceOf(run.lo, toward: run.hi)))
 		end 'runs'
-		var one = ir.noReg
+		// One arm covering the span would be one run, below the mask threshold. The first arm always tests a bit.
+		let one = editor.appendConst(f, b: cur, v: 1)
 		let each = self.armsOfRuns()
 		for a in 0 upto each.count() 'arms'
 			let arm = each.get(a)
@@ -1026,7 +1017,6 @@ export type Switches
 				self.jumpTo(f, block: cur, e: yes)
 				return
 			end 'last'
-			if one == ir.noReg then one = editor.appendConst(f, b: cur, v: 1)
 			var mask = 0 as SwitchMask
 			for run in runs 'runs'
 				if run.arm == arm 'own'

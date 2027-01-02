@@ -1323,16 +1323,15 @@ type ValueRanges
 			fact.compares(how, isUnsigned: clause.readsUnsigned, a: other if ofRight else r, b: r if ofRight else other)
 		end 'both' else 'one'
 			let word = sideEnd(clause.left, unsigned: clause.readsUnsigned, upper: false) if ofRight else sideEnd(clause.right, unsigned: clause.readsUnsigned, upper: true)
-			fact.comparesWord(how, isUnsigned: clause.readsUnsigned, r: r, word: word, registerOnRight: ofRight)
+			let given = isGivenSide(clause.left) if ofRight else isGivenSide(clause.right)
+			if not given 'half'
+				let start = 0 as ir.Word if clause.readsUnsigned else ir.minWord
+				// An end of the word says nothing.
+				if clause.above == 0 and (word == start if ofRight else word == greatestWord(clause.readsUnsigned)) then return
+			end 'half'
+			fact.comparesWord(how if given else ir.CmpOp.cmpLe, isUnsigned: clause.readsUnsigned, r: r, word: word, registerOnRight: ofRight)
 		end 'one'
 		fact.offset = clause.above
-		let given = isGivenSide(clause.left) if ofRight else isGivenSide(clause.right)
-		if (fact.leftKnown or fact.rightKnown) and not given 'half'
-			fact.op = ir.CmpOp.cmpLe
-			let start = 0 as ir.Word if clause.readsUnsigned else ir.minWord
-			// An end of the word says nothing.
-			if clause.above == 0 and (fact.leftValue == start if ofRight else fact.rightValue == greatestWord(clause.readsUnsigned)) then return
-		end 'half'
 		self.learn(f, holds: true, analysis: analysis)
 	end 'learnSide'
 
@@ -1347,24 +1346,32 @@ type ValueRanges
 	// learn is the one door that conditions enter by: from here on, fact holds, or fails where holds is false. Each of its
 	// registers that no constant gives gets a node here, which reads the node that the other had before.
 	function learn(mutates self, f ir.IrFunction, holds bool, analysis Analysis)
-		if not fact.leftKnown 'left'
-			if let word = try constantOf(f, defOf: analysis.flow.defs.instr, r: fact.left) 'constant'
-				fact.setLeft(word)
-			end 'constant'
-		end 'left'
-		if not fact.rightKnown 'right'
-			if let word = try constantOf(f, defOf: analysis.flow.defs.instr, r: fact.right) 'constant'
-				fact.setRight(word)
-			end 'constant'
-		end 'right'
 		let op = fact.op if holds else negatedCmp(fact.op)
-		let leftNode = noNode if fact.leftKnown else table.successor(self.latestOf(f, r: fact.left))
-		let rightNode = noNode if fact.rightKnown else table.successor(self.latestOf(f, r: fact.right))
+		settleFact(fact.left, f: f, analysis: analysis)
+		settleFact(fact.right, f: f, analysis: analysis)
+		var leftNode = noNode
+		var rightNode = noNode
+		if let r = try fact.left.source() 'leftNode'
+			leftNode = table.successor(self.latestOf(f, r: r))
+		end 'leftNode'
+		if let r = try fact.right.source() 'rightNode'
+			rightNode = table.successor(self.latestOf(f, r: r))
+		end 'rightNode'
 		if leftNode == rightNode then return
-		if leftNode != noNode then self.addFact(f, r: fact.left, op: op, other: rightNode, word: fact.rightValue, offset: fact.offset)
-		if rightNode != noNode then self.addFact(f, r: fact.right, op: mirroredCmp(op), other: leftNode, word: fact.leftValue, offset: fact.offset)
-		if leftNode != noNode then self.learnBase(f, sum: fact.left, op: op, other: rightNode, word: fact.rightValue, analysis: analysis)
-		if rightNode != noNode then self.learnBase(f, sum: fact.right, op: mirroredCmp(op), other: leftNode, word: fact.leftValue, analysis: analysis)
+		let leftWord = try fact.left.number() otherwise 0
+		let rightWord = try fact.right.number() otherwise 0
+		if let r = try fact.left.source() 'left'
+			self.addFact(f, r: r, op: op, other: rightNode, word: rightWord, offset: fact.offset)
+		end 'left'
+		if let r = try fact.right.source() 'right'
+			self.addFact(f, r: r, op: mirroredCmp(op), other: leftNode, word: leftWord, offset: fact.offset)
+		end 'right'
+		if let r = try fact.left.source() 'leftBase'
+			self.learnBase(f, sum: r, op: op, other: rightNode, word: rightWord, analysis: analysis)
+		end 'leftBase'
+		if let r = try fact.right.source() 'rightBase'
+			self.learnBase(f, sum: r, op: mirroredCmp(op), other: leftNode, word: leftWord, analysis: analysis)
+		end 'rightBase'
 	end 'learn'
 
 	// learnBase learns of a register what a condition says of sum, where that is the register plus a constant and the
@@ -2389,6 +2396,12 @@ type ValueRanges
 		return ClaimPlace.result(at as Count)
 	end 'placeOfNode'
 end 'ValueRanges'
+
+function settleFact(mutates side ComparisonSide, f ir.IrFunction, analysis Analysis)
+	let r = try side.source() otherwise return
+	let value = try constantOf(f, defOf: analysis.flow.defs.instr, r: r) otherwise return
+	side = ComparisonSide.literal(value)
+end 'settleFact'
 
 // OffSegment is what a place past the segments is.
 union OffSegment

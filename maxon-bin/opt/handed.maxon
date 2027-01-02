@@ -107,19 +107,19 @@ end 'Handed'
 
 typealias HandedList = Array with Handed
 
-union SourceAddress
+union CopyRegister
 	unmade
-	made(place ir.Reg)
+	made(r ir.Reg)
 
 	function required() returns ir.Reg
-		return match self 'address'
-			unmade gives panic("opt: the address of a source is needed before it is made")
-			made(place) gives place
-		end 'address'
+		return match self 'register'
+			unmade gives panic("opt: a copy reads a register before it is made")
+			made(r) gives r
+		end 'register'
 	end 'required'
-end 'SourceAddress'
+end 'CopyRegister'
 
-typealias SourceAddresses = Array with SourceAddress
+typealias CopyRegisters = Array with CopyRegister
 
 // AwaitedName is a local that was given the value of the source numbered number before the place of that has its address, which it is known by
 // from there on unless something was said of the local by then. ends is how many ends of scopes were met before it.
@@ -356,7 +356,7 @@ type HandOver
 	var namedWith as PlaceList
 	var aheadOf as PlaceList
 	var aheadAt as PlaceList
-	var address as SourceAddresses
+	var address as CopyRegisters
 	var addressAt as PlaceList
 	var firstNamed as PlaceList
 	var lastNamed as PlaceList
@@ -1721,7 +1721,7 @@ type HandOver
 		table.resetCounts(aheadOf, n: table.successor(sum(sum(armNames, b: handed.count()), b: handed.count())))
 		table.resetCounts(aheadAt, n: aheadOf.count())
 		table.resetCounts(addressAt, n: handed.count())
-		address = SourceAddresses.filled(handed.count(), value: SourceAddress.unmade)
+		address = CopyRegisters.filled(handed.count(), value: CopyRegister.unmade)
 		self.findNames()
 		for i in 0 upto ways.downwards.count() 'users'
 			let user = table.itemAt(ways.downwards, at: i)
@@ -1755,7 +1755,7 @@ type HandOver
 			self.put(f, user: user, x: x)
 			place = part
 		end 'part'
-		table.setItemAt(address, at: table.predecessor(number), value: SourceAddress.made(place))
+		table.setItemAt(address, at: table.predecessor(number), value: CopyRegister.made(place))
 		table.setItemAt(addressAt, at: table.predecessor(number), value: table.successor(user))
 		return not found.isJoin
 	end 'name'
@@ -1881,7 +1881,7 @@ type HandOver
 		end 'through'
 		table.setItemAt(copiedIn, at: table.predecessor(arm.tree), value: table.successor(into))
 		let place = self.placeAt(f, number: arm.tree, sharing: sum(sum(armNames, b: handed.count()), b: arm.join), user: arm.leaves, ahead: sum(f.instrs.count(), b: into))
-		var words = ir.RegList.filled(try whole.pastCopies - whole.copies otherwise panic("opt: copies out of order"), value: ir.noReg)
+		var words = CopyRegisters.filled(try whole.pastCopies - whole.copies otherwise panic("opt: copies out of order"), value: CopyRegister.unmade)
 		for i in table.itemAt(ways.rankOf, at: whole.first) upto table.successor(table.itemAt(ways.rankOf, at: whole.last)) 'copy'
 			let k = table.itemAt(ways.downwards, at: i)
 			if table.itemAt(partOf, at: k) != arm.tree or table.itemAt(isDropped, at: k) then continue 'copy'
@@ -1890,8 +1890,8 @@ type HandOver
 			let load = k if isLoad else self.defOf(ir.storeFieldSrc(x))
 			let copy = try self.copyOf(f, k: load) otherwise panic("opt: a part of a copy that has no word of it")
 			let word = try copy - whole.copies otherwise panic("opt: a word of another copy")
-			if isLoad then table.setItemAt(words, at: word, value: f.newRegLike(x.dst))
-			let src = table.itemAt(words, at: word)
+			if isLoad then table.setItemAt(words, at: word, value: CopyRegister.made(f.newRegLike(x.dst)))
+			let src = table.itemAt(words, at: word).required()
 			var made = ir.newLoadField(src, obj: from, offset: ir.loadFieldOffset(x), place: x.placed()) if isLoad else self.storedIn(f, copy: copy, place: place, src: src, from: x.placed())
 			made.setOrigin(x.origin())
 			editor.append(into, x: made, span: ir.spanAt(f, k: k))
@@ -1951,7 +1951,7 @@ type HandOver
 		end 'users'
 		for e in 0 upto f.debug.count() 'entries'
 			if not f.debugAt(e).holdsRegister() then continue 'entries'
-			let r = ir.regIndex(f.debugAt(e).reg)
+			let r = ir.regIndex(f.debugAt(e).reg.required())
 			// A register past those is one of the addresses made.
 			if r < isLost.count() and (table.itemAt(isLost, at: r) or table.itemAt(addressOf, at: r) != 0) then ir.endValue(f, i: e)
 		end 'entries'
@@ -1964,7 +1964,7 @@ type HandOver
 		if not isDropping then return
 		self.findLacking(f)
 		for e in 0 upto f.debug.count() 'entries'
-			if f.debugAt(e).holdsRegister() and table.itemAt(isLacking, at: ir.regIndex(f.debugAt(e).reg)) then ir.endValue(f, i: e)
+			if f.debugAt(e).holdsRegister() and table.itemAt(isLacking, at: ir.regIndex(f.debugAt(e).reg.required())) then ir.endValue(f, i: e)
 		end 'entries'
 	end 'endLacking'
 
@@ -2056,7 +2056,7 @@ type HandOver
 		ir.resetFlags(isElsewhere, n: f.debug.count())
 		for e in 0 upto f.debug.count() 'entries'
 			if not saysOfBinding(f.debugAt(e)) or not f.debugAt(e).holdsRegister() then continue 'entries'
-			let number = table.itemAt(addressOf, at: ir.regIndex(f.debugAt(e).reg))
+			let number = table.itemAt(addressOf, at: ir.regIndex(f.debugAt(e).reg.required()))
 			let binding = f.debugAt(e).binding
 			if number == otherMark 'elsewhere'
 				table.setItemAt(isElsewhere, at: binding, value: true)
@@ -2114,7 +2114,7 @@ type HandOver
 				scopeEnds.push(e)
 				continue 'changes'
 			end 'scopes'
-			let number = table.itemAt(addressOf, at: ir.regIndex(f.debugAt(e).reg)) if f.debugAt(e).holdsRegister() else otherMark
+			let number = table.itemAt(addressOf, at: ir.regIndex(f.debugAt(e).reg.required())) if f.debugAt(e).holdsRegister() else otherMark
 			// What one of several edges into a block gives a local, another may not give it.
 			let isJoined = f.debugAt(e).edge != ir.noAnchor and ways.flow.graph.pred.rowLength(s) != 1
 			let isHeld = number != otherMark and not isJoined and marks.isOf(self.heldCell(number), number: number, graph: ways.flow.graph, s: s) and ways.isOneWay(self.foundAt(number).first, last: user)
@@ -2129,7 +2129,7 @@ type HandOver
 				continue 'changes'
 			end 'later'
 			marks.mark(self.bindingCell(binding), what: number, graph: ways.flow.graph, s: s)
-			(try f.debug.get(e) otherwise panic("opt: a definition past the debug list")).reg = place
+			(try f.debug.get(e) otherwise panic("opt: a definition past the debug list")).reg = ir.DebugRegister.held(place)
 		end 'changes'
 		self.nameAwaited(f, user: user)
 	end 'follow'

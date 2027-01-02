@@ -21,7 +21,7 @@ function listedDefinitions(f IrFunction) returns String
 	for i in 0 upto f.debug.count() 'entries'
 		let e = f.debugAt(i)
 		if not e.anchored() then continue 'entries'
-		let said = "%{e.reg}" if e.kind == DebugKind.debugValue else "end"
+		let said = "%{e.reg.required()}" if e.kind == DebugKind.debugValue else "end"
 		text = "{text}{said}@b{e.block}+{e.offset};"
 	end 'entries'
 	return text
@@ -81,7 +81,7 @@ function expectPlace(f IrFunction, binding Count, slot Count, what String)
 	if local.slot != slot or local.byRef != (slot == noBinding) then panic("{what} is in slot {local.slot}, by reference: {local.byRef}, not in slot {slot}")
 	for i in 0 upto f.debug.count() 'definitions'
 		let entry = f.debugAt(i)
-		if entry.kind == DebugKind.debugValue and entry.binding == binding and (entry.reg == noReg) == local.byRef then panic("{what} is defined to %{entry.reg}")
+		if entry.kind == DebugKind.debugValue and entry.binding == binding and entry.holdsRegister() != local.byRef then panic("{what} has the wrong debug location")
 	end 'definitions'
 end 'expectPlace'
 
@@ -95,9 +95,8 @@ test 'a parameter by reference that has one slot s address on every way names th
 	end 'addresses'
 	_ = f.newSlot(IrKind.kindScalar)
 	_ = f.newSlot(IrKind.kindScalar)
-	let elsewhere = f.newReg(IrKind.kindScalar)
-	f.instrs.push(newLoadParam(elsewhere, param: 0))
-	f.blocks.push(Block.make(0, endAt: f.instrs.count(), params: 0, paramCount: 0, term: newRet(elsewhere), origin: originOfBlock(0)))
+	f.paramCount = 1
+	let elsewhere = returnFirstParameter(f)
 	let variable = declaredLocal(f, name: "variable", slot: slot)
 	let twice = passedAddress(f, name: "passed", r: regOf(0), offset: 1)
 	holdIn(f, binding: twice, r: regOf(1), block: 0, offset: 2)
@@ -135,7 +134,7 @@ function saidOf(f IrFunction, binding Count) returns String
 	for entry in f.debug 'entries'
 		if entry.binding != binding or not entry.anchored() or entry.block == noAnchor then continue 'entries'
 		let said = match entry.kind 'kind'
-			debugValue gives "slot" if entry.reg == noReg else "%{entry.reg}"
+			debugValue gives "slot" if not entry.holdsRegister() else "%{entry.reg.required()}"
 			debugLent gives "payload lent" if entry.isPayload else "lent"
 			debugEnd gives "released" if entry.released else "end"
 			debugSite or
@@ -252,7 +251,7 @@ function expectSecondName(f IrFunction, first Count, offset Count, want String)
 	var text = ""
 	for i in 0 upto f.debug.count() 'definitions'
 		let e = f.debugAt(i)
-		if e.anchored() and e.binding == second then text = "{text}{"%{e.reg}" if e.kind == DebugKind.debugValue else "end"}@{e.offset};"
+		if e.anchored() and e.binding == second then text = "{text}{"%{e.reg.required()}" if e.kind == DebugKind.debugValue else "end"}@{e.offset};"
 	end 'definitions'
 	if text != want then panic("the second name of {f.debugAt(first).name} is defined '{text}', not '{want}'")
 end 'expectSecondName'
@@ -267,3 +266,44 @@ test 'an entry carried to another place still says that a binding awaits its val
 	let carried = f.debugAt(table.predecessor(f.debug.count()))
 	if carried.block != 0 or not carried.awaiting then panic("the entry carried to b{carried.block} awaits a value: {carried.awaiting}")
 end 'an entry carried to another place still says that a binding awaits its value'
+
+test 'a join skips an absent parameter beside register zero'
+	var f = constantsFunction([1, 1])
+	let x = declaredLocal(f, name: "x", slot: noBinding)
+	let y = declaredLocal(f, name: "y", slot: noBinding)
+	let first = f.debug.count()
+	f.debug.push(DebugEntry.value(x, reg: regOf(0), block: 0, offset: 1))
+	f.debug.push(DebugEntry.value(y, reg: regOf(0), block: 0, offset: 1))
+	var anchors = PastAnchors.new()
+	anchors.begin(f)
+	let before = f.debug.count()
+	anchors.joinAt(f, inForce: [first, table.successor(first)], params: [DebugRegister.absent, DebugRegister.held(regOf(0))], block: 1)
+	if f.debug.count() != table.successor(before) then panic("a join needs exactly one definition")
+	let joined = f.debugAt(before)
+	if not joined.joined or joined.binding != y or joined.reg.required() != regOf(0) then panic("the join lost register zero")
+end 'a join skips an absent parameter beside register zero'
+
+test 'trimming keeps a slot and renumbers only the debug value held in a register'
+	var f = constantsFunction([1])
+	let slot = f.newSlot(IrKind.kindScalar)
+	let x = declaredLocal(f, name: "x", slot: slot)
+	let y = declaredLocal(f, name: "y", slot: noBinding)
+	_ = f.newReg(IrKind.kindScalar)
+	let r = f.newReg(IrKind.kindScalar)
+	f.removedConstants.push(newConst(r, value: 7))
+	let first = f.debug.count()
+	f.debug.push(DebugEntry.definition(x, reg: DebugRegister.absent, block: 0, offset: 0))
+	f.debug.push(DebugEntry.value(y, reg: r, block: 0, offset: 0))
+	var trim = BodyTrim.new()
+	trim.trim(f)
+	if f.debugAt(x).reg.present() or f.debugAt(first).reg.present() then panic("a slot acquired a register")
+	if f.debugAt(table.successor(first)).reg.required() != regOf(1) then panic("the debug constant kept its old register")
+end 'trimming keeps a slot and renumbers only the debug value held in a register'
+
+test 'the cache stores a missing debug register and register zero as distinct words'
+	let missing = DebugRegister.absent
+	let zero = DebugRegister.held(regOf(0))
+	if missing.cachedWord() != u64.max or zero.cachedWord() != 0 then panic("wrong debug register encoding")
+	if DebugRegister.fromCachedWord(missing.cachedWord()).present() then panic("a missing debug register became present")
+	if DebugRegister.fromCachedWord(zero.cachedWord()).required() != regOf(0) then panic("the cache lost register zero")
+end 'the cache stores a missing debug register and register zero as distinct words'

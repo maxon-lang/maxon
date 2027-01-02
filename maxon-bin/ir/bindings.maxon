@@ -26,9 +26,46 @@ export let greatestHeldOffset = 4294967293 as Count
 // closureEnvParam is the place of the parameter that a closure's body is passed its environment at.
 export let closureEnvParam = 0 as Count
 
+let absentRegisterWord = u64.max as Word64
+
+export union DebugRegister implements Cloneable
+	absent
+	held(r Reg)
+
+	export function read() returns Reg throws Miss
+		match self 'source'
+			absent then throw Miss.notFound
+			held(r) then return r
+		end 'source'
+	end 'read'
+
+	export function required() returns Reg
+		return try self.read() otherwise panic("ir: a debug entry needs a register")
+	end 'required'
+
+	export function present() returns bool
+		match self 'source'
+			absent then return false
+			held(_) then return true
+		end 'source'
+	end 'present'
+
+	function cachedWord() returns Word64
+		return match self 'register'
+			absent gives absentRegisterWord
+			held(r) gives r as Word64
+		end 'register'
+	end 'cachedWord'
+
+	static function fromCachedWord(word Word64) returns DebugRegister
+		if word == absentRegisterWord then return DebugRegister.absent
+		return DebugRegister.held(try (word as Reg) otherwise panic("cache: a stored Reg is out of its range"))
+	end 'fromCachedWord'
+end 'DebugRegister'
+
 // DebugKind is what an entry of a function's debug list says: an inline site (numbered by its place among the sites), a local
 // or parameter of the source (a binding, numbered by its place in the list), a definition of a binding (an assignment, the
-// declaration or a parameter's entry) and the register that holds the value it gives, or noReg for a binding that stays in
+// declaration or a parameter's entry) and the register that holds the value it gives, if the binding leaves
 // its slot, or the end of the scopes of bindings or of what is known of one's value (endValue): past it the binding has none
 // until a definition. A statement is the place where control reaches one of the source, whatever is left of its code, so that
 // a breakpoint on its line has where to stand (backend's StatementPlaces). A lent word is the place behind a call that takes back
@@ -103,7 +140,7 @@ export type DebugEntry
 	export var binding as Count
 	export var param as Count
 	export var slot as Count
-	export var reg as Reg
+	export var reg as DebugRegister
 	export var byRef as bool
 	export var body as Count
 	export var block as Count
@@ -129,7 +166,7 @@ export type DebugEntry
 
 	// unset is an entry of the kind whose fields say nothing, which each kind's constructor sets its own of.
 	static function unset(kind DebugKind) returns DebugEntry
-		return DebugEntry{kind: kind, callee: ast.noFunc, call: noSpan, name: "", ty: ast.noType, binding: noBinding, param: noBinding, slot: noBinding, reg: noReg, byRef: false, body: ownBody, block: noAnchor, offset: 0, edge: noAnchor, depth: noBinding, piece: noPiece, bits: wholeSlot, joined: false, awaiting: false, released: false, lost: false, bypassed: false, given: 0, loops: false, ofParam: false, captured: false, byAddress: false, isPayload: false, payloadCase: 0, lentForScope: false, overwritten: false}
+		return DebugEntry{kind: kind, callee: ast.noFunc, call: noSpan, name: "", ty: ast.noType, binding: noBinding, param: noBinding, slot: noBinding, reg: DebugRegister.absent, byRef: false, body: ownBody, block: noAnchor, offset: 0, edge: noAnchor, depth: noBinding, piece: noPiece, bits: wholeSlot, joined: false, awaiting: false, released: false, lost: false, bypassed: false, given: 0, loops: false, ofParam: false, captured: false, byAddress: false, isPayload: false, payloadCase: 0, lentForScope: false, overwritten: false}
 	end 'unset'
 
 	export function anchored() returns bool
@@ -177,7 +214,7 @@ export type DebugEntry
 
 	// holdsRegister is whether the entry is a definition that gives its binding a register's value.
 	export function holdsRegister() returns bool
-		return kind == DebugKind.debugValue and reg != noReg
+		return kind == DebugKind.debugValue and reg.present()
 	end 'holdsRegister'
 
 	// A removed definition can still name a register that a pass renames, but gives its value nowhere.
@@ -186,7 +223,7 @@ export type DebugEntry
 	end 'definesValue'
 
 	export function definesRegisterValue() returns bool
-		return self.definesValue() and reg != noReg
+		return self.definesValue() and reg.present()
 	end 'definesRegisterValue'
 
 	// join makes the definition one that only names a parameter of its block (joined), which every edge into the block gives:
@@ -264,13 +301,17 @@ export type DebugEntry
 		return entry
 	end 'held'
 
-	export static function value(binding Count, reg Reg, block Count, offset Count) returns DebugEntry
+	export static function definition(binding Count, reg DebugRegister, block Count, offset Count) returns DebugEntry
 		var entry = DebugEntry.unset(DebugKind.debugValue)
 		entry.binding = binding
-		entry.reg = reg
+		entry.reg = reg.clone()
 		entry.block = block
 		entry.offset = offset
 		return entry
+	end 'definition'
+
+	export static function value(binding Count, reg Reg, block Count, offset Count) returns DebugEntry
+		return DebugEntry.definition(binding, reg: DebugRegister.held(reg), block: block, offset: offset)
 	end 'value'
 
 	// entered is the definition of binding, a parameter that the function holds in a slot, by what it is passed at param, in reg, before
@@ -404,10 +445,8 @@ export function slotNames(f IrFunction, mutates names SlotNames)
 	end 'entries'
 end 'slotNames'
 
-// holdIn says that binding is defined before instruction offset of block (its offset-th), to the value of the register r,
-// when it is one.
 export function holdIn(mutates f IrFunction, binding Count, r Reg, block Count, offset Count)
-	if binding != noBinding and r != noReg then f.debug.push(DebugEntry.value(binding, reg: r, block: block, offset: offset))
+	if binding != noBinding then f.debug.push(DebugEntry.value(binding, reg: r, block: block, offset: offset))
 end 'holdIn'
 
 // endValue makes the definition i of f's debug list the end of what is known of its binding's value: a pass left no register
@@ -456,7 +495,7 @@ export type JoinNames
 		end 'places'
 		for i in 0 upto f.debug.count() 'entries'
 			if not f.debugAt(i).joined or not f.debugAt(i).holdsRegister() then continue 'entries'
-			let place = table.itemAt(passedOn, at: regIndex(f.debugAt(i).reg))
+			let place = table.itemAt(passedOn, at: regIndex(f.debugAt(i).reg.required()))
 			if place == 0 then continue 'entries'
 			let at = table.predecessor(place)
 			if f.debugAt(i).block != table.itemAt(joinBlocks, at: at) or f.debugAt(i).offset != 0 then continue 'entries'
@@ -478,7 +517,7 @@ end 'JoinNames'
 // the instruction that reads it, which may come after a check has ended the first block. flow is built of f.
 export function strays(f IrFunction, flow Flow, constants Array with Count, i Count) returns bool
 	if not f.debugAt(i).definesRegisterValue() then return false
-	let r = f.debugAt(i).reg
+	let r = f.debugAt(i).reg.required()
 	if table.itemAt(constants, at: regIndex(r)) != notConstant or not flow.defs.definedAt(regIndex(r)) then return false
 	let made = flow.defs.instrAt(regIndex(r))
 	if f.debugAt(i).param != noBinding and made != noDef and f.instrAt(made as Count).op == Opcode.opLoadParam then return false
@@ -492,9 +531,9 @@ end 'strays'
 // value before the instruction that reads it. flow and constants are those of strays.
 function isEarly(f IrFunction, flow Flow, constants Array with Count, i Count) returns bool
 	let entry = f.debugAt(i)
-	if not entry.definesRegisterValue() or table.itemAt(constants, at: regIndex(entry.reg)) != notConstant then return false
-	if not flow.defs.definedAt(regIndex(entry.reg)) then return false
-	let made = flow.defs.instrAt(regIndex(entry.reg))
+	if not entry.definesRegisterValue() or table.itemAt(constants, at: regIndex(entry.reg.required())) != notConstant then return false
+	if not flow.defs.definedAt(regIndex(entry.reg.required())) then return false
+	let made = flow.defs.instrAt(regIndex(entry.reg.required()))
 	return made != noDef and standsBefore(f, i: i, made: made as Count)
 end 'isEarly'
 
@@ -546,8 +585,8 @@ export type DefinitionsByReg
 		end 'regs'
 		for i in next.count() upto f.debug.count() 'entries'
 			let held = f.debugAt(i).definesRegisterValue()
-			next.push(table.itemAt(head, at: regIndex(f.debugAt(i).reg)) if held else noDefinition)
-			if held then table.setItemAt(head, at: regIndex(f.debugAt(i).reg), value: i)
+			next.push(table.itemAt(head, at: regIndex(f.debugAt(i).reg.required())) if held else noDefinition)
+			if held then table.setItemAt(head, at: regIndex(f.debugAt(i).reg.required()), value: i)
 		end 'entries'
 	end 'index'
 
@@ -561,14 +600,8 @@ export type DefinitionsByReg
 	end 'nextOf'
 end 'DefinitionsByReg'
 
-// renameDefinition makes the definition i of f's debug list give its binding the register to, or ends the binding's value
-// where to is noReg.
 export function renameDefinition(mutates f IrFunction, i Count, to Reg)
-	if to == noReg 'unknown'
-		endValue(f, i: i)
-	end 'unknown' else 'named'
-		(try f.debug.get(i) otherwise panic("ir: a definition past the debug list")).reg = to
-	end 'named'
+	(try f.debug.get(i) otherwise panic("ir: a definition past the debug list")).reg = DebugRegister.held(to)
 end 'renameDefinition'
 
 // noDefinition ends a chain of Definitions.
@@ -609,19 +642,19 @@ export type Definitions
 	end 'begin'
 
 	// hold says that binding is defined before instruction offset of block, to the value of the register r, or of its slot
-	// where r is noReg, unless it already is: a definition there then takes r where r is a register. joined is
+	// where r is absent, unless it already is: a definition there then takes r where r is a register. joined is
 	// DebugEntry.joined.
-	export function hold(mutates self, mutates f IrFunction, binding Count, r Reg, block Count, offset Count, joined bool)
+	export function hold(mutates self, mutates f IrFunction, binding Count, r DebugRegister, block Count, offset Count, joined bool)
 		if binding == noBinding then return
 		var i = table.itemAt(head, at: placeIn(firstPlace, block: block, offset: offset))
 		while i != noDefinition 'chain'
 			if f.debugAt(i).kind == DebugKind.debugValue and f.debugAt(i).binding == binding and f.debugAt(i).edge == noAnchor 'same'
-				if r != noReg then (try f.debug.get(i) otherwise panic("ir: a definition past the debug list")).reg = r
+				if r.present() then (try f.debug.get(i) otherwise panic("ir: a definition past the debug list")).reg = r.clone()
 				return
 			end 'same'
 			i = table.itemAt(next, at: i)
 		end 'chain'
-		var held = DebugEntry.value(binding, reg: r, block: block, offset: offset)
+		var held = DebugEntry.definition(binding, reg: r, block: block, offset: offset)
 		if joined then held.join()
 		f.debug.push(held)
 	end 'hold'
@@ -915,12 +948,16 @@ end 'PathHeld'
 type PathBinding
 	export var binding as Count
 	export var entry as Count
-	export var held as PathHeld
-	export var reg as Reg
+	export var reg as DebugRegister
 
-	static function make(binding Count, entry Count, held PathHeld, reg Reg) returns PathBinding
-		return PathBinding{binding: binding, entry: entry, held: held, reg: reg}
+	static function make(binding Count, entry Count, consumes reg DebugRegister) returns PathBinding
+		return PathBinding{binding: binding, entry: entry, reg: reg}
 	end 'make'
+
+	function held(f IrFunction) returns PathHeld
+		if f.debugAt(entry).kind != DebugKind.debugValue then return PathHeld.ended
+		return PathHeld.inRegister if reg.present() else PathHeld.inSlot
+	end 'held'
 end 'PathBinding'
 
 typealias PathBindings = Array with PathBinding
@@ -1014,7 +1051,7 @@ export type PastAnchors
 	export function carryWithTerm(mutates self, mutates f IrFunction, past Count, block Count, offset Count, copied Array with Count)
 		var i = self.firstIn(past)
 		while i != noDefinition 'entries'
-			self.carry(f, i: i, block: block, offset: amongCopies(f.debugAt(i), offset: offset, copied: copied), edge: f.debugAt(i).edge, exact: true, reg: f.debugAt(i).reg, joined: false)
+			self.carry(f, i: i, block: block, offset: amongCopies(f.debugAt(i), offset: offset, copied: copied), edge: f.debugAt(i).edge, exact: true, reg: f.debugAt(i).reg.clone(), joined: false)
 			i = table.itemAt(next, at: i)
 		end 'entries'
 	end 'carryWithTerm'
@@ -1024,7 +1061,7 @@ export type PastAnchors
 	export function carryUnsure(mutates self, mutates f IrFunction, from Count, block Count, offset Count)
 		var i = self.firstIn(from)
 		while i != noDefinition 'entries'
-			self.carry(f, i: i, block: block, offset: offset, edge: noAnchor, exact: false, reg: f.debugAt(i).reg, joined: false)
+			self.carry(f, i: i, block: block, offset: offset, edge: noAnchor, exact: false, reg: f.debugAt(i).reg.clone(), joined: false)
 			i = table.itemAt(next, at: i)
 		end 'entries'
 	end 'carryUnsure'
@@ -1069,12 +1106,12 @@ export type PastAnchors
 	// joinAt defines the binding of each entry of inForce, which every edge into block enters holding what it passes for the
 	// parameter of block at the entry's place in params, to that parameter from block's start; an entry with no register there
 	// is passed over, and so is one whose binding block itself defines or ends at its start.
-	export function joinAt(mutates self, mutates f IrFunction, inForce Array with Count, params RegList, block Count)
+	export function joinAt(mutates self, mutates f IrFunction, inForce Array with Count, params Array with DebugRegister, block Count)
 		self.markOpening(f, block: block)
 		for j in 0 upto inForce.count() 'joined'
 			let binding = f.debugAt(inForce.get(j)).binding
-			let param = try params.get(j) otherwise panic("ir: an entry in force with no register beside it")
-			if param == noReg or self.marked(binding) or endedBy(f, ends: scopesEnded, binding: binding) then continue 'joined'
+			let param = try table.itemAt(params, at: j).read() otherwise continue 'joined'
+			if self.marked(binding) or endedBy(f, ends: scopesEnded, binding: binding) then continue 'joined'
 			var joined = DebugEntry.value(binding, reg: param, block: block, offset: 0)
 			joined.join()
 			f.debug.push(joined)
@@ -1161,7 +1198,7 @@ export type PastAnchors
 			let binding = f.debugAt(i).binding
 			if self.marked(binding) or endedBy(f, ends: scopesEnded, binding: binding) or split.contains(binding) then continue 'slots'
 			self.markBinding(binding)
-			self.carry(f, i: i, block: at, offset: offset, edge: edge, exact: false, reg: noReg, joined: false)
+			self.carry(f, i: i, block: at, offset: offset, edge: edge, exact: false, reg: DebugRegister.absent, joined: false)
 		end 'slots'
 		for n in 0 upto split.count() 'split'
 			let binding = table.itemAt(split, at: n)
@@ -1373,7 +1410,7 @@ export type PastAnchors
 		end 'others'
 		for n in 0 upto keptPath.count() 'kept'
 			let one = (try keptPath.get(n) otherwise panic("ir: a path's binding past its list")).clone()
-			if one.held == PathHeld.ended then continue 'kept'
+			if one.held(f) == PathHeld.ended then continue 'kept'
 			match standingOf(f, defs: defs, one: one, path: otherPath, before: atBranch) 'mine'
 				unalike or
 				endedThere then self.splitOn(one.binding)
@@ -1420,7 +1457,7 @@ export type PastAnchors
 	// of a register's definition ends the binding's value instead, which none of those may take, and that of a slot holds,
 	// since the slot is where the binding lives on every path. joined is DebugEntry.joined. An entry that only marks a place goes
 	// only where every path ran it.
-	export function carry(mutates self, mutates f IrFunction, i Count, block Count, offset Count, edge Count, exact bool, reg Reg, joined bool)
+	export function carry(mutates self, mutates f IrFunction, i Count, block Count, offset Count, edge Count, exact bool, reg DebugRegister, joined bool)
 		if f.debugAt(i).marksPlace() 'place'
 			if not exact then return
 			var reached = f.debugAt(i).clone()
@@ -1437,9 +1474,9 @@ export type PastAnchors
 			carried = DebugEntry.scopesEnd(f.debugAt(i).depth, block: block, offset: offset)
 			carried.body = f.debugAt(i).body
 		end 'scopes'
-		if f.debugAt(i).kind == DebugKind.debugValue and (exact or f.debugAt(i).reg == noReg) then carried = DebugEntry.value(binding, reg: reg, block: block, offset: offset)
+		if f.debugAt(i).kind == DebugKind.debugValue and (exact or not f.debugAt(i).holdsRegister()) then carried = DebugEntry.definition(binding, reg: reg, block: block, offset: offset)
 		carried.edge = edge
-		carried.lost = carried.holdsRegister() and reg == f.debugAt(i).reg and f.debugAt(i).lost
+		carried.lost = carried.holdsRegister() and f.debugAt(i).holdsRegister() and reg.required() == f.debugAt(i).reg.required() and f.debugAt(i).lost
 		if joined then carried.join()
 		carried.awaiting = f.debugAt(i).awaiting
 		carried.released = exact and f.debugAt(i).released
@@ -1494,14 +1531,8 @@ function applyEntry(f IrFunction, i Count, names RegList, params RegList, values
 		end 'bindings'
 		return
 	end 'scopes'
-	var said = PathBinding.make(entry.binding, entry: i, held: PathHeld.ended, reg: noReg)
-	if entry.kind == DebugKind.debugValue 'value'
-		said.held = PathHeld.inSlot
-		if entry.reg != noReg 'register'
-			said.held = PathHeld.inRegister
-			said.reg = readOnPath(entry.reg, names: names, params: params, values: values)
-		end 'register'
-	end 'value'
+	let reg = DebugRegister.held(readOnPath(entry.reg.required(), names: names, params: params, values: values)) if entry.holdsRegister() else DebugRegister.absent
+	let said = PathBinding.make(entry.binding, entry: i, reg: reg)
 	for n in 0 upto path.count() 'said'
 		if path.get(n).binding != said.binding then continue 'said'
 		path.set(n, value: said)
@@ -1533,9 +1564,11 @@ end 'Standing'
 
 // standingOf is how one stands against the path that says path of the bindings past a block which says before of them.
 function standingOf(f IrFunction, defs Defs, one PathBinding, path PathBindings, before PathBindings) returns Standing
-	let other = try heldOn(one.binding, path: path, before: before) otherwise return Standing.slotHeld if one.held == PathHeld.inSlot else Standing.unalike
-	if one.held == other.held and (one.held != PathHeld.inRegister or sameValue(f, defs: defs, x: one.reg, y: other.reg)) then return Standing.alike
-	return Standing.endedThere if other.held == PathHeld.ended else Standing.unalike
+	let mine = one.held(f)
+	let other = try heldOn(one.binding, path: path, before: before) otherwise return Standing.slotHeld if mine == PathHeld.inSlot else Standing.unalike
+	let theirs = other.held(f)
+	if mine == theirs and (mine != PathHeld.inRegister or sameValue(f, defs: defs, x: one.reg.required(), y: other.reg.required())) then return Standing.alike
+	return Standing.endedThere if theirs == PathHeld.ended else Standing.unalike
 end 'standingOf'
 
 // listChain gives out the entries that next chains from first on.
@@ -1665,7 +1698,7 @@ export function remapEdges(mutates f IrFunction, b Count, old Term, new Term)
 		end 'gone' else if into < was 'merged'
 			// The edge now also takes paths that never took the old one: what it defined is known on none of them, and what it
 			// released is released on none of them.
-			if (f.debugAt(i).kind == DebugKind.debugValue and f.debugAt(i).reg != noReg) or f.debugAt(i).released 'unknown'
+			if f.debugAt(i).holdsRegister() or f.debugAt(i).released 'unknown'
 				let ended = DebugEntry.valueEnd(f.debugAt(i).binding, block: b, offset: f.debugAt(i).offset)
 				f.debug.set(i, value: ended)
 			end 'unknown'
@@ -1739,12 +1772,12 @@ end 'slotEntering'
 
 // passedFor is the register r of block past as an edge into past that passes the argsCount arguments of f.args from argsStart
 // has it: what the edge passes for a parameter of past, and r itself otherwise.
-function passedFor(f IrFunction, past Count, r Reg, argsStart Count, argsCount Count) returns Reg
-	if r == noReg then return r
+function passedFor(f IrFunction, past Count, r DebugRegister, argsStart Count, argsCount Count) returns DebugRegister
+	let given = try r.read() otherwise return DebugRegister.absent
 	for j in 0 upto argsCount 'params'
-		if f.blockParam(past, i: j) == r then return f.argAt(try argsStart + j otherwise panic("ir: an argument past memory"))
+		if f.blockParam(past, i: j) == given then return DebugRegister.held(f.argAt(try argsStart + j otherwise panic("ir: an argument past memory")))
 	end 'params'
-	return r
+	return r.clone()
 end 'passedFor'
 
 // amongCopies is where entry goes in the block that has, from offset on, the copies of its block's instructions at copied:
@@ -1780,15 +1813,15 @@ export function reslot(mutates f IrFunction, promoted Array with bool, kept Arra
 	end 'entries'
 end 'reslot'
 
-// renamedHeld is renamedReg of the register of a debug entry, which is noReg where the entry has none.
-export function renamedHeld(names RegList, r Reg) returns Reg
-	return r if r == noReg else renamedReg(names, r: r)
+export function renamedHeld(names RegList, r DebugRegister) returns DebugRegister
+	let held = try r.read() otherwise return DebugRegister.absent
+	return DebugRegister.held(renamedReg(names, r: held))
 end 'renamedHeld'
 
 // renameBound makes each register that holds a binding's value the register that repl says it is read as.
 export function renameBound(mutates f IrFunction, repl RegList)
 	for i in 0 upto f.debug.count() 'entries'
-		if f.debug.get(i).holdsRegister() then f.debug.get(i).reg = renamedReg(repl, r: f.debug.get(i).reg)
+		if f.debug.get(i).holdsRegister() then f.debug.get(i).reg = renamedHeld(repl, r: f.debug.get(i).reg)
 	end 'entries'
 end 'renameBound'
 
@@ -1845,7 +1878,7 @@ export function nameSlots(mutates f IrFunction, ends bool, slotOf SlotOfPlace)
 	var slots = Array.create(0) as Array with Count
 	for i in 0 upto f.debug.count() 'definitions'
 		if not f.definesByReference(i) and not (ends and f.definesHeldPlace(i)) then continue 'definitions'
-		let slot = slotOf(f.debugAt(i).reg, f.debugAt(f.debugAt(i).binding).placeOffset())
+		let slot = slotOf(f.debugAt(i).reg.required(), f.debugAt(f.debugAt(i).binding).placeOffset())
 		if slot == notInSlot then continue 'definitions'
 		if slots.count() == 0 then slots = Array.filled(f.debug.count(), value: notInSlot)
 		table.setItemAt(slots, at: i, value: slot)
@@ -1867,7 +1900,7 @@ export function nameSlots(mutates f IrFunction, ends bool, slotOf SlotOfPlace)
 		named.nameValueItself()
 		try f.debug.set(binding, value: named) otherwise panic("ir: a parameter past the debug list")
 		var defined = f.debugAt(i).clone()
-		defined.reg = noReg
+		defined.reg = DebugRegister.absent
 		try f.debug.set(i, value: defined) otherwise panic("ir: a definition past the debug list")
 	end 'places'
 	if ends then nameHeldSlots(f, home: home)
@@ -1930,7 +1963,7 @@ function saidOfVariable(entry DebugEntry, isPayload bool, payloadCase Count) ret
 		said.isPayload = isPayload
 		said.payloadCase = payloadCase
 	end 'lent' else if entry.released 'released'
-		said = DebugEntry.value(entry.binding, reg: noReg, block: entry.block, offset: entry.offset)
+		said = DebugEntry.definition(entry.binding, reg: DebugRegister.absent, block: entry.block, offset: entry.offset)
 		said.edge = entry.edge
 	end 'released' else if entry.holdsRegister() and isPayload 'payload'
 		said = DebugEntry.valueEnd(entry.binding, block: entry.block, offset: entry.offset)
@@ -1993,7 +2026,7 @@ export function nameReceiverByValue(mutates f IrFunction, receiver Count, places
 	for i in 0 upto listed 'definitions'
 		let entry = f.debugAt(i)
 		if not entry.definesValue() then continue 'definitions'
-		if entry.reg != noReg and regIndex(entry.reg) < places.count() and table.itemAt(places, at: regIndex(entry.reg)) 'address'
+		if entry.holdsRegister() and regIndex(entry.reg.required()) < places.count() and table.itemAt(places, at: regIndex(entry.reg.required())) 'address'
 			table.setItemAt(addressed, at: entry.binding, value: true)
 		end 'address' else 'other'
 			table.setItemAt(apart, at: entry.binding, value: true)
@@ -2055,14 +2088,14 @@ function nameHolders(mutates f IrFunction, fields Array with Count)
 		if not f.debugAt(first).byRef or (f.debugAt(first).binding != noBinding and not f.debugAt(first).namesAgain()) then continue 'definitions'
 		// A second name from before was given every definition of the first.
 		if table.itemAt(second, at: first) != noBinding and table.itemAt(second, at: first) < listed then continue 'definitions'
-		var holder = f.debugAt(i).reg
-		var k = table.itemAt(fields, at: regIndex(holder)) if f.debugAt(i).holdsRegister() else noDefinition
+		var holder = f.debugAt(i).reg.clone()
+		var k = table.itemAt(fields, at: regIndex(holder.required())) if f.debugAt(i).holdsRegister() else noDefinition
 		let inField = k != noDefinition
 		var offset = f.debugAt(first).placeOffset()
 		while k != noDefinition 'fields'
-			holder = fieldAddrObj(f.instrAt(k))
+			holder = DebugRegister.held(fieldAddrObj(f.instrAt(k)))
 			offset = try offset + fieldAddrOffset(f.instrAt(k)) otherwise panic("ir: a field past memory")
-			k = table.itemAt(fields, at: regIndex(holder))
+			k = table.itemAt(fields, at: regIndex(holder.required()))
 		end 'fields'
 		if inField and table.itemAt(second, at: first) == noBinding 'names'
 			var local = f.debugAt(first).clone()
@@ -2076,7 +2109,7 @@ function nameHolders(mutates f IrFunction, fields Array with Count)
 		let name = table.itemAt(second, at: first)
 		if name == noBinding then continue 'definitions'
 		var said = DebugEntry.valueEnd(name, block: f.debugAt(i).block, offset: f.debugAt(i).offset)
-		if inField and f.debugAt(name).piece == offset then said = DebugEntry.value(name, reg: holder, block: f.debugAt(i).block, offset: f.debugAt(i).offset)
+		if inField and f.debugAt(name).piece == offset then said = DebugEntry.value(name, reg: holder.required(), block: f.debugAt(i).block, offset: f.debugAt(i).offset)
 		said.edge = f.debugAt(i).edge
 		said.released = f.debugAt(i).released
 		pushDebug(f, entry: said)
@@ -2207,7 +2240,7 @@ function shareWithLender(mutates f IrFunction, lent LentWords, param Count, entr
 	for word in lent 'lent'
 		if word.place != param then continue 'lent'
 		var shared = entry.clone()
-		if entry.kind == DebugKind.debugValue and entry.reg == noReg 'slotted'
+		if entry.kind == DebugKind.debugValue and not entry.holdsRegister() 'slotted'
 			shared = DebugEntry.valueEnd(word.binding, block: entry.block, offset: entry.offset)
 			shared.edge = entry.edge
 		end 'slotted'

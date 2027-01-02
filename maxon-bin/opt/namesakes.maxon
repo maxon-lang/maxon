@@ -85,8 +85,12 @@ type Namesakes
 
 	// saying is what a binding that is given value, which slot holds here, is given: an unknown one is another past each join
 	// that values met at.
-	function saying(slot Count, value ir.Reg) returns Count
-		return ir.regIndex(value) if value != knownEmpty else sum(firstUnknown, b: table.itemAt(meetings, at: slot))
+	function saying(slot Count, value SlotContent) returns Count
+		return match value 'content'
+			held(r) gives ir.regIndex(r)
+			empty or
+			stale gives sum(firstUnknown, b: table.itemAt(meetings, at: slot))
+		end 'content'
 	end 'saying'
 
 	// note says that binding, a namesake or not, was given value, as saying has it, here.
@@ -98,7 +102,7 @@ type Namesakes
 
 	// show gives each namesake of the body of span, whose code is next at offset of block b, and of the bodies around it the
 	// value its slot has here, which held is by slot, none where unassigned says so, where that is another than the one it was last given.
-	function show(mutates self, mutates f ir.IrFunction, held ir.RegList, unassigned Unassigned, span ir.Word, b Count, offset Count)
+	function show(mutates self, mutates f ir.IrFunction, held Array with SlotContent, unassigned Unassigned, span ir.Word, b Count, offset Count)
 		if span == ir.noSpan then return
 		var body = ir.spanSite(f.origins, s: span)
 		if body == settled then return
@@ -108,11 +112,16 @@ type Namesakes
 			var i = table.itemAt(firstOf, at: body)
 			while i != ir.noDefinition 'namesakes'
 				let slot = f.debugAt(i).slot
-				let value = knownEmpty if unassigned.any and unassigned.holdsNone(f, slot: slot) else table.itemAt(held, at: slot)
+				let value = SlotContent.empty if unassigned.any and unassigned.holdsNone(f, slot: slot) else table.itemAt(held, at: slot).clone()
 				let now = self.saying(slot, value: value)
 				if now != table.itemAt(said, at: i) 'changed'
 					self.note(i, value: now)
-					ir.pushDebug(f, entry: ir.DebugEntry.valueEnd(i, block: b, offset: offset) if value == knownEmpty else ir.DebugEntry.value(i, reg: value, block: b, offset: offset))
+					let entry = match value 'content'
+						held(r) gives ir.DebugEntry.value(i, reg: r, block: b, offset: offset)
+						empty or
+						stale gives ir.DebugEntry.valueEnd(i, block: b, offset: offset)
+					end 'content'
+					ir.pushDebug(f, entry: entry)
 				end 'changed'
 				i = table.itemAt(nextOf, at: i)
 			end 'namesakes'

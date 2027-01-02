@@ -10,23 +10,51 @@ enum Decided
 	fails
 end 'Decided'
 
+union ComparisonSide
+	register(r ir.Reg)
+	literal(value ir.Word)
+
+	function source() returns ir.Reg throws Miss
+		match self 'side'
+			register(r) then return r
+			literal(_) then throw Miss.notFound
+		end 'side'
+	end 'source'
+
+	function number() returns ir.Word throws Miss
+		match self 'side'
+			register(_) then throw Miss.notFound
+			literal(value) then return value
+		end 'side'
+	end 'number'
+
+	function same(other ComparisonSide) returns bool
+		return match self 'side'
+			register(r) gives match other 'other'
+				register(b) gives r == b
+				literal(_) gives false
+			end 'other'
+			literal(value) gives match other 'other'
+				register(_) gives false
+				literal(b) gives value == b
+			end 'other'
+		end 'side'
+	end 'same'
+end 'ComparisonSide'
+
 // Condition is a comparison as a pass sees it, `left op right`, each operand a register or the number a constant gives it,
 // so that two constants of one number are one operand. A branch on a register that no comparison defines is a branch on
 // `register != 0`.
 type Condition
 	var op as ir.CmpOp
 	var unsigned as bool
-	var left as ir.Reg
-	var right as ir.Reg
-	var leftKnown as bool
-	var rightKnown as bool
-	var leftValue as ir.Word
-	var rightValue as ir.Word
+	var left as ComparisonSide
+	var right as ComparisonSide
 	// offset is added to left in an exact sum, no word's. Only the facts of a function's clauses have one (ValueRanges.learnSide).
 	var offset as Count
 
 	static function new() returns Condition
-		return Condition{op: ir.CmpOp.cmpNe, unsigned: false, left: ir.noReg, right: ir.noReg, leftKnown: false, rightKnown: false, leftValue: 0, rightValue: 0, offset: 0}
+		return Condition{op: ir.CmpOp.cmpNe, unsigned: false, left: ComparisonSide.literal(0), right: ComparisonSide.literal(0), offset: 0}
 	end 'new'
 
 	function begin(mutates self, how ir.CmpOp, isUnsigned bool)
@@ -37,22 +65,18 @@ type Condition
 
 	function compares(mutates self, how ir.CmpOp, isUnsigned bool, a ir.Reg, b ir.Reg)
 		self.begin(how, isUnsigned: isUnsigned)
-		left = a
-		right = b
-		leftKnown = false
-		rightKnown = false
+		left = ComparisonSide.register(a)
+		right = ComparisonSide.register(b)
 	end 'compares'
 
 	function comparesWord(mutates self, how ir.CmpOp, isUnsigned bool, r ir.Reg, word ir.Word, registerOnRight bool = false)
 		self.begin(how, isUnsigned: isUnsigned)
 		if registerOnRight 'right'
-			right = r
-			rightKnown = false
-			self.setLeft(word)
+			right = ComparisonSide.register(r)
+			left = ComparisonSide.literal(word)
 		end 'right' else 'left'
-			left = r
-			leftKnown = false
-			self.setRight(word)
+			left = ComparisonSide.register(r)
+			right = ComparisonSide.literal(word)
 		end 'left'
 	end 'comparesWord'
 
@@ -68,25 +92,22 @@ type Condition
 
 	// settle makes each register operand that isConst says a constant gives its number in values.
 	function settle(mutates self, isConst Array with bool, values ir.WordList)
-		if not leftKnown and table.itemAt(isConst, at: ir.regIndex(left)) then self.setLeft(table.itemAt(values, at: ir.regIndex(left)))
-		if not rightKnown and table.itemAt(isConst, at: ir.regIndex(right)) then self.setRight(table.itemAt(values, at: ir.regIndex(right)))
+		settleOperand(left, isConst: isConst, values: values)
+		settleOperand(right, isConst: isConst, values: values)
 	end 'settle'
-
-	function setLeft(mutates self, value ir.Word)
-		leftKnown = true
-		leftValue = value
-	end 'setLeft'
-
-	function setRight(mutates self, value ir.Word)
-		rightKnown = true
-		rightValue = value
-	end 'setRight'
 end 'Condition'
+
+function settleOperand(mutates side ComparisonSide, isConst Array with bool, values ir.WordList)
+	let r = try side.source() otherwise return
+	let at = ir.regIndex(r)
+	if table.itemAt(isConst, at: at) then side = ComparisonSide.literal(table.itemAt(values, at: at))
+end 'settleOperand'
 
 // decide is what cond is known to be on its own: a comparison of two numbers holds or fails.
 function decide(cond Condition) returns Decided
-	if not cond.leftKnown or not cond.rightKnown then return Decided.unknown
-	return decidedBy(ir.evalCmp(cond.op, a: cond.leftValue, b: cond.rightValue, unsigned: cond.unsigned))
+	let a = try cond.left.number() otherwise return Decided.unknown
+	let b = try cond.right.number() otherwise return Decided.unknown
+	return decidedBy(ir.evalCmp(cond.op, a: a, b: b, unsigned: cond.unsigned))
 end 'decide'
 
 // implied is what cond is known to be where fact holds, or fails where holds is false: what it is on its own, or what the
@@ -95,8 +116,8 @@ function implied(cond Condition, fact Condition, holds bool) returns Decided
 	let own = decide(cond)
 	if own != Decided.unknown then return own
 	let op = fact.op if holds else negatedCmp(fact.op)
-	if sameOperand(cond, aRight: false, b: fact, bRight: false) and sameOperand(cond, aRight: true, b: fact, bRight: true) then return comparedAs(cond.op, asksUnsigned: cond.unsigned, op: op, unsigned: fact.unsigned)
-	if sameOperand(cond, aRight: false, b: fact, bRight: true) and sameOperand(cond, aRight: true, b: fact, bRight: false) then return comparedAs(cond.op, asksUnsigned: cond.unsigned, op: mirroredCmp(op), unsigned: fact.unsigned)
+	if cond.left.same(fact.left) and cond.right.same(fact.right) then return comparedAs(cond.op, asksUnsigned: cond.unsigned, op: op, unsigned: fact.unsigned)
+	if cond.left.same(fact.right) and cond.right.same(fact.left) then return comparedAs(cond.op, asksUnsigned: cond.unsigned, op: mirroredCmp(op), unsigned: fact.unsigned)
 	return Decided.unknown
 end 'implied'
 
@@ -138,15 +159,6 @@ end 'opposite'
 function isOrder(op ir.CmpOp) returns bool
 	return op != ir.CmpOp.cmpEq and op != ir.CmpOp.cmpNe
 end 'isOrder'
-
-// sameOperand is whether an operand of a, its right one where aRight says so, is one of b, its right one where bRight says
-// so: one number, or one register that no constant gives.
-function sameOperand(a Condition, aRight bool, b Condition, bRight bool) returns bool
-	let aKnown = a.rightKnown if aRight else a.leftKnown
-	let bKnown = b.rightKnown if bRight else b.leftKnown
-	if aKnown or bKnown then return aKnown and bKnown and (a.rightValue if aRight else a.leftValue) == (b.rightValue if bRight else b.leftValue)
-	return (a.right if aRight else a.left) == (b.right if bRight else b.left)
-end 'sameOperand'
 
 // maxProofSteps is the most blocks that one edge enters that an edge passes through on its way back to the branch whose
 // condition proves something of it: the preheader that loop-invariant code motion makes, and the block of the branch's side.

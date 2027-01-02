@@ -6,7 +6,7 @@
 // table maxon-bin/driver/cache.tsv names the stored types (its roots), the fields a stored value leaves out (derived), the
 // digested types (digest), the records whose digest is that of what their store writes (basis), the types whose store judges
 // their places alone (judged), the fields a digest of a record writes where it writes not all (only), the fields a stored value keeps the low bytes of
-// (low), the keys of a digested map (keys), the fields a checked state holds in part (kept), how each field of a record held in part
+// (low), the fields that convert to a word (codec), the keys of a digested map (keys), the fields a checked state holds in part (kept), how each field of a record held in part
 // places its places (part), whose the places of a stored field are (place), and the records and fields that hold another module's,
 // or an entry's made from another's (within).
 
@@ -39,6 +39,7 @@ enum RowKind
 	judged = tsv.Shape.of(3)
 	only = tsv.Shape.of(3)
 	low = tsv.Shape.of(4)
+	codec = tsv.Shape.of(3)
 	keys = tsv.Shape.of(3)
 	option = tsv.Shape.of(5)
 	kept = tsv.Shape.of(3)
@@ -262,6 +263,7 @@ export union Problem implements Error
 	badKeys(line Count, field String, ty String)
 	notWord(line Count, field String)
 	notNarrow(line Count, field String, ty String)
+	badCodec(line Count, field String, ty String)
 	untypedPayload(file String, line Count, payload String, decl String, name String)
 	unended(file String, line Count, name String)
 	declaredTwice(file String, line Count, module String, name String, prevFile String, prevLine Count)
@@ -308,6 +310,7 @@ export union Problem implements Error
 			badKeys(line, field, ty) gives "{tablePath}:{line}: the keys of {field} are {ty}, and a digest orders a map's keys by the link names of functions or the names of stored code: they are an ast.FuncID or an ast.NodeID"
 			notWord(line, field) gives "{tablePath}:{line}: {field} is no unsigned integer of no handle, which a mask takes bits of"
 			notNarrow(line, field, ty) gives "{tablePath}:{line}: {field} is no unsigned integer wider than {ty}, whose bytes a low row keeps of it"
+			badCodec(line, field, ty) gives "{tablePath}:{line}: a codec for {field} needs a scalar storage type ({ty}) and a field stored whole without a low row"
 			untypedPayload(file, line, payload, decl, name) gives "{file}:{line}: the payload {output.quoted(payload)} of {decl}.{name} has no type"
 			unended(file, line, name) gives "{file}:{line}: {name} has no end '{name}'"
 			declaredTwice(file, line, module, name, prevFile, prevLine) gives "{file}:{line}: {module}.{name} is declared twice (also at {prevFile}:{prevLine})"
@@ -431,7 +434,7 @@ end 'PlaceRow'
 
 typealias PlaceRows = Map with String, PlaceRow
 
-// Table is what the table says: the stored roots, the digested ones, the bases and the judged ones, the only, low and keys rows, each in its
+// Table is what the table says: the stored roots, the digested ones, the bases and the judged ones, the only, low, codec and keys rows, each in its
 // order, and the derived fields.
 type Table
 	var roots as Roots
@@ -440,6 +443,7 @@ type Table
 	var judged as Roots
 	var only as FieldRowList
 	var low as FieldRowList
+	var codecs as FieldRowList
 	// left is the constant of the bits that the stored value of a low field leaves out, by its field, - for none.
 	var left as Derived
 	var keys as FieldRowList
@@ -455,7 +459,7 @@ type Table
 	var placeRows as FieldRowList
 
 	static function new() returns Table
-		return Table{roots: Roots.create(0), digests: Roots.create(0), bases: Roots.create(0), judged: Roots.create(0), only: FieldRowList.create(0), low: FieldRowList.create(0), left: Derived.create(), keys: FieldRowList.create(0), derived: Derived.create(), options: OptionRows.create(0), kept: FieldRowList.create(0), parts: PartRows.create(), places: PlaceRows.create(), within: Derived.create(), keyed: KeyedRows.create(), placeRows: FieldRowList.create(0)}
+		return Table{roots: Roots.create(0), digests: Roots.create(0), bases: Roots.create(0), judged: Roots.create(0), only: FieldRowList.create(0), low: FieldRowList.create(0), codecs: FieldRowList.create(0), left: Derived.create(), keys: FieldRowList.create(0), derived: Derived.create(), options: OptionRows.create(0), kept: FieldRowList.create(0), parts: PartRows.create(), places: PlaceRows.create(), within: Derived.create(), keyed: KeyedRows.create(), placeRows: FieldRowList.create(0)}
 	end 'new'
 
 	// addLow adds the low row row, which leaves out the bits of the constant leaves.
@@ -555,6 +559,7 @@ function readTable(src String) returns Table throws Problem
 			derived then table.derived.upsert(row.column(1), value: (try fieldOf(named, row: row, kind: kind)).value.clone())
 			only then table.only.push(try fieldOf(named, row: row, kind: kind))
 			low then table.addLow(try fieldOf(named, row: row, kind: kind), leaves: row.column(3))
+			codec then table.codecs.push(try fieldOf(named, row: row, kind: kind))
 			keys then table.keys.push(try fieldOf(named, row: row, kind: kind))
 			option then table.options.push(try optionOf(named, row: row))
 			kept then table.kept.push(try fieldOf(named, row: row, kind: kind))
@@ -654,7 +659,7 @@ function rootsOf(row tsv.Row, kind RowKind) returns Roots throws Problem
 	return out
 end 'rootsOf'
 
-// fieldOf is the field of a derived, only, low or keys row, which no row of its kind above it names.
+// fieldOf is the field of a derived, only, low, codec or keys row, which no row of its kind above it names.
 function fieldOf(mutates named Keys, row tsv.Row, kind RowKind) returns FieldRow throws Problem
 	let first = row.column(1)
 	if first.split(".").count() != 3 then throw Problem.notField(row.line, field: first)
@@ -833,8 +838,8 @@ extension Gen
 		end 'roots'
 	end 'claimRoots'
 
-	// readFieldRows holds the only, low and keys rows to fields of the records the generator reads, and resolves the type each
-	// low field is stored as and the keys each keys row names.
+	// readFieldRows holds the only, low, codec and keys rows to fields of the records the generator reads, and resolves the type each
+	// low or codec field is stored as and the keys each keys row names.
 	function readFieldRows(mutates self) throws Problem
 		let onlyRows = table.only.clone()
 		for row in onlyRows 'only'
@@ -859,6 +864,27 @@ extension Gen
 			let stored = add(RType.scalar(Scalar.make(field.name.clone(), width: width, read: ReadMode.wordRead)))
 			low.upsert(row.field.clone(), value: stored)
 		end 'low'
+		let codecRows = table.codecs.clone()
+		for row in codecRows 'codecs'
+			_ = try rowField(row)
+			let stored = try resolve(row.part(0), text: row.value, subst: Subst.create(), place: row.field)
+			if low.contains(row.field) or table.derived.contains(row.field) or table.isKept(row.field) or table.parts.contains(row.field) 'conflict'
+				throw Problem.badCodec(row.line, field: row.field.clone(), ty: row.value.clone())
+			end 'conflict'
+			match ty(stored) 'storage'
+				scalar then codecs.upsert(row.field.clone(), value: stored)
+				flag or
+				text or
+				bytes or
+				array or
+				frozen or
+				record or
+				union or
+				enum or
+				intMap or
+				stringMap then throw Problem.badCodec(row.line, field: row.field.clone(), ty: row.value.clone())
+			end 'storage'
+		end 'codecs'
 		let keyRows = table.keys.clone()
 		for row in keyRows 'keys'
 			let t = try rowField(row)

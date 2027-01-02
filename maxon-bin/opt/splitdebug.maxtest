@@ -50,10 +50,10 @@ function expectPiece(f ir.IrFunction, name String, piece Count, body Count, labe
 	panic("{label}: missing piece debugLocal '{name}' +{piece}")
 end 'expectPiece'
 
-function expectDebugAt(f ir.IrFunction, kind ir.DebugKind, binding Count, reg ir.Reg, block Count, label String)
+function expectDebugAt(f ir.IrFunction, kind ir.DebugKind, binding Count, reg ir.DebugRegister, block Count, label String)
 	for i in 0 upto f.debug.count() 'entries'
 		let e = f.debugAt(i)
-		if e.kind == kind and e.binding == binding and e.block == block and (kind != ir.DebugKind.debugValue or e.reg == reg) then return
+		if e.kind == kind and e.binding == binding and e.block == block and e.reg.present() == reg.present() and (not reg.present() or e.reg.required() == reg.required()) then return
 	end 'entries'
 	panic("{label}: missing {kind.name}(binding={binding}, reg=%{reg}, block=b{block})")
 end 'expectDebugAt'
@@ -67,17 +67,17 @@ end 'expectNoDebugAt'
 
 // expectEnded holds the value of binding to be ended in the first block of f and never given there.
 function expectEnded(f ir.IrFunction, binding Count, label String)
-	expectDebugAt(f, kind: ir.DebugKind.debugEnd, binding: binding, reg: ir.noReg, block: 0, label: label)
+	expectDebugAt(f, kind: ir.DebugKind.debugEnd, binding: binding, reg: ir.DebugRegister.absent, block: 0, label: label)
 	expectNoDebugAt(f, kind: ir.DebugKind.debugValue, binding: binding, block: 0, label: label)
 end 'expectEnded'
 
 function expectPieceValues(f ir.IrFunction, name String, off0 Count, off1 Count, r0 ir.Reg, r1 ir.Reg, rMut ir.Reg, rJoin ir.Reg) returns (Count, Count)
 	let p0 = expectPiece(f, name: name, piece: off0, body: ir.ownBody, label: "{name}+{off0}")
 	let p1 = expectPiece(f, name: name, piece: off1, body: ir.ownBody, label: "{name}+{off1}")
-	expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p0, reg: r0, block: 0, label: "first entry")
-	expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p1, reg: r1, block: 0, label: "second entry")
-	expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p1, reg: rMut, block: 1, label: "second mutated")
-	expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p1, reg: rJoin, block: 2, label: "second join")
+	expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p0, reg: ir.DebugRegister.held(r0), block: 0, label: "first entry")
+	expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p1, reg: ir.DebugRegister.held(r1), block: 0, label: "second entry")
+	expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p1, reg: ir.DebugRegister.held(rMut), block: 1, label: "second mutated")
+	expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p1, reg: ir.DebugRegister.held(rJoin), block: 2, label: "second join")
 	return (p0, p1)
 end 'expectPieceValues'
 
@@ -236,9 +236,9 @@ test 'BoxSlots split debug handles BoxJoins, dead field without minting regs, an
 	let p0 = expectPiece(withSpans, name: "pt", piece: 0, body: 2, label: "BoxJoins")
 	let p8 = expectPiece(withSpans, name: "pt", piece: 8, body: 2, label: "BoxJoins")
 	if p0 >= p8 then panic("piece bindings not ordered by ascending byte offset")
-	expectDebugAt(withSpans, kind: ir.DebugKind.debugValue, binding: p0, reg: withSpans.blockParam(3, i: 1), block: 3, label: "offset 0 join param")
-	expectDebugAt(withSpans, kind: ir.DebugKind.debugEnd, binding: p8, reg: ir.noReg, block: 3, label: "dead offset 8 end")
-	expectDebugAt(withSpans, kind: ir.DebugKind.debugEnd, binding: 0, reg: ir.noReg, block: 3, label: "whole local end")
+	expectDebugAt(withSpans, kind: ir.DebugKind.debugValue, binding: p0, reg: ir.DebugRegister.held(withSpans.blockParam(3, i: 1)), block: 3, label: "offset 0 join param")
+	expectDebugAt(withSpans, kind: ir.DebugKind.debugEnd, binding: p8, reg: ir.DebugRegister.absent, block: 3, label: "dead offset 8 end")
+	expectDebugAt(withSpans, kind: ir.DebugKind.debugEnd, binding: 0, reg: ir.DebugRegister.absent, block: 3, label: "whole local end")
 end 'BoxSlots split debug handles BoxJoins, dead field without minting regs, and preserves keepsSpans parity'
 
 function buildConditionalMutFn(mutates b ir.BpFn, obj ir.Reg, off0 Count, v0 ir.Reg, off1 Count, v1 ir.Reg, mutVal ir.Word) returns (ir.BlockID, ir.Reg, ir.Reg)
@@ -284,10 +284,10 @@ test 'BoxSlots split debug handles aliasing, field mutation, conditional join, m
 	let phi16 = expectSoleJoinParam(f, block: 2)
 	let (a0, a16) = expectPieceValues(f, name: "a", off0: 0, off1: 16, r0: made.text, r1: made.count, rMut: v2, rJoin: phi16)
 	let (al0, al16) = expectPieceValues(f, name: "alias", off0: 0, off1: 16, r0: made.text, r1: made.count, rMut: v2, rJoin: phi16)
-	expectDebugAt(f, kind: ir.DebugKind.debugEnd, binding: a0, reg: ir.noReg, block: 2, label: "a+0 end in join")
-	expectDebugAt(f, kind: ir.DebugKind.debugEnd, binding: al0, reg: ir.noReg, block: 2, label: "alias+0 end in join")
-	expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: a16, reg: v3, block: 2, label: "a+16 reassigned")
-	expectDebugAt(f, kind: ir.DebugKind.debugEnd, binding: al16, reg: ir.noReg, block: 2, label: "alias+16 end")
+	expectDebugAt(f, kind: ir.DebugKind.debugEnd, binding: a0, reg: ir.DebugRegister.absent, block: 2, label: "a+0 end in join")
+	expectDebugAt(f, kind: ir.DebugKind.debugEnd, binding: al0, reg: ir.DebugRegister.absent, block: 2, label: "alias+0 end in join")
+	expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: a16, reg: ir.DebugRegister.held(v3), block: 2, label: "a+16 reassigned")
+	expectDebugAt(f, kind: ir.DebugKind.debugEnd, binding: al16, reg: ir.DebugRegister.absent, block: 2, label: "alias+16 end")
 end 'BoxSlots split debug handles aliasing, field mutation, conditional join, move, drop, and reassignment'
 
 // frameAreaIn is the address of an area of two words from the first of the function's boxes frame boxes.
@@ -314,7 +314,7 @@ test 'FrameAreas split debug splits frame area words into pieces and joins them'
 	let (_, t8) = expectPieceValues(f, name: "tup", off0: 0, off1: 8, r0: c0, r1: c1, rMut: c2, rJoin: joinedWord)
 	// The piece's definition at the parameter only names it, as a whole local's does.
 	expectEntries(f, binding: t8, block: 2, want: "joined %{joinedWord}@0;", label: "tup+8 in the join")
-	expectDebugAt(f, kind: ir.DebugKind.debugEnd, binding: 0, reg: ir.noReg, block: 0, label: "whole tuple end")
+	expectDebugAt(f, kind: ir.DebugKind.debugEnd, binding: 0, reg: ir.DebugRegister.absent, block: 0, label: "whole tuple end")
 end 'FrameAreas split debug splits frame area words into pieces and joins them'
 
 function blockLen(f ir.IrFunction, blk Count) returns Count
@@ -332,8 +332,8 @@ end 'startFourBlockPair'
 function expectJoinAndStore(f ir.IrFunction, block Count, storeReg ir.Reg, agreed bool, label String)
 	let p8 = expectPiece(f, name: "pt", piece: 8, body: ir.ownBody, label: "{label}+8")
 	if agreed 'agree'
-		expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p8, reg: expectSoleJoinParam(f, block: block), block: block, label: "{label}: the join's parameter")
-		expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p8, reg: storeReg, block: block, label: "{label}: join emits store")
+		expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p8, reg: ir.DebugRegister.held(expectSoleJoinParam(f, block: block)), block: block, label: "{label}: the join's parameter")
+		expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p8, reg: ir.DebugRegister.held(storeReg), block: block, label: "{label}: join emits store")
 	end 'agree' else 'partial'
 		expectNoDebugAt(f, kind: ir.DebugKind.debugValue, binding: p8, block: block, label: "{label}: partial merge must not emit")
 	end 'partial'
@@ -363,7 +363,7 @@ function verifyLoopHeaderCase(mutates p ast.Project, ty ast.TypeID, defInPrehead
 	expectJoinAndStore(f, block: 1, storeReg: nextReg, agreed: defInPreheader, label: label)
 	if not defInPreheader 'latch'
 		let p8 = expectPiece(f, name: "pt", piece: 8, body: ir.ownBody, label: "latch+8")
-		expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p8, reg: nextReg, block: 2, label: "latch defines pt+8")
+		expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p8, reg: ir.DebugRegister.held(nextReg), block: 2, label: "latch defines pt+8")
 	end 'latch'
 end 'verifyLoopHeaderCase'
 
@@ -474,7 +474,7 @@ function verifyEndedScope(mutates p ast.Project, ty ast.TypeID, endedAt EndedAt,
 	runSplitAndVerify(f, p: p, isBox: true, label: label)
 	let p8 = expectPiece(f, name: "pt", piece: 8, body: ir.ownBody, label: "{label}+8")
 	if held 'held'
-		expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p8, reg: stored, block: ir.blockIndex(write), label: label)
+		expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p8, reg: ir.DebugRegister.held(stored), block: ir.blockIndex(write), label: label)
 	end 'held' else 'ended'
 		expectNoDebugAt(f, kind: ir.DebugKind.debugValue, binding: p8, block: ir.blockIndex(write), label: label)
 	end 'ended'
@@ -522,7 +522,7 @@ function verifyRenamedLocal(mutates f ir.IrFunction, p ast.Project, consumes nam
 		ssa.construct(f)
 		splitVerify(p, f: f, label: label)
 	end 'ssa'
-	expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: id, reg: toReg, block: 0, label: label)
+	expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: id, reg: ir.DebugRegister.held(toReg), block: 0, label: label)
 end 'verifyRenamedLocal'
 
 test 'Ssa renameBound updates whole locals bound to deleted loadSlot regs'
@@ -581,7 +581,7 @@ function verifyMixedKindKept(mutates p ast.Project, ty ast.TypeID, isBox bool, c
 	ssa.construct(f)
 	splitVerify(p, f: f, label: label)
 	expectNoPieces(f, name: name, label: label)
-	expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: id, reg: obj, block: 0, label: label)
+	expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: id, reg: ir.DebugRegister.held(obj), block: 0, label: label)
 end 'verifyMixedKindKept'
 
 test 'BoxSlots and FrameAreas keep mixed-kind fields unsplit so no unpromotable part slot reaches Ssa'

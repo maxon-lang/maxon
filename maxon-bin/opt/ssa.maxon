@@ -16,9 +16,25 @@
 // that finds where each slot is read and written, one walk of the dominator tree and one copy of the instructions. Every
 // array is kept from one function to the next.
 
-// knownEmpty is what renaming holds for a slot that holds nothing on every path to the point it is at, and for one that
-// different values meet in and nothing reads (staleJoins), whose value there no register is.
-let knownEmpty = ir.noReg
+// A pruned join ends the debugger's view of the value. Only a slot empty on every path may supply a zero.
+union SlotContent implements Cloneable
+	empty
+	stale
+	held(r ir.Reg)
+
+	function read() returns ir.Reg throws Miss
+		match self 'content'
+			held(r) then return r
+			empty then throw Miss.notFound
+			stale then panic("opt: a slot read past a join with no parameter")
+		end 'content'
+	end 'read'
+end 'SlotContent'
+
+union ZeroWord
+	unused
+	defined(r ir.Reg)
+end 'ZeroWord'
 
 // maxBlockPhiArgs caps total non-pinned edge arguments at a multi-phi join so high-fan-in ladders stay linear.
 let maxBlockPhiArgs = 64 as Count
@@ -84,9 +100,9 @@ export type Ssa
 	var paramsByBlock as table.Csr
 	// Renaming: the value each slot holds, the changes to undo when the walk leaves a segment, the register that each
 	// register is read as, and whether each instruction stays.
-	var cur as ir.RegList
+	var cur as Array with SlotContent
 	var undoSlot as Array with Count
-	var undoValue as ir.RegList
+	var undoValue as Array with SlotContent
 	var repl as ir.RegList
 	var keep as Array with bool
 	// The OwnSlots of promoted slots, which renaming made Owns: the instruction, the block and the slot of each.
@@ -101,9 +117,8 @@ export type Ssa
 	var stack as Array with Count
 	var cursor as Array with Count
 	var heights as Array with Count
-	// By the ordinal of an ir.RegForm that zeroForm gives: the register that holds 0 for a read of an empty slot of that
-	// kind, ir.noReg until one is needed.
-	var zeros as ir.RegList
+	// Each form needs at most one zero for all reads of empty slots.
+	var zeros as Array with ZeroWord
 	// rebuildTerm sends an edge to retargetFrom to retargetTo instead, and, when extending, gives it an argument for each
 	// parameter placed at its target; edgeStart and edgeCount are the arguments of the edge it last made.
 	var retargetFrom as ir.BlockID
@@ -144,7 +159,7 @@ export type Ssa
 	var reads as ir.RegList
 
 	export static function new() returns Ssa
-		return Ssa{ownedInstr: Array.create(0), ownedBlock: Array.create(0), ownedSlot: Array.create(0), takesWords: false, takenWord: Array.create(0), lent: Array.create(0), analysis: Analysis.new(), promoted: 0, kept: 0, params: 0, dropsRemoved: 0, promotable: Array.create(0), pinned: Array.create(0), newSlot: Array.create(0), defMark: Array.create(0), useMark: Array.create(0), useFrom: Array.create(0), useTo: Array.create(0), defFrom: Array.create(0), defTo: Array.create(0), useSegs: table.Csr.new(), defSegs: table.Csr.new(), liveMark: Array.create(0), defHere: Array.create(0), placed: Array.create(0), queued: Array.create(0), work: Array.create(0), frontierStamp: 0, frontierWork: Array.create(0), frontier: Array.create(0), inFrontier: Array.create(0), spreadMark: Array.create(0), heldMark: Array.create(0), heldJoin: Array.create(0), dominanceKeys: Array.create(0), enclosing: Array.create(0), placementWork: 0, paramBlock: Array.create(0), paramSlot: Array.create(0), paramReg: ir.RegList.create(0), paramsByBlock: table.Csr.new(), cur: ir.RegList.create(0), undoSlot: Array.create(0), undoValue: ir.RegList.create(0), repl: ir.RegList.create(0), keep: Array.create(0), stack: Array.create(0), cursor: Array.create(0), heights: Array.create(0), zeros: ir.RegList.create(0), retargetFrom: ir.noBlock, retargetTo: ir.noBlock, extending: false, edgeStart: 0 as ir.Index, edgeCount: 0 as ir.Index, successors: ir.SuccessorVisitor.new(), order: Array.create(0), listed: Array.create(0), spans: ir.SpanList.create(0), blockParams: ir.RegList.create(0), names: ir.SlotNames.create(0), keptNames: ir.SlotNames.create(0), moves: ir.AnchorMoves.new(), definitions: ir.Definitions.new(), partSlots: Array.create(0), splitJoins: SplitJoins.new(), calls: ir.CallUses.new(), reads: ir.RegList.create(0), asked: Array.create(0), staleBlock: Array.create(0), staleSlot: Array.create(0), staleByBlock: table.Csr.new(), namesakes: Namesakes.new(), unassigned: Unassigned.new()}
+		return Ssa{ownedInstr: Array.create(0), ownedBlock: Array.create(0), ownedSlot: Array.create(0), takesWords: false, takenWord: Array.create(0), lent: Array.create(0), analysis: Analysis.new(), promoted: 0, kept: 0, params: 0, dropsRemoved: 0, promotable: Array.create(0), pinned: Array.create(0), newSlot: Array.create(0), defMark: Array.create(0), useMark: Array.create(0), useFrom: Array.create(0), useTo: Array.create(0), defFrom: Array.create(0), defTo: Array.create(0), useSegs: table.Csr.new(), defSegs: table.Csr.new(), liveMark: Array.create(0), defHere: Array.create(0), placed: Array.create(0), queued: Array.create(0), work: Array.create(0), frontierStamp: 0, frontierWork: Array.create(0), frontier: Array.create(0), inFrontier: Array.create(0), spreadMark: Array.create(0), heldMark: Array.create(0), heldJoin: Array.create(0), dominanceKeys: Array.create(0), enclosing: Array.create(0), placementWork: 0, paramBlock: Array.create(0), paramSlot: Array.create(0), paramReg: ir.RegList.create(0), paramsByBlock: table.Csr.new(), cur: Array.create(0), undoSlot: Array.create(0), undoValue: Array.create(0), repl: ir.RegList.create(0), keep: Array.create(0), stack: Array.create(0), cursor: Array.create(0), heights: Array.create(0), zeros: Array.create(0), retargetFrom: ir.noBlock, retargetTo: ir.noBlock, extending: false, edgeStart: 0 as ir.Index, edgeCount: 0 as ir.Index, successors: ir.SuccessorVisitor.new(), order: Array.create(0), listed: Array.create(0), spans: ir.SpanList.create(0), blockParams: ir.RegList.create(0), names: ir.SlotNames.create(0), keptNames: ir.SlotNames.create(0), moves: ir.AnchorMoves.new(), definitions: ir.Definitions.new(), partSlots: Array.create(0), splitJoins: SplitJoins.new(), calls: ir.CallUses.new(), reads: ir.RegList.create(0), asked: Array.create(0), staleBlock: Array.create(0), staleSlot: Array.create(0), staleByBlock: table.Csr.new(), namesakes: Namesakes.new(), unassigned: Unassigned.new()}
 	end 'new'
 
 	function keepPart(mutates self, slot Count)
@@ -221,13 +236,14 @@ export type Ssa
 			let x = f.instrAt(k)
 			if x.op != ir.Opcode.opStoreSlot then continue 'taking'
 			let src = ir.storeSlotSrc(x)
-			if src != ir.noReg and table.itemAt(takenWord, at: ir.regIndex(src)) then table.setItemAt(lent, at: ir.storeSlotSlot(x), value: true)
+			if table.itemAt(takenWord, at: ir.regIndex(src)) 'taken'
+				table.setItemAt(lent, at: ir.storeSlotSlot(x), value: true)
+			end 'taken'
 		end 'taking'
 		for k in 0 upto f.instrs.count() 'stored'
 			let x = f.instrAt(k)
 			if x.op != ir.Opcode.opStoreSlot or table.itemAt(keep, at: k) then continue 'stored'
-			let src = ir.storeSlotSrc(x)
-			if src != ir.noReg and table.itemAt(lent, at: ir.storeSlotSlot(x)) then f.lengthen(src)
+			if table.itemAt(lent, at: ir.storeSlotSlot(x)) then f.lengthen(ir.storeSlotSrc(x))
 		end 'stored'
 		for k in 0 upto paramReg.count() 'params'
 			if table.itemAt(lent, at: table.itemAt(paramSlot, at: k)) then f.lengthen(paramReg.get(k))
@@ -254,9 +270,9 @@ export type Ssa
 				if f.instrAt(k).op != ir.Opcode.opStoreSlot then continue 'stores'
 				let slot = ir.storeSlotSlot(f.instrAt(k))
 				if not promotes or table.itemAt(keep, at: k) 'stays'
-					definitions.hold(f, binding: table.itemAt(keptNames, at: slot), r: ir.noReg, block: b, offset: k - first, joined: false)
+					definitions.hold(f, binding: table.itemAt(keptNames, at: slot), r: ir.DebugRegister.absent, block: b, offset: k - first, joined: false)
 				end 'stays' else 'promoted'
-					definitions.hold(f, binding: table.itemAt(names, at: slot), r: ir.storeSlotSrc(f.instrAt(k)), block: b, offset: k - first, joined: false)
+					definitions.hold(f, binding: table.itemAt(names, at: slot), r: ir.DebugRegister.held(ir.storeSlotSrc(f.instrAt(k))), block: b, offset: k - first, joined: false)
 				end 'promoted'
 			end 'stores'
 		end 'blocks'
@@ -272,7 +288,7 @@ export type Ssa
 			let b = table.itemAt(ownedBlock, at: i)
 			let k = table.itemAt(ownedInstr, at: i)
 			let after = table.successor(try k - f.blockAt(b).first otherwise panic("opt: an instruction before its block"))
-			definitions.hold(f, binding: table.itemAt(names, at: table.itemAt(ownedSlot, at: i)), r: f.instrAt(k).dst, block: b, offset: after, joined: false)
+			definitions.hold(f, binding: table.itemAt(names, at: table.itemAt(ownedSlot, at: i)), r: ir.DebugRegister.held(f.instrAt(k).dst), block: b, offset: after, joined: false)
 		end 'owned'
 		let held = swept and splitJoins.pending and paramReg.count() > 0
 		if held then splitJoins.holdersAt(paramBlock, paramSlot: paramSlot)
@@ -285,11 +301,11 @@ export type Ssa
 				// What the ways to the block that gave the slot no value pass for it is no value of the source.
 				if binding != ir.noBinding then f.debug.push(ir.DebugEntry.valueEnd(binding, block: pb, offset: 0))
 			end 'unassigned' else 'assigned'
-				definitions.hold(f, binding: binding, r: pr, block: pb, offset: 0, joined: true)
+				definitions.hold(f, binding: binding, r: ir.DebugRegister.held(pr), block: pb, offset: 0, joined: true)
 			end 'assigned'
 			if held 'pieces'
 				for e in splitJoins.found.rowStart(k) upto splitJoins.found.rowEnd(k) 'holding'
-					definitions.hold(f, binding: splitJoins.found.entryAt(e), r: pr, block: pb, offset: 0, joined: true)
+					definitions.hold(f, binding: splitJoins.found.entryAt(e), r: ir.DebugRegister.held(pr), block: pb, offset: 0, joined: true)
 				end 'holding'
 			end 'pieces'
 		end 'params'
@@ -765,7 +781,7 @@ export type Ssa
 		let n = f.slots.count()
 		cur.clear()
 		for _ in 0 upto n 'empty'
-			cur.push(knownEmpty)
+			cur.push(SlotContent.empty)
 		end 'empty'
 		ir.resetFlags(keep, n: f.instrs.count())
 		for k in 0 upto f.instrs.count() 'keep'
@@ -781,7 +797,7 @@ export type Ssa
 		heights.clear()
 		zeros.clear()
 		for _ in ir.RegForm.allCases 'forms'
-			zeros.push(ir.noReg)
+			zeros.push(ZeroWord.unused)
 		end 'forms'
 		retargetFrom = ir.noBlock
 		retargetTo = ir.noBlock
@@ -799,7 +815,7 @@ export type Ssa
 				let height = try heights.get(top) otherwise panic("heights: index out of range")
 				while undoSlot.count() > height 'undo'
 					let v = undoSlot.pop()
-					try cur.set(v, value: try undoValue.pop() otherwise panic("opt: an empty undo")) otherwise panic("cur: index out of range")
+					table.setItemAt(cur, at: v, value: try undoValue.pop() otherwise panic("opt: an empty undo"))
 				end 'undo'
 				_ = stack.pop()
 				_ = try cursor.pop() otherwise panic("opt: an empty walk")
@@ -823,12 +839,12 @@ export type Ssa
 				let k = paramsByBlock.entryAt(e)
 				let v = try paramSlot.get(k) otherwise panic("paramSlot: index out of range")
 				let r = try paramReg.get(k) otherwise panic("paramReg: index out of range")
-				self.set(v, r: r)
+				self.set(v, value: SlotContent.held(r))
 			end 'params'
 			for e in staleByBlock.rowStart(b) upto staleByBlock.rowEnd(b) 'stale'
 				let v = table.itemAt(staleSlot, at: staleByBlock.entryAt(e))
 				if not table.itemAt(promotable, at: v) then continue 'stale'
-				self.set(v, r: knownEmpty)
+				self.set(v, value: SlotContent.stale)
 				if namesakes.any then namesakes.meet(v)
 			end 'stale'
 		end 'first'
@@ -866,23 +882,27 @@ export type Ssa
 			let slot = askedSlot(f, i: i)
 			if slot != ir.noBinding and not table.itemAt(promotable, at: slot) and f.debugAt(i).slot == slot then panic("opt: split piece slot {slot} was not promoted in {ir.panicName(f)}")
 			if slot != ir.noBinding and table.itemAt(promotable, at: slot) 'promoted'
-				let value = try cur.get(slot) otherwise panic("cur: index out of range")
-				if namesakes.any then namesakes.note(f.debugAt(i).binding, value: namesakes.saying(slot, value: value))
-				if value != knownEmpty 'held'
-					(try f.debug.get(i) otherwise panic("opt: a definition past the debug list")).reg = value
+				let content = table.itemAt(cur, at: slot)
+				if namesakes.any then namesakes.note(f.debugAt(i).binding, value: namesakes.saying(slot, value: content))
+				let source = match content 'content'
+					held(value) gives ir.DebugRegister.held(value)
+					empty or
+					stale gives ir.DebugRegister.absent
+				end 'content'
+				if source.present() 'held'
+					(try f.debug.get(i) otherwise panic("opt: a definition past the debug list")).reg = source
 					(try f.debug.get(i) otherwise panic("opt: a definition past the debug list")).slot = ir.noBinding
-				end 'held' else 'empty'
+				end 'held' else 'ended'
 					ir.endValue(f, i: i)
-				end 'empty'
+				end 'ended'
 			end 'promoted'
 			i = definitions.nextAt(i)
 		end 'chain'
 	end 'slotValues'
 
-	function set(mutates self, v Count, r ir.Reg)
+	function set(mutates self, v Count, consumes value SlotContent)
 		undoSlot.push(v)
-		undoValue.push(try cur.get(v) otherwise panic("cur: index out of range"))
-		try cur.set(v, value: r) otherwise panic("cur: index out of range")
+		undoValue.push(exchange(try cur.get(v) otherwise panic("opt: a slot outside the function"), value: value))
 		namesakes.settled = noBody
 	end 'set'
 
@@ -1048,10 +1068,10 @@ export type Ssa
 		if op == ir.Opcode.opLoadSlot or op == ir.Opcode.opMoveSlot 'reads'
 			let value = self.valueOf(f, v: v)
 			try repl.set(ir.regIndex(f.instrAt(k).dst), value: value) otherwise panic("repl: index out of range")
-			if op == ir.Opcode.opMoveSlot then self.set(v, r: knownEmpty)
+			if op == ir.Opcode.opMoveSlot then self.set(v, value: SlotContent.empty)
 			try keep.set(k, value: false) otherwise panic("keep: index out of range")
 		end 'reads' else if op == ir.Opcode.opStoreSlot 'store'
-			self.set(v, r: ir.storeSlotSrc(f.instrAt(k)))
+			self.set(v, value: SlotContent.held(ir.storeSlotSrc(f.instrAt(k))))
 			try keep.set(k, value: false) otherwise panic("keep: index out of range")
 		end 'store' else if op == ir.Opcode.opOwnSlot 'own'
 			let made = f.instrAt(k).dst
@@ -1060,10 +1080,9 @@ export type Ssa
 			ownedBlock.push(analysis.flow.segBlockAt(table.itemAt(stack, at: table.predecessor(stack.count()))))
 			ownedSlot.push(v)
 			ir.putInstr(f, k: k, x: ir.newOwn(made, src: value, packed: ir.ownSlotPacked(f.instrAt(k))))
-			self.set(v, r: made)
+			self.set(v, value: SlotContent.held(made))
 		end 'own' else if op == ir.Opcode.opDropSlot 'drop'
-			let value = try cur.get(v) otherwise panic("cur: index out of range")
-			if value == knownEmpty 'empty'
+			let value = try table.itemAt(cur, at: v).read() otherwise 'empty'
 				try keep.set(k, value: false) otherwise panic("keep: index out of range")
 				dropsRemoved = table.successor(dropsRemoved)
 				return
@@ -1071,7 +1090,7 @@ export type Ssa
 			// A dropslot's type is the index that a drop takes, in the same field.
 			let ty = f.instrAt(k).c
 			ir.putInstr(f, k: k, x: ir.newDrop(value, ty: ty, shell: false))
-			self.set(v, r: knownEmpty)
+			self.set(v, value: SlotContent.empty)
 		end 'drop' else if op == ir.Opcode.opSlotAddr 'address'
 			panic("opt: a slot whose address is taken was promoted")
 		end 'address' else 'other'
@@ -1081,14 +1100,17 @@ export type Ssa
 
 	// valueOf is the register that holds the value of the promoted slot v here.
 	function valueOf(mutates self, mutates f ir.IrFunction, v Count) returns ir.Reg
-		let r = try cur.get(v) otherwise panic("cur: index out of range")
-		if r != knownEmpty then return r
-		let form = zeroForm(f.slotFormAt(v))
-		let zero = table.itemAt(zeros, at: form.ordinal)
-		if zero != ir.noReg then return zero
-		let made = self.newReg(f, form: form)
-		table.setItemAt(zeros, at: form.ordinal, value: made)
-		return made
+		let value = try table.itemAt(cur, at: v).read() otherwise 'empty'
+			let form = zeroForm(f.slotFormAt(v))
+			match table.itemAt(zeros, at: form.ordinal) 'zero'
+				defined(r) then return r
+				unused then break
+			end 'zero'
+			let made = self.newReg(f, form: form)
+			table.setItemAt(zeros, at: form.ordinal, value: ZeroWord.defined(made))
+			return made
+		end 'empty'
+		return value
 	end 'valueOf'
 
 	// passesToParams is whether an edge of the terminator of block b goes to a block that was given parameters.
@@ -1194,7 +1216,10 @@ export type Ssa
 			let first = order.count()
 			if b == 0 'entry'
 				for zero in zeros 'zeros'
-					if zero != ir.noReg then placeZero(order, spans: spans, f: f, r: zero)
+					match zero 'zero'
+						defined(r) then placeZero(order, spans: spans, f: f, r: r)
+						unused then continue 'zeros'
+					end 'zero'
 				end 'zeros'
 			end 'entry'
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
@@ -1241,7 +1266,7 @@ end 'Ssa'
 function askedSlot(f ir.IrFunction, i Count) returns Count
 	if f.debugAt(i).kind != ir.DebugKind.debugValue then return ir.noBinding
 	if f.debugAt(i).slot != ir.noBinding then return f.debugAt(i).slot
-	return f.debugAt(f.debugAt(i).binding).slot if f.debugAt(i).reg == ir.noReg else ir.noBinding
+	return f.debugAt(f.debugAt(i).binding).slot if not f.debugAt(i).holdsRegister() else ir.noBinding
 end 'askedSlot'
 
 // placeZero adds the instruction that puts 0 in r after f's instructions, and lists it next in order among those that

@@ -230,6 +230,7 @@ type Gen
 	var only as OnlyRows
 	// low is the type each field a low row names is stored as, by its key (derivedKey).
 	var low as SpecIndex
+	var codecs as SpecIndex
 	var keyTypes as SpecIndex
 	// writing is the spec whose functions are being written, and placed the specs whose stores take the places a value may hold
 	// (ast.HeldPlaces), as they store a place or call a store that does: a round after the one that found the last writes
@@ -244,7 +245,7 @@ type Gen
 	var digesting as bool
 
 	static function make(consumes w World, consumes table Table, consumes outside output.Outside) returns Gen
-		return Gen{w: w, types: RTypes.create(0), specs: Specs.create(0), specAt: SpecIndex.create(), exported: Keys.create(), loadedAt: Keys.create(), specOnly: Keys.create(), loaded: Keys.create(), outside: outside, errs: StringArray.create(0), table: table, only: OnlyRows.create(), low: SpecIndex.create(), keyTypes: SpecIndex.create(), writing: "", placed: Keys.create(), calls: Calls.create(), rooted: RootedSpecs.create(0), spokenOf: Keys.create(), digesting: false}
+		return Gen{w: w, types: RTypes.create(0), specs: Specs.create(0), specAt: SpecIndex.create(), exported: Keys.create(), loadedAt: Keys.create(), specOnly: Keys.create(), loaded: Keys.create(), outside: outside, errs: StringArray.create(0), table: table, only: OnlyRows.create(), low: SpecIndex.create(), codecs: SpecIndex.create(), keyTypes: SpecIndex.create(), writing: "", placed: Keys.create(), calls: Calls.create(), rooted: RootedSpecs.create(0), spokenOf: Keys.create(), digesting: false}
 	end 'make'
 
 	function ty(t Count) returns RType
@@ -997,9 +998,15 @@ type Gen
 		return "{b}\treturn m\nend '{load}'\n"
 	end 'mapBody'
 
-	// storedType is the type the field f of the record d is stored as: its own, or what a low row keeps of it.
+	// storedType is the type the field f of the record d is stored as: its own, or the type its low or codec row gives.
 	function storedType(mutates self, d Decl, f Field, subst Subst) returns Count throws Problem
-		if low.contains(derivedKey(d, f: f)) then return try low.get(derivedKey(d, f: f)) otherwise panic("cache: a low field with no type")
+		let key = derivedKey(d, f: f)
+		if let stored = try codecs.get(key) 'codec'
+			return stored
+		end 'codec'
+		if let stored = try low.get(key) 'low'
+			return stored
+		end 'low'
 		return try resolve(d.module, text: f.ty, subst: subst, place: fieldWhere(d, f: f))
 	end 'storedType'
 
@@ -1019,7 +1026,9 @@ type Gen
 			if let keeper = try table.keeperOf(derivedKey(d, f: f)) 'kept'
 				b = "{b}\t{try keptStore(ft, e: "v.{f.name}", keep: "v.{keeper}", home: home, place: fieldWhere(d, f: f))}\n"
 			end 'kept' else 'none'
-				b = "{b}{lowGuard(d, f: f, stored: ft)}\t{fieldStmt(ft, e: "v.{f.name}", key: derivedKey(d, f: f), home: home, place: fieldWhere(d, f: f))}\n"
+				let key = derivedKey(d, f: f)
+				let value = "v.{f.name}.cachedWord()" if codecs.contains(key) else "v.{f.name}"
+				b = "{b}{lowGuard(d, f: f, stored: ft)}\t{fieldStmt(ft, e: value, key: key, home: home, place: fieldWhere(d, f: f))}\n"
 			end 'none'
 		end 'fields'
 		return withinRecord(d, stores: b)
@@ -1040,9 +1049,11 @@ type Gen
 	end 'lowGuard'
 
 	// fieldLoad is the expression that loads the field f of the record d, of type ft, in module home, as fieldStores stored it.
-	function fieldLoad(mutates self, d Decl, f Field, ft Count, home String) returns String throws Problem
+	function fieldLoad(mutates self, d Decl, f Field, ft Count, home String, from ReadPlace) returns String throws Problem
 		if table.isKept(derivedKey(d, f: f)) then return try keptLoadExpr(ft, home: home, place: fieldWhere(d, f: f))
-		return loadExpr(ft, home: home, from: ReadPlace.stream)
+		let value = loadExpr(ft, home: home, from: from)
+		if codecs.contains(derivedKey(d, f: f)) then return "{f.ty}.fromCachedWord({value})"
+		return value
 	end 'fieldLoad'
 
 	// keptStore is the statement that stores the parts of the value at e, of the record t or a frozen one, that the KeptParts at
@@ -1251,7 +1262,7 @@ type Gen
 			b = "{b}\tstatic function {recordLoad}(mutates r {reader}) returns {typeText}\n"
 			for (i, f) in d.fields.enumerated() 'loads'
 				match try fields.get(i) otherwise panic("cache: a field with no type") 'field'
-					stored(ft) then b = "{b}\t\tlet {localName(f.name)} = {try fieldLoad(d, f: f, ft: ft, home: home)}\n"
+					stored(ft) then b = "{b}\t\tlet {localName(f.name)} = {try fieldLoad(d, f: f, ft: ft, home: home, from: ReadPlace.stream)}\n"
 					unstored then b = "{b}\t\tlet {localName(f.name)} = {try table.derived.get(derivedKey(d, f: f)) otherwise panic("cache: a derived field with no value")}\n"
 				end 'field'
 			end 'loads'
@@ -1266,7 +1277,7 @@ type Gen
 					stored(st) gives st
 					unstored panic("cache: a derived field of a record of a fixed size")
 				end 'field'
-				b = "{b}\t\tlet {localName(f.name)} = {loadExpr(ft, home: home, from: from)}\n"
+				b = "{b}\t\tlet {localName(f.name)} = {try fieldLoad(d, f: f, ft: ft, home: home, from: from)}\n"
 				from = from.after(knownSize(ft))
 			end 'fields'
 			b = "{b}\t\treturn {typeText}\{{initText}\}\n\tend '{recordLoadAt}'\n"
