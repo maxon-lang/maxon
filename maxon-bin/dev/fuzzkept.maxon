@@ -8,6 +8,8 @@ let recordedStem = "seed"
 
 let recordMarkName = "supervised"
 
+let judgingName = "judging"
+
 // variantMark comes before the number that ends the name of a variant, a program that a lane compiled beside the seed's own.
 // Variants are numbered from 1 in the order they were compiled.
 let variantMark = "-variant"
@@ -100,8 +102,8 @@ type FormProgram
 	end 'variant'
 
 	// tallied is the tallied form of the program whose name `of` ends.
-	static function tallied(of String, consumes program dev.fuzz.GeneratedProgram) returns FormProgram
-		return FormProgram{suffix: "{of}{talliedMark}", heading: "\n// the tallied form of seed<N>{of}\n", judge: FormJudge.ofLane, program: program}
+	static function tallied(of String, consumes program dev.fuzz.GeneratedProgram, judge FormJudge = FormJudge.ofLane) returns FormProgram
+		return FormProgram{suffix: "{of}{talliedMark}", heading: "\n// the tallied form of seed<N>{of}\n", judge: judge, program: program}
 	end 'tallied'
 
 	function isVariant() returns bool
@@ -234,9 +236,42 @@ end 'isMarkedRecord'
 // recordSeed starts a worker's record anew for the seed, the seeds before which came to counted, but those of handed, which it
 // handed over as overran.
 function recordSeed(record String, seed Count, counted FuzzTally, handed dev.fuzzwalk.SeedSet)
+	let judging = judgingPath(record)
+	if holdsEntry(judging) then finishedJudging(record)
 	forgetPrograms(record, stem: recordedStem)
 	recordInHand(record, hand: dev.fuzzwalk.InHand.make(seed, counted: counted.line(), countedParts: FuzzTally.new().line(), handed: handed.clone(), part: dev.fuzzwalk.SeedPart.wholeSeed))
 end 'recordSeed'
+
+function judgingPath(record String) returns FilePath
+	return try FilePath.from(FilePath.joinedSpelling(record, name: judgingName)) otherwise panic("fuzz: {record} holds no paths")
+end 'judgingPath'
+
+// All forms can be present before the first check. Only a complete line identifies the one in hand if a write is interrupted.
+function recordJudging(record String, stem String)
+	if record == "" then return
+	try File.writeText(judgingPath(record), content: "{stem}\n") otherwise panic("fuzz: cannot record the program in hand in {record}")
+end 'recordJudging'
+
+function finishedJudging(record String)
+	if record == "" then return
+	try table.deleteFileOrLink(judgingPath(record)) otherwise panic("fuzz: cannot clear the program in hand in {record}")
+end 'finishedJudging'
+
+function judgingNote(options FuzzOptions, seed Count, programs FormPrograms) returns String
+	if options.record == "" then return ""
+	let line = try project.readTextFile(judgingPath(options.record).path) otherwise return ""
+	for held in programs 'programs'
+		if line != "{recordedStem}{held.suffix}\n" then continue 'programs'
+		let ending = ".maxon" if held.program.files.count() == 1 else "/"
+		let note = "program in hand: seed{seed}{held.suffix}{ending}\n"
+		if options.beside.isAlone() then return note
+		let beside = try held.judge.beside() otherwise return note
+		var alone = options.clone()
+		alone.beside = BesideChoice.alone(beside)
+		return "{note}that program alone: {fuzzRerunNote(alone, first: seed, count: 1)}\n"
+	end 'programs'
+	return ""
+end 'judgingNote'
 
 // recordPart records that part of the seed in hand is about to be judged, the parts before it having come to countedParts.
 function recordPart(record String, seed Count, consumes part dev.fuzzwalk.Part, counted FuzzTally, countedParts FuzzTally, handed dev.fuzzwalk.SeedSet)
@@ -282,7 +317,7 @@ function recordedPrograms(record String) returns FormPrograms
 		pushTallied(record, of: "{form.rawValue}", programs: programs)
 	end 'forms'
 	for beside in BesideProgram.allCases 'beside'
-		pushTallied(record, of: "{beside.rawValue}", programs: programs)
+		pushTallied(record, of: "{beside.rawValue}", programs: programs, judge: FormJudge.besideIt(beside))
 		let program = try keptProgram(record, stem: "{recordedStem}{beside.rawValue}") otherwise continue 'beside'
 		programs.push(FormProgram.beside(beside, program: program))
 		if beside.fixedByLint() 'fixed'
@@ -301,9 +336,9 @@ function recordedPrograms(record String) returns FormPrograms
 end 'recordedPrograms'
 
 // pushTallied adds the tallied form of the program whose name `of` ends, where the record holds one.
-function pushTallied(record String, of String, mutates programs FormPrograms)
+function pushTallied(record String, of String, mutates programs FormPrograms, judge FormJudge = FormJudge.ofLane)
 	let program = try keptProgram(record, stem: "{recordedStem}{of}{talliedMark}") otherwise return
-	programs.push(FormProgram.tallied(of, program: program))
+	programs.push(FormProgram.tallied(of, program: program, judge: judge))
 end 'pushTallied'
 
 // listedPrograms are those of a seed's recorded programs that a report prints: every form, and the variant compiled last. A

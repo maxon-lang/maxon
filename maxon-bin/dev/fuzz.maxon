@@ -1665,8 +1665,8 @@ function reportSeed(options FuzzOptions, seed Count, message String, whole bool,
 	let programs = recordedPrograms(options.record)
 	keepPrograms(options.keep, stem: "seed{seed}", programs: programs)
 	let count = try table.successor(seed) - rerunFirst otherwise panic("fuzz: a rerun that starts past its seed")
-	let said = "seed {seed}: {message}\n{fuzzRerunNote(options, first: rerunFirst, count: count)}\n"
-	var report = said
+	let active = judgingNote(options, seed: seed, programs: programs)
+	var report = "seed {seed}: {message}\n{fuzzRerunNote(options, first: rerunFirst, count: count)}\n{active}"
 	if let trial = try keepRecordedTrial(options, record: options.record, seed: seed, stem: "seed{seed}", message: message) 'kept'
 		if whole then report = "{report}{trial.listing()}\n"
 	end 'kept' else if whole 'listing'
@@ -1764,7 +1764,9 @@ end 'JudgedProgram'
 // record holds a program before the compiler does, so a worker that dies on it leaves it there.
 function runRecorded(options FuzzOptions, program dev.fuzz.GeneratedProgram, stem String, everySchedule bool, runs bool) returns GeneratedRun
 	keepProgram(options.record, stem: stem, program: program)
+	recordJudging(options.record, stem: stem)
 	var outcome = runGenerated(program, options: options, schedules: options.schedules, everySchedule: everySchedule, runs: runs, form: stem)
+	finishedJudging(options.record)
 	outcome.recordedAs = stem.clone()
 	return outcome
 end 'runRecorded'
@@ -1785,7 +1787,9 @@ function untriedProgram(options FuzzOptions, consumes program dev.fuzz.Generated
 	var judged = program
 	var outcome = runRecorded(options, program: judged, stem: stem, everySchedule: everySchedule, runs: runs)
 	if untries and outcome.rejected and outcome.rejectedCode == diag.errNeedlessTry 'needless'
+		recordJudging(options.record, stem: stem)
 		judged = dev.fuzz.GeneratedProgram.oneFile(fixedProgram(judged.onlyText(), libraries: libraries, untriesOnly: true, given: options.base))
+		finishedJudging(options.record)
 		outcome = runRecorded(options, program: judged, stem: stem, everySchedule: everySchedule, runs: runs)
 	end 'needless'
 	return JudgedProgram.make(judged, outcome: outcome)
@@ -2000,6 +2004,7 @@ end 'judgeGeneratedProgram'
 // judgeExecutable runs the executable of a program of a seed, whose interpreter's run outcome is, and fails the seed where
 // the two differ, in words that told starts. counted is whether a program that ran alike is one of the run's counts.
 function judgeExecutable(options FuzzOptions, seed Count, program dev.fuzz.GeneratedProgram, outcome GeneratedRun, shared driver.SharedRuntime, told String, counted bool, mutates tally FuzzTally) throws ast.OutputRefusal
+	recordJudging(options.record, stem: outcome.recordedAs)
 	let check = try compareNative(shared, program: program, lane: options.lane, outcome: outcome, pins: options.pins, twin: options.debugTwin, tally: tally, moves: options.movesOf(seed))
 	if check.mismatch != "" 'mismatch'
 		fail(tally, options: options, seed: seed, message: "{told}the executable and the interpreter differ: {check.mismatch}")
@@ -2007,6 +2012,7 @@ function judgeExecutable(options FuzzOptions, seed Count, program dev.fuzz.Gener
 		if counted then tally.countCompared(outcome)
 		if options.sanitizedSeeds().takes(seed) then try judgeSanitized(options, seed: seed, program: program, outcome: outcome, told: told, tally: tally)
 	end 'ran'
+	finishedJudging(options.record)
 end 'judgeExecutable'
 
 // fuzzSupervisor runs the programs of the seeds in worker processes, a chunk at a time, so that an internal compiler

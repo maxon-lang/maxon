@@ -139,13 +139,15 @@ type Colourer
 	var level as ast.CpuLevel
 	// wide is whether the function being coloured holds a 256-bit vector, so that the exchange of two xmm registers is of whole ymm ones.
 	var wide as bool
+	var allocationTrace as String
 
 	static function new(arch ast.TargetArch) returns Colourer
-		return Colourer{result: ColourResult.new(), callerSaved: 0, calleeSaved: 0, reg: project.CountList.create(0), coloured: BoolList.create(0), loc: project.CountList.create(0), forbid: Array.create(0), hint: Array.create(0), hintWeight: project.CountList.create(0), laterHint: Array.create(0), weighing: 0, pairWeight: project.CountList.create(0), contested: Array.create(0), pairFrom: project.CountList.create(0), pairTo: project.CountList.create(0), partners: table.Csr.new(), deathAt: project.CountList.create(0), deathStamp: project.CountList.create(0), stamp: 0, physBefore: Array.create(0), physAfter: Array.create(0), throughAt: Array.create(0), written: Array.create(0), dieAt: project.CountList.create(0), dieValue: project.CountList.create(0), dying: table.Csr.new(), opens: BoolList.create(0), bracketEnd: project.CountList.create(0), commuted: BoolList.create(0), live: BoolList.create(0), liveList: project.CountList.create(0), livePos: project.CountList.create(0), bracketed: BoolList.create(0), restoreAt: project.CountList.create(0), holder: project.CountList.create(0), busy: 0, openValue: project.CountList.create(0), openReg: project.CountList.create(0), openEnd: project.CountList.create(0), winValue: project.CountList.create(0), winFrom: project.CountList.create(0), winTo: project.CountList.create(0), winReg: project.CountList.create(0), windowsOf: table.Csr.new(), windowStops: table.Csr.new(), openWin: IndexList.create(0), homeless: BoolList.create(0), homes: 0, flagged: project.CountList.create(0), entered: project.CountList.create(0), moveValue: project.CountList.create(0), moveTo: project.CountList.create(0), moveDsts: project.CountList.create(0), moveSrcs: project.CountList.create(0), moveOut: MInstrList.create(0), insAt: project.CountList.create(0), insInstr: MInstrSlots.create(0), inserted: table.Csr.new(), parent: project.CountList.create(0), queue: project.CountList.create(0), ops: Operands.new(), origInstrs: MInstrList.create(0), origBlocks: MBlockList.create(0), origEdges: MEdgeList.create(0), outStart: project.CountList.create(0), outSelf: IndexList.create(0), outEnd: project.CountList.create(0), arch: arch, level: ast.CpuLevel.baseline, wide: false}
+		return Colourer{result: ColourResult.new(), callerSaved: 0, calleeSaved: 0, reg: project.CountList.create(0), coloured: BoolList.create(0), loc: project.CountList.create(0), forbid: Array.create(0), hint: Array.create(0), hintWeight: project.CountList.create(0), laterHint: Array.create(0), weighing: 0, pairWeight: project.CountList.create(0), contested: Array.create(0), pairFrom: project.CountList.create(0), pairTo: project.CountList.create(0), partners: table.Csr.new(), deathAt: project.CountList.create(0), deathStamp: project.CountList.create(0), stamp: 0, physBefore: Array.create(0), physAfter: Array.create(0), throughAt: Array.create(0), written: Array.create(0), dieAt: project.CountList.create(0), dieValue: project.CountList.create(0), dying: table.Csr.new(), opens: BoolList.create(0), bracketEnd: project.CountList.create(0), commuted: BoolList.create(0), live: BoolList.create(0), liveList: project.CountList.create(0), livePos: project.CountList.create(0), bracketed: BoolList.create(0), restoreAt: project.CountList.create(0), holder: project.CountList.create(0), busy: 0, openValue: project.CountList.create(0), openReg: project.CountList.create(0), openEnd: project.CountList.create(0), winValue: project.CountList.create(0), winFrom: project.CountList.create(0), winTo: project.CountList.create(0), winReg: project.CountList.create(0), windowsOf: table.Csr.new(), windowStops: table.Csr.new(), openWin: IndexList.create(0), homeless: BoolList.create(0), homes: 0, flagged: project.CountList.create(0), entered: project.CountList.create(0), moveValue: project.CountList.create(0), moveTo: project.CountList.create(0), moveDsts: project.CountList.create(0), moveSrcs: project.CountList.create(0), moveOut: MInstrList.create(0), insAt: project.CountList.create(0), insInstr: MInstrSlots.create(0), inserted: table.Csr.new(), parent: project.CountList.create(0), queue: project.CountList.create(0), ops: Operands.new(), origInstrs: MInstrList.create(0), origBlocks: MBlockList.create(0), origEdges: MEdgeList.create(0), outStart: project.CountList.create(0), outSelf: IndexList.create(0), outEnd: project.CountList.create(0), arch: arch, level: ast.CpuLevel.baseline, wide: false, allocationTrace: ""}
 	end 'new'
 
 	// start sizes the state for fn under the conventions convs.
 	function start(mutates self, fn MirFunction, convs Conventions)
+		allocationTrace = ""
 		result = ColourResult.new()
 		arch = fn.arch
 		level = fn.level
@@ -544,7 +546,7 @@ type Colourer
 			return
 		end 'opens'
 		if flagged.count() > 0 'flagged'
-			if fn.instrAt(k).ref == MRef.edge then self.reconcile(fn, b: b, k: k)
+			if fn.instrAt(k).ref == MRef.edge then self.reconcile(fn, b: b, k: k, lv: lv)
 			self.relocate(fn, b: b, k: k)
 		end 'flagged'
 		ops.load(lv, k: k)
@@ -765,6 +767,13 @@ type Colourer
 			panic("backend: virtual register {vregAt(v).number()} has no home at instruction {k}: more values are live there than its class has registers (homes {homes}, busy {busy}), which spilling rules out")
 		end 'none'
 		let h = self.choose(v, free: pick)
+		if fn.symbol == "export::parting" 'trace'
+			allocationTrace = "{allocationTrace}homeElsewhere b{b} k{k} v{vregAt(v).number()} h{h} homes={homes} busy={busy} unclaimed={unclaimed} lentHomes={self.lentHomes()} bracketMask={lent} pick={pick} dies={self.dies(v)}\n"
+			for i in 0 upto openValue.count() 'loan'
+				let borrower = table.itemAt(openValue, at: i)
+				allocationTrace = "{allocationTrace}  v{vregAt(borrower).number()} home={table.itemAt(reg, at: borrower)} lends={table.itemAt(openReg, at: i)} restore={table.itemAt(openEnd, at: i)} homeless={table.itemAt(homeless, at: borrower)}\n"
+			end 'loan'
+		end 'trace'
 		try reg.set(v, value: h) otherwise panic("reg: index out of range")
 		try coloured.set(v, value: true) otherwise panic("coloured: index out of range")
 		homes = homes or maskOfCount(h)
@@ -898,6 +907,7 @@ type Colourer
 			self.insertCopy(k, dst: at, src: from)
 			self.closeWindow(w, stop: k)
 			if not (try homeless.get(w) otherwise panic("homeless: index out of range")) 'giveUp'
+				if fn.symbol == "export::parting" then allocationTrace = "{allocationTrace}repair b{b} k{k} v{vregAt(w).number()} gives up home={table.itemAt(reg, at: w)} lentHomes={self.lentHomes()}\n"
 				try homeless.set(w, value: true) otherwise panic("homeless: index out of range")
 				homes = homes and not maskOfCount(try reg.get(w) otherwise panic("reg: index out of range"))
 			end 'giveUp'
@@ -1020,7 +1030,7 @@ type Colourer
 
 	// reconcile puts every flagged value that is out of its home back in it, by one parallel copy before the branch at k
 	// of block b, moving out of the way, into a register no value has as its home, a value that gave its home up.
-	function reconcile(mutates self, mutates fn MirFunction, b Count, k Count)
+	function reconcile(mutates self, mutates fn MirFunction, b Count, k Count, lv Liveness)
 		self.clearMoves()
 		var through = busy or self.fixedAt(k)
 		for i in 0 upto flagged.count() 'flagged'
@@ -1041,7 +1051,8 @@ type Colourer
 			if (busy and maskOfCount(h)) != 0 'taken'
 				let x = try holder.get(h) otherwise panic("holder: index out of range")
 				if not (try homeless.get(x) otherwise panic("homeless: index out of range")) 'owned'
-					panic("backend: virtual register {vregAt(w).number()} and virtual register {vregAt(x).number()} share a home")
+					let details = self.traceConflict(fn, lv: lv, block: b, point: k, first: w, second: x)
+					panic("backend: virtual register {vregAt(w).number()} and virtual register {vregAt(x).number()} share a home {h}\n{details}")
 				end 'owned'
 				let room = allocatable(arch, class: fn.classAt(x)) and not busy and not homes and not self.windowMask(x, k: k) and not self.bracketMask(x, k: k)
 				if room == 0 'none'
@@ -1055,6 +1066,49 @@ type Colourer
 		through = through or busy
 		self.emitMoves(b, k: k, through: through)
 	end 'reconcile'
+
+	function traceConflict(fn MirFunction, lv Liveness, block Count, point Count, first Count, second Count) returns String
+		var details = "{fn.symbol} b{block} k{point} busy={busy} homes={homes}\n{allocationTrace}"
+		for v in [first, second] 'values'
+			details = "{details}v{vregAt(v).number()} home={table.itemAt(reg, at: v)} loc={table.itemAt(loc, at: v)} homeless={table.itemAt(homeless, at: v)} forbid={table.itemAt(forbid, at: v)}"
+			if table.itemAt(deathStamp, at: v) == stamp then details = "{details} dies={table.itemAt(deathAt, at: v)}"
+			details = "{details}\n"
+			for window in 0 upto winValue.count() 'windows'
+				if table.itemAt(winValue, at: window) != v then continue 'windows'
+				details = "{details}  window from={table.itemAt(winFrom, at: window)} to={table.itemAt(winTo, at: window)} reg={table.itemAt(winReg, at: window)}\n"
+			end 'windows'
+		end 'values'
+		var incoming = project.CountList.create(0)
+		var operands = Operands.new()
+		for b in 0 upto fn.blocks.count() 'blocks'
+			lv.enteringOf(b, out: incoming)
+			for v in incoming 'entry'
+				if v == first or v == second then details = "{details}b{b} live in v{vregAt(v).number()}\n"
+			end 'entry'
+			for i in 0 upto fn.blockAt(b).paramCount 'params'
+				let r = fn.paramOf(fn.blockAt(b), i: i)
+				if r.number() == vregAt(first).number() or r.number() == vregAt(second).number() then details = "{details}b{b} parameter {i} defines v{r.number()}\n"
+			end 'params'
+			for k in fn.blockAt(b).first upto fn.blockAt(b).endAt 'instructions'
+				operands.load(lv, k: k)
+				let a = vregAt(first)
+				let z = vregAt(second)
+				if k != point and not operands.isRead(a) and not operands.isWritten(a) and not operands.isRead(z) and not operands.isWritten(z) then continue 'instructions'
+				let ins = fn.instrAt(k)
+				details = "{details}b{b} k{k} {ins.kind.name} form={ins.form} {ins.ref.name} aux={ins.aux} imm={ins.imm} defs"
+				for d in 0 upto operands.writeLen 'writes'
+					details = "{details} v{operands.writeAt(d).number()}"
+				end 'writes'
+				details = "{details} uses"
+				for u in 0 upto operands.readLen 'reads'
+					details = "{details} v{operands.readAt(u).number()}"
+				end 'reads'
+				if ins.ref == MRef.edge then details = "{details} -> b{fn.edgeAt(refIndex(ins)).target}"
+				details = "{details}\n"
+			end 'instructions'
+		end 'blocks'
+		return details
+	end 'traceConflict'
 
 	// emitMoves writes the parallel copy of the moves noted before the instruction at k of block b, through no register
 	// of through, and moves the windows of the values moved: one out of its home is in a window from k on.
