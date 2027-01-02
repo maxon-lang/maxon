@@ -2651,6 +2651,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-02 16:22:53 | aebd4e6d | A head gives what it writes however it is written, and once whatever stage asks | 533984 | 9797 | 9603 | 7941 | 23252992 | 1545.8 | 1566.6 | eric-pc x64-windows | busy machine | 4771 | 129244 | 9.3 | 1.6 | 0.3 | 29198 | — | 258561318216 (index 89.286592, a6e5f010) |
 | 2027-01-02 16:45:35 | 0abc306a | Separate missing places from backend indices | 534102 | 10119 | 10146 | 7605 | 23252800 | 1543.9 | 1566.0 | eric-pc x64-windows | busy machine | 4887 | 129244 | 6.2 | 2.9 | 1.7 | 44957 | — | 259753268452 (index 89.593403, a6e5f010) |
 | 2027-01-02 17:11:49 | 763ad285 | A ring of `var`s is settled by the first store that brings a brand from outside it | 534240 | 9524 | 9504 | 7207 | 23259072 | 1580.4 | 1603.8 | eric-pc x64-windows | Cached +6.6% since 0a53bf7c, Peak MB +5.2% since 10187c16, Lint +6.3% since 817e4670, Instructions +1.41% since a6e5f010 | 4773 | 129244 | 5.0 | 3.3 | 0.9 | 28544 | — | 257272590134 (index 88.694182, a6e5f010) |
+| 2027-01-02 17:27:14 | c901a446 | A construction through a bare name gives the brand that its arguments bring | 534256 | 9239 | 9579 | 7462 | 23259584 | 1533.8 | 1557.8 | eric-pc x64-windows | C2 +7.8%, Cached +5.3% since 0a53bf7c, Lint +4.5% since 817e4670, Instructions +1.62% since a6e5f010 | 4715 | 129244 | 0.9 | 1.3 | 0.6 | 28054 | — | 259318954368 (index 88.881063, a6e5f010) |
 
 ## Accepted rises
 
@@ -4504,6 +4505,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-02 16:22:53 | aebd4e6d | eric-pc x64-windows | 6 | 52560901 | 10818.1 | 19406 | 1312.6 | 1.997 | 2.25 | 1.86 | — | 36677083 | 1.999 |
 | 2027-01-02 16:45:35 | 0abc306a | eric-pc x64-windows | 6 | 53122747 | 10715.9 | 18937 | 1319.4 | 1.997 | 2.19 | 1.84 | — | 36677083 | 1.999 |
 | 2027-01-02 17:11:49 | 763ad285 | eric-pc x64-windows | 6 | 53122747 | 10715.9 | 19640 | 1317.2 | 1.997 | 2.44 | 1.86 | — | 36677083 | 1.999 |
+| 2027-01-02 17:27:14 | c901a446 | eric-pc x64-windows | 6 | 53122747 | 10715.9 | 18671 | 1322.5 | 1.997 | 2.50 | 1.88 | — | 36677083 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
