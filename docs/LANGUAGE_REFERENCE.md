@@ -1379,12 +1379,13 @@ no cost, and `return` re-brands implicitly.
 - A literal passed to an array or map parameter has each element (each key and value of a map) held to the brand that the
   parameter's type writes for it, through a typealias or written out (`Array with Xs`, `Map with (String, Xs)`), or that
   the instance binds its type parameter to (`Array with Element`).
-- An unbranded `var` takes the brand of the first branded value stored into it, and keeps it: a later
-  store of another brand is **E3005** (see [Variables](#rules)). Giving it to a `mutates` parameter is such a store, of
-  the brand that the parameter has at that call, written by the callee or brought by the arguments. Every use of the `var`
-  is judged by that brand, one that stands before the store too (see [Variables](#rules)). One declared without a value
-  (`var a as Xs`) has the brand of its written type, and a field that writes a default and no type has that of its default's
-  value.
+- Each name and part of a `var`, an item of a tuple included, takes the brand of the first value stored into the `var` or
+  into that item that brands it, and keeps it: a later store of another brand there is **E3005** (see
+  [Variables](#rules)). Giving the `var` or an item to a `mutates` parameter is such a store, of the brand that the
+  parameter has at that call, written by the callee or brought by the arguments. A store through an argument or a field of
+  the value gives a part no brand. Every use of the `var` is judged by those brands, one that stands before the store too.
+  One declared without a value (`var a as Xs`) has the brand of its written type, and takes a brand where that type leaves
+  a part or the name unbranded. A field that writes a default and no type has the brand of its default's value.
 - Comparing values of two brands (`xs == ys`) is **E3005**: a `Self` parameter, as `equals`' operand is,
   takes the receiver's brand. Inside a generic type, a parameter spelled with the bare base (`other Box`)
   fits every brand of the instance.
@@ -3964,13 +3965,22 @@ and [Constant Data](#constant-data)).
   A cast names the type instead — `var x = 0 as Tally` declares a `Tally`; a file-scope `let` takes the same cast (`let limit = 5 as Tally`).
 - **A `var` is born a value of its alias, and every assignment to it is checked against it** (see
   [Range Checks](#range-checks)).
-- **A `var` takes the brand of the first branded value stored into it** when its initializer has none:
+- **Each name and part of a `var` takes the brand of the first value stored into it that brands it:**
   `var a = [1 as Item, 2 as Item]` followed by `a = xs` for an `Xs` makes `a` an `Xs` for its whole life,
   and a later store of a `Ys` is **E3005** (`cannot assign a value of type 'Ys' to variable 'a', which
-  holds 'Xs'`). The first store in source order decides; a `mutates` argument is such a store. The `var` is of that
-  brand wherever it is used: `takesXs(a)` above `a = ys` is **E3005**, and so is such a use in a closure, on an earlier
-  line of a loop, through a copy (`a.clone()`) or through another `var` that holds `a`. A `var` whose first store is
-  another `var` of no brand yet takes the brand that one settles on. See [Generic-Instance and Function-Type Aliases Are Brands](#generic-instance-and-function-type-aliases-are-brands).
+  holds 'Xs'; line 2 gave 'a' that brand: re-brand this value with 'as', or declare 'a' of the typealias that it is to
+  hold`). The first store in source order decides. A store is the initializer, an assignment to the `var` or to an item of
+  a tuple that it holds (`slot.0 = ys`, at any depth), and a `mutates` argument of either. A brand is a name, the
+  typealias of the instance, and a brand for each type argument or tuple item, which may come from different stores: with
+  `typealias PartX = Two with (Xs, Array with Item)`, after `var slot = Two.make([1 as Item], b: ys)` and `slot = partX`,
+  `slot` is a `PartX` whose `b` is a `Ys`. A type that implements an interface brings a `var` of that interface the brand
+  that its head writes of it. The `var` is of those brands wherever it is used: `takesXs(a)` above `a = ys` is **E3005**,
+  and so is such a use in a closure, on an earlier line of a loop, through a copy (`a.clone()`) or through another `var`
+  that holds `a`. A `var` whose first store is another `var` of no brand yet takes the brand that one settles on. A store
+  through an argument or a field gives a part no brand: where a part has none, `rows.push(ys)`,
+  `map.insert(key, value: ys)`, `cell.put(ys)` and `cell.value = ys` leave it without one, and the value is read back as
+  any typealias of its instance. Where the part has a brand, such a store is held to it. See
+  [Generic-Instance and Function-Type Aliases Are Brands](#generic-instance-and-function-type-aliases-are-brands).
 - Variables are block-scoped. A name is bound once in a scope: a second binding of it in the same scope is **E3006**.
   A binding in a block may shadow one of an enclosing block: inside the block the name means the inner binding, and
   after the block the outer one again.

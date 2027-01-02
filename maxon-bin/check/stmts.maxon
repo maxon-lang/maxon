@@ -1453,6 +1453,7 @@ function checkLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		let local = try declareLet(c, p: p, ms: ms, s: s, name: name, t: declared, isVar: isVar, off: off, errs: errs) otherwise return
 		let written = filledBrandOfTypeRef(c, p: p, ms: ms, tr: ast.letStmtType(ms.tree(), id: s), t: declared).held()
 		c.typing.localAt(local as Count).brand = written.clone()
+		storesBrand(c, p: p, ms: ms, local: local, got: written, at: off)
 		seedBrand(c, ms: ms, local: local, base: written)
 		return
 	end 'declaredOnly'
@@ -1751,18 +1752,40 @@ function declareLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	let local = try declareLocal(c, p: p, ms: ms, name: name, t: t, isVar: isVar, definedAt: s, off: off, errs: errs)
 	c.typing.nodeLocals.insert(s as Count, value: local)
 	if ms.tree().kindOf(s) == ast.NodeKind.letStmt 'let'
-		bindBrand(c, p: p, ms: ms, local: local, flow: BrandFlow.value(ast.letStmtInit(ms.tree(), id: s)))
+		bindValue(c, p: p, ms: ms, local: local, value: ast.letStmtInit(ms.tree(), id: s), off: off, errs: errs)
 		if not isVar 'fn'
 			if let bound = try calledFunction(c, p: p, ms: ms, e: ast.letStmtInit(ms.tree(), id: s)) 'function'
 				(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).fn = ast.BoundFunction.boundTo(bound)
 			end 'function'
 		end 'fn'
 	end 'let' else if ms.tree().kindOf(s) == ast.NodeKind.ifTryStmt 'ifTry'
-		bindBrand(c, p: p, ms: ms, local: local, flow: BrandFlow.value(ast.ifTryStmtCall(ms.tree(), id: s)))
+		bindValue(c, p: p, ms: ms, local: local, value: ast.ifTryStmtCall(ms.tree(), id: s), off: off, errs: errs)
 	end 'ifTry'
 	seedBrand(c, ms: ms, local: local, base: ast.Branding.unbranded)
 	return local
 end 'declareLet'
+
+// bindValue gives local the brand of the value that it is bound to. That of a var is the first of its stores
+// (storesBrand), and is judged by what an earlier check found the var takes.
+function bindValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, value ast.NodeID, off diag.U32, mutates errs diag.ErrorList)
+	if not isMutableLocal(c.typing.localAt(local as Count)) 'fixed'
+		bindBrand(c, p: p, ms: ms, local: local, flow: BrandFlow.value(value))
+		return
+	end 'fixed'
+	seedBrand(c, ms: ms, local: local, base: ast.Branding.unbranded)
+	if c.lateBrands.noting then noteBrandStep(c, step: BrandStep.flowed(local, flow: BrandFlow.value(value), path: ItemPath.create(0)))
+	let t = c.typing.localAt(local as Count).ty
+	if t == ast.failedType or not ast.mayCarryBrand(ms.types, reads: p.types, t: t) then return
+	let held = c.typing.localAt(local as Count).brand.clone()
+	let mark = errs.count()
+	let got = brandAtPlace(c, p: p, ms: ms, e: value, place: t)
+	let varPlace = "variable '{c.typing.localAt(local as Count).name}'"
+	if refusesBrand(c, p: p, ms: ms, e: value, expected: held, place: t, wrong: Mismatch.assignment(varPlace.clone(), bare: varPlace), at: off, errs: errs) 'refused'
+		noteGiver(c, p: p, ms: ms, local: local, got: got, at: off, recasts: true, mark: mark, errs: errs)
+		return
+	end 'refused'
+	storesBrand(c, p: p, ms: ms, local: local, got: got, at: off)
+end 'bindValue'
 
 // checkAssign types an assignment to a variable, a field or an element.
 function checkAssign(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
@@ -2374,7 +2397,7 @@ function checkHandlerBinding(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).brand = try caught.brandOfError(handled) otherwise ast.Branding.unbranded
 	if c.lateBrands.noting 'noted'
 		if let source = try caught.sourceOfError(handled) 'source'
-			noteBrandStep(c, step: BrandStep.flowed(local, flow: BrandFlow.caught(source)))
+			noteBrandStep(c, step: BrandStep.flowed(local, flow: BrandFlow.caught(source), path: ItemPath.create(0)))
 		end 'source'
 	end 'noted'
 	c.typing.nodeLocals.insert(s as Count, value: local)

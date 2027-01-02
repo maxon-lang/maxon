@@ -398,12 +398,13 @@ no cost, and `return` re-brands implicitly.
 - A literal passed to an array or map parameter has each element (each key and value of a map) held to the brand that the
   parameter's type writes for it, through a typealias or written out (`Array with Xs`, `Map with (String, Xs)`), or that
   the instance binds its type parameter to (`Array with Element`).
-- An unbranded `var` takes the brand of the first branded value stored into it, and keeps it: a later
-  store of another brand is **E3005** (see [Variables](/docs/language/variables/#rules)). Giving it to a `mutates` parameter is such a store, of
-  the brand that the parameter has at that call, written by the callee or brought by the arguments. Every use of the `var`
-  is judged by that brand, one that stands before the store too (see [Variables](/docs/language/variables/#rules)). One declared without a value
-  (`var a as Xs`) has the brand of its written type, and a field that writes a default and no type has that of its default's
-  value.
+- Each name and part of a `var`, an item of a tuple included, takes the brand of the first value stored into the `var` or
+  into that item that brands it, and keeps it: a later store of another brand there is **E3005** (see
+  [Variables](/docs/language/variables/#rules)). Giving the `var` or an item to a `mutates` parameter is such a store, of the brand that the
+  parameter has at that call, written by the callee or brought by the arguments. A store through an argument or a field of
+  the value gives a part no brand. Every use of the `var` is judged by those brands, one that stands before the store too.
+  One declared without a value (`var a as Xs`) has the brand of its written type, and takes a brand where that type leaves
+  a part or the name unbranded. A field that writes a default and no type has the brand of its default's value.
 - Comparing values of two brands (`xs == ys`) is **E3005**: a `Self` parameter, as `equals`' operand is,
   takes the receiver's brand. Inside a generic type, a parameter spelled with the bare base (`other Box`)
   fits every brand of the instance.

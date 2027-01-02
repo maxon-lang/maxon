@@ -1472,14 +1472,18 @@ both, `'(Xs, Item)'`, `'Promise with Xs'`). A typealias of a tuple is a brand of
 for `typealias XPair = (Xs, Item)`, `PX` for `typealias PX = ((int, int), int)`), whose items' brands its declaration records;
 two tuple brands meet only through their items' brands, so one whose items carry none refuses no value. A typealias of a
 promise records what it gives too, and is a brand as of any instance: two of one promise do not meet, and a promise of no
-typealias meets one by what it gives. A
-`var` of no brand takes the brand of its first branded store and keeps it, a `mutates` argument being a store of the brand
+typealias meets one by what it gives. Each
+name and part of a `var`, an item of a tuple included, takes the brand of the first store that brands it and keeps it
+(`check.storesBrand`): every store into the `var` or into an item of a tuple that it holds (`check.storedPlace`), the
+initializer among them, is judged against what that place holds and joined to the `var`'s brand (`check.joinsStored`), a
+conformer bringing an interface's place what its head writes (`check.brandAtPlace`). A store through an argument or a field
+of the value, as `rows.push(ys)` and `cell.value = ys`, gives the part no brand. A `mutates` argument is a store of the brand
 that the parameter has at that call (`check.takesLentBrand`, in the check of the body, also where another module declares
-the callee and the verify binds the call); where that first store is of another `var` of no
-brand yet, it takes the brand that `var` settles on, settled at the end of the function in the order of the first stores (a
-`var` whose source is the one being settled takes the brand of its own first branded store). Each use of a `var` is judged
-by the brand that it takes, one before its store too: a body in which a `var` was read while it could still take a brand,
-and in which it then took one, is checked again with the `var` declared with it (`check.checkBrandedBody`). `return` re-brands as it
+the callee and the verify binds the call). Where the first store is of another `var` of no brand yet, it brings the brand
+that `var` settles on, settled at the end of the function in the order of the first stores (a `var` whose source is the one
+being settled takes what its own stores bring). A refused store names the line that gave the brand (`check.noteGiver`).
+Each use of a `var` is judged by all that it takes, one before a store too: a body in which a `var`'s brand grew after a
+use of it was read is checked again with the `var` declared with it (`check.checkBrandedBody`). `return` re-brands as it
 converts. The elements of a typealias written through another, `typealias Rows = Array with Row`, are `Row`s: a `for`'s
 variable over a `Rows`, an element read out of one (`get`, `first`, `pop`) and what `push` and `set` store into one carry that brand, which the typealias records in declare
 (`ast.ModuleTables.elemBrands`), since brands share the instance. A view of a value (`xs.managed`) carries the view of its

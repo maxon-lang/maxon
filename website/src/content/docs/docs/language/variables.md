@@ -148,13 +148,22 @@ and [Constant Data](/docs/language/ownership-and-borrowing/#constant-data)).
   A cast names the type instead — `var x = 0 as Tally` declares a `Tally`; a file-scope `let` takes the same cast (`let limit = 5 as Tally`).
 - **A `var` is born a value of its alias, and every assignment to it is checked against it** (see
   [Range Checks](/docs/language/ranged-typealiases/#range-checks)).
-- **A `var` takes the brand of the first branded value stored into it** when its initializer has none:
+- **Each name and part of a `var` takes the brand of the first value stored into it that brands it:**
   `var a = [1 as Item, 2 as Item]` followed by `a = xs` for an `Xs` makes `a` an `Xs` for its whole life,
   and a later store of a `Ys` is **E3005** (`cannot assign a value of type 'Ys' to variable 'a', which
-  holds 'Xs'`). The first store in source order decides; a `mutates` argument is such a store. The `var` is of that
-  brand wherever it is used: `takesXs(a)` above `a = ys` is **E3005**, and so is such a use in a closure, on an earlier
-  line of a loop, through a copy (`a.clone()`) or through another `var` that holds `a`. A `var` whose first store is
-  another `var` of no brand yet takes the brand that one settles on. See [Generic-Instance and Function-Type Aliases Are Brands](/docs/language/ranged-typealiases/#generic-instance-and-function-type-aliases-are-brands).
+  holds 'Xs'; line 2 gave 'a' that brand: re-brand this value with 'as', or declare 'a' of the typealias that it is to
+  hold`). The first store in source order decides. A store is the initializer, an assignment to the `var` or to an item of
+  a tuple that it holds (`slot.0 = ys`, at any depth), and a `mutates` argument of either. A brand is a name, the
+  typealias of the instance, and a brand for each type argument or tuple item, which may come from different stores: with
+  `typealias PartX = Two with (Xs, Array with Item)`, after `var slot = Two.make([1 as Item], b: ys)` and `slot = partX`,
+  `slot` is a `PartX` whose `b` is a `Ys`. A type that implements an interface brings a `var` of that interface the brand
+  that its head writes of it. The `var` is of those brands wherever it is used: `takesXs(a)` above `a = ys` is **E3005**,
+  and so is such a use in a closure, on an earlier line of a loop, through a copy (`a.clone()`) or through another `var`
+  that holds `a`. A `var` whose first store is another `var` of no brand yet takes the brand that one settles on. A store
+  through an argument or a field gives a part no brand: where a part has none, `rows.push(ys)`,
+  `map.insert(key, value: ys)`, `cell.put(ys)` and `cell.value = ys` leave it without one, and the value is read back as
+  any typealias of its instance. Where the part has a brand, such a store is held to it. See
+  [Generic-Instance and Function-Type Aliases Are Brands](/docs/language/ranged-typealiases/#generic-instance-and-function-type-aliases-are-brands).
 - Variables are block-scoped. A name is bound once in a scope: a second binding of it in the same scope is **E3006**.
   A binding in a block may shadow one of an enclosing block: inside the block the name means the inner binding, and
   after the block the outer one again.

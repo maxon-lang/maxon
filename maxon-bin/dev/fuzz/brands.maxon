@@ -258,9 +258,9 @@ enum BrandDoor
 	filledParameter
 	// partMerged merges within a merge two tuples, each of which brands one part.
 	partMerged
-	// mutatedVar gives a `var` of no brand to a `mutates` parameter of a brand, which brands it.
+	// mutatedVar gives a place of no brand (openPlace) to a `mutates` parameter of a brand, which brands it.
 	mutatedVar
-	// linkedVar reads a `var` of no brand at the brand wanted before the store that brands it, or through another `var`.
+	// linkedVar reads a place of no brand at the brand wanted before the store that brands it, or through another `var`.
 	linkedVar
 	// The doors from here on are of the forms of type, which only the arrays have (brandforms.maxon).
 	frozenRead
@@ -631,14 +631,24 @@ type CaseWriter
 		return self.bind("{self.named("passed", brand: wanted)}({merged}.1)")
 	end 'partMerged'
 
-	// mutatedVar stores the value into a `var` of no brand through a `mutates` parameter, and takes it at the brand wanted.
+	// openPlace declares a `var` of no brand, or of a tuple, and gives the place of no brand: the `var`, or an item of it.
+	function openPlace(mutates self) returns String
+		let plain = "{home}plainInner()"
+		let other = "1 {kwAs} Count"
+		let depth = rng.pick(3)
+		if depth == 0 then return self.bind(plain, keyword: kwVar)
+		if depth == 1 then return "{self.bind("({plain}, {other})", keyword: kwVar)}.0"
+		return "{self.bind("(({other}, {plain}), {other})", keyword: kwVar)}.0.1"
+	end 'openPlace'
+
+	// mutatedVar stores the value into a place of no brand through a `mutates` parameter, and takes it at the brand wanted.
 	function mutatedVar(mutates self, wanted Brand, given BrandGiven) returns String
-		let slot = self.bind("{home}plainInner()", keyword: kwVar)
+		let slot = self.openPlace()
 		self.lend(slot, given: given)
 		return self.bind("{self.named("passed", brand: wanted)}({slot}{given.cast})")
 	end 'mutatedVar'
 
-	// lend stores the value into the variable slot through a `mutates` parameter.
+	// lend stores the value into the place slot through a `mutates` parameter.
 	function lend(mutates self, slot String, given BrandGiven)
 		let stored = rng.pick(3)
 		if stored == 0 'generic'
@@ -650,7 +660,7 @@ type CaseWriter
 		end 'exchanged'
 	end 'lend'
 
-	// store stores the value into the variable slot, by an assignment or through a `mutates` parameter.
+	// store stores the value into the place slot, by an assignment or through a `mutates` parameter.
 	function store(mutates self, slot String, given BrandGiven)
 		if rng.chance(50) 'assigned'
 			self.put("{slot} = {given.own}")
@@ -659,12 +669,14 @@ type CaseWriter
 		end 'lent'
 	end 'store'
 
-	// linkedVar reads a `var` of no brand at the brand wanted where the store that brands it comes later, or into another.
+	// linkedVar reads a place of no brand at the brand wanted where the store that brands it comes later, or into another.
 	// A `var` that was given away or captured takes that store by assignment.
 	function linkedVar(mutates self, wanted Brand, given BrandGiven) returns String
-		let slot = self.bind("{home}plainInner()", keyword: kwVar)
+		let late = chosen(rng, from: LateRead.allCases)
+		// A closure that reads an item takes the whole tuple, which no store into the item can follow.
+		let slot = self.bind("{home}plainInner()", keyword: kwVar) if late == LateRead.captured else self.openPlace()
 		let read = "{self.named("passed", brand: wanted)}({slot}{given.cast})"
-		return match chosen(rng, from: LateRead.allCases) 'read'
+		return match late 'read'
 			before gives self.readBefore(read, slot: slot, given: given)
 			linked gives self.readLinked(read, slot: slot, given: given)
 			relinked gives self.readRelinked(read, slot: slot, given: given)

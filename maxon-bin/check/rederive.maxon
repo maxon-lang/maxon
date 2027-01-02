@@ -55,7 +55,8 @@ union BrandStep
 	conformed(value ast.NodeID, joined ast.TypeID)
 	// declared is a variable as its declaration has it, before any value gives it a brand.
 	declared(local ast.LocalID, brand ast.Branding)
-	flowed(local ast.LocalID, flow BrandFlow)
+	// flowed is a binding of local, or a store into it or into its item at path.
+	flowed(local ast.LocalID, flow BrandFlow, path ItemPath)
 end 'BrandStep'
 
 // A BrandNote is a step and the statement it is a step of.
@@ -100,7 +101,7 @@ end 'lentBrand'
 function bindBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, consumes flow BrandFlow)
 	let brand = broughtBrand(c, p: p, ms: ms, flow: flow)
 	(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).brand = brand
-	if c.lateBrands.noting then noteBrandStep(c, step: BrandStep.flowed(local, flow: flow))
+	if c.lateBrands.noting then noteBrandStep(c, step: BrandStep.flowed(local, flow: flow, path: ItemPath.create(0)))
 end 'bindBrand'
 
 // SettledBrand is what settling the notes found of the variable local: the brand its declaration has (base), the one that
@@ -182,7 +183,7 @@ type BrandGraph
 	function add(mutates self, c Checker, index Count, slot Count)
 		match table.itemAt(c.brandNotes, at: index).step.clone() 'step'
 			read(local) then (try statements.get(slot) otherwise panic("check: a read of no statement")).reads.push(local)
-			flowed(local, flow) then addFlow(c, local: local, flow: flow, index: index, slot: slot)
+			flowed(local, flow, _) then addFlow(c, local: local, flow: flow, index: index, slot: slot)
 			used or
 			inferred or
 			seenThrough or
@@ -257,16 +258,33 @@ end 'redoBrandStep'
 // whether the brand changed.
 function applyBrandFlow(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site FlowSite) returns bool
 	let flow = try flowOfStep(table.itemAt(c.brandNotes, at: site.index).step.clone()) otherwise panic("check: a flow site holds no flow")
+	if site.stores 'store'
+		let path = try pathOfStep(table.itemAt(c.brandNotes, at: site.index).step.clone()) otherwise panic("check: a flow site holds no flow")
+		let stored = storedBrand(c, p: p, ms: ms, flow: flow, t: c.typing.localAt(site.target as Count).ty, path: path)
+		return joinsStored(c, p: p, ms: ms, local: site.target, got: stored)
+	end 'store'
 	let held = c.typing.localAt(site.target as Count).brand.clone()
 	let brought = broughtBrand(c, p: p, ms: ms, flow: flow)
-	if site.stores 'store'
-		if not brought.isBranded() or not isInertBrand(c, p: p, ms: ms, b: held) then return false
-		takeBrand(c, local: site.target, given: brought)
-	end 'store' else 'bound'
-		(try c.typing.locals.get(site.target as Count) otherwise panic("check: no element {site.target} in locals")).brand = brought
-	end 'bound'
+	(try c.typing.locals.get(site.target as Count) otherwise panic("check: no element {site.target} in locals")).brand = brought
 	return not c.typing.localAt(site.target as Count).brand.equals(held)
 end 'applyBrandFlow'
+
+// storedBrand is the brand that flow brings a variable of the type t that it stores into at path: a value's at the type of
+// the place (brandAtPlace).
+function storedBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, flow BrandFlow, t ast.TypeID, path ItemPath) returns ast.Branding
+	var got = ast.Branding.unbranded
+	match flow 'flow'
+		value(e) then got = brandAtPlace(c, p: p, ms: ms, e: e, place: itemType(p, ms: ms, t: t, path: path))
+		unbranded or
+		lent or
+		payload or
+		element or
+		walked or
+		caught or
+		captured then got = broughtBrand(c, p: p, ms: ms, flow: flow)
+	end 'flow'
+	return brandAtItem(c, p: p, ms: ms, t: t, path: path, got: got)
+end 'storedBrand'
 
 // readByStep is the local that the step reads.
 function readByStep(consumes step BrandStep) returns ast.LocalID throws ast.Miss
@@ -286,7 +304,7 @@ end 'readByStep'
 // flowOfStep is the flow that the step notes.
 function flowOfStep(consumes step BrandStep) returns BrandFlow throws ast.Miss
 	match step 'step'
-		flowed(_, flow) then return flow.clone()
+		flowed(_, flow, _) then return flow.clone()
 		read or
 		used or
 		inferred or
@@ -297,6 +315,21 @@ function flowOfStep(consumes step BrandStep) returns BrandFlow throws ast.Miss
 		declared then throw ast.Miss.notFound
 	end 'step'
 end 'flowOfStep'
+
+// pathOfStep is the path of the flow that the step notes.
+function pathOfStep(consumes step BrandStep) returns ItemPath throws ast.Miss
+	match step 'step'
+		flowed(_, _, path) then return path.clone()
+		read or
+		used or
+		inferred or
+		seenThrough or
+		started or
+		sent or
+		conformed or
+		declared then throw ast.Miss.notFound
+	end 'step'
+end 'pathOfStep'
 
 // unsettled is whether flows into local are yet to be made.
 function unsettled(met BoolIntMap, graph BrandGraph, local ast.LocalID) returns bool

@@ -1,0 +1,144 @@
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+type Two uses A, B
+	export var a as A
+	export var b as B
+
+	static function make(consumes a A, consumes b B) returns Self
+		return Self{a: a, b: b}
+	end 'make'
+end 'Two'
+
+typealias PartX = Two with (Xs, Array with Count)
+
+typealias OtherX = Two with (Xs, Array with Count)
+
+interface Source uses Item
+	function give() returns Item
+end 'Source'
+
+type YSource implements Source with Ys
+	var n as Count
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+
+	function give() returns Ys
+		return [7, 8]
+	end 'give'
+end 'YSource'
+
+type XSource implements Source with Xs
+	var n as Count
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+
+	function give() returns Xs
+		return [1]
+	end 'give'
+end 'XSource'
+
+function takesXs(xs Xs) returns Count
+	return xs.count()
+end 'takesXs'
+
+function takesOther(p OtherX) returns Count
+	return p.a.count()
+end 'takesOther'
+
+function takesSourceX(s Source with Xs) returns Count
+	return s.give().count()
+end 'takesSourceX'
+
+function put(mutates slot T, consumes v T) uses T where T implements Droppable
+	slot = v
+end 'put'
+
+function putXs(mutates slot Xs, consumes v Xs)
+	slot = v
+end 'putXs'
+
+// The var takes `Ys` for its second part from the value that it is declared with, and the name `PartX` from the store.
+function named(consumes p PartX, consumes ys Ys) returns Count
+	var slot = Two.make([1 as Count], b: ys)
+	slot = p
+	return takesOther(slot)
+end 'named'
+
+// Each item of a tuple takes its brand from the first store that brands it.
+function itemByItem(consumes ys Ys, consumes xs Xs) returns Count
+	var pair = ([1 as Count], [1 as Count])
+	pair = ([1 as Count], ys)
+	pair = (xs, [1 as Count])
+	return takesXs(pair.1)
+end 'itemByItem'
+
+function itemByPut(consumes ys Ys, consumes xs Xs) returns Count
+	var pair = ([1 as Count], [1 as Count])
+	put(pair, v: ([1 as Count], ys))
+	put(pair, v: (xs, [1 as Count]))
+	return takesXs(pair.1)
+end 'itemByPut'
+
+// A conformer brings the brand that its head writes of the interface.
+function conformer(consumes s Source with (Array with Count)) returns Count
+	var slot = s
+	slot = YSource.create()
+	return takesSourceX(slot)
+end 'conformer'
+
+function twoConformers(consumes s Source with (Array with Count)) returns Count
+	var slot = s
+	slot = YSource.create()
+	slot = XSource.create()
+	return slot.give().count()
+end 'twoConformers'
+
+function lentAfterAStore(consumes ys Ys) returns Count
+	var v = [1 as Count]
+	v = ys
+	putXs(v, v: [1])
+	return v.count()
+end 'lentAfterAStore'
+
+// The use before the stores is judged by what both bring, round a loop too.
+function usedBefore(consumes ys Ys, consumes xs Xs, n Count) returns Count
+	var pair = ([1 as Count], [1 as Count])
+	var seen = 0 as Count
+	for _ in 0 upto n 'laps'
+		seen = takesXs(pair.0)
+		pair = ([1 as Count], ys.clone())
+		pair = (ys.clone(), [1 as Count])
+	end 'laps'
+	return seen if n > 0 else xs.count()
+end 'usedBefore'
+
+// A store into a var that takes its brand below: the var holds the brand of the first store, which is known later.
+function linked(consumes xs Xs, consumes ys Ys) returns Count
+	var w = [1 as Count]
+	var v = [1 as Count]
+	v = w.clone()
+	v = ys
+	w = xs
+	return v.count()
+end 'linked'
+
+function main() returns ExitCode
+	print("{named(PartX.make([1], b: [2]), ys: [3])} {itemByItem([1], xs: [2])} {itemByPut([1], xs: [2])} {conformer(YSource.create())} {twoConformers(YSource.create())}\n")
+	print("{lentAfterAStore([1])} {usedBefore([1], xs: [2], n: 2)} {linked([1], ys: [2])}\n")
+	return 0
+end 'main'
+
+// expect-error: E3005 at 70:9 containing argument type mismatch for 'p': expected 'OtherX', got 'PartX'
+// expect-error: E3005 at 78:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 85:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 92:9 containing argument type mismatch for 's': expected 'Source with Xs', got 'Source with Ys'
+// expect-error: E3005 at 98:2 containing 'XSource' implements 'Source with Xs', where 'Source with Ys' is wanted; line 97 gave 'slot' that brand: declare 'slot' of the typealias that it is to hold
+// expect-error: E3005 at 105:2 containing argument type mismatch for 'slot': expected 'Xs', got 'Ys'; line 104 gave 'v' that brand: declare 'v' of the typealias that it is to hold
+// expect-error: E3005 at 114:10 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 126:2 containing cannot assign a value of type 'Ys' to variable 'v', which holds 'Xs'; line 125 gave 'v' that brand: re-brand this value with 'as', or declare 'v' of the typealias that it is to hold

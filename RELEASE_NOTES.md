@@ -163,6 +163,13 @@ release's version as its heading when the release is cut.
   loop that holds the store, through a copy of `slot`, or through another `var` that holds it. 0.8.0 accepted these,
   and the `Ys` of a loop's first lap, or of another `var`, was read as an `Xs`.
   Fix: declare a second variable for the other value, or re-brand the use with `as`.
+- Each name and part of a `var`, an item of a tuple included, takes the brand of the first value stored there that brands
+  it, and a later store of another brand there is `E3005`: after `slot.0 = ys`, `takesXs(slot.0)` is `E3005`. A `var` that holds one part's brand takes the rest from a later store: after
+  `var slot = Two.make([1], b: ys)` and `slot = partX`, `PartX` being a `Two with (Xs, Array with Count)`, `slot` is a
+  `PartX`, so `slot` where another typealias of that instance is wanted is `E3005`, and so is a later store that
+  conflicts. A type assigned to a `var` of an interface brings the brand that its head writes of it, as one given to a
+  `mutates` parameter does. 0.8.0 kept the first brand alone, and accepted both.
+  Fix: declare a second variable for the other value, or re-brand the value with `as`.
 - A call of a function value has the brands that its function type writes, and the array that `toArray` of a view gives is
   of the brand of the array it views. With `typealias Maker = function() returns Ys` and `typealias Taker = function(Ys)
   returns Count`, `takesXs(maker())` and `taker(xs)` are `E3005` where `maker` and `taker` are parameters, fields, elements

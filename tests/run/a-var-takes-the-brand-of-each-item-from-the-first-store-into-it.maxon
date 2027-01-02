@@ -1,0 +1,96 @@
+// Each item of a tuple that a var holds takes the brand of the first value stored into it, and the other items stay open:
+// every store here is of the brand that the item has taken, or into one that has none. An item of a field is of the type
+// that the field writes, which takes none.
+
+typealias Count = int(0 to u64.max)
+
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+typealias Partial = (Xs, Array with Count)
+
+typealias Changing = function() returns Count mutates captures
+
+enum Stopped implements Error
+	stopped
+end 'Stopped'
+
+function passes() returns Count throws Stopped
+	return 7
+end 'passes'
+
+function takesXs(xs Xs) returns Count
+	return xs.count()
+end 'takesXs'
+
+function takesYs(ys Ys) returns Count
+	return ys.count()
+end 'takesYs'
+
+function put(mutates a T, consumes v T) uses T where T implements Droppable
+	a = v
+end 'put'
+
+type Box
+	export var pair as (Array with Count, Array with Count)
+
+	static function create() returns Self
+		return Self{pair: ([1], [2])}
+	end 'create'
+end 'Box'
+
+function apart(consumes ys Ys, consumes xs Xs) returns String
+	var slot = ([1 as Count], [2 as Count])
+	slot.0 = ys
+	slot.1 = xs
+	return "{takesYs(slot.0)}{takesXs(slot.1)}"
+end 'apart'
+
+function again(consumes first Ys, consumes second Ys, consumes third Ys) returns Count
+	var slot = ([1 as Count], [2 as Count])
+	slot.0 = first
+	put(slot.0, v: second)
+	_ = exchange(slot.0, value: third)
+	return takesYs(slot.0)
+end 'again'
+
+function deep(consumes xs Xs) returns String
+	var slot = (([1 as Count], [2 as Count]), [3 as Count])
+	slot.0.1 = xs
+	return "{takesXs(slot.0.1)}{takesXs([4 as Count])}"
+end 'deep'
+
+function written(consumes ys Ys) returns String
+	var slot as Partial
+	slot = ([1], [2])
+	slot.1 = ys
+	return "{takesXs(slot.0)}{takesYs(slot.1)}"
+end 'written'
+
+function captured(consumes ys Ys) returns String
+	var slot = ([1 as Count], [2 as Count])
+	var got = 0 as Count
+	if ys.count() > 0 'closed'
+		var change = (function() gives try passes() otherwise (e) 'stored'
+			slot.0 = ys.clone()
+			panic("never")
+		end 'stored') as Changing
+		got = change()
+	end 'closed'
+	return "{got}{takesYs(slot.0)}"
+end 'captured'
+
+function ofAField(consumes ys Ys) returns Count
+	var box = Box.create()
+	box.pair.0 = ys
+	return takesXs(box.pair.0)
+end 'ofAField'
+
+function main() returns ExitCode
+	print("{apart([1, 2], xs: [3])} {again([1], second: [1, 2], third: [1, 2, 3])} {deep([5, 6])} ")
+	print("{written([1, 2])} {captured([1])} {ofAField([1, 2])}\n")
+	return 0
+end 'main'
+
+//> 21 3 21 12 71 2

@@ -1,8 +1,8 @@
-// A `var` whose declaration gives it no brand takes that of the first branded value stored into it (takeBrand), for its
-// whole life, so each use of it is judged by that brand. Where a use is read before the store that gives the brand, its
-// body is checked again with the variable declared with it (checkBrandedBody).
+// Each name and part of a `var` takes the brand of the first value stored into it that brands it, for its whole life
+// (storesBrand), so each use of it is judged by all of them. Where a use is read before a store adds to the brand, its
+// body is checked again with the variable declared with what it took (checkBrandedBody).
 
-typealias OpenReads = table.IntMap with Count
+typealias ReadCounts = Array with Count
 
 typealias SeededBrands = table.StringMap with ast.Branding
 
@@ -11,17 +11,19 @@ typealias SeededBrands = table.StringMap with ast.Branding
 // not noted, which costs a check for each step of it.
 export let mostBodyChecks = 3 as Count
 
-// LateBrands is what tells whether a body is to be checked again: reads counts, by variable of no brand, the reads of it,
-// and seeds holds, by declaration (seedKey), the brand that each takes. noting is whether the check notes what brands come
-// from (BrandNote), and statement is the one being checked, which the notes are of.
+// LateBrands is what tells whether a body is to be checked again: reads counts, by variable, the reads of it, grown holds
+// the variables whose brand a store added to after one, and seeds, by declaration (seedKey), the brand that each such
+// variable takes. noting is whether the check notes what brands come from (BrandNote), and statement is the one being
+// checked, which the notes are of.
 type LateBrands
-	var reads as OpenReads
+	var reads as ReadCounts
+	var grown as BoolIntMap
 	var seeds as SeededBrands
 	var noting as bool
 	var statement as ast.NodeID
 
 	static function none() returns Self
-		return Self{reads: OpenReads.new(), seeds: SeededBrands.new(), noting: false, statement: 0 as ast.NodeID}
+		return Self{reads: ReadCounts.create(0), grown: BoolIntMap.new(), seeds: SeededBrands.new(), noting: false, statement: 0 as ast.NodeID}
 	end 'none'
 end 'LateBrands'
 
@@ -55,7 +57,7 @@ function checkBrandedBody(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	ms.checkWork = try ms.checkWork + read otherwise panic("check: more expressions than a count holds")
 end 'checkBrandedBody'
 
-// noteOpenRead counts the read that the name e makes of a variable that a store may still brand, through a capture of it too.
+// noteOpenRead counts the read that the name e makes of a variable that a store may brand, through a capture of it too.
 function noteOpenRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
 	let named = try namedLocal(c, e: e) otherwise return
 	if c.lateBrands.noting then noteBrandStep(c, step: BrandStep.read(named))
@@ -63,22 +65,25 @@ function noteOpenRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	while c.typing.localAt(variable as Count).isCapture 'outward'
 		variable = capturedFrom(c, inner: variable)
 	end 'outward'
+	if not isMutableLocal(c.typing.localAt(variable as Count)) then return
 	if not ast.mayCarryBrand(ms.types, reads: p.types, t: c.typing.localAt(variable as Count).ty) then return
-	if not isOpenToBrand(c, p: p, ms: ms, variable: variable) then return
-	var read = 0 as Count
-	if let slot = try c.lateBrands.reads.find(variable as Count) 'again'
-		read = c.lateBrands.reads.valueAt(slot)
-	end 'again'
-	c.lateBrands.reads.insert(variable as Count, value: table.successor(read))
+	let at = variable as Count
+	if at >= c.lateBrands.reads.count() then c.lateBrands.reads.growFilled(table.successor(at), value: 0 as Count)
+	table.countUp(c.lateBrands.reads, at: at)
 end 'noteOpenRead'
 
 // dropOpenRead takes back the count of one read of variable: that of the argument of a 'mutates' parameter which gives the
-// variable its brand, and is judged as the store it is.
+// variable a brand, and is judged as the store it is.
 function dropOpenRead(mutates c Checker, variable ast.LocalID)
-	let slot = try c.lateBrands.reads.find(variable as Count) otherwise return
-	let count = c.lateBrands.reads.valueAt(slot)
-	if count > 0 then c.lateBrands.reads.insert(variable as Count, value: table.predecessor(count))
+	if not wasRead(c, variable: variable) then return
+	let at = variable as Count
+	table.setItemAt(c.lateBrands.reads, at: at, value: table.predecessor(table.itemAt(c.lateBrands.reads, at: at)))
 end 'dropOpenRead'
+
+function wasRead(c Checker, variable ast.LocalID) returns bool
+	let at = variable as Count
+	return at < c.lateBrands.reads.count() and table.itemAt(c.lateBrands.reads, at: at) > 0
+end 'wasRead'
 
 // seedKey names the declaration of local, which is the same in each check of its body, as its handle is not.
 function seedKey(c Checker, ms ast.ModuleState, local ast.LocalID) returns String
@@ -96,19 +101,19 @@ function seedBrand(mutates c Checker, ms ast.ModuleState, local ast.LocalID, con
 	c.typing.localAt(local as Count).brand = c.lateBrands.seeds.valueAt(slot).clone()
 end 'seedBrand'
 
-// seedsLateBrands seeds the brand of each variable that takes one after a read of it, and after a check that noted them,
+// seedsLateBrands seeds the brand of each variable whose brand grew after a read of it, and after a check that noted them,
 // of each that the notes settle on a brand for (resettleBrands). It is whether the body is to be checked again. A seed is
 // kept as a value that outlives the check of the expression that wrote it (keptBrand), which forgetBody forgets.
 function seedsLateBrands(mutates c Checker, p ast.Project, mutates ms ast.ModuleState) returns bool
-	if c.lateBrands.reads.count() == 0 and not c.lateBrands.noting then return false
+	if c.lateBrands.grown.count() == 0 and not c.lateBrands.noting then return false
 	var grown = BrandsByKey.new()
-	for slot in c.lateBrands.reads.inTableOrder() 'read'
-		if c.lateBrands.reads.valueAt(slot) == 0 then continue 'read'
-		let local = try c.lateBrands.reads.keyAt(slot) as ast.LocalID otherwise panic("check: a read of no local")
+	// Each variable is seeded by its own brand alone, so the order changes nothing.
+	for slot in c.lateBrands.grown.inTableOrder() 'late'
+		let local = try c.lateBrands.grown.keyAt(slot) as ast.LocalID otherwise panic("check: a brand of no local")
 		let held = c.typing.localAt(local as Count).brand.clone()
-		if isInertBrand(c, p: p, ms: ms, b: held) then continue 'read'
+		if isInertBrand(c, p: p, ms: ms, b: held) then continue 'late'
 		grown.insert(seedKey(c, ms: ms, local: local), value: keptBrand(c, p: p, ms: ms, b: held))
-	end 'read'
+	end 'late'
 	var found = BrandsByKey.new()
 	var unsettled = false
 	if c.lateBrands.noting 'noted'

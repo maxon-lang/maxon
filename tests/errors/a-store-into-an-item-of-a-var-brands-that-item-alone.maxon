@@ -1,0 +1,236 @@
+typealias Count = int(0 to u64.max)
+
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+typealias Partial = (Xs, Array with Count)
+
+typealias Changing = function() returns Count mutates captures
+
+enum Stopped implements Error
+	stopped
+end 'Stopped'
+
+function fails() returns Count throws Stopped
+	throw Stopped.stopped
+end 'fails'
+
+function takesXs(xs Xs) returns Count
+	return xs.count()
+end 'takesXs'
+
+function takesYs(ys Ys) returns Count
+	return ys.count()
+end 'takesYs'
+
+function fill(mutates a Ys)
+	a.push(1)
+end 'fill'
+
+function fillXs(mutates a Xs)
+	a.push(1)
+end 'fillXs'
+
+function put(mutates a T, consumes v T) uses T where T implements Droppable
+	a = v
+end 'put'
+
+interface Source uses Item
+	function give() returns Item
+end 'Source'
+
+type YSource implements Source with Ys
+	var n as Count
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+
+	function give() returns Ys
+		return [2]
+	end 'give'
+end 'YSource'
+
+type XSource implements Source with Xs
+	var n as Count
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+
+	function give() returns Xs
+		return [1]
+	end 'give'
+end 'XSource'
+
+function takesSrcX(s Source with Xs) returns Count
+	return s.give().count()
+end 'takesSrcX'
+
+type Box
+	export var pair as (Array with Count, Array with Count)
+
+	static function create() returns Self
+		return Self{pair: ([1], [2])}
+	end 'create'
+end 'Box'
+
+function byAssign(consumes ys Ys) returns Count
+	var slot = ([1 as Count], [2 as Count])
+	slot.0 = ys
+	return takesXs(slot.0)
+end 'byAssign'
+
+function byPut(consumes ys Ys) returns Count
+	var slot = ([1 as Count], [2 as Count])
+	put(slot.0, v: ys)
+	return takesXs(slot.0)
+end 'byPut'
+
+function byFill() returns Count
+	var slot = ([1 as Count], [2 as Count])
+	fill(slot.0)
+	return takesXs(slot.0)
+end 'byFill'
+
+function byExchange(consumes ys Ys) returns Count
+	var slot = ([1 as Count], [2 as Count])
+	_ = exchange(slot.0, value: ys)
+	return takesXs(slot.0)
+end 'byExchange'
+
+function nested(consumes ys Ys) returns Count
+	var slot = (([1 as Count], [2 as Count]), [3 as Count])
+	slot.0.1 = ys
+	return takesXs(slot.0.1)
+end 'nested'
+
+function nestedWhole(consumes ys Ys, consumes xs Xs) returns Count
+	var slot = (([1 as Count], [2 as Count]), [3 as Count])
+	slot.0.1 = ys
+	slot = (([1 as Count], xs), [3 as Count])
+	return takesYs(slot.0.1)
+end 'nestedWhole'
+
+function inClosure(consumes ys Ys) returns Count
+	var slot = ([1 as Count], [2 as Count])
+	var change = (function() gives try fails() otherwise (e) 'stored'
+		slot.0 = ys.clone()
+		panic("kept")
+	end 'stored') as Changing
+	_ = change()
+	return takesXs(slot.0)
+end 'inClosure'
+
+function readBefore(consumes ys Ys) returns Count
+	var slot = ([1 as Count], [2 as Count])
+	let n = takesXs(slot.0)
+	slot.0 = ys
+	return n
+end 'readBefore'
+
+function conflictStore(consumes ys Ys, consumes xs Xs) returns Count
+	var slot = ([1 as Count], [2 as Count])
+	slot.0 = ys
+	slot.0 = xs
+	return takesYs(slot.0)
+end 'conflictStore'
+
+function wholeThenItem(consumes ys Ys, consumes xs Xs) returns Count
+	var slot = (ys, [2 as Count])
+	slot.0 = xs
+	return takesYs(slot.0)
+end 'wholeThenItem'
+
+function itemThenWhole(consumes ys Ys, consumes xs Xs) returns Count
+	var slot = ([1 as Count], [2 as Count])
+	slot.0 = ys
+	slot = (xs, [2 as Count])
+	return takesYs(slot.0)
+end 'itemThenWhole'
+
+function linked(consumes ys Ys) returns Count
+	var other = ([1 as Count], [2 as Count])
+	var slot = ([1 as Count], [2 as Count])
+	slot = other
+	slot.0 = ys
+	other = ([1 as Count] as Xs, [2 as Count])
+	return takesYs(slot.0)
+end 'linked'
+
+function lateItem(consumes ys Ys, consumes xs Xs) returns Count
+	var other = [1 as Count]
+	var slot = ([1 as Count], [2 as Count])
+	slot.0 = other
+	slot.0 = ys
+	other = xs
+	_ = other.count()
+	return takesXs(slot.0)
+end 'lateItem'
+
+function written(consumes ys Ys, consumes xs Xs) returns Count
+	var slot as Partial
+	slot = ([1], [2])
+	slot.1 = ys
+	slot.0 = ys
+	return takesXs(slot.1)
+end 'written'
+
+function conformerItem(consumes s Source with (Array with Count)) returns Count
+	var slot = (s, [1 as Count])
+	slot.0 = YSource.create()
+	slot.0 = XSource.create()
+	return takesSrcX(slot.0)
+end 'conformerItem'
+
+function lentAfter(consumes ys Ys) returns Count
+	var slot = ([1 as Count], [2 as Count])
+	slot.0 = ys
+	fillXs(slot.0)
+	return slot.0.count()
+end 'lentAfter'
+
+function twoBrands(consumes ys Ys, consumes xs Xs) returns Count
+	var slot = ([1 as Count], [2 as Count])
+	slot.0 = ys
+	put(slot.0, v: xs)
+	return slot.0.count()
+end 'twoBrands'
+
+function destructured(consumes ys Ys, consumes xs Xs) returns Count
+	var slot = ([1 as Count], [2 as Count])
+	var n = 0 as Count
+	slot.0 = ys
+	(slot, n) = ((xs, [2 as Count]), 1 as Count)
+	return n
+end 'destructured'
+
+function main() returns ExitCode
+	print("{byAssign([1])} {byPut([1])} {byFill()} {byExchange([1])} {nested([1])} {nestedWhole([1], xs: [2])} {inClosure([1])} ")
+	print("{readBefore([1])} {conflictStore([1], xs: [2])} {wholeThenItem([1], xs: [2])} {itemThenWhole([1], xs: [2])} {linked([1])} ")
+	print("{lateItem([1], xs: [2])} {written([1], xs: [2])} {conformerItem(XSource.create())} {lentAfter([1])} {twoBrands([1], xs: [2])} {destructured([1], xs: [2])}\n")
+	return 0
+end 'main'
+
+// expect-error: E3005 at 82:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 88:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 94:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 100:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 106:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 112:2 containing cannot assign a value of type '((Array with Count, Xs), Array with Count)' to variable 'slot', which holds '((Array with Count, Ys), Array with Count)'; line 111 gave 'slot' that brand: re-brand this value with 'as', or declare 'slot' of the typealias that it is to hold
+// expect-error: E3005 at 123:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 128:10 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 136:7 containing cannot assign a value of type 'Xs' to element 0 of tuple (Array with Count, Array with Count), which holds 'Ys'; line 135 gave 'slot' that brand: re-brand this value with 'as', or declare 'slot' of the typealias that it is to hold
+// expect-error: E3005 at 142:7 containing cannot assign a value of type 'Xs' to element 0 of tuple (Array with Count, Array with Count), which holds 'Ys'; line 141 gave 'slot' that brand: re-brand this value with 'as', or declare 'slot' of the typealias that it is to hold
+// expect-error: E3005 at 149:2 containing cannot assign a value of type '(Xs, Array with Count)' to variable 'slot', which holds '(Ys, Array with Count)'; line 148 gave 'slot' that brand: re-brand this value with 'as', or declare 'slot' of the typealias that it is to hold
+// expect-error: E3005 at 157:7 containing cannot assign a value of type 'Ys' to element 0 of tuple (Array with Count, Array with Count), which holds 'Xs'; line 156 gave 'slot' that brand: re-brand this value with 'as', or declare 'slot' of the typealias that it is to hold
+// expect-error: E3005 at 159:9 containing argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+// expect-error: E3005 at 166:7 containing cannot assign a value of type 'Ys' to element 0 of tuple (Array with Count, Array with Count), which holds 'Xs'; line 165 gave 'slot' that brand: re-brand this value with 'as', or declare 'slot' of the typealias that it is to hold
+// expect-error: E3005 at 176:7 containing cannot assign a value of type 'Ys' to element 0 of tuple (Array with Count, Array with Count), which holds 'Xs'; line 173 gave 'slot' that brand: re-brand this value with 'as', or declare 'slot' of the typealias that it is to hold
+// expect-error: E3005 at 177:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 183:7 containing 'XSource' implements 'Source with Xs', where 'Source with Ys' is wanted; line 182 gave 'slot' that brand: declare 'slot' of the typealias that it is to hold
+// expect-error: E3005 at 184:9 containing argument type mismatch for 's': expected 'Source with Xs', got 'Source with Ys'
+// expect-error: E3005 at 190:2 containing argument type mismatch for 'a': expected 'Xs', got 'Ys'; line 189 gave 'slot' that brand: declare 'slot' of the typealias that it is to hold
+// expect-error: E3005 at 197:17 containing the arguments of 'put' give type parameter 'T' two brands of one type: argument 1 gives 'Ys' and this one 'Xs'; line 196 gave 'slot' that brand: declare 'slot' of the typealias that it is to hold
+// expect-error: E3005 at 205:3 containing cannot assign a value of type '(Xs, Array with Count)' to variable 'slot', which holds '(Ys, Array with Count)'; line 204 gave 'slot' that brand: re-brand this value with 'as', or declare 'slot' of the typealias that it is to hold
