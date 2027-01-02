@@ -1,0 +1,175 @@
+// A part that a written instance leaves open has the brand that a bound of its type gives it, by the head of another of its
+// arguments, wherever the instance is written: in a typealias, a parameter, a field, a payload, a result, a cast, a 'var', a bound,
+// a function type or another instance, and through one bound after another, whatever order the 'where' writes them in.
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+function takesXs(xs Xs) returns Count
+	return xs.count()
+end 'takesXs'
+
+interface Source uses Item
+	function give() returns Item
+end 'Source'
+
+type YSrc implements Source with Ys
+	var n as Count
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+
+	function give() returns Ys
+		return [7, 8]
+	end 'give'
+end 'YSrc'
+
+union Hold uses S, I where S implements Source with I, S implements Droppable, I implements Droppable
+	none
+	one(s S, last I)
+
+	function get(consumes other I) returns I
+		return match self 'self'
+			none gives other
+			one(s, _) gives s.give()
+		end 'self'
+	end 'get'
+end 'Hold'
+
+typealias H = Hold with (YSrc, Array with Count)
+
+function fromTypealias(h H) returns Count
+	return takesXs(h.get([1]))
+end 'fromTypealias'
+
+function toCase(consumes y YSrc, consumes xs Xs) returns H
+	return H.one(y, last: xs)
+end 'toCase'
+
+function toParameter(h Hold with (YSrc, Array with Count)) returns Count
+	return takesXs(h.get([1]))
+end 'toParameter'
+
+type Kept
+	export var held as Hold with (YSrc, Array with Count)
+end 'Kept'
+
+function fromField(k Kept) returns Count
+	return takesXs(k.held.get([1]))
+end 'fromField'
+
+function made(consumes y YSrc) returns Hold with (YSrc, Array with Count)
+	return Hold.one(y, last: [1])
+end 'made'
+
+function fromResult(consumes y YSrc) returns Count
+	return takesXs(made(y).get([1]))
+end 'fromResult'
+
+type Box uses T where T implements Droppable
+	export var held as T
+end 'Box'
+
+function fromNested(b Box with Hold with (YSrc, Array with Count)) returns Count
+	return takesXs(b.held.get([1]))
+end 'fromNested'
+
+type Outer implements Source with YBox
+	var n as Count
+
+	function give() returns YBox
+		return YBox.create([1])
+	end 'give'
+end 'Outer'
+
+type Given uses T implements Source with T where T implements Cloneable
+	var held as T
+
+	static function create(consumes held T) returns Self
+		return Self{held: held}
+	end 'create'
+
+	function give() returns T
+		return self.held.clone()
+	end 'give'
+end 'Given'
+
+typealias YBox = Given with Ys
+
+type Chain uses A, B, C where A implements Source with B, B implements Source with C, B implements Droppable, C implements Droppable
+	export var last as C
+end 'Chain'
+
+type Backward uses C, B, A where B implements Source with C, A implements Source with B, B implements Droppable, C implements Droppable
+	export var last as C
+end 'Backward'
+
+function fromChain(c Chain with (Outer, Given with Array with Count, Array with Count)) returns Count
+	return takesXs(c.last)
+end 'fromChain'
+
+function fromBackward(c Backward with (Array with Count, Given with Array with Count, Outer)) returns Count
+	return takesXs(c.last)
+end 'fromBackward'
+
+interface Holding uses K
+	function kept() returns K
+end 'Holding'
+
+function fromBound(t T) uses T returns Count where T implements Holding with Hold with (YSrc, Array with Count)
+	return takesXs(t.kept().get([1]))
+end 'fromBound'
+
+union Cup
+	full(h Hold with (YSrc, Array with Count))
+	empty
+end 'Cup'
+
+function fromPayload(c Cup) returns Count
+	return match c 'cup'
+		full(h) gives takesXs(h.get([1]))
+		empty gives 0
+	end 'cup'
+end 'fromPayload'
+
+function fromVar(y YSrc) returns Count
+	var h as Hold with (YSrc, Array with Count)
+	h = Hold.none
+	return takesXs(h.get([y.n]))
+end 'fromVar'
+
+function fromCast() returns Count
+	let h = Hold.none as Hold with (YSrc, Array with Count)
+	return takesXs(h.get([1]))
+end 'fromCast'
+
+function fromClosure() returns Count
+	let taken = function(h Hold with (YSrc, Array with Count)) returns Count gives takesXs(h.get([1]))
+	return taken(Hold.none)
+end 'fromClosure'
+
+typealias Maker = function() returns Hold with (YSrc, Array with Count)
+
+function fromFunctionType(maker Maker) returns Count
+	return takesXs(maker().get([1]))
+end 'fromFunctionType'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3005 at 43:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 47:11 containing argument type mismatch for 'last': expected 'Ys', got 'Xs'
+// expect-error: E3005 at 51:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 59:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 67:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 75:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 109:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 113:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 121:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 131:17 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 139:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 144:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 148:81 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 155:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'

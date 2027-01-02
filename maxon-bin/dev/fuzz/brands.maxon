@@ -52,14 +52,16 @@ enum Matter
 	nested
 end 'Matter'
 
-// Brand is one of the two brands of a matter: the tag of the names made for it, its type and a value of it.
+// Brand is one of the two brands of a matter: the tag of the names made for it, its type, that type written without the brand where
+// a program can write it so, and a value of it.
 type Brand
 	var tag as String
 	var written as String
+	var open as String
 	var value as String
 
-	static function make(consumes tag String, consumes written String, consumes value String) returns Brand
-		return Brand{tag: tag, written: written, value: value}
+	static function make(consumes tag String, consumes written String, consumes open String, consumes value String) returns Brand
+		return Brand{tag: tag, written: written, open: open, value: value}
 	end 'make'
 end 'Brand'
 
@@ -85,12 +87,12 @@ typealias BrandPairs = Array with BrandPair
 function brandOf(matter Matter, tag String, other bool, depth Count) returns Brand
 	let home = homeMark
 	return match matter 'matter'
-		arrays gives Brand.make(tag.clone(), written: "{home}{tag}", value: "{home}{tag} {kwFrom} [1]")
-		unions gives Brand.make(tag.clone(), written: "{home}{tag}", value: "{home}{tag}.held({home}Inner {kwFrom} [1])")
-		written gives Brand.make(tag.clone(), written: "Array {kwWith} {home}{tag}Item", value: "[{home}{tag}Item {kwFrom} [1]] {kwAs} Array {kwWith} {home}{tag}Item")
-		members gives Brand.make(tag.clone(), written: "{home}{tag}Pool.Idx", value: "3 {kwAs} {home}{tag}Pool.Idx")
-		messages gives Brand.make(tag.clone(), written: "{home}{tag}Desk.Idx", value: "3 {kwAs} {home}{tag}Desk.Idx")
-		nested gives Brand.make(tag.clone(), written: "{home}{tag}Nest{depth}", value: "")
+		arrays gives Brand.make(tag.clone(), written: "{home}{tag}", open: "Array {kwWith} Count", value: "{home}{tag} {kwFrom} [1]")
+		unions gives Brand.make(tag.clone(), written: "{home}{tag}", open: "Cell {kwWith} Inner", value: "{home}{tag}.held({home}Inner {kwFrom} [1])")
+		written gives Brand.make(tag.clone(), written: "Array {kwWith} {home}{tag}Item", open: "Array {kwWith} Array {kwWith} Count", value: "[{home}{tag}Item {kwFrom} [1]] {kwAs} Array {kwWith} {home}{tag}Item")
+		members gives Brand.make(tag.clone(), written: "{home}{tag}Pool.Idx", open: "{home}{tag}Pool.Idx", value: "3 {kwAs} {home}{tag}Pool.Idx")
+		messages gives Brand.make(tag.clone(), written: "{home}{tag}Desk.Idx", open: "{home}{tag}Desk.Idx", value: "3 {kwAs} {home}{tag}Desk.Idx")
+		nested gives Brand.make(tag.clone(), written: "{home}{tag}Nest{depth}", open: "{home}{tag}Nest{depth}", value: "")
 	end 'matter'
 end 'brandOf'
 
@@ -244,6 +246,11 @@ enum BrandDoor
 	conformerAlone
 	conformerBeside
 	conformerBound
+	// Each of the filled doors passes the value through an instance that leaves its part open, where a bound gives it the brand
+	// wanted: of a typealias, and written out as a result and as a parameter.
+	filledTypealias
+	filledResult
+	filledParameter
 	// partMerged merges within a merge two tuples, each of which brands one part.
 	partMerged
 	// mutatedVar gives a `var` of no brand to a `mutates` parameter of a brand, which brands it.
@@ -552,11 +559,25 @@ type CaseWriter
 			conformerAlone gives self.bind("{self.named("passed", brand: wanted)}({home}pulled({self.conformer(wanted, given: given)}))")
 			conformerBeside gives self.besideInterface(wanted, given: given)
 			conformerBound gives self.inferred(wanted, call: "{home}bounded({self.kind(given.had, word: "Giver")}.create({given.own})){given.cast}")
+			filledTypealias gives self.bind("{self.bind("{self.kind(wanted, word: "Filled")}.create({self.giver(wanted, made: made)}, last: {owned})")}.last.clone()")
+			filledResult gives self.refilled(wanted, made: made, owned: owned)
+			filledParameter gives self.bind("{self.named("given", brand: wanted)}({home}Filled.create({self.giver(wanted, made: made)}, last: {owned}))")
 			partMerged gives self.partMerged(wanted, made: made, owned: owned)
 			mutatedVar gives self.mutatedVar(wanted, given: given)
 			linkedVar gives self.linkedVar(wanted, given: given)
 		end 'door'
 	end 'pass'
+
+	function giver(brand Brand, made String) returns String
+		return "{self.kind(brand, word: "Giver")}.create({made})"
+	end 'giver'
+
+	// refilled puts the value into the open part of a result.
+	function refilled(mutates self, wanted Brand, made String, owned String) returns String
+		let held = self.bind("{self.named("filled", brand: wanted)}({made})", keyword: kwVar)
+		self.put("{held}.refill({owned})")
+		return self.bind("{held}.last.clone()")
+	end 'refilled'
 
 	// conformer is a conformer of the value at the brand had; a calm case makes it at the brand wanted, of the value cast to
 	// it, since its brand is that of its head.
@@ -914,7 +935,7 @@ function brandText(pair BrandPair, other bool, each String, valued String) retur
 	let brand = pair.brand(other)
 	let declared = matterText(pair, brand: brand, other: other)
 	if pair.matter == Matter.nested then return declared
-	let parts = "{each}{valued}".replace("@type", with: brand.written).replace("@value", with: brand.value).replace("@", with: brand.tag)
+	let parts = "{each}{valued}".replace("@type", with: brand.written).replace("@open", with: brand.open).replace("@value", with: brand.value).replace("@", with: brand.tag)
 	return "{declared}{parts.replace(homeMark, with: "")}\n"
 end 'brandText'
 

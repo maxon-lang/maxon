@@ -1,29 +1,36 @@
 // brandOfTypeRef is the brand that the type written at tr in a declaration, which resolved to t, gives the place it declares
 // (ast.Brand): the typealias it names at the top of a module where the typealias's target is an instance of a generic type
 // or a tuple, for a tuple or an instance written with arguments whose parts carry brands the brand of those parts
-// (declarePartsBrand), and unbranded for any other type. A cast to a written type is declared by it too.
+// (declarePartsBrand), and unbranded for any other type. It is the brand as it is written, which only the aliases stage reads,
+// before it fills what bounds pin (completeWrittenBrands): any later code asks filledBrandOfTypeRef.
 function brandOfTypeRef(p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, t ast.TypeID) returns ast.Branding
+	if not ast.declaresAliases(ms) then panic("check: the brand of a written type is read with the parts that bounds pin left open after the aliases stage of module {ms.module}")
 	return brandOfDeclaredType(p, ms: ms, tr: tr, t: t, nested: false)
 end 'brandOfTypeRef'
 
-// brandOfFieldTypeRef is the brand that the type written at tr gives the field it declares: as brandOfTypeRef, and also a
-// typealias nested in a type's body, which in maxon brands a field declared with it and no other place.
-function brandOfFieldTypeRef(p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, t ast.TypeID) returns ast.Branding
-	return brandOfDeclaredType(p, ms: ms, tr: tr, t: t, nested: true)
-end 'brandOfFieldTypeRef'
+// keyWidth is how many brands a written type has in ModuleState.declaredBrands: as a field's or another place's, and as it is
+// written or with the parts filled that bounds pin.
+let keyWidth = 4 as Count
 
-function declaredBrandKey(tr ast.NodeID, nested bool) returns Count
-	let base = (tr as Count) * 2
-	return base + (1 as Count if nested else 0 as Count)
+function declaredBrandKey(tr ast.NodeID, nested bool, filled bool) returns Count
+	let base = (tr as Count) * keyWidth
+	return base + (1 as Count if nested else 0 as Count) + (2 as Count if filled else 0 as Count)
 end 'declaredBrandKey'
+
+// keptDeclaredBrand is the brand that ModuleState.declaredBrands holds at key for a type that resolved to t.
+function keptDeclaredBrand(ms ast.ModuleState, key Count, t ast.TypeID) returns ast.Branding throws ast.Miss
+	let slot = try ms.declaredBrands.find(key) otherwise throw ast.Miss.notFound
+	let hit = ms.declaredBrands.valueAt(slot)
+	if hit.ty != t then throw ast.Miss.notFound
+	return hit.brand.clone()
+end 'keptDeclaredBrand'
 
 function brandOfDeclaredType(p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, t ast.TypeID, nested bool) returns ast.Branding
 	if tr == 0 then return ast.Branding.unbranded
-	let key = declaredBrandKey(tr, nested: nested)
-	if let slot = try ms.declaredBrands.find(key) 'cached'
-		let hit = ms.declaredBrands.valueAt(slot)
-		if hit.ty == t then return hit.brand.clone()
-	end 'cached'
+	let key = declaredBrandKey(tr, nested: nested, filled: false)
+	if let kept = try keptDeclaredBrand(ms, key: key, t: t) 'kept'
+		return kept
+	end 'kept'
 	let b = declarePartsBrand(p, ms: ms, tr: tr, t: t, at: tr) if writesParts(p, ms: ms, tr: tr, t: t) else brandOfWrittenType(p, ms: ms, tr: tr, t: t, nested: nested)
 	ms.declaredBrands.insert(key, value: ast.DeclaredBrand.make(t, brand: b))
 	return b
@@ -1895,11 +1902,16 @@ function implementedThrough(c Checker, p ast.Project, mutates ms ast.ModuleState
 		ambiguous(_, _) throws ast.Miss.notFound
 		absent throws ast.Miss.notFound
 	end 'source'
-	let written = try conformance.head.iface()
-	let carried = composedSeenBrand(p, ms: ms, t: written, declared: conformance.headBrand, through: Through.make(own, ty: t))
+	return try headThrough(p, ms: ms, t: t, own: own, written: try conformance.head.iface(), declared: conformance.headBrand, root: root)
+end 'implementedThrough'
+
+// headThrough is implementedThrough of a type t whose declaration, or an extension of it, writes the interface written, with
+// the brand declared, where that is or extends the interface declaration root.
+function headThrough(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, own ast.Branding, written ast.TypeID, declared ast.Branding, root ast.TypeID) returns Through throws ast.Miss
+	let carried = composedSeenBrand(p, ms: ms, t: written, declared: declared, through: Through.make(own, ty: t))
 	let head = argumentsAlone(p, ms: ms, b: carried)
 	return try extendedThrough(p, ms: ms, at: Through.make(head, ty: written), want: root)
-end 'implementedThrough'
+end 'headThrough'
 
 // implementedByIndex is implementedThrough for a question asked of each of many bounds: it looks up the bound of a type
 // parameter (reachingBound).
@@ -1967,46 +1979,75 @@ function givenBrand(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, dec
 	return given
 end 'givenBrand'
 
-// Bringing is a brand that an argument of a call brings the type parameter at place: value is what carries it, the argument
-// or an entry of a literal in it, and argument the argument. value is 0 where no value carries it: a receiver, or what a
-// function takes and gives.
+// Bringing is a brand that an argument of a call, or of an instance that is written, brings the type parameter at place: value
+// is what carries it, the argument or an entry of a literal in it, and argument the argument. value is 0 where no value carries
+// it: a receiver, what a function takes and gives, or a bound, which byBound says.
 type Bringing
 	export let place as Count
 	export let brand as ast.Brand
 	export let value as ast.NodeID
 	export let argument as ast.NodeID
+	export var byBound as bool
 
-	static function make(place Count, brand ast.Brand, value ast.NodeID, argument ast.NodeID) returns Self
-		return Self{place: place, brand: brand, value: value, argument: argument}
+	static function make(place Count, brand ast.Brand, value ast.NodeID, argument ast.NodeID, byBound bool) returns Self
+		return Self{place: place, brand: brand, value: value, argument: argument, byBound: byBound}
 	end 'make'
 end 'Bringing'
 
 typealias Bringings = Array with Bringing
 
-// Brought are the brands that the arguments of a call bring its type parameters, in the order that the values are written.
-// walked holds the parts read of values and walkedApart those of what no value carries, so that each is read once. value
-// and argument are those of what is being read.
+// Brought are the brands that the arguments of a call, or of an instance that is written, bring the type parameters, in the order
+// that the values are written. walked holds the parts read of values, walkedApart those of what no value carries and
+// walkedBounds those of the bounds, so that each is read once. value and argument are those of what is being read, and
+// byBound is whether a bound is.
 type Brought
 	export var each as Bringings
 	var walked as SeenParts
 	var walkedApart as SeenParts
+	var walkedBounds as SeenParts
 	export var value as ast.NodeID
 	export var argument as ast.NodeID
+	var byBound as bool
 
 	static function new() returns Self
-		return Self{each: Bringings.create(0), walked: SeenParts.new(), walkedApart: SeenParts.new(), value: 0 as ast.NodeID, argument: 0 as ast.NodeID}
+		return Self{each: Bringings.create(0), walked: SeenParts.new(), walkedApart: SeenParts.new(), walkedBounds: SeenParts.new(), value: 0 as ast.NodeID, argument: 0 as ast.NodeID, byBound: false}
 	end 'new'
+
+	// readsBounds has what is added from here on be of bounds.
+	function readsBounds(mutates self)
+		value = 0 as ast.NodeID
+		argument = 0 as ast.NodeID
+		byBound = true
+	end 'readsBounds'
 
 	function add(mutates self, place Count, b ast.Branding)
 		let brand = try b.brand() otherwise return
-		for held in self.each 'held'
-			if held.place == place and held.brand == brand and (held.value == 0) == (value == 0) then return
+		for i in 0 upto self.each.count() 'held'
+			let held = table.itemAt(self.each, at: i)
+			if held.place != place or held.brand != brand or (held.value == 0) != (value == 0) then continue 'held'
+			if byBound then self.each.get(i).byBound = true
+			return
 		end 'held'
-		self.each.push(Bringing.make(place, brand: brand, value: value, argument: argument))
+		self.each.push(Bringing.make(place, brand: brand, value: value, argument: argument, byBound: byBound))
 	end 'add'
+
+	// settled is the brand that the parameter at place has where it is bound to joined (boundBrand): that, and where what was
+	// brought does not agree on one, the first brought.
+	function settled(place Count, joined ast.Branding) returns ast.Branding
+		if joined.isBranded() then return joined.clone()
+		for held in self.each 'brought'
+			if held.place == place then return ast.Branding.branded(held.brand)
+		end 'brought'
+		return ast.Branding.unbranded
+	end 'settled'
 
 	// enters is whether the parts of a value of type t and brand b are yet to be read.
 	function enters(mutates self, t ast.TypeID, b ast.Branding) returns bool
+		if byBound 'bound'
+			if walkedBounds.holds(t, b: b) then return false
+			walkedBounds.add(t, b: b, held: b.clone())
+			return true
+		end 'bound'
 		if value == 0 'apart'
 			if walkedApart.holds(t, b: b) then return false
 			walkedApart.add(t, b: b, held: b.clone())
@@ -2078,12 +2119,8 @@ function bindInferredBrands(c Checker, p ast.Project, mutates ms ast.ModuleState
 	var joins = JoinedBrands.new()
 	for i in 0 upto count 'params'
 		let joinedTo = ast.Branding.unbranded if i < firstOpen else boundBrand(c, p: p, ms: ms, brought: brought, place: i, joins: joins)
-		var first = joinedTo.clone()
-		for held in brought.each 'brought'
-			if not first.isBranded() and held.place == i then first = ast.Branding.branded(held.brand)
-		end 'brought'
+		firsts.push(brought.settled(i, joined: joinedTo))
 		joined.push(joinedTo)
-		firsts.push(first)
 	end 'params'
 	let bindings = argumentsBrand(ms, parts: joined)
 	notePartBrand(ms, node: call, index: inferredPart, branding: bindings)
@@ -2120,38 +2157,48 @@ function bringArguments(c Checker, p ast.Project, mutates ms ast.ModuleState, ca
 	end 'unwritten'
 end 'bringArguments'
 
+// bindingBounds are the bounds of the type parameter param whose interfaces bind types.
+function bindingBounds(p ast.Project, ms ast.ModuleState, param ast.TypeID) returns ast.ParamBoundList
+	var binding = ast.ParamBoundList.create(0)
+	for bound in ast.typeEntry(ms.types, reads: p.types, t: param).bounds 'bounds'
+		if bindsParts(p, ms: ms, bound: bound) then binding.push(bound.clone())
+	end 'bounds'
+	return binding
+end 'bindingBounds'
+
 // bringBounds brings what each bound of a parameter of params says of the others: the brand that the type of args it is bound
-// to has through the bound's interface, by the brand brought to it. Each pass carries a brand one bound further, and no chain
-// of bounds is longer than params. A pass reads the bounds of those parameters alone that were brought a brand since their
-// last reading, as any other's bring what they brought.
+// to has through the bound's interface, by the brand brought to it. Each pass carries a brand one bound further, and reads the
+// bounds of those parameters alone that were brought a brand since their last reading, as any other's bring what they brought.
+// The passes end: each brings a part of an argument a brand that a head, a bound or an argument writes of a part of its very type
+// (broughtThrough), and there are finitely many of both.
 function bringBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, args ast.TypeIDList, mutates brought Brought)
-	brought.value = 0 as ast.NodeID
-	brought.argument = 0 as ast.NodeID
+	brought.readsBounds()
 	var joins = JoinedBrands.new()
 	var unread = Marks.filled(params.count(), value: true)
 	var noted = brought.each.count()
-	for _ in 0 upto params.count() 'passes'
-		if not unread.contains(true) then return
+	while unread.contains(true) 'passes'
 		for i in 0 upto params.count() 'params'
 			if not table.itemAt(unread, at: i) then continue 'params'
 			table.setItemAt(unread, at: i, value: false)
-			for bound in ast.typeEntry(ms.types, reads: p.types, t: params.get(i)).bounds.clone() 'bounds'
-				if ast.typeEntry(ms.types, reads: p.types, t: bound.ifaceTy).typeArgs.count() == 0 then continue 'bounds'
-				let own = boundBrand(c, p: p, ms: ms, brought: brought, place: i, joins: joins)
+			let bounds = bindingBounds(p, ms: ms, param: params.get(i))
+			if bounds.isEmpty() then continue 'params'
+			let own = boundBrand(c, p: p, ms: ms, brought: brought, place: i, joins: joins)
+			for bound in bounds 'bounds'
 				let want = ast.substituteType(ms.types, reads: p.types, t: bound.ifaceTy, params: params, args: args)
-				let seen = try implementedByIndex(c, p: p, ms: ms, t: table.itemAt(args, at: i), own: own, want: want) otherwise continue 'bounds'
+				let seen = try broughtThrough(c, p: p, ms: ms, t: table.itemAt(args, at: i), own: own, want: want) otherwise continue 'bounds'
 				bringBrand(c, p: p, ms: ms, params: params, t: bound.ifaceTy, b: seen.brand, brought: brought)
-				for at in noted upto brought.each.count() 'fresh'
-					table.setItemAt(unread, at: table.itemAt(brought.each, at: at).place, value: true)
-				end 'fresh'
-				noted = brought.each.count()
 			end 'bounds'
+			for at in noted upto brought.each.count() 'fresh'
+				table.setItemAt(unread, at: table.itemAt(brought.each, at: at).place, value: true)
+			end 'fresh'
+			noted = brought.each.count()
 		end 'params'
 	end 'passes'
 end 'bringBounds'
 
-// boundBrand is the brand that the type parameter at place is bound to: what the values that brought it a brand join to, and
-// where none did, what the functions given did, if they agree.
+// boundBrand is the brand that the type parameter at place is bound to: what the values that brought it a brand join to, with
+// what the bounds bring the parts that those leave open. Where no value did, it is what the functions given and the bounds
+// brought, if they agree. A bound that conflicts with a value is one that the verify refuses.
 function boundBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, brought Brought, place Count, mutates joins JoinedBrands) returns ast.Branding
 	var joined = ast.Branding.unbranded
 	var fromValue = false
@@ -2160,11 +2207,13 @@ function boundBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, brough
 		fromValue = true
 		joined = joinBrands(c, p: p, ms: ms, a: joined, b: ast.Branding.branded(each.brand), joins: joins)
 	end 'values'
-	if fromValue then return keptBrand(c, p: p, ms: ms, b: joined)
 	for each in brought.each 'others'
-		if each.place != place then continue 'others'
+		if each.place != place or each.value != 0 or (fromValue and not each.byBound) then continue 'others'
 		let b = ast.Branding.branded(each.brand)
-		if brandsConflict(c, p: p, ms: ms, expected: joined, got: b) then return ast.Branding.unbranded
+		if brandsConflict(c, p: p, ms: ms, expected: joined, got: b) 'clash'
+			if fromValue then continue 'others'
+			return ast.Branding.unbranded
+		end 'clash'
 		joined = joinBrands(c, p: p, ms: ms, a: joined, b: b, joins: joins)
 	end 'others'
 	return keptBrand(c, p: p, ms: ms, b: joined)

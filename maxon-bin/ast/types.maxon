@@ -763,14 +763,18 @@ typealias MethodBoundsMap = table.IntMap with MemberRegionBoundList
 // ConformanceHead is the instance of the interface iface that the 'implements' clause of the declaration at ordinal writes, the
 // conformer's own or an extension's, typed by the aliases stage of its module: what binds iface's associated types for a type written
 // Owner.member, which names a typealias that an extension of iface declares for each conformer, before the declare stage gives Owner
-// its conformances.
+// its conformances. place is the clause's among those of its declaration, owner the type it is of (extensionKey), and brand that
+// of the parts of head, which fills what an instance over owner leaves open (check.filledParts).
 export type ConformanceHead
 	export var ordinal as DeclOrdinal
+	export var place as Count
 	export var iface as TypeID
 	export var head as TypeID
+	export var owner as TypeID
+	export var brand as Branding
 
-	export static function make(ordinal DeclOrdinal, iface TypeID, head TypeID) returns ConformanceHead
-		return ConformanceHead{ordinal: ordinal, iface: iface, head: head}
+	export static function make(ordinal DeclOrdinal, place Count, iface TypeID, head TypeID, owner TypeID, brand Branding) returns ConformanceHead
+		return ConformanceHead{ordinal: ordinal, place: place, iface: iface, head: head, owner: owner, brand: brand.clone()}
 	end 'make'
 
 	// isOf is whether this is the head of the conformance to asked of the type declared at at.
@@ -779,7 +783,7 @@ export type ConformanceHead
 	end 'isOf'
 end 'ConformanceHead'
 
-typealias ConformanceHeadList = Array with ConformanceHead
+export typealias ConformanceHeadList = Array with ConformanceHead
 
 // ExtensionHome is a module that another reaches and that writes an extension: what its extensions at home add is seen there
 // (ModuleTables.homes). built is whether a build reaches it, rather than files of tests alone.
@@ -3493,6 +3497,15 @@ end 'Branding'
 // BrandColumn is a brand for each part of a type or position of a function type, in their order.
 export typealias BrandColumn = Array with Branding
 
+// sameBrands is whether a and b are as many brands, the same one at each place.
+export function sameBrands(a BrandColumn, b BrandColumn) returns bool
+	if a.count() != b.count() then return false
+	for (i, branding) in a.enumerated() 'brands'
+		if not branding.equals(table.itemAt(b, at: i as Count)) then return false
+	end 'brands'
+	return true
+end 'sameBrands'
+
 // ComposedBrand is a brand that no declaration is: the brands of the parts of a tuple or an instance, and the name that a value
 // of them has beside, the brand of the typealias of its instance. It has a name only where the parts are not those that the
 // typealias writes, which is then the brand itself, so that two brands of one meaning are one.
@@ -3505,11 +3518,7 @@ export type ComposedBrand
 	end 'make'
 
 	function equals(other ComposedBrand) returns bool
-		if not name.equals(other.name) or parts.count() != other.parts.count() then return false
-		for (i, branding) in parts.enumerated() 'parts'
-			if not branding.equals(table.itemAt(other.parts, at: i as Count)) then return false
-		end 'parts'
-		return true
+		return name.equals(other.name) and sameBrands(parts, b: other.parts)
 	end 'equals'
 
 	// hash is the process-seeded fold of the name and the brands of the parts.

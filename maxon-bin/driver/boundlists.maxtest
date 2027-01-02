@@ -21,15 +21,7 @@ function boundedProgram(count Count) returns String
 end 'boundedProgram'
 
 test 'generic functions with long where lists are checked linearly in the count of bounds'
-	let fewest = 40 as Count
-	var work = TestDirectory.make("boundlists", of: "check")
-	_ = checkAllocations(work, name: "warm", source: boundedProgram(fewest))
-	let one = checkAllocations(work, name: "bounds{fewest}", source: boundedProgram(fewest)) as FullRangeFloat
-	let two = checkAllocations(work, name: "bounds{2 * fewest}", source: boundedProgram(2 * fewest)) as FullRangeFloat
-	let four = checkAllocations(work, name: "bounds{4 * fewest}", source: boundedProgram(4 * fewest)) as FullRangeFloat
-	work.ended()
-	let g = growthRatio(one, second: two, third: four, figure: "check's allocations")
-	if g > linearGrowthBound then panic("boundlists: the allocations grow {g:.3} times as fast from {2 * fewest} to {4 * fewest} bounds as from {fewest} to {2 * fewest}, past {linearGrowthBound} ({one}, {two}, {four})")
+	expectLinear("where lists", program: boundedProgram)
 end 'generic functions with long where lists are checked linearly in the count of bounds'
 
 // boundMetProgram is a program of count generic interfaces, of generic functions that are each bounded by all of them, binding
@@ -95,3 +87,84 @@ test 'what the finding of the bounds of many type parameters looks at is linear 
 	let g = growthRatio(parameterBoundsComparedBy(20), second: parameterBoundsComparedBy(40), third: parameterBoundsComparedBy(80), figure: "bounds looked at")
 	if g > linearGrowthBound then panic("boundlists: the bounds looked at grow {g:.3} times as fast from 40 to 80 type parameters as from 20 to 40, past {linearGrowthBound}")
 end 'what the finding of the bounds of many type parameters looks at is linear in their count'
+
+let writtenHead = "typealias Tag = int(0 to 1000000)\n\ntypealias Tags = Array with Tag\n\ninterface Holds uses E\n\tfunction held() returns E\nend 'Holds'\n\ntype Leaf implements Holds with Tags\n\tvar v as Tag\n\n\tfunction held() returns Tags\n\t\treturn [self.v]\n\tend 'held'\nend 'Leaf'\n"
+
+// openPartsProgram is a program of a generic type of count pairs of type parameters, whose bound of the first of a pair binds the
+// second, and of instances of it that leave each second open, in a typealias, in fields and as a parameter.
+function openPartsProgram(count Count) returns String
+	var names = ""
+	var bounds = ""
+	var given = ""
+	for i in 0 upto count 'pairs'
+		let separator = ", " if i > 0 else ""
+		names = "{names}{separator}S{i}, I{i}"
+		bounds = "{bounds}{separator}S{i} implements Holds with I{i}"
+		given = "{given}{separator}Leaf, Array with Tag"
+	end 'pairs'
+	let declared = "type Wide uses {names} where {bounds}\n\tvar v as Tag\nend 'Wide'\n\ntypealias Whole = Wide with ({given})\n"
+	let held = "type Kept\n\tvar one as Wide with ({given})\n\tvar more as Array with Wide with ({given})\nend 'Kept'\n"
+	return "{writtenHead}\n{declared}\n{held}\nfunction took(w Wide with ({given})) returns Count\n\treturn 0\nend 'took'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+end 'openPartsProgram'
+
+// turningHead declares two generic types whose heads name each other, each at its own argument.
+let turningHead = "interface Turns uses To\n\tfunction turned() returns To\nend 'Turns'\n\ntype Ring uses T implements Turns with Gnir with T\n\tvar held as T\n\n\tfunction turned() returns Gnir with T\n\t\tpanic(\"no program of the test runs\")\n\tend 'turned'\nend 'Ring'\n\ntype Gnir uses T implements Turns with Ring with T\n\tvar held as T\n\n\tfunction turned() returns Ring with T\n\t\tpanic(\"no program of the test runs\")\n\tend 'turned'\nend 'Gnir'\n"
+
+// chainedPartsProgram is a program of an instance of a generic type of count type parameters, each of which the bound of the one
+// before pins, written with a brand for the first alone. The type declares its parameters in that order, or where backwards in the
+// other, in which a pass over them carries the brand one parameter further.
+function chainedPartsProgram(count Count, backwards bool) returns String
+	var names = ""
+	var bounds = ""
+	var given = ""
+	for i in 0 upto count 'parameters'
+		let separator = ", " if i > 0 else ""
+		let turned = "Ring" if i mod 2 == 0 else "Gnir"
+		let arg = "{turned} with Tags" if i == 0 else "{turned} with Array with Tag"
+		names = "T{i}{separator}{names}" if backwards else "{names}{separator}T{i}"
+		given = "{arg}{separator}{given}" if backwards else "{given}{separator}{arg}"
+		if i > 0 then bounds = "{bounds}{", " if i > 1 else ""}T{i - 1} implements Turns with T{i}"
+	end 'parameters'
+	return "{writtenHead}\n{turningHead}\ntype Wide uses {names} where {bounds}\n\tvar v as Tag\nend 'Wide'\n\ntypealias Whole = Wide with ({given})\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+end 'chainedPartsProgram'
+
+// openHeadsProgram is a program of count types whose heads leave a part open that the head of the type before fills, which are
+// declared in that order, or where backwards in the other.
+function openHeadsProgram(count Count, backwards bool) returns String
+	var heads = ""
+	for i in 0 upto count 'heads'
+		let before = "L{i - 1}" if i > 0 else "Leaf"
+		let head = "\ntype L{i} implements Links with (Array with Tag, {before})\n\tvar v as Tag\n\n\tfunction held() returns Tags\n\t\treturn [self.v]\n\tend 'held'\nend 'L{i}'\n"
+		heads = "{head}{heads}" if backwards else "{heads}{head}"
+	end 'heads'
+	return "{writtenHead}\ninterface Links uses E, M extends Holds with E where M implements Holds with E\nend 'Links'\n{heads}\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+end 'openHeadsProgram'
+
+typealias ProgramOfCount = function(Count) returns String
+
+// expectLinear requires the allocations of the check of the program of a count to grow with the count.
+function expectLinear(named String, program ProgramOfCount)
+	let fewest = 40 as Count
+	var work = TestDirectory.make("boundlists", of: named)
+	_ = checkAllocations(work, name: "warm", source: program(fewest))
+	let one = checkAllocations(work, name: "count{fewest}", source: program(fewest)) as FullRangeFloat
+	let two = checkAllocations(work, name: "count{2 * fewest}", source: program(2 * fewest)) as FullRangeFloat
+	let four = checkAllocations(work, name: "count{4 * fewest}", source: program(4 * fewest)) as FullRangeFloat
+	work.ended()
+	let g = growthRatio(one, second: two, third: four, figure: "check's allocations")
+	if g > linearGrowthBound then panic("boundlists: the allocations of {named} grow {g:.3} times as fast from {2 * fewest} to {4 * fewest} as from {fewest} to {2 * fewest}, past {linearGrowthBound} ({one}, {two}, {four})")
+end 'expectLinear'
+
+test 'the parts that bounds fill of written instances are filled linearly in the count of bounds'
+	expectLinear("open parts", program: openPartsProgram)
+end 'the parts that bounds fill of written instances are filled linearly in the count of bounds'
+
+test 'a chain of bounds fills the parts of a written instance linearly in its length in either order'
+	expectLinear("chained parts", program: function(count Count) gives chainedPartsProgram(count, backwards: false))
+	expectLinear("chained parts backwards", program: function(count Count) gives chainedPartsProgram(count, backwards: true))
+end 'a chain of bounds fills the parts of a written instance linearly in its length in either order'
+
+test 'heads that fill each other are filled linearly in their count in either order'
+	expectLinear("open heads", program: function(count Count) gives openHeadsProgram(count, backwards: false))
+	expectLinear("open heads backwards", program: function(count Count) gives openHeadsProgram(count, backwards: true))
+end 'heads that fill each other are filled linearly in their count in either order'

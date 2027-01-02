@@ -1,0 +1,51 @@
+let PinnedCaseDirName = "cli-build-after-a-head-changes-what-a-bound-pins"
+
+let PinnedOutput = "2\n"
+
+function pinnedMain(taken String) returns String
+	return "function main() returns ExitCode\n\tprint(\"\{{taken}(mid.made().last)\}\\n\")\n\treturn 0\nend 'main'\n\nfunction tookXs(xs heads.Xs) returns Count\n\treturn xs.count()\nend 'tookXs'\n\nfunction tookYs(ys heads.Ys) returns Count\n\treturn ys.count()\nend 'tookYs'\n"
+end 'pinnedMain'
+
+// pinnedHeads is the module of a conformer whose head writes brand.
+function pinnedHeads(brand String) returns String
+	return "export typealias Xs = Array with Count\n\nexport typealias Ys = Array with Count\n\nexport interface Source uses Item\n\tfunction give() returns Item\nend 'Source'\n\nexport type Src implements Source with {brand}\n\tvar n as Count\n\n\texport static function make() returns Self\n\t\treturn Self\{n: 1\}\n\tend 'make'\n\n\texport function give() returns {brand}\n\t\treturn [self.n, 2]\n\tend 'give'\nend 'Src'\n"
+end 'pinnedHeads'
+
+let PinnedMid = "export type Hold uses S, I where S implements heads.Source with I\n\texport var s as S\n\texport var last as I\n\n\texport static function make(consumes s S, consumes last I) returns Self\n\t\treturn Self\{s: s, last: last\}\n\tend 'make'\nend 'Hold'\n\nexport typealias H = Hold with (heads.Src, Array with Count)\n\nexport function made() returns H\n\treturn H.make(heads.Src.make(), last: [1, 2])\nend 'made'\n"
+
+function writePinned(program BuildCase, file String, content String)
+	harness.writeStagedFile(program.programDir.join(FilePath.fromSlash(file)), content: content)
+end 'writePinned'
+
+function expectPinnedRuns(program BuildCase, when String) throws TestFailure
+	let built = program.build(StringArray.create(0))
+	try Expect.isTrue(built.succeeded(), message: "{when}, the build over the cache failed. It wrote to stderr: {built.stderr}")
+	let ran = harness.spawnIn(Executable.path(program.output.clone()), arguments: StringArray.create(0), staged: program.caseDir, what: "the program {program.output.path}")
+	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: PinnedOutput, message: "{when}, the program printed other than it should.")
+end 'expectPinnedRuns'
+
+function expectPinnedRefused(program BuildCase, message String, when String) throws TestFailure
+	let refused = program.build(StringArray.create(0))
+	try Expect.isTrue(refused.status.exitedWith(1), message: "{when}, the build over the cache did not fail. It wrote to stderr: {refused.stderr}")
+	try Expect.contains(refused.stderr, needle: message, message: "{when}, the build over the cache refused something else. It wrote to stderr: {refused.stderr}")
+end 'expectPinnedRefused'
+
+test 'a part that a bound pins has the same brand in a module that is read from the cache as in one that is checked'
+	let program = BuildCase.stagedIn(PinnedCaseDirName)
+	for dir in ["heads", "mid"] 'dirs'
+		_ = harness.stagingDir("{program.programDir.join(dir).path}")
+	end 'dirs'
+	writePinned(program, file: "heads/heads.maxon", content: pinnedHeads("Ys"))
+	writePinned(program, file: "mid/mid.maxon", content: PinnedMid)
+	writePinned(program, file: "main.maxon", content: pinnedMain("tookYs"))
+	try expectPinnedRuns(program, when: "at first")
+	writePinned(program, file: "main.maxon", content: pinnedMain("tookXs"))
+	try expectPinnedRefused(program, message: "main.maxon:2:10: argument type mismatch for 'xs': expected 'Xs', got 'Ys'", when: "with the typealias read from the cache by a main that wants another brand")
+	writePinned(program, file: "main.maxon", content: pinnedMain("tookYs"))
+	try expectPinnedRuns(program, when: "with main back")
+	writePinned(program, file: "heads/heads.maxon", content: pinnedHeads("Xs"))
+	try expectPinnedRefused(program, message: "main.maxon:2:10: argument type mismatch for 'ys': expected 'Ys', got 'Xs'", when: "with a head of another brand and the other modules as they were")
+	writePinned(program, file: "main.maxon", content: pinnedMain("tookXs"))
+	try expectPinnedRuns(program, when: "with a main that wants the head's brand")
+	program.discard()
+end 'a part that a bound pins has the same brand in a module that is read from the cache as in one that is checked'

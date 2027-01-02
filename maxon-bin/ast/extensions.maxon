@@ -204,7 +204,7 @@ end 'isExtensionAlias'
 
 // conformanceAt is the interface that an extension says t implements, which the extension writes over the parameters of t's
 // declaration, as t's type arguments bind them.
-function conformanceAt(p Project, mutates ms ModuleState, written TypeID, t TypeID) returns TypeID
+export function conformanceAt(p Project, mutates ms ModuleState, written TypeID, t TypeID) returns TypeID
 	let params = cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: t)).typeParams)
 	if params.count() == 0 then return written
 	return substituteType(ms.types, reads: p.types, t: written, params: params, args: typeArgsOf(ms.types, reads: p.types, t: t))
@@ -337,13 +337,17 @@ function noteHome(mutates homes ExtensionHomeList, module diag.ModuleID, built b
 	homes.insert(at, value: ExtensionHome.make(module, built: built))
 end 'noteHome'
 
-// givesConformance is whether the conformance that an extension of the module m declares is one of the type owner that code
-// sees: everywhere in m, and outside it only one of a type or to an interface that m declares (Hylo's rule for orphans), so a
-// module cannot change what a type it does not own means to an interface it does not own anywhere but in itself.
+// givesConformance is whether the conformance that an extension of the module declares is one of the type owner that code sees.
 function givesConformance(p Project, ms ModuleState, module diag.ModuleID, conform ExtConform, owner TypeID, outside bool) returns bool
-	if conform.owner != owner then return false
-	return not outside or declaringModuleIn(ms.types, reads: p.types, t: conform.owner) == module or declaringModuleIn(ms.types, reads: p.types, t: conform.iface) == module
+	return conform.owner == owner and seesConformance(p, ms: ms, module: module, owner: owner, iface: conform.iface, outside: outside)
 end 'givesConformance'
+
+// seesConformance is whether code sees the conformance of the type owner to iface that an extension of the module m declares:
+// everywhere in m, and outside it only one of a type or to an interface that m declares (Hylo's rule for orphans), so a
+// module cannot change what a type it does not own means to an interface it does not own anywhere but in itself.
+export function seesConformance(p Project, ms ModuleState, module diag.ModuleID, owner TypeID, iface TypeID, outside bool) returns bool
+	return not outside or declaringModuleIn(ms.types, reads: p.types, t: owner) == module or declaringModuleIn(ms.types, reads: p.types, t: iface) == module
+end 'seesConformance'
 
 // seenInterfaces are the interfaces that the declarations code in the module from sees say t implements, as they are
 // written, over the parameters of t's declaration: its own declaration's, then those of the extensions that from sees that
@@ -403,11 +407,22 @@ export function conformsSeen(p Project, ms ModuleState, from diag.ModuleID, t Ty
 	return conformsAmong(p, ms: ms, from: from, owner: owner, deps: extensionsSeen(p, ms: ms, from: from, filter: SeenFilter.ownedBy(owner)), orphans: orphans)
 end 'conformsSeen'
 
+// conformancesDeclared is whether the declare stages gave every type that the module of ms reads its conformances, its own types
+// among them.
+export function conformancesDeclared(ms ModuleState) returns bool
+	return ms.tables.phase > Phase.declare.ordinal
+end 'conformancesDeclared'
+
+// declaresAliases is whether the aliases stage of the module of ms runs.
+export function declaresAliases(ms ModuleState) returns bool
+	return ms.tables.phase == Phase.aliases.ordinal
+end 'declaresAliases'
+
 // requireConformancesDeclared stops the compile where a stage before the declare asks for the conformances of a type: the declare
 // stage of the module that writes one makes it, which no such stage waits on. The aliases stage reads the clauses as they are
 // written, and the heads that it typed of them (ConformanceHead).
 function requireConformancesDeclared(ms ModuleState)
-	if ms.tables.phase == Phase.aliases.ordinal then panic("the aliases stage of module {ms.module} reads the conformances of a type, which the declare stage makes")
+	if declaresAliases(ms) then panic("the aliases stage of module {ms.module} reads the conformances of a type, which the declare stage makes")
 end 'requireConformancesDeclared'
 
 function conformsAmong(p Project, ms ModuleState, from diag.ModuleID, owner TypeID, deps ExtensionsSeen, orphans bool) returns SeenConforms

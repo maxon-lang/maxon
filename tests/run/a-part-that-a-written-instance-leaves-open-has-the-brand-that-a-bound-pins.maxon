@@ -1,0 +1,108 @@
+// A part that a written instance leaves open has the brand that a bound of its type gives it, so what it gives goes where
+// that typealias is written, and a literal or a value of the typealias goes into it: in a typealias, a parameter, a field
+// and a nested instance, and where the instance writes the brand itself. Of a head that writes no typealias it stays open.
+//> 2 2 2
+//> 2 2
+//> 1 1 1
+//> 2 1
+
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+function takesXs(xs Xs) returns Count
+	return xs.count()
+end 'takesXs'
+
+function takesYs(ys Ys) returns Count
+	return ys.count()
+end 'takesYs'
+
+interface Source uses Item
+	function give() returns Item
+end 'Source'
+
+type YSrc implements Source with Ys
+	var n as Count
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+
+	function give() returns Ys
+		return [7, 8]
+	end 'give'
+end 'YSrc'
+
+type BareSrc implements Source with (Array with Count)
+	var n as Count
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+
+	function give() returns Array with Count
+		return [7]
+	end 'give'
+end 'BareSrc'
+
+union Hold uses S, I where S implements Source with I, S implements Droppable, I implements Droppable
+	none
+	one(s S, last I)
+
+	function get(consumes other I) returns I
+		return match self 'self'
+			none gives other
+			one(s, _) gives s.give()
+		end 'self'
+	end 'get'
+
+	function last(consumes self, consumes other I) returns I
+		return match consumes self 'self'
+			none gives other
+			one(_, last) gives last
+		end 'self'
+	end 'last'
+end 'Hold'
+
+typealias H = Hold with (YSrc, Array with Count)
+
+typealias Written = Hold with (YSrc, Ys)
+
+typealias Bare = Hold with (BareSrc, Array with Count)
+
+type Kept
+	export var held as Hold with (YSrc, Array with Count)
+
+	static function create(consumes held Hold with (YSrc, Ys)) returns Self
+		return Self{held: held}
+	end 'create'
+end 'Kept'
+
+function inParameter(h Hold with (YSrc, Array with Count)) returns Count
+	return takesYs(h.get([1]))
+end 'inParameter'
+
+function inWritten(h Hold with (YSrc, Ys)) returns Count
+	return takesYs(h.get([1]))
+end 'inWritten'
+
+function inElement(held Array with Hold with (YSrc, Array with Count)) returns Count
+	var total = 0 as Count
+	for h in held 'held'
+		total = takesYs(h.get([1]))
+	end 'held'
+	return total
+end 'inElement'
+
+function main() returns ExitCode
+	let h = H.one(YSrc.create(), last: [1])
+	print("{takesYs(h.get([1]))} {inParameter(h)} {inWritten(h)}\n")
+	let kept = Kept.create(Hold.one(YSrc.create(), last: [1]))
+	print("{takesYs(kept.held.get([1]))} {inElement([Hold.one(YSrc.create(), last: [1])])}\n")
+	let bare = Bare.one(BareSrc.create(), last: Xs from [1, 2])
+	print("{takesXs(bare.get([1]))} {takesYs(bare.get([1]))} {takesYs(H.one(YSrc.create(), last: Ys from [3]).last([1]))}\n")
+	let written = Written.one(YSrc.create(), last: [1])
+	print("{takesYs(written.get([1]))} {takesYs(written.last([4]))}\n")
+	return 0
+end 'main'

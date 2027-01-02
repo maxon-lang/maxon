@@ -235,7 +235,7 @@ function declareExtension(mutates c Checker, p ast.Project, mutates ms ast.Modul
 			var written = ast.Branding.unbranded
 			for i in 0 upto named.count() 'place'
 				if named.get(i) != iface then continue 'place'
-				written = brandOfTypeRef(p, ms: ms, tr: try places.get(i) otherwise panic("check: a conformance without its place"), t: iface)
+				written = filledBrandOfTypeRef(c, p: p, ms: ms, tr: try places.get(i) otherwise panic("check: a conformance without its place"), t: iface)
 				break 'place'
 			end 'place'
 			ms.tables.pushExtConform(ast.ExtConform.make(key, iface: iface, site: xd.id, conditions: conditions.clone(), brand: written, atHome: atHome))
@@ -1457,26 +1457,39 @@ function writtenHead(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		return head
 	end 'typed'
 	if writer.module != c.modID then return ast.failedType
-	return typeConformanceHead(c, p: p, ms: ms, owner: owner, writer: writer, iface: iface, clause: clause)
+	let written = try conformanceClauses(p, ms: ms, writer: writer) otherwise panic("check: a clause of a declaration that has none")
+	for i in 0 upto ms.tree().listLen(written.clauses) 'clauses'
+		if ms.tree().listAt(written.clauses, index: i) as ast.NodeID == clause then return typeConformanceHead(c, p: p, ms: ms, owner: typeOfDecl(p, ms: ms, ref: owner), writer: writer, iface: iface, clauses: written.clauses, place: i)
+	end 'clauses'
+	panic("check: a clause that is none of its declaration's")
 end 'writtenHead'
 
-// typeConformanceHead types the clause of the module's declaration writer that gives owner its conformance to an instance of
-// iface, and keeps it in the module's tables (ConformanceHead). The declare stage types the clause again as the conformance,
-// and reports what fails in it and queues its checks, so this typing reports nothing and leaves no check.
-function typeConformanceHead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, writer ast.DeclRef, iface ast.TypeID, clause ast.NodeID) returns ast.TypeID
+// typeConformanceHead types the one at place of the clauses of the module's declaration writer, which gives the type owner its
+// conformance to an instance of iface, and keeps it in the module's tables (ConformanceHead). The declare stage types the clause
+// again as the conformance, and reports what fails in it and queues its checks, so this typing reports nothing and leaves no check.
+function typeConformanceHead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, writer ast.DeclRef, iface ast.TypeID, clauses diag.U32, place Count) returns ast.TypeID
+	let clause = ms.tree().listAt(clauses, index: place) as ast.NodeID
 	let from = leftNow(c)
+	let held = c.heldInstances.count()
 	let declaring = c.declaringAlias
 	c.declaringAlias = false
 	let scope = c.extensionScope.clone()
 	c.extensionScope = try ScopeGuard.guarded(try writerScope(p, writer: writer)) otherwise ScopeGuard.unguarded
+	if let xd = try extensionOf(p.moduleAt(c.modIdx).declAt(writer.ordinal as Count)) 'extension'
+		bindExtensionParams(c, p: p, ms: ms, xd: xd, nt: owner)
+	end 'extension'
 	var dropped = diag.ErrorList.create(0)
-	let selfTy = WithinType.ofOwner(ast.selfType(ms.types, reads: p.types, declTy: typeOfDecl(p, ms: ms, ref: owner)))
+	let selfTy = WithinType.ofOwner(ast.selfType(ms.types, reads: p.types, declTy: owner))
 	var head = resolveBoundTypeRef(c, p: p, ms: ms, tr: clause, selfTy: selfTy, errs: dropped)
 	dropLeftSince(c, marks: from, until: LeftUntil.verify)
+	c.heldInstances.truncate(held)
 	c.declaringAlias = declaring
 	c.extensionScope = scope.clone()
 	if dropped.count() > 0 or ast.originOf(ms.types, reads: p.types, t: head) != iface then head = ast.failedType
-	if head != ast.failedType then ms.tables.pushConformanceHead(ast.ConformanceHead.make(writer.ordinal, iface: iface, head: head))
+	if head == ast.failedType then return head
+	let key = try ast.extensionKey(p, ms: ms, t: owner) otherwise panic("check: a conformance of a type with no extension key")
+	let brand = filledBrandOfTypeRef(c, p: p, ms: ms, tr: clause, t: head)
+	ms.tables.pushConformanceHead(ast.ConformanceHead.make(writer.ordinal, place: place, iface: iface, head: head, owner: key, brand: brand))
 	return head
 end 'typeConformanceHead'
 
@@ -1500,16 +1513,21 @@ end 'writerScope'
 function publishConformanceHeads(mutates c Checker, p ast.Project, mutates ms ast.ModuleState)
 	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'decls'
 		let writer = ast.DeclRef.make(c.modID, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations"))
-		let found = try conformanceClauses(p, ms: ms, writer: writer) otherwise continue 'decls'
-		publishHeadsOf(c, p: p, ms: ms, writer: writer, found: found)
+		if let found = try conformanceClauses(p, ms: ms, writer: writer) 'declared'
+			publishHeadsOf(c, p: p, ms: ms, writer: writer, owner: typeOfDecl(p, ms: ms, ref: found.owner), clauses: found.clauses)
+		end 'declared' else if let xd = try extensionOf(p.moduleAt(c.modIdx).declAt(i)) 'ofPrimitive'
+			if not xd.isInt and ast.hasNodeDecl(p, ms: ms, node: xd.target as Count) then continue 'decls'
+			let primitive = try extendedPrimitive(ms.tree(), xd: xd) otherwise continue 'decls'
+			publishHeadsOf(c, p: p, ms: ms, writer: writer, owner: primitive.familyIn(p.builtins), clauses: xd.conforms)
+		end 'ofPrimitive'
 	end 'decls'
 end 'publishConformanceHeads'
 
-function publishHeadsOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, writer ast.DeclRef, found ConformanceClauses)
-	for k in 0 upto ms.tree().listLen(found.clauses) 'clauses'
-		let tr = ms.tree().listAt(found.clauses, index: k) as ast.NodeID
+function publishHeadsOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, writer ast.DeclRef, owner ast.TypeID, clauses diag.U32)
+	for k in 0 upto ms.tree().listLen(clauses) 'clauses'
+		let tr = ms.tree().listAt(clauses, index: k) as ast.NodeID
 		let iface = try clauseInterface(p, ms: ms, module: c.modID, clause: tr) otherwise continue 'clauses'
 		if ms.tables.hasConformanceHead(writer.ordinal, iface: iface) then continue 'clauses'
-		_ = typeConformanceHead(c, p: p, ms: ms, owner: found.owner, writer: writer, iface: iface, clause: tr)
+		_ = typeConformanceHead(c, p: p, ms: ms, owner: owner, writer: writer, iface: iface, clauses: clauses, place: k)
 	end 'clauses'
 end 'publishHeadsOf'

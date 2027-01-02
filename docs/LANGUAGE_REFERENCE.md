@@ -1356,6 +1356,10 @@ no cost, and `return` re-brands implicitly.
   bound, and a method meets a requirement only with the brands that the head gives it (**E3016**). A member that an
   extension of the interface adds is seen the same way, on a conformer as on a bounded parameter, and the extension's
   `where` is held at those brands.
+- A part that an instance leaves without a brand takes the one that a bound of its type gives it, wherever the instance is
+  written: with `union Hold uses S, I where S implements Source with I`, `Hold with (YSrc, Array with Integer)` is
+  `Hold with (YSrc, Ys)`, so its `I` goes where a `Ys` is wanted and is **E3005** where an `Xs` is. So does a bound fill
+  what another bound needs, in any order, and two bounds that give one part two brands refuse the instance (**E3005**).
 - A head, an `extends` and a bound count by the brands of their arguments alone, however they are written: with
   `typealias SA = Source with Xs` and `typealias SB = Source with Xs`, a type that `implements SA` meets `SB` as a place
   and as a bound, since it is no value of either and none can be re-branded to the other. A value whose own type is the

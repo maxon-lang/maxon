@@ -1407,7 +1407,12 @@ through it, an element, and the place it is lent to where what it holds is wante
 type parameter that an argument brands and a merge of values of no brand carry none, and fit any brand; any value fits a
 place of no brand. An instance written out carries the brands of its arguments (`ast.ModuleTables.partBrands`,
 `ast.partsBrandOf`), which meet a typealias of the instance, and another instance written out, argument by argument, so
-`Array with Xs` is not `Array with Ys`; one whose arguments carry none has none. The head of a conformance, an `extends`
+`Array with Xs` is not `Array with Ys`; one whose arguments carry none has none. An argument that carries none has the brand
+that a bound of the generic type gives it: under `where S implements Source with I`, `Hold with (YSrc, Array with Count)` is
+`Hold with (YSrc, Ys)` where `YSrc` implements `Source with Ys`. Each part is joined with what the bounds bring it until no part
+gains a brand, as a call's type parameters are, by the one function (`check.bringBounds`), where the instance is written
+(`check.filledBrand`), so that no read of it has to; a bound that conflicts with what is written, or with another bound, is
+`E3005`. The head of a conformance, an `extends`
 and a bound write brands as any type does (`ast.headBrandAt`, `ast.ExtConform.brand`, `ast.ParamBound.brand`), and a
 type that implements an interface has at it the brand of its head, seen through the value (`check.implementedThrough`),
 never that of its own arguments: a place of the interface, a bound, a merge and the requirement that a method meets are
