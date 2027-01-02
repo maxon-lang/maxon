@@ -1588,18 +1588,24 @@ type HungStepRunner implements StepRunner
 	end 'runStep'
 end 'HungStepRunner'
 
-// An UpStepGuard refuses at its call as a ScriptedStepGuard does, once the process of the step beside is up.
+typealias LatchHandles = Array with Latch.handle
+
+// An UpStepGuard refuses at its call as a ScriptedStepGuard does, once every latch of awaited is open, the one that says that
+// the step beside is up among them.
 type UpStepGuard implements StepGuard
 	var scripted as ScriptedStepGuard
-	var up as Latch.handle
+	var awaited as LatchHandles
 
-	static function make(consumes scripted ScriptedStepGuard, consumes up Latch.handle) returns UpStepGuard
-		return UpStepGuard{scripted: scripted, up: up}
+	static function make(consumes scripted ScriptedStepGuard, consumes awaited LatchHandles) returns UpStepGuard
+		return UpStepGuard{scripted: scripted, awaited: awaited}
 	end 'make'
 
 	function beforeStep(mutates self, step PlanStep) returns sys.StepVerdict
 		let verdict = scripted.beforeStep(step)
-		if not verdict.isPassed() then passLatch(up)
+		if verdict.isPassed() then return verdict
+		for latch in awaited 'awaited'
+			passLatch(latch)
+		end 'awaited'
 		return verdict
 	end 'beforeStep'
 
@@ -1617,7 +1623,7 @@ test 'a guard that refuses while a step runs beside ends it and its processes, a
 	let up = spawn Latch.create()
 	var runner = HungStepRunner.make(up.handle)
 	var times = suites.Times.create()
-	var guard = UpStepGuard.make(ScriptedStepGuard.make(2, refusal: "main moved with a conflict"), up: up.handle)
+	var guard = UpStepGuard.make(ScriptedStepGuard.make(2, refusal: "main moved with a conflict"), awaited: [up.handle])
 	let verdict = runStepPlan(besidePlan(), candidates: Candidates.create(0), runner: runner, times: times, guard: guard, memory: AmpleMemory.make())
 	up.stop()
 	if runner.ran.joined(separator: ", ") != compilerThroughC1Step then panic("ran {runner.ran.joined(separator: ", ")}")
