@@ -765,8 +765,8 @@ error E3005: <fragment>:31:4: argument type mismatch for 't': expected 'WB.Idx',
 
 `IntWrapper.Items`, where `typealias IntWrapper = Wrapper with Integer` and `Wrapper` declares `Items`, is the type that
 `Items` is inside `Wrapper with Integer`, in a type and at the head of an expression alike. A scalar member also carries the
-brand of the instance alias; any other is branded only as a field, as inside the type, so the members of two instance
-aliases of one argument list are one type.
+brand of the instance alias; any other is a brand only as a field, as inside the type, so the members of two instance
+aliases of one argument list are one type, whose parts have the brands of those arguments.
 
 ### A member that is a generic instance is named through an instance alias
 
@@ -1103,6 +1103,307 @@ end 'main'
 ```stdout
 2 3 2 1 1 3 1
 42
+```
+
+### What the member holds has the instance's brands
+
+A member that is not scalar is no brand of the instance: its parts have the brands that the instance writes, wherever the
+member is named through it, and those of a member that an interface's extension gives each conformer are what the
+conformer implements the interface as.
+
+<!-- test: what-a-member-of-an-instance-holds-goes-where-the-instances-brand-is-wanted -->
+```maxon
+typealias Ys = Array with Count
+
+interface Source uses Item
+	function give() returns Item
+end 'Source'
+
+extension Source
+	export typealias Items = Array with Item
+end 'Source'
+
+type Home uses T where T implements Cloneable
+	export typealias Both = (T, Count)
+	export typealias Rows = Array with T
+	export typealias Of = Source with T
+end 'Home'
+
+typealias HomeYs = Home with Ys
+
+type Src implements HomeYs.Of
+	export var n as Count
+
+	function give() returns Ys
+		return [self.n, self.n]
+	end 'give'
+
+	static function of(n Count) returns Self
+		return Self{n: n}
+	end 'of'
+end 'Src'
+
+function takesYs(ys Ys) returns Count
+	return ys.count()
+end 'takesYs'
+
+function bound(s S) uses S returns Count where S implements HomeYs.Of
+	return takesYs(s.give())
+end 'bound'
+
+function first(r HomeYs.Rows) returns Count
+	return takesYs(try r.get(0) otherwise panic("a row"))
+end 'first'
+
+function main() returns ExitCode
+	let ys = Ys from [1, 2]
+	var made = HomeYs.Rows.create(0)
+	made.push(ys.clone())
+	let written = HomeYs.Rows from [ys.clone(), ys.clone()]
+	let cast = [ys.clone()] as HomeYs.Rows
+	let pair = (ys.clone(), 3) as HomeYs.Both
+	var given = Src.Items.create(0)
+	given.push(Src.of(7).give())
+	print("{first(made)} {first(written)} {first(cast)} {takesYs(pair.0)} {pair.1} {bound(Src.of(5))} {first(given)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+2 2 2 2 3 2 2
+```
+
+<!-- test: error.a-member-named-through-an-instance-alias-holds-the-instances-brands -->
+```maxon
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+interface Source uses Item
+	function give() returns Item
+end 'Source'
+
+type Home uses T where T implements Cloneable
+	export typealias Of = Source with T
+	export typealias Both = (T, Count)
+	export typealias Rows = Array with T
+	export typealias Deep = Array with Rows
+end 'Home'
+
+typealias HomeYs = Home with Ys
+
+typealias RowsList = Array with HomeYs.Rows
+
+typealias RowsFn = function(HomeYs.Rows) returns Count
+
+type Held
+	export var rows as HomeYs.Rows
+end 'Held'
+
+function takesXs(xs Xs) returns Count
+	return xs.count()
+end 'takesXs'
+
+function bound(s S) uses S returns Count where S implements HomeYs.Of
+	return takesXs(s.give())
+end 'bound'
+
+function parameter(p HomeYs.Both) returns Count
+	return takesXs(p.0)
+end 'parameter'
+
+function nested(r HomeYs.Deep) returns Count
+	let row = try r.get(0) otherwise panic("a row")
+	return takesXs(try row.get(0) otherwise panic("a row"))
+end 'nested'
+
+function field(h Held) returns Count
+	return takesXs(try h.rows.get(0) otherwise panic("a row"))
+end 'field'
+
+function argument(l RowsList) returns Count
+	let r = try l.get(0) otherwise panic("a row")
+	return takesXs(try r.get(0) otherwise panic("a row"))
+end 'argument'
+
+function functionType(f RowsFn, rows Array with Xs) returns Count
+	return f(rows)
+end 'functionType'
+
+function cast(ys Ys) returns Count
+	let r = [ys.clone()] as HomeYs.Rows
+	return takesXs(try r.get(0) otherwise panic("a row"))
+end 'cast'
+
+function fromHead(xs Xs) returns Count
+	let r = HomeYs.Rows from [xs.clone()]
+	return r.count()
+end 'fromHead'
+
+function staticHead(xs Xs) returns Count
+	var r = HomeYs.Rows.create(0)
+	r.push(xs.clone())
+	return r.count()
+end 'staticHead'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:32:9: argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+error E3005: <fragment>:36:9: argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+error E3005: <fragment>:41:9: argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+error E3005: <fragment>:45:9: argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+error E3005: <fragment>:50:9: argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+error E3005: <fragment>:54:9: argument type mismatch for 1: expected 'Array with Ys', got 'Array with Xs'
+error E3005: <fragment>:59:9: argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+error E3005: <fragment>:63:31: argument type mismatch for 'value': expected 'Ys', got 'Xs'
+error E3005: <fragment>:69:4: argument type mismatch for 'value': expected 'Ys', got 'Xs'
+```
+
+<!-- test: error.a-head-and-a-conformers-member-hold-the-instances-brands -->
+```maxon
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+interface Source uses Item
+	function give() returns Item
+end 'Source'
+
+extension Source
+	export typealias Items = Array with Item
+end 'Source'
+
+type Home uses T where T implements Cloneable
+	export typealias Of = Source with T
+end 'Home'
+
+typealias HomeYs = Home with Ys
+
+type Src uses T implements Source with T where T implements Cloneable
+	export var n as T
+
+	static function of(consumes n T) returns Self
+		return Self{n: n}
+	end 'of'
+
+	function give() returns T
+		return self.n.clone()
+	end 'give'
+end 'Src'
+
+typealias SrcYs = Src with Ys
+
+type Fed
+	export var n as Count
+end 'Fed'
+
+extension Fed implements HomeYs.Of
+	function give() returns Ys
+		return [self.n]
+	end 'give'
+end 'Fed'
+
+interface Feeds extends HomeYs.Of
+end 'Feeds'
+
+type Child implements Feeds
+	export var n as Count
+
+	function give() returns Ys
+		return [self.n]
+	end 'give'
+end 'Child'
+
+typealias ItemsList = Array with Fed.Items
+
+function takesXs(xs Xs) returns Count
+	return xs.count()
+end 'takesXs'
+
+function given(s S) uses S, I returns I where S implements Source with I, I implements Droppable
+	return s.give()
+end 'given'
+
+function headOfAnExtension(f Fed) returns Count
+	return takesXs(given(f))
+end 'headOfAnExtension'
+
+function parent(c Child) returns Count
+	return takesXs(given(c))
+end 'parent'
+
+function conformer(r SrcYs.Items) returns Count
+	return takesXs(try r.get(0) otherwise panic("a row"))
+end 'conformer'
+
+function conformerHead(xs Xs) returns Count
+	var r = SrcYs.Items.create(0)
+	r.push(xs.clone())
+	return r.count()
+end 'conformerHead'
+
+function aliasOfAPlainOne(l ItemsList) returns Count
+	let r = try l.get(0) otherwise panic("a row")
+	return takesXs(try r.get(0) otherwise panic("a row"))
+end 'aliasOfAPlainOne'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:66:9: argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+error E3005: <fragment>:70:9: argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+error E3005: <fragment>:74:9: argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+error E3005: <fragment>:79:4: argument type mismatch for 'value': expected 'Ys', got 'Xs'
+error E3005: <fragment>:85:9: argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+```
+
+<!-- test: error.a-member-of-an-instance-of-another-module-holds-the-instances-brands -->
+```maxon
+// --- file: shapes/shapes.maxon
+export typealias Ys = Array with Count
+
+export type Home uses T where T implements Cloneable
+	export typealias Rows = Array with T
+	export var n as T
+end 'Home'
+
+export typealias HomeYs = Home with Ys
+
+export function rows(ys Ys) returns HomeYs.Rows
+	var out = HomeYs.Rows.create(0)
+	out.push(ys.clone())
+	return out
+end 'rows'
+
+// --- file: main.maxon
+typealias Xs = Array with Count
+
+function takesXs(xs Xs) returns Count
+	return xs.count()
+end 'takesXs'
+
+function result(ys shapes.Ys) returns Count
+	return takesXs(try shapes.rows(ys).get(0) otherwise panic("a row"))
+end 'result'
+
+function parameter(r shapes.HomeYs.Rows) returns Count
+	return takesXs(try r.get(0) otherwise panic("a row"))
+end 'parameter'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:26:9: argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+error E3005: <fragment>:30:9: argument type mismatch for 'xs': expected 'Xs', got 'Ys'
 ```
 
 ### The member holds the instance's types

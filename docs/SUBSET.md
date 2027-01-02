@@ -1531,8 +1531,10 @@ call that declares `Wrapper.Idx`.
 A typealias of an instance names every typealias of its generic type at that instance, in a type and at the head of an expression:
 `IntWrapper.Items`, where `Wrapper uses T` declares `typealias Items = Array with T`, is `Array with Integer`, what `Items` is inside
 `Wrapper with Integer`. So it is one type with the member of another alias of the same instance, and a member that is not scalar
-carries no brand of the instance: a field declared with it is branded as one declared `Items` in the type is. Through the generic
-type's bare name such a member would be over parameters nothing names, and `Wrapper.Items` is `E2015`.
+is no brand of the instance. What it is made of has the brands of the instance's arguments, as a field of that type read
+through the instance has, at every written place and at the head of an expression (`check.memberThroughBrand`); the members
+that an interface's extension gives each conformer have those of what the conformer implements the interface as. Through the
+generic type's bare name such a member would be over parameters nothing names, and `Wrapper.Items` is `E2015`.
 
 **What a closure captures.** A closure's body is a function of its own that sees the variables around it by capturing them when the closure is made. A closure
 never copies what it captures on its own:

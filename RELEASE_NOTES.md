@@ -150,6 +150,13 @@ release's version as its heading when the release is cut.
   `ArrayView with Xs` is are `E3005`. A merge keeps what either side holds, so `counted if c else run` of two elements'
   brands is refused too.
   Fix: make the value with the element's typealias that the place wants, or re-brand it with `as`.
+- A typealias that a generic type declares over its type parameter, named through an instance, has the brands that the
+  instance writes. With `type Bag uses T` declaring `typealias Items = Array with T`, and `typealias YsBag = Bag with Ys`,
+  an element of `YsBag.Items` is a `Ys`: taking one as an `Xs`, or putting an `Xs` into one, is `E3005` wherever the name is
+  written, as a parameter, a result, a field, a cast, a bound, a head or a typealias of its own, and at the head of
+  `YsBag.Items.create(0)` and `YsBag.Items from [..]`. So is it of a typealias that an interface's extension gives each
+  type that implements it. 0.8.0 gave these no brand and accepted both.
+  Fix: take the value as the typealias that the instance writes, or re-brand it with `as` (`ys as Xs`).
 - An instance written with a part of no typealias, `Hold with (YSrc, Array with Count)` under `where S implements Source with
   I`, has for that part the typealias that the bound gives it, `Ys` where `YSrc` implements `Source with Ys`, in a typealias,
   a parameter, a field, a result and wherever else a type is written. So its `I` where an `Xs` is wanted, and an `Xs` where

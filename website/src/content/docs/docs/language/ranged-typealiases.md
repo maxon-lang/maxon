@@ -594,7 +594,9 @@ end 'main'
 A typealias of an instance names every typealias of its generic type at that instance, in a type and at the head of an
 expression: where `Pool uses T` declares `typealias Items = Array with T`, `IntPool.Items` is `Array with Small`, what `Items`
 is inside `Pool with Small`. A member that is not scalar carries no instance of its own, so `IntPool.Items` and the `Items` of
-another alias of the same instance are one type. Through the generic type's bare name such a member would be over parameters
+another alias of the same instance are one type. Its parts have the brands that the instance writes, as those of a field of
+that type do: where `typealias YsPool = Pool with Ys` and `Ys` is a typealias of an array, an element of `YsPool.Items` is a
+`Ys`, and a value of another typealias of that array type goes into one only with `as` (**E3005**). Through the generic type's bare name such a member would be over parameters
 that nothing names: `Pool.Items` is **E2015**.
 
 ```maxon

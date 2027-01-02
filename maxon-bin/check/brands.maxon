@@ -3,9 +3,9 @@
 // or a tuple, for a tuple or an instance written with arguments whose parts carry brands the brand of those parts
 // (declarePartsBrand), and unbranded for any other type. It is the brand as it is written, which only the aliases stage reads,
 // before it fills what bounds pin (completeWrittenBrands): any later code asks filledBrandOfTypeRef.
-function brandOfTypeRef(p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, t ast.TypeID) returns ast.Branding
+function brandOfTypeRef(c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, t ast.TypeID) returns ast.Branding
 	if not ast.declaresAliases(ms) then panic("check: the brand of a written type is read with the parts that bounds pin left open after the aliases stage of module {ms.module}")
-	return brandOfDeclaredType(p, ms: ms, tr: tr, t: t, nested: false)
+	return brandOfDeclaredType(c, p: p, ms: ms, tr: tr, t: t, nested: false)
 end 'brandOfTypeRef'
 
 // keyWidth is how many brands a written type has in ModuleState.declaredBrands: as a field's or another place's, and as it is
@@ -25,13 +25,14 @@ function keptDeclaredBrand(ms ast.ModuleState, key Count, t ast.TypeID) returns 
 	return hit.brand.clone()
 end 'keptDeclaredBrand'
 
-function brandOfDeclaredType(p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, t ast.TypeID, nested bool) returns ast.Branding
+function brandOfDeclaredType(c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, t ast.TypeID, nested bool) returns ast.Branding
 	if tr == 0 then return ast.Branding.unbranded
 	let key = declaredBrandKey(tr, nested: nested, filled: false)
 	if let kept = try keptDeclaredBrand(ms, key: key, t: t) 'kept'
 		return kept
 	end 'kept'
-	let b = declarePartsBrand(p, ms: ms, tr: tr, t: t, at: tr) if writesParts(p, ms: ms, tr: tr, t: t) else brandOfWrittenType(p, ms: ms, tr: tr, t: t, nested: nested)
+	if namesMemberTypealias(p, ms: ms, tr: tr) then declareMemberBrand(c, p: p, ms: ms, tr: tr, nested: nested)
+	let b = declarePartsBrand(c, p: p, ms: ms, tr: tr, t: t, at: tr) if writesParts(p, ms: ms, tr: tr, t: t) else brandOfWrittenType(p, ms: ms, tr: tr, t: t, nested: nested)
 	ms.declaredBrands.insert(key, value: ast.DeclaredBrand.make(t, brand: b))
 	return b
 end 'brandOfDeclaredType'
@@ -50,7 +51,7 @@ end 'writesParts'
 // the node at, the written type's own or the declaration of a typealias of it (aliasPartBrand), each at its place among the
 // type's arguments. The brand is of composed parts and names no node: other modules hold it, and the nodes of the module move
 // with its bodies (#454).
-function declarePartsBrand(p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, t ast.TypeID, at ast.NodeID) returns ast.Branding
+function declarePartsBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, t ast.TypeID, at ast.NodeID) returns ast.Branding
 	let parts = ast.innerTypesRef(ms.tree(), tr: tr)
 	let count = ms.tree().listLen(parts)
 	let held = partTypeCount(p, ms: ms, t: t)
@@ -62,7 +63,7 @@ function declarePartsBrand(p ast.Project, mutates ms ast.ModuleState, tr ast.Nod
 		// A function type written as an argument carries no brand of its own (declareFuncAliasBrands).
 		if ms.tree().kindOf(written) != ast.NodeKind.typeRef then continue 'parts'
 		let place = ast.writtenArgPlace(ms.types, reads: p.types, t: t, written: i)
-		let b = brandOfDeclaredType(p, ms: ms, tr: written, t: partType(p, ms: ms, t: t, index: place), nested: false)
+		let b = brandOfDeclaredType(c, p: p, ms: ms, tr: written, t: partType(p, ms: ms, t: t, index: place), nested: false)
 		notePartBrand(ms, node: at, index: place, branding: b)
 		try brands.set(place, value: b) otherwise panic("check: a part is written past those of its type")
 	end 'parts'
@@ -286,6 +287,7 @@ function brandOfWrittenType(p ast.Project, ms ast.ModuleState, tr ast.NodeID, t 
 	if writesParts(p, ms: ms, tr: tr, t: t) then return recordedBranding(p, ms: ms, module: ms.module, node: tr, index: wholePart)
 	if ms.tree().listLen(ast.typeRefTypeArgsRef(ms.tree(), id: tr)) > 0 then return ast.Branding.unbranded
 	if ast.isInstanceMember(ms.types, reads: p.types, t: t) then return writtenMemberBrand(p, ms: ms, tr: tr, t: t)
+	if namesMemberTypealias(p, ms: ms, tr: tr) then return recordedBranding(p, ms: ms, module: ms.module, node: tr, index: wholePart)
 	let ref = try ast.nodeDecl(p, ms: ms, node: tr as Count) otherwise return ast.Branding.unbranded
 	return brandOfAliasWritten(p, ms: ms, ref: ref, nested: nested)
 end 'brandOfWrittenType'
@@ -298,6 +300,60 @@ function brandOfAliasWritten(p ast.Project, ms ast.ModuleState, ref ast.DeclRef,
 	if own.isBranded() or not ast.declIsAlias(p, ref: ref) or not ast.isNestedAlias(ast.declName(p, ref: ref)) then return own
 	return recordedBranding(p, ms: ms, module: ref.module, node: ast.declNodeID(p, ref: ref), index: wholePart)
 end 'brandOfAliasWritten'
+
+// MemberNamed is the typealias ref that the word names through the type that the declaration owner declares.
+type MemberNamed
+	var owner as ast.DeclRef
+	var word as String
+	var ref as ast.DeclRef
+
+	static function make(consumes owner ast.DeclRef, consumes word String, consumes ref ast.DeclRef) returns Self
+		return Self{owner: owner, word: word, ref: ref}
+	end 'make'
+end 'MemberNamed'
+
+// declareMemberBrand records at tr, a type written Owner.member, what a place of it carries (memberThroughBrand).
+function declareMemberBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, nested bool)
+	let slot = try ast.resolutionOf(p, ms: ms).memberSlotOf(tr) otherwise return
+	let written = ast.resolutionOf(p, ms: ms).memberRefAt(slot).clone()
+	let word = match written.named 'named'
+		alias(name) gives name.clone()
+		service(_, _) gives panic("check: a service's member is read as a typealias")
+	end 'named'
+	let member = try ast.nodeDecl(p, ms: ms, node: tr as Count) otherwise return
+	let instance = try ast.declType(p, ms: ms, ref: written.owner.clone()) otherwise return
+	let named = MemberNamed.make(declaringOwner(p, ms: ms, written: written.owner), word: word, ref: member)
+	let brand = memberThroughBrand(c, p: p, ms: ms, named: named, instance: instance, own: brandOfAlias(p, ms: ms, ref: written.owner, nested: false), nested: nested)
+	notePartBrand(ms, node: tr, index: wholePart, branding: brand)
+end 'declareMemberBrand'
+
+// memberThroughBrand is the brand of the typealias named through the type instance, of the brand own (`HomeYs.Of`): what
+// the member's own declaration writes, seen through the instance as a field of that type is (composedSeenBrand), and a
+// member that an interface's extension gives each conformer through what the instance implements the interface as.
+function memberThroughBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, named MemberNamed, instance ast.TypeID, own ast.Branding, nested bool) returns ast.Branding
+	let declared = brandOfAliasWritten(p, ms: ms, ref: named.ref, nested: nested)
+	let target = try ast.declType(p, ms: ms, ref: named.ref.clone()) otherwise return declared
+	var through = Through.make(own, ty: instance)
+	if let found = try conformerAliasOf(p, ms: ms, owner: named.owner, member: named.word, ref: named.ref) 'conformer'
+		through = try conformerThrough(c, p: p, ms: ms, found: found, instance: instance, own: own) otherwise return declared
+	end 'conformer'
+	return composedSeenBrand(p, ms: ms, t: target, declared: declared, through: through)
+end 'memberThroughBrand'
+
+// conformerThrough is implementedThrough by the one conformance that gives the instance the member found. It reads that
+// clause's own head, which resolving the member's type typed: a module's heads are not all typed while its typealiases are
+// declared, so they are not searched.
+function conformerThrough(c Checker, p ast.Project, mutates ms ast.ModuleState, found ConformerAlias, instance ast.TypeID, own ast.Branding) returns Through throws ast.Miss
+	var head = ast.noType
+	var brand = ast.Branding.unbranded
+	match found.site 'site'
+		typed(given) then head = given
+		written(writer, _) then (head, brand) = try ast.conformanceHeadWritten(p, ms: ms, ref: writer, iface: found.iface)
+	end 'site'
+	var through = try headThrough(c, p: p, ms: ms, t: instance, own: own, written: head, declared: brand, root: ast.originOf(ms.types, reads: p.types, t: found.iface))
+	through.selfBrand = own.clone()
+	return through
+end 'conformerThrough'
 
 // isPartedType is whether a value of t has parts that carry brands: a tuple's items, or the arguments of an instance.
 function isPartedType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
@@ -691,7 +747,7 @@ function calleeThrough(c Checker, p ast.Project, ms ast.ModuleState, call ast.No
 	end 'interface'
 	let object = try calleeObject(ms, call: call) otherwise return Through.typealiased(ast.Branding.unbranded)
 	let head = headBrand(p, ms: ms, node: object)
-	if head.isBranded() then return Through.typealiased(head)
+	if head.isBranded() then return headSeen(p, ms: ms, node: object, brand: head)
 	return valueThrough(c, p: p, ms: ms, e: object)
 end 'calleeThrough'
 
@@ -851,21 +907,21 @@ end 'aliasPartBrand'
 // declareAliasBrands records the brands that the typealias ad, which ref declares, writes: those of the parts of a tuple or of
 // an instance (`typealias Rows = Array with Row`), by which its values are judged and a member of the instance that a type
 // parameter types is seen through it (seenBrand), and those of a function type's tuples.
-function declareAliasBrands(p ast.Project, mutates ms ast.ModuleState, ad ast.AliasDecl, ref ast.DeclRef)
+function declareAliasBrands(c Checker, p ast.Project, mutates ms ast.ModuleState, ad ast.AliasDecl, ref ast.DeclRef)
 	if ad.fn != 0 'function'
-		declareFuncAliasBrands(p, ms: ms, ad: ad, ref: ref)
+		declareFuncAliasBrands(c, p: p, ms: ms, ad: ad, ref: ref)
 		return
 	end 'function'
 	if ad.instance == 0 then return
 	let declared = try ast.declType(p, ms: ms, ref: ref) otherwise return
-	if writesParts(p, ms: ms, tr: ad.instance, t: declared) then _ = declarePartsBrand(p, ms: ms, tr: ad.instance, t: declared, at: ad.id)
+	if writesParts(p, ms: ms, tr: ad.instance, t: declared) then _ = declarePartsBrand(c, p: p, ms: ms, tr: ad.instance, t: declared, at: ad.id)
 end 'declareAliasBrands'
 
 // declareFuncAliasBrands records, for the typealias ad of a function type that is a brand, the brands that its parameters
 // and its result are written with, at the declaration as a tuple's items (the result's after the parameters'). A call of a
 // value of the type has them (funcPositionBrand). A named function fits the type by those of its tuples alone
 // (refusesFunctionBrands): maxon compares an instance of a generic type whatever its typealias.
-function declareFuncAliasBrands(p ast.Project, mutates ms ast.ModuleState, ad ast.AliasDecl, ref ast.DeclRef)
+function declareFuncAliasBrands(c Checker, p ast.Project, mutates ms ast.ModuleState, ad ast.AliasDecl, ref ast.DeclRef)
 	let t = try ast.declType(p, ms: ms, ref: ref) otherwise return
 	if not ast.funcIsBrand(ms.types, reads: p.types, t: t) then return
 	let paramsRef = ast.funcTypeParamsRef(ms.tree(), id: ad.fn)
@@ -873,16 +929,16 @@ function declareFuncAliasBrands(p ast.Project, mutates ms ast.ModuleState, ad as
 	if n != ast.funcParamCount(ms.types, reads: p.types, t: t) then return
 	for i in 0 upto n 'params'
 		let tr = ast.funcTypeParamType(ms.tree(), id: ms.tree().listAt(paramsRef, index: i) as ast.NodeID)
-		declarePositionBrand(p, ms: ms, at: ad.id, index: i, tr: tr, t: ast.funcParamType(ms.types, reads: p.types, t: t, index: i))
+		declarePositionBrand(c, p: p, ms: ms, at: ad.id, index: i, tr: tr, t: ast.funcParamType(ms.types, reads: p.types, t: t, index: i))
 	end 'params'
 	let ret = ast.funcTypeReturns(ms.tree(), id: ad.fn)
-	if ret != 0 then declarePositionBrand(p, ms: ms, at: ad.id, index: n, tr: ret, t: ast.funcResult(ms.types, reads: p.types, t: t))
+	if ret != 0 then declarePositionBrand(c, p: p, ms: ms, at: ad.id, index: n, tr: ret, t: ast.funcResult(ms.types, reads: p.types, t: t))
 end 'declareFuncAliasBrands'
 
 // declarePositionBrand records at the declaration at the brand of the type written at tr, of type t, at index among the
 // positions of a function type (declareFuncAliasBrands).
-function declarePositionBrand(p ast.Project, mutates ms ast.ModuleState, at ast.NodeID, index Count, tr ast.NodeID, t ast.TypeID)
-	let b = brandOfTypeRef(p, ms: ms, tr: tr, t: t)
+function declarePositionBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, at ast.NodeID, index Count, tr ast.NodeID, t ast.TypeID)
+	let b = brandOfTypeRef(c, p: p, ms: ms, tr: tr, t: t)
 	notePartBrand(ms, node: at, index: index, branding: b)
 end 'declarePositionBrand'
 
@@ -1360,7 +1416,7 @@ function noteStaticReadBrand(p ast.Project, mutates ms ast.ModuleState, e ast.No
 	let value = try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise return
 	let ty = value.ty
 	let declared = value.brand.clone()
-	let seen = composedSeenBrand(p, ms: ms, t: ty, declared: declared, through: Through.typealiased(headBrand(p, ms: ms, node: head)))
+	let seen = composedSeenBrand(p, ms: ms, t: ty, declared: declared, through: headSeen(p, ms: ms, node: head, brand: headBrand(p, ms: ms, node: head)))
 	notePartBrand(ms, node: e, index: staticReadPart, branding: seen)
 end 'noteStaticReadBrand'
 
@@ -1394,12 +1450,35 @@ function keptPartBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, b a
 	return kept
 end 'keptPartBrand'
 
-// typeNameBrand is the brand of the typealias that the name at node names, as the base of a static call or of a `from`.
+// typeNameBrand is the brand of the typealias that the name at node names, as the base of a static call or of a `from`:
+// of one written Owner.member, what declareMemberHeadBrand recorded there.
 function typeNameBrand(p ast.Project, ms ast.ModuleState, node ast.NodeID) returns ast.Branding
 	if node == 0 then return ast.Branding.unbranded
 	let ref = try ast.nodeDecl(p, ms: ms, node: node as Count) otherwise return ast.Branding.unbranded
+	if ms.tree().kindOf(node) == ast.NodeKind.memberExpr and ast.declIsAlias(p, ref: ref) 'member'
+		let through = recordedBranding(p, ms: ms, module: ms.module, node: node, index: wholePart)
+		if through.isBranded() then return through
+	end 'member'
 	return brandOfAlias(p, ms: ms, ref: ref, nested: false)
 end 'typeNameBrand'
+
+// declareMemberHeadBrand records at e, an expression head written Owner.member that names a typealias of the type
+// instance, the brand that it carries (memberThroughBrand).
+function declareMemberHeadBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, named MemberNamed, instance ast.TypeID)
+	let own = typeNameBrand(p, ms: ms, node: ast.memberExprObj(ms.tree(), id: e))
+	let brand = memberThroughBrand(c, p: p, ms: ms, named: named, instance: instance, own: own, nested: false)
+	notePartBrand(ms, node: e, index: wholePart, branding: brand)
+end 'declareMemberHeadBrand'
+
+// headSeen is what a member reached through the type head at node is seen through, the head being of the brand brand. A
+// head written Owner.member may carry a brand of parts, which names no type, so the member's is given.
+function headSeen(p ast.Project, ms ast.ModuleState, node ast.NodeID, brand ast.Branding) returns Through
+	if ms.tree().kindOf(node) != ast.NodeKind.memberExpr then return Through.typealiased(brand)
+	let ref = try ast.nodeDecl(p, ms: ms, node: node as Count) otherwise return Through.typealiased(brand)
+	if not ast.declIsAlias(p, ref: ref) then return Through.typealiased(brand)
+	let member = try ast.declType(p, ms: ms, ref: ref) otherwise return Through.typealiased(brand)
+	return Through.make(brand, ty: member)
+end 'headSeen'
 
 // callBrand is the brand of a call's result: the one its function declares, seen through what it is called on (seenBrand,
 // callTake), and the typealias at the head of the construction of a case.
