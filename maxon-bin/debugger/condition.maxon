@@ -381,22 +381,25 @@ type ArmedCondition
 	end 'make'
 end 'ArmedCondition'
 
-// ConditionArming is what a breakpoint at an offset is armed under: no condition, a condition as that offset judges it, or
-// why the condition is refused there, maxon's action and a reason.
+// ConditionArming is what a breakpoint at an offset is armed under: no condition, a condition as that offset judges it,
+// nothing where the body there declares no local of the condition's first name, or why the condition is refused there,
+// maxon's action and a reason.
 union ConditionArming
 	unconditional
 	armed(condition ArmedCondition)
+	nameUnknown
 	refused(action String, reason String)
 end 'ConditionArming'
 
 // armCondition is the condition of a breakpoint at an offset of the function f, from the sidecar's types and no frame: its path
-// must name a local that the body a stop there shows (its hold hides the inlined frames that begin there) declares and fields from it, end at a value a condition compares, and its literal must fit that value.
+// names a local that the body a stop there shows (its hold hides the inlined frames that begin there) declares and fields
+// from it, ends at a value a condition compares, and its literal fits that value.
 function armCondition(reader mxdbg.MxdbgReader, f Count, offset Count, condition BreakCondition, view StopView) returns ConditionArming
 	let scope = LocalScope.make(f, offset: offset, site: presentedBy(reader, offset: offset, view: view).site.clone(), view: view.clone())
 	var path as ResolvedPath
 	match consumes resolvePath(reader, scope: scope, path: condition.path) 'path'
 		resolved(found) then path = found
-		unresolved(part) then return ConditionArming.refused(unsupportedAction.clone(), reason: (noSuchLocalReason if part == 0 else noSuchFieldReason).clone())
+		unresolved(part) then return ConditionArming.nameUnknown if part == 0 else ConditionArming.refused(unsupportedAction.clone(), reason: noSuchFieldReason.clone())
 	end 'path'
 	for step in path.steps 'steps'
 		match step.kind 'kind'

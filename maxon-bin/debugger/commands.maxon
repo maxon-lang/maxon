@@ -960,23 +960,35 @@ type DebugSession uses H where H implements DebugHost
 		end 'what'
 	end 'judgedAtBoundary'
 
-	// clear lifts an owner's breakpoints a target names, and their conditions with them, answering as maxon's clear does.
+	// clear lifts an owner's breakpoints a target names, and their conditions with them, answering as maxon's clear does. The
+	// answer names the places that held one, or all of the target's where none did.
 	function clear(mutates self, spelling String, owner BreakOwner) returns DebugReply
 		var resolved = self.resolvedTarget(spelling)
 		if resolved.action != "" then return DebugReply.breakpoint(resolved)
+		var offsets = project.CountList.create(0)
+		var views = StopViews.create(0)
 		for i in 0 upto resolved.offsets.count() 'lift'
-			engine.clearBreakpoint(resolved.offsets.get(i), owner: owner, shown: table.itemAt(resolved.views, at: i), isCode: spelling.byteAt(0) == starByte)
+			let offset = resolved.offsets.get(i)
+			let view = table.itemAt(resolved.views, at: i)
+			if engine.showsBreakpoint(offset, owner: owner, shown: view) 'held'
+				offsets.push(offset)
+				views.push(view.clone())
+			end 'held'
+			engine.clearBreakpoint(offset, owner: owner, shown: view, isCode: spelling.byteAt(0) == starByte)
 		end 'lift'
-		resolved.action = "cleared"
-		return DebugReply.breakpoint(resolved)
+		var cleared = answerOver(engine.reader, answer: resolved, offsets: offsets, views: views) if offsets.count() > 0 else resolved.clone()
+		cleared.action = "cleared"
+		return DebugReply.breakpoint(cleared)
 	end 'clear'
 
 	// arm sets an owner's breakpoints a target names, each under the condition as its offset judges it, answering as maxon's
-	// break does. A condition is refused at every offset where one is, and so is one at an offset where the owner's breakpoint
-	// stands under another condition or none, which would drop the hits that one stops at; a breakpoint with no condition
-	// replaces the owner's with a condition. Another owner's breakpoint and its condition are never changed. One refusal arms
-	// nothing: the offsets where the owner has no breakpoint are armed first, and cleared again when one of them cannot be
-	// written, before any of its standing breakpoints is changed.
+	// break does. An offset where the body has no local of the condition's first name takes no trap, and the answer names
+	// those that do; where none has it, the condition is refused. A condition refused at any other offset arms none, and so
+	// does one at an offset where the owner's breakpoint stands under another condition or none, which it would drop the
+	// hits of or leave standing beside it; a breakpoint with no condition replaces the owner's with a condition. Another
+	// owner's breakpoint and its condition are never changed. One refusal arms nothing: the offsets where the owner has no
+	// breakpoint are armed first, and cleared again when one of them cannot be written, before any of its standing
+	// breakpoints is changed.
 	function arm(mutates self, spelling String, condition BreakGuard, owner BreakOwner) returns DebugReply
 		var resolved = self.resolvedTarget(spelling)
 		resolved.condition = match condition 'condition'
@@ -985,32 +997,46 @@ type DebugSession uses H where H implements DebugHost
 		end 'condition'
 		if resolved.action != "" then return DebugReply.breakpoint(resolved)
 		var armings = Array.create(0) as Array with HoldCondition
+		var offsets = project.CountList.create(0)
+		var views = StopViews.create(0)
+		var unnamed = project.CountList.create(0)
 		for i in 0 upto resolved.offsets.count() 'conditions'
 			let offset = resolved.offsets.get(i)
-			match consumes self.conditionAt(offset, condition: condition, owner: owner, view: table.itemAt(resolved.views, at: i)) 'arming'
+			let view = table.itemAt(resolved.views, at: i)
+			match consumes self.conditionAt(offset, condition: condition, owner: owner, view: view) 'arming'
 				armed(a) then armings.push(HoldCondition.under(a))
 				unconditional then armings.push(HoldCondition.unconditional)
+				nameUnknown then unnamed.push(i)
 				refused(action, reason) then return DebugReply.breakpoint(refusedAnswer(resolved, action: action, reason: reason, instruction: RefusedAt.noInstruction))
 			end 'arming'
+			if unnamed.contains(i) then continue 'conditions'
+			offsets.push(offset)
+			views.push(view.clone())
 		end 'conditions'
+		if offsets.count() == 0 then return DebugReply.breakpoint(refusedAnswer(resolved, action: unsupportedAction, reason: noSuchLocalReason, instruction: RefusedAt.noInstruction))
+		for i in unnamed 'unnamed'
+			let offset = try resolved.offsets.get(i) otherwise panic("debugger: an unnamed place past the target's")
+			if engine.showsBreakpoint(offset, owner: owner, shown: table.itemAt(resolved.views, at: i)) then return DebugReply.breakpoint(refusedAnswer(resolved, action: refusedAction, reason: sharedConditionReason, instruction: RefusedAt.noInstruction))
+		end 'unnamed'
+		var taking = answerOver(engine.reader, answer: resolved, offsets: offsets, views: views)
 		var planted = project.CountList.create(0)
-		for i in 0 upto resolved.offsets.count() 'fresh'
-			let offset = resolved.offsets.get(i)
+		for i in 0 upto taking.offsets.count() 'fresh'
+			let offset = taking.offsets.get(i)
 			if engine.isBreakpointAt(offset, owner: owner) then continue 'fresh'
-			if not engine.armBreakpoint(offset, owner: owner, condition: (try armings.get(i) otherwise panic("debugger: an offset with no arming")).clone(), shown: table.itemAt(resolved.views, at: i)) 'unwritable'
+			if not engine.armBreakpoint(offset, owner: owner, condition: (try armings.get(i) otherwise panic("debugger: an offset with no arming")).clone(), shown: table.itemAt(taking.views, at: i)) 'unwritable'
 				for at in planted 'planted'
-					engine.clearBreakpoint(try resolved.offsets.get(at) otherwise panic("debugger: a planted trap past the target's"), owner: owner, shown: table.itemAt(resolved.views, at: at))
+					engine.clearBreakpoint(try taking.offsets.get(at) otherwise panic("debugger: a planted trap past the target's"), owner: owner, shown: table.itemAt(taking.views, at: at))
 				end 'planted'
-				return DebugReply.breakpoint(refusedAnswer(resolved, action: refusedAction, reason: unwritableReason, instruction: RefusedAt.noInstruction))
+				return DebugReply.breakpoint(refusedAnswer(taking, action: refusedAction, reason: unwritableReason, instruction: RefusedAt.noInstruction))
 			end 'unwritable'
 			planted.push(i)
 		end 'fresh'
-		for i in 0 upto resolved.offsets.count() 'standing'
-			let offset = resolved.offsets.get(i)
-			if not planted.contains(i) and not engine.armBreakpoint(offset, owner: owner, condition: (try armings.get(i) otherwise panic("debugger: an offset with no arming")).clone(), shown: table.itemAt(resolved.views, at: i)) then panic("debugger: a standing breakpoint's trap could not be armed again")
+		for i in 0 upto taking.offsets.count() 'standing'
+			let offset = taking.offsets.get(i)
+			if not planted.contains(i) and not engine.armBreakpoint(offset, owner: owner, condition: (try armings.get(i) otherwise panic("debugger: an offset with no arming")).clone(), shown: table.itemAt(taking.views, at: i)) then panic("debugger: a standing breakpoint's trap could not be armed again")
 		end 'standing'
-		resolved.action = setAction.clone()
-		return DebugReply.breakpoint(resolved)
+		taking.action = setAction.clone()
+		return DebugReply.breakpoint(taking)
 	end 'arm'
 
 	// conditionAt is the condition an owner's breakpoint at an offset is armed under: none for no condition, and else the
@@ -1022,8 +1048,9 @@ type DebugSession uses H where H implements DebugHost
 		end 'condition'
 	end 'conditionAt'
 
-	// conditionArmedAt is a condition as an offset judges it: refused for a fault of its own first, and then where the owner's
-	// breakpoint stands there under another condition or none. Another owner's breakpoint there keeps its own condition.
+	// conditionArmedAt is a condition as an offset judges it: refused for a fault of its own first, and then, where it arms
+	// there, where the owner's breakpoint stands under another condition or none. Another owner's breakpoint there keeps its
+	// own condition.
 	function conditionArmedAt(offset Count, condition BreakCondition, owner BreakOwner, view StopView) returns ConditionArming
 		let f = try engine.reader.functionAt(offset) otherwise panic("debugger: a breakpoint's offset outside the code")
 		let arming = armCondition(engine.reader, f: f, offset: offset, condition: condition, view: view)
@@ -1034,6 +1061,7 @@ type DebugSession uses H where H implements DebugHost
 		end 'standing'
 		return match consumes arming 'arming'
 			armed(c) gives (ConditionArming.refused(refusedAction.clone(), reason: sharedConditionReason.clone()) if differs else ConditionArming.armed(c))
+			nameUnknown gives ConditionArming.nameUnknown
 			refused(action, reason) gives ConditionArming.refused(action, reason: reason)
 			unconditional gives panic("debugger: a condition armed as none")
 		end 'arming'
@@ -1134,6 +1162,16 @@ function answerAt(reader mxdbg.MxdbgReader, consumes offsets project.CountList, 
 	answer.views = views
 	return answer
 end 'answerAt'
+
+// answerOver is a target's answer over some of its places, which names the function of the first of them.
+function answerOver(reader mxdbg.MxdbgReader, answer BreakAnswer, consumes offsets project.CountList, consumes views StopViews) returns BreakAnswer
+	let shown = presentedBy(reader, offset: try offsets.get(0) otherwise panic("debugger: an answer over no place"), view: try views.get(0) otherwise panic("debugger: an answer over no view"))
+	var out = answer.clone()
+	out.functionName = shown.name(reader)
+	out.offsets = offsets
+	out.views = views
+	return out
+end 'answerOver'
 
 // lineTarget is where control enters a line of the files a target names: the line-entry rows of the line table that are
 // statement boundaries, past the prologue of a function whose first row it is, and the places of its statements.

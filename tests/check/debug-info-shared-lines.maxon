@@ -1,0 +1,47 @@
+// Lines whose code is in a function and in a closure that the line makes, by a message's send or written there, which the
+// debugger's tests stop at under conditions. The closure of the send knows no local of `main`, and one written here knows its
+// parameter, which is `higher`'s and `lower`'s name of a local of `main` too.
+typealias Flag = int(0 to 10)
+
+typealias Step = function(Flag) returns Flag
+
+type Box
+	export var x as Flag
+
+	static function make(x Flag) returns Self
+		return Self{x: x}
+	end 'make'
+end 'Box'
+
+service Keeper has stopPolicy Drain
+	var kept as Box
+
+	static function create() returns Self
+		return Self{kept: Box.make(0)}
+	end 'create'
+
+	export function take(mutates self, consumes box Box)
+		self.kept = box
+	end 'take'
+end 'Keeper'
+
+function apply(f Step, n Flag) returns Flag
+	return f(n)
+end 'apply'
+
+function main() returns ExitCode
+	let keeper = spawn Keeper.create()
+	for x in 1 to 3 'sends'
+		var box = Box.make(x as Flag)
+		try keeper.take(box) otherwise ignore // sent
+	end 'sends'
+	let limit = 1 as Flag
+	let plain = apply(function(n Flag) gives n, n: limit) // plain
+	let higher = apply(function(limit Flag) gives limit, n: 5) // higher
+	let lower = apply(function(limit Flag) gives limit, n: 6) // lower
+	print("{plain} {higher} {lower}\n")
+	keeper.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

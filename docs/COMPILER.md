@@ -5843,16 +5843,22 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     its condition holds (`condition.maxon`): the path a
     local or a dotted path of fields from one, as `print` names it, `<op>` one of `==`, `!=`, `<`, `<=`, `>` and `>=`, and
     the literal an integer (decimal, `0x` or `0b`, with an optional `-`), `true`, `false` or a character in single quotes
-    (`'é'`, with `\n`, `\t`, `\\` and `\'`). The path is resolved against the sidecar's types when the breakpoint is set, with
-    no frame (`resolvePath`, which `print` walks too), and its leaf must be an integer, a bool, a `Byte` or a `Character`:
-    otherwise the breakpoint is refused at every offset, arming none, with `action` `condition-unsupported` (`no-such-local`,
-    `no-such-field`, `steps-into-a-union-case`, `steps-into-an-array-element`, `not-comparable`) or `condition-invalid`
+    (`'é'`, with `\n`, `\t`, `\\` and `\'`). The path is resolved against the sidecar's types when the breakpoint is set, at
+    each offset of the target, with no frame (`resolvePath`, which `print` walks too), and its leaf must be an integer, a
+    bool, a `Byte` or a `Character`. A target's offsets may lie in several functions, as a line's do where it sends a message
+    or writes a closure: an offset whose body declares no local of the path's first name takes no trap, and the breakpoint
+    stands at the others, each of which judges its own local in the frame that stopped. The `breakpoint` event names the
+    function and the offsets of those alone, and so does a `clear`'s of the offsets that held one (of all the target's where
+    none did). The breakpoint is refused, arming none, where no offset declares the name (`condition-unsupported`,
+    `no-such-local`), and for any other fault at an offset: `condition-unsupported` (`no-such-field`,
+    `steps-into-a-union-case`, `steps-into-an-array-element`, `not-comparable`) or `condition-invalid`
     (`literal-of-another-kind`, `literal-out-of-range`, a literal the leaf's size and sign cannot hold, and `not-ordered`, an
     ordering of a bool). The console (`break` and `clear` in batch, the conversation and MCP) and each DAP breakpoint ID
     are separate owners (`BreakOwner`). Each keeps its own condition at a shared offset. Clearing one leaves the trap in
-    place while another breakpoint or a motion still needs it. The console refuses a condition at an offset where its own
-    breakpoint has another condition or none (`condition-differs-at-a-shared-offset`). An unconditional `break` replaces
-    the console's breakpoint. The `breakpoint` event names its condition last (`"condition":"wide == 3"`).
+    place while another breakpoint or a motion still needs it. The console refuses a condition where its own breakpoint at
+    an offset of the target has another condition or none (`condition-differs-at-a-shared-offset`), also at an offset that
+    the new condition would take no trap at. An unconditional `break` replaces the console's breakpoint. The `breakpoint`
+    event names its condition last (`"condition":"wide == 3"`).
     At each hit the debugger reads each condition once in the stopped thread's frame, and reads its value as `print` does
     (`readingAtStop`): a word that a frame or a green thread holds out of memory, lent to a call or written by a store that is
     gone, is read where it is held, or is optimized out, and memory never answers for it. A condition reads a place where its

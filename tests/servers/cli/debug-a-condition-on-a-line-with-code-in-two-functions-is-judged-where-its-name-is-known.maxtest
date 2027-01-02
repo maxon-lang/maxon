@@ -1,0 +1,98 @@
+let SharedLineSource = "tests/check/debug-info-shared-lines.maxon"
+
+let MainName = "export::main"
+
+// ClosureNameStart is how the name of a closure of `main` starts, which goes on with its number.
+let ClosureNameStart = "export::main$fn"
+
+// BreakAsked is a `break` or `clear` of a line by the comment or the code it has, what follows the line in the command, and
+// what its answer says: its action, the places it names, their function and, of a refusal, its reason.
+type BreakAsked
+	export var command as String
+	export var line as String
+	export var condition as String
+	export var action as String
+	export var functionStart as String
+	export var places as Count
+	export var reason as String
+
+	static function set(line String, condition String, functionStart String, places Count) returns Self
+		return Self{command: "break", line: line.clone(), condition: condition.clone(), action: "set", functionStart: functionStart.clone(), places: places, reason: ""}
+	end 'set'
+
+	static function refused(line String, condition String, action String, reason String, places Count) returns Self
+		return Self{command: "break", line: line.clone(), condition: condition.clone(), action: action.clone(), functionStart: MainName, places: places, reason: reason.clone()}
+	end 'refused'
+
+	static function cleared(line String, functionStart String, places Count) returns Self
+		return Self{command: "clear", line: line.clone(), condition: "", action: "cleared", functionStart: functionStart.clone(), places: places, reason: ""}
+	end 'cleared'
+end 'BreakAsked'
+
+// SharedLineStop is a stop of the program: its line, its function, and what a path printed there shows.
+type SharedLineStop
+	export var line as String
+	export var functionStart as String
+	export var path as String
+	export var shown as String
+
+	static function make(line String, functionStart String, path String, shown String) returns Self
+		return Self{line: line.clone(), functionStart: functionStart.clone(), path: path.clone(), shown: shown.clone()}
+	end 'make'
+end 'SharedLineStop'
+
+// expectSession runs the program under the breakpoints asked, and reads each stop it makes and what each answers.
+function expectSession(caseName String, breaks Array with BreakAsked, stops Array with SharedLineStop) throws TestFailure
+	let source = harness.checkoutDocumentText(SharedLineSource)
+	let executable = harness.debuggeeIn(caseName, source: source, extraArguments: ["--verify-ir"])
+	let caseDir = harness.testScratchDir().join(caseName)
+	var commands = StringArray.create(0)
+	for asked in breaks 'breaks'
+		commands.push("{asked.command} main.maxon:{sourceLineStarting(source, text: asked.line)}{asked.condition}")
+	end 'breaks'
+	commands.push("run")
+	for stop in stops 'reads'
+		commands.push("print {stop.path}")
+		commands.push("continue")
+	end 'reads'
+	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands={commands.joined(separator: ";")}", executable.path.clone()], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
+	try Expect.isTrue(session.succeeded(), message: "the session {session.status.description()}. {said}")
+	let answers = eventLines(session.stdout, start: "\{\"event\":\"breakpoint\"")
+	try Expect.equal(answers.count(), expected: breaks.count(), message: "the session did not answer each breakpoint. {said}")
+	for (at, asked) in breaks.enumerated() 'answers'
+		let answer = try answers.get(at as Count) otherwise panic("an answer of each breakpoint was just counted")
+		let what = "`{asked.command} {asked.line}{asked.condition}`"
+		try Expect.contains(answer, needle: "\"action\":\"{asked.action}\",\"function\":\"{asked.functionStart}", message: "the action and function of {what}. {said}")
+		try Expect.equal(answer.contains("\"offsets\":["), expected: asked.places > 1, message: "whether {what} names several places. {said}")
+		if asked.places > 1 then try Expect.equal(answer.split(",\"0x").count() as Count, expected: asked.places, message: "the places {what} names. {said}")
+		if not asked.reason.isEmpty() then try Expect.contains(answer, needle: "\"reason\":\"{asked.reason}\"", message: "why {what} is refused. {said}")
+	end 'answers'
+	let stopped = eventLines(session.stdout, start: "\{\"event\":\"stop\"")
+	let values = eventLines(session.stdout, start: "\{\"event\":\"value\"")
+	try Expect.equal(stopped.count(), expected: stops.count(), message: "the session did not stop where the conditions hold, and there alone. {said}")
+	try Expect.equal(values.count(), expected: stops.count(), message: "the session did not answer each print. {said}")
+	for (at, stop) in stops.enumerated() 'stops'
+		let event = try stopped.get(at as Count) otherwise panic("a stop of each was just counted")
+		try Expect.contains(event, needle: "\"function\":\"{stop.functionStart}", message: "the function of stop {at}. {said}")
+		try Expect.contains(event, needle: "\"file\":\"main.maxon\",\"line\":{sourceLineStarting(source, text: stop.line)},", message: "the line of stop {at}. {said}")
+		try Expect.isTrue(not event.contains("\"condition\":"), message: "stop {at} could not read its condition. {said}")
+		let value = try values.get(at as Count) otherwise panic("a value of each stop was just counted")
+		try Expect.contains(value, needle: "\"display\":\"{stop.shown}\"", message: "`{stop.path}` at stop {at}. {said}")
+	end 'stops'
+end 'expectSession'
+
+test 'a condition on a line with code in two functions is judged in those that have its name'
+	if not (try harness.sessionsRun()) then return
+	let breaks = [BreakAsked.set("// sent", condition: " if box.x == 2", functionStart: MainName, places: 1), BreakAsked.refused("// sent", condition: " if nothing == 1", action: "condition-unsupported", reason: "no-such-local", places: 2), BreakAsked.refused("// sent", condition: " if box.y == 2", action: "condition-unsupported", reason: "no-such-field", places: 2), BreakAsked.set("// plain", condition: " if limit == 1", functionStart: MainName, places: 1), BreakAsked.refused("// plain", condition: " if n == 1", action: "refused", reason: "condition-differs-at-a-shared-offset", places: 2), BreakAsked.set("// higher", condition: " if limit == 5", functionStart: MainName, places: 2), BreakAsked.set("// lower", condition: " if limit == 1", functionStart: MainName, places: 2)]
+	let stops = [SharedLineStop.make("// sent", functionStart: MainName, path: "box.x", shown: "2"), SharedLineStop.make("// plain", functionStart: MainName, path: "limit", shown: "1"), SharedLineStop.make("// higher", functionStart: ClosureNameStart, path: "limit", shown: "5"), SharedLineStop.make("// lower", functionStart: MainName, path: "limit", shown: "1")]
+	try expectSession("cli-debug-shared-lines-judged", breaks: breaks, stops: stops)
+end 'a condition on a line with code in two functions is judged in those that have its name'
+
+test 'a breakpoint on a line with code in two functions is set again and cleared at the places that hold it'
+	if not (try harness.sessionsRun()) then return
+	let closureOnly = BreakAsked.set("// plain", condition: " if n == 1", functionStart: ClosureNameStart, places: 1)
+	let breaks = [closureOnly.clone(), BreakAsked.refused("// plain", condition: " if limit == 1", action: "refused", reason: "condition-differs-at-a-shared-offset", places: 2), BreakAsked.cleared("// plain", functionStart: ClosureNameStart, places: 1), BreakAsked.set("// plain", condition: " if limit == 1", functionStart: MainName, places: 1), BreakAsked.cleared("// plain", functionStart: MainName, places: 1), closureOnly.clone(), BreakAsked.set("// plain", condition: "", functionStart: MainName, places: 2), BreakAsked.cleared("// plain", functionStart: MainName, places: 2)]
+	try expectSession("cli-debug-shared-lines-cleared", breaks: breaks, stops: Array.create(0))
+end 'a breakpoint on a line with code in two functions is set again and cleared at the places that hold it'
