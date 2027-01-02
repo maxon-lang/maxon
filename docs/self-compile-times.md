@@ -2646,6 +2646,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-02 15:12:48 | 563a2937 | A bound fills the parts that a written instance leaves open | 533151 | 8932 | 8899 | 6935 | 23219712 | 1549.5 | 1569.8 | eric-pc x64-windows | Cached +5.3% since 0a53bf7c, Peak MB +3.3% since 10187c16, Lint +5.6% since 817e4670, Instructions +1.83% since a6e5f010 | 4707 | 129244 | 7.7 | 2.1 | 2.5 | 28309 | — | 258152316760 (index 89.062043, a6e5f010) |
 | 2027-01-02 15:24:30 | e42a6473 | A requires clause tells the body what the same test tells the code after a guard | 533160 | 8977 | 8636 | 7740 | 23220224 | 1545.8 | 1567.8 | eric-pc x64-windows | busy machine | 4671 | 129244 | 16.3 | 1.3 | 0.8 | 29269 | — | 256627739495 (index 89.208812, a6e5f010) |
 | 2027-01-02 15:41:11 | 6e893a55 | The brands fuzzer passes values through forms of type, written places and ways of reading | 533160 | 9260 | 9121 | 7285 | 23220224 | 1531.6 | 1553.2 | eric-pc x64-windows | C2 +5.5% since 1d83f8db, Cached +5.9% since 0a53bf7c, Lint +4.7% since 817e4670, Instructions +1.80% since a6e5f010 | 4734 | 129244 | 5.0 | 1.4 | 3.4 | 28061 | — | 257374914357 (index 89.034520, a6e5f010) |
+| 2027-01-02 15:47:26 | 0946b982 | Separate machine registers from missing operands | 533390 | 9145 | 9326 | 7012 | 23230400 | 1553.8 | 1575.3 | eric-pc x64-windows | Cached +6.8% since 0a53bf7c, Lint +6.4% since 817e4670, Instructions +2.59% since a6e5f010 | 4775 | 129244 | 6.4 | 1.9 | 3.9 | 28525 | — | 259320698049 (index 89.729895, a6e5f010) |
 
 ## Accepted rises
 
@@ -4494,6 +4495,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-02 15:12:48 | 563a2937 | eric-pc x64-windows | 6 | 52512459 | 10813.8 | 19015 | 1316.1 | 1.997 | 2.36 | 1.87 | — | 36660279 | 1.999 |
 | 2027-01-02 15:24:30 | e42a6473 | eric-pc x64-windows | 6 | 52511339 | 10813.8 | 19531 | 1308.7 | 1.997 | 2.37 | 1.87 | — | 36659399 | 1.999 |
 | 2027-01-02 15:41:11 | 6e893a55 | eric-pc x64-windows | 6 | 52511339 | 10813.8 | 18625 | 1315.7 | 1.997 | 2.28 | 1.86 | — | 36659399 | 1.999 |
+| 2027-01-02 15:47:26 | 0946b982 | eric-pc x64-windows | 6 | 52541846 | 10814.2 | 19578 | 1312.7 | 1.997 | 2.50 | 1.89 | — | 36659399 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
