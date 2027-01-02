@@ -1733,6 +1733,15 @@ function implementedThrough(c Checker, p ast.Project, mutates ms ast.ModuleState
 	return try extendedThrough(p, ms: ms, at: Through.make(head, ty: written), want: root)
 end 'implementedThrough'
 
+// implementedByIndex is implementedThrough for a question asked of each of many bounds: it looks up the bound of a type
+// parameter (reachingBound).
+function implementedByIndex(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, own ast.Branding, want ast.TypeID) returns Through throws ast.Miss
+	if not typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.typeParam) then return try implementedThrough(c, p: p, ms: ms, t: t, own: own, want: want)
+	let root = ast.originOf(ms.types, reads: p.types, t: want)
+	let bound = try reachingBound(c, p: p, ms: ms, t: t, root: root)
+	return try boundThrough(p, ms: ms, bound: bound, root: root)
+end 'implementedByIndex'
+
 // boundThrough is implementedThrough of a type parameter by bound, the first of its bounds that reaches root.
 function boundThrough(p ast.Project, mutates ms ast.ModuleState, bound ast.ParamBound, root ast.TypeID) returns Through throws ast.Miss
 	let alone = argumentsAlone(p, ms: ms, b: bound.brand)
@@ -1917,19 +1926,29 @@ end 'bringArguments'
 
 // bringBounds brings what each bound of a parameter of params says of the others: the brand that the type of args it is bound
 // to has through the bound's interface, by the brand brought to it. Each pass carries a brand one bound further, and no chain
-// of bounds is longer than params.
-function bringBounds(c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, args ast.TypeIDList, mutates brought Brought)
+// of bounds is longer than params. A pass reads the bounds of those parameters alone that were brought a brand since their
+// last reading, as any other's bring what they brought.
+function bringBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, args ast.TypeIDList, mutates brought Brought)
 	brought.value = 0 as ast.NodeID
 	brought.argument = 0 as ast.NodeID
 	var joins = JoinedBrands.new()
+	var unread = Marks.filled(params.count(), value: true)
+	var noted = brought.each.count()
 	for _ in 0 upto params.count() 'passes'
+		if not unread.contains(true) then return
 		for i in 0 upto params.count() 'params'
+			if not table.itemAt(unread, at: i) then continue 'params'
+			table.setItemAt(unread, at: i, value: false)
 			for bound in ast.typeEntry(ms.types, reads: p.types, t: params.get(i)).bounds.clone() 'bounds'
 				if ast.typeEntry(ms.types, reads: p.types, t: bound.ifaceTy).typeArgs.count() == 0 then continue 'bounds'
 				let own = boundBrand(c, p: p, ms: ms, brought: brought, place: i, joins: joins)
 				let want = ast.substituteType(ms.types, reads: p.types, t: bound.ifaceTy, params: params, args: args)
-				let seen = try implementedThrough(c, p: p, ms: ms, t: table.itemAt(args, at: i), own: own, want: want) otherwise continue 'bounds'
+				let seen = try implementedByIndex(c, p: p, ms: ms, t: table.itemAt(args, at: i), own: own, want: want) otherwise continue 'bounds'
 				bringBrand(c, p: p, ms: ms, params: params, t: bound.ifaceTy, b: seen.brand, brought: brought)
+				for at in noted upto brought.each.count() 'fresh'
+					table.setItemAt(unread, at: table.itemAt(brought.each, at: at).place, value: true)
+				end 'fresh'
+				noted = brought.each.count()
 			end 'bounds'
 		end 'params'
 	end 'passes'

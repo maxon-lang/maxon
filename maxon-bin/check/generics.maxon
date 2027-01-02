@@ -936,7 +936,6 @@ end 'signatureText'
 function verifyBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bounds PendingBoundList, mutates errs diag.ErrorList)
 	var failedSame = false
 	var judged = ast.StringList.create(0)
-	c.givenAncestors = GivenAncestors.opened()
 	for i in 0 upto bounds.count() 'each'
 		if bounds.get(i).memberArgs.count() > 0 then continue 'each'
 		if i > 0 and failedSame and bounds.get(i).receiver.isConditional() and sameArgument(bounds.get(i), b: bounds.get((i - 1))) 'skipped'
@@ -1405,18 +1404,9 @@ end 'requireConformsAsking'
 function refuseHeadBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, own ast.Branding, iface ast.TypeID, bound ast.Branding, mutates errs diag.ErrorList)
 	// A frozen value meets the bounds that the type it holds meets.
 	let held = ast.contentType(ms.types, reads: p.types, t: arg) if isFrozenType(p, ms: ms, t: arg) else arg
-	var said as ast.Branding
-	if typeHasKind(p, ms: ms, t: held, kind: ast.TypeKind.typeParam) and indexesBoundsOf(c, p: p, ms: ms, t: held) 'indexed'
-		let root = ast.originOf(ms.types, reads: p.types, t: iface)
-		let bound = try c.givenAncestors.reaching(p, ms: ms, boundedFn: c.boundedFn, t: held, root: root) otherwise return
-		let through = try boundThrough(p, ms: ms, bound: bound, root: root) otherwise return
-		said = through.brand
-	end 'indexed' else 'scanned'
-		let through = try implementedThrough(c, p: p, ms: ms, t: held, own: own, want: iface) otherwise return
-		said = through.brand
-	end 'scanned'
-	if not brandsConflict(c, p: p, ms: ms, expected: bound, got: said) then return
-	failHeadBrand(c, p: p, ms: ms, off: off, subject: nameOfType(p, ms: ms, t: arg, b: own), iface: iface, expected: bound, got: said, errs: errs)
+	let through = try implementedByIndex(c, p: p, ms: ms, t: held, own: own, want: iface) otherwise return
+	if not brandsConflict(c, p: p, ms: ms, expected: bound, got: through.brand) then return
+	failHeadBrand(c, p: p, ms: ms, off: off, subject: nameOfType(p, ms: ms, t: arg, b: own), iface: iface, expected: bound, got: through.brand, errs: errs)
 end 'refuseHeadBrand'
 
 // boundFixText is lackFixText for a type argument for param that lacks a capability, as code of the module from is told:
