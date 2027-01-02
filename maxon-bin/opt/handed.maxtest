@@ -845,6 +845,48 @@ test 'A3: an arm that is made before the ways part is written in the place from 
 	expectHanded("a box made between the two", steps: twoArms("copy p d 8; drop d; ret", before: "area a 24; call v a; box d; ", first: "number n"), want: "call(area) call(area) field field field set8 set16 set24")
 end 'A3: an arm that is made before the ways part is written in the place from there, which an area is given its address for'
 
+// namesText is, by block, where the function f names the areas: an area of the frame, its own one or a call.
+function namesText(f ir.IrFunction) returns String
+	var blocks = ast.StringList.create(0)
+	for b in 0 upto f.blocks.count() 'blocks'
+		var said = ast.StringList.create(0)
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			let op = f.instrAt(k).op
+			if op == ir.Opcode.opFrameArea then said.push("area")
+			if op == ir.Opcode.opLoadParam then said.push("own")
+			if op == ir.Opcode.opCall then said.push("call")
+		end 'instrs'
+		blocks.push("-" if said.count() == 0 else said.joined(separator: " "))
+	end 'blocks'
+	return blocks.joined(separator: " | ")
+end 'namesText'
+
+// expectNames holds where the function that the steps build names the areas, once the pass ran, to want.
+function expectNames(label String, steps String, want String, result String = "words")
+	var trial = HandedTrial.of(result, steps: steps)
+	var f = trial.fn.b.clone().finish()
+	_ = trial.handOver(f)
+	trial.holds(f, label: label)
+	table.assertEqStr(namesText(f), expected: want, label: label)
+end 'expectNames'
+
+test 'A3: an arm names a place that is made behind the branch itself, so that no address of it stands in front of that or lives across it'
+	let kept = "area d 24; copy p d; takes d; ret"
+	expectNames("an area", steps: twoArms(kept), want: "- | area call | area call | area call own")
+	expectNames("the own area", steps: twoArms(joinReturned), want: "- | own call | own call | own")
+	expectNames("an arm made before the ways part", steps: twoArms(kept, before: "area a 24; call v a; ", first: "number n"), want: "area call | - | area call | area call own")
+	expectNames("a value made in an arm", steps: twoArms(kept, second: "area c 24; call v c; area w 24; copy v w; number n; store w 8 n"), want: "- | area call | area call | area call own")
+	expectNames("arms in an arm", steps: twoArms(kept, second: "if 4 5; block 4; area b 24; call x b; to 6 x; block 5; area c 24; call y c; to 6 y; block 6 w"), want: "- | area call | - | area call own | area call | area call | -")
+	expectNames("an arm that is kept", steps: twoArms(kept, before: lentBefore, first: "number n"), want: "area call call | area | area call | area call own")
+	expectNames("one that is, by an edge of two", steps: "{lentBefore}if 2 1 v v; block 1 q; area b 24; call w b; to 2 w; block 2 p; {kept}", want: "area call call | area call | area | area call own")
+	let around = "number m; copy p d 8; own o; copy d o 0 0,8,16,24; ret o"
+	expectNames("arms of a value that is made in the place behind them", result: "holder", steps: twoArms("area d 32; number k; store d 0 k; {around}"), want: "- | own call | own call | own")
+	expectNames("arms of one that is begun before the ways part", result: "holder", steps: twoArms(around, before: "area d 32; number k; store d 0 k; "), want: "own | own call | own call | -")
+	expectNames("a word of the join that is read before the place is made", steps: twoArms("load n p 0; area d 24; copy p d; takes d; takes n; ret"), want: "- | area call | area call | area area call call own")
+	expectNames("a local that the debugger shows ahead of the code's own name", result: "holder", steps: twoArms("area d 32; copy p d 8; local y d; number k; store d 0 k; own o; copy d o 0 0,8,16,24; ret o"), want: "- | own call | own call | own own")
+	expectNames("a local that the debugger alone shows there", steps: twoArms("local x p; {kept}"), want: "area | area call | area call | area call own")
+end 'A3: an arm names a place that is made behind the branch itself, so that no address of it stands in front of that or lives across it'
+
 test 'A3: a place that is named or stored to where an arm is made, or behind the join, keeps the copy'
 	expectHanded("a byte stored in an arm", steps: twoArms(joinReturned, first: "area a 24; call v a; own q; number n; store q 8 n"), want: "call(area) set8 call(area) field field field set0 set8 set16")
 	expectHanded("a byte stored on one way in an arm", steps: twoArms(joinReturned, first: "area a 24; call v a; if 4 5; block 4; own q; number n; store q 8 n; to 5; block 5"), want: "call(area) call(area) field field field set0 set8 set16 set8")
