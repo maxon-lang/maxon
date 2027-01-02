@@ -698,6 +698,8 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	// holdsPlaced is whether a green thread was held since the holds were last lifted.
 	var holdsPlaced as bool
 	var lineEntries as table.IntMap with Count
+	// greenWalks are those of the last condition that read the green threads.
+	var greenWalks as GreenWalks
 
 	static function make(consumes host H, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count) returns Self
 		let walk = FrameWalk.of(reader, imageBase: host.imageBase(), textRva: textRva)
@@ -708,7 +710,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 			let at = reader.word(reader.places, i: i, field: mxdbg.MxdbgPlaceCodeOffset) as Count
 			if not entries.has(at) then entries.insert(at, value: i)
 		end 'places'
-		return Self{host: host, reader: reader, frameWalk: walk, sources: sources, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: LastStop.neverStopped, faultClass: StopFault.noFault, passFault: false, budgetMs: budgetMs, failedSession: false, pending: Movement.idle, nearing: Nearing.new(), inFlight: FlightState.idle, owed: AwaitedReturn.notAwaited, owedAsk: AskedBranch.unasked, breakInPending: false, lifted: project.CountList.create(0), fired: FiredHolds.create(0), holdsPlaced: false, lineEntries: entries, view: StopView.hiding(0), branched: StopShown.noStop, asked: AskedBranch.unasked}
+		return Self{host: host, reader: reader, frameWalk: walk, sources: sources, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: LastStop.neverStopped, faultClass: StopFault.noFault, passFault: false, budgetMs: budgetMs, failedSession: false, pending: Movement.idle, nearing: Nearing.new(), inFlight: FlightState.idle, owed: AwaitedReturn.notAwaited, owedAsk: AskedBranch.unasked, breakInPending: false, lifted: project.CountList.create(0), fired: FiredHolds.create(0), holdsPlaced: false, lineEntries: entries, greenWalks: GreenWalks.none(), view: StopView.hiding(0), branched: StopShown.noStop, asked: AskedBranch.unasked}
 	end 'make'
 
 	// waitLoader runs the launched program to its entry, the offset of its code where its image enters it, and parks it there,
@@ -921,25 +923,25 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	end 'standingCondition'
 
 	// holdVerdict is what a breakpoint's condition says of a thread's stop at it: one with no condition holds.
-	function holdVerdict(hold HoldView, t Count, mutates walked StopReading) returns ConditionVerdict
+	function holdVerdict(hold HoldView, t Count, mutates walked StopReading, mutates walks GreenWalks) returns ConditionVerdict
 		return match hold.condition 'condition'
-			under(c) gives self.conditionAt(c, t: t, walked: walked)
+			under(c) gives self.conditionAt(c, t: t, walked: walked, walks: walks)
 			unconditional gives ConditionVerdict.holds
 		end 'condition'
 	end 'holdVerdict'
 
 	// conditionAt judges a condition at thread t's stop. One that reads a place reads it as `print` does there (readingAtStop),
 	// since another frame or green thread may hold its word out of memory; any other needs the thread's own frame alone.
-	function conditionAt(c ArmedCondition, t Count, mutates walked StopReading) returns ConditionVerdict
+	function conditionAt(c ArmedCondition, t Count, mutates walked StopReading, mutates walks GreenWalks) returns ConditionVerdict
 		if not c.readsPlaces 'ownFrame'
 			let registers = try FrameRegisters.held(host.registers(t)) otherwise FrameRegisters.unheld
 			return conditionVerdict(host, reader: reader, reading: interruptedAt(host, reader: reader, registers: registers, offset: c.scope.offset), armed: c)
 		end 'ownFrame'
 		match walked 'made'
 			walked(reading) then return conditionVerdict(host, reader: reader, reading: reading, armed: c)
-			unwalked then walked = StopReading.walked(readingAtStop(self, trail: threadTrail(self, thread: t), physical: 0))
+			unwalked then walked = StopReading.walked(readingAtStop(self, trail: threadTrail(self, thread: t), physical: 0, walks: walks))
 		end 'made'
-		return self.conditionAt(c, t: t, walked: walked)
+		return self.conditionAt(c, t: t, walked: walked, walks: walks)
 	end 'conditionAt'
 
 	// firedAt is the breakpoints on the trap at an index that stop a thread there, none for a thread at no trap: each whose
@@ -947,7 +949,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	// way the thread is known to go there: a breakpoint on a statement that only the other way reaches stops nothing. standing is
 	// what the thread has still to come to there, of which the line it comes to first stops it alone: those after it stop it when
 	// it goes on.
-	function firedAt(held Count, t Count, way mxdbg.MxdbgPlaceWhen, standing Standing) returns FiredHolds
+	function firedAt(held Count, t Count, way mxdbg.MxdbgPlaceWhen, standing Standing, mutates walks GreenWalks) returns FiredHolds
 		var stopping = FiredHolds.create(0)
 		let trap = try traps.get(held) otherwise panic("traps: index out of range")
 		var first = StopShown.noStop
@@ -955,7 +957,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		for hold in trap.holds 'holds'
 			for shown in hold.views 'views'
 				if shown.judged or not shown.view.when(reader).isReachedBy(way) or not standing.comesTo(reader, offset: trap.offset, view: shown.view) then continue 'views'
-				let verdict = self.holdVerdict(shown, t: t, walked: walked)
+				let verdict = self.holdVerdict(shown, t: t, walked: walked, walks: walks)
 				if verdict == ConditionVerdict.fails then continue 'views'
 				stopping.push(FiredHold.make(hold.owner, unreadable: verdict == ConditionVerdict.unreadable, view: shown.view))
 				first = StopShown.at(earlierShown(first, view: shown.view, reader: reader, offset: trap.offset))
@@ -976,7 +978,9 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	// sets out from a stop on it.
 	function stopHere(mutates self, held Count, motion Motion, t Count, way mxdbg.MxdbgPlaceWhen, standing Standing) returns Outcome throws Miss
 		let offset = (try traps.get(held) otherwise panic("traps: index out of range")).offset
-		fired = self.firedAt(held, t: t, way: way, standing: standing)
+		var walks = exchange(self.greenWalks, value: GreenWalks.none())
+		fired = self.firedAt(held, t: t, way: way, standing: standing, walks: walks)
+		self.greenWalks = walks
 		branched = StopShown.noStop
 		if let arrival = try motion.arrivesAt(reader, offset: offset, way: way, standing: standing) 'arrives'
 			branched = StopShown.at(arrival)
@@ -1097,7 +1101,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	// of code that decoding and unwinding make, since a breakpoint's trap is not the instruction it covers.
 	function cleanCode(address Count, count Count) returns ByteArray throws Miss
 		if count == 0 then return ByteArray.create(0)
-		var code = try host.readMemory(address, count: count)
+		var code = try host.readUnchanging(address, count: count)
 		let start = minus(address, by: frameWalk.textBase)
 		let past = plus(start, by: count)
 		for trap in traps 'traps'

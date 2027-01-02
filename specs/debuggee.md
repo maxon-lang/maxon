@@ -19,7 +19,7 @@ words read at a word-aligned byte offset:
 - on a Windows CONTEXT, `programCounter()`, `stackPointer()`, `flags()`, `gpr(index)` and `xmmLane(index)` read the
   named register, and `withProgramCounter` and `withFlags` replace it; a block of any other size throws
   `outOfBounds`;
-- a transfer through `ProcessTrace`'s `readMemory` or `writeCode` moves at most 512 bytes, and a longer one
+- a transfer through `ProcessTrace`'s `readMemory` or `writeCode` moves at most 2048 bytes, and a longer one
   throws `unreadable` or `unwritable` before the target is touched; a `DebugPort` moves one of any length;
 - an index typed `Win64GprIndex` is range-checked where the value is made, so a cast of one past the last is refused
   there: `try ... otherwise panic` panics.
@@ -190,7 +190,7 @@ Stack trace:
 ```
 
 <!-- test: a-process-trace-moves-at-most-the-transfer-window -->
-A transfer larger than the 512-byte window throws `unreadable` or `unwritable` before the target is touched, and one
+A transfer larger than the 2048-byte window throws `unreadable` or `unwritable` before the target is touched, and one
 of no bytes answers at once. `close` releases the region and a second `close` changes nothing.
 
 ```maxon
@@ -212,9 +212,9 @@ end 'writeOutcome'
 function main() returns ExitCode
 	var trace = ProcessTrace.create()
 	print("ready {trace.isReady()}\n")
-	print("{readOutcome(trace, count: 0)} {readOutcome(trace, count: 513)} {readOutcome(trace, count: 1000000)}\n")
+	print("{readOutcome(trace, count: 0)} {readOutcome(trace, count: 2049)} {readOutcome(trace, count: 1000000)}\n")
 	var big = ByteArray.create(0)
-	for _ in 0 upto 513 'fill'
+	for _ in 0 upto 2049 'fill'
 		big.push(0)
 	end 'fill'
 	print("{writeOutcome(trace, content: ByteArray.create(0))} {writeOutcome(trace, content: big)}\n")
@@ -1040,11 +1040,11 @@ let EventBudgetMs = 10000
 
 let PageBytes = 4096
 
-let WindowBytes = 512
+let WindowBytes = 2048
 
-let WrittenAt = 0x800
+let WrittenAt = 0x400
 
-let WrittenBytes = 600
+let WrittenBytes = 2500
 
 let PatternPeriod = 251
 
@@ -1119,7 +1119,7 @@ function same(bytes ByteArray, other ByteArray) returns bool
 end 'same'
 ```
 ```stdout
-read 4096, starts MZ true, as its windows true; wrote 600, read back true
+read 4096, starts MZ true, as its windows true; wrote 2500, read back true
 detached true
 ```
 ```exitcode
@@ -1517,6 +1517,69 @@ end 'main'
 ```stdout
 alive true
 dropped false
+```
+```exitcode
+0
+```
+
+<!-- test: a-read-journal-gives-its-reads-and-overflows-at-its-end -->
+A `ReadJournal` gives the reads noted between `begin` and `taken` in their order, each with its bytes or as refused, and
+throws `overflowed` where more was noted than it holds, wherever its last read ends: reads of a word and refused ones
+take an unlike share of its pages, so some of these runs end a read just at the end of them.
+
+```maxon
+typealias Noted = int(0 to 100000)
+
+let WordsPastAnyJournal = 9000
+
+let RefusalsOfAWholeTurn = 5
+
+function word() returns ByteArray
+	var bytes = ByteArray.create(0)
+	for _ in 0 upto 8 'bytes'
+		bytes.push(7)
+	end 'bytes'
+	return bytes
+end 'word'
+
+function outcome(refusals Noted, words Noted) returns String
+	let journal = ReadJournal.create()
+	journal.note(4096, bytes: word())
+	journal.begin()
+	for _ in 0 upto refusals 'refusals'
+		journal.noteRefused(4096, count: 8)
+	end 'refusals'
+	for _ in 0 upto words 'words'
+		journal.note(8192, bytes: word())
+	end 'words'
+	let reads = try journal.taken() otherwise (e) 'none'
+		return e.name
+	end 'none'
+	var shown = ""
+	for read in reads 'reads'
+		shown = match read 'read'
+			read(address, bytes) gives "{shown} {address}:{bytes.count()}"
+			refused(address, count) gives "{shown} {address}:refused {count}"
+		end 'read'
+	end 'reads'
+	return shown
+end 'outcome'
+
+function main() returns ExitCode
+	print("few:{outcome(1, words: 2)}\n")
+	for refusals in 0 upto RefusalsOfAWholeTurn 'full'
+		print("{refusals} refused: {outcome(refusals, words: WordsPastAnyJournal)}\n")
+	end 'full'
+	return 0
+end 'main'
+```
+```stdout
+few: 4096:refused 8 8192:8 8192:8
+0 refused: overflowed
+1 refused: overflowed
+2 refused: overflowed
+3 refused: overflowed
+4 refused: overflowed
 ```
 ```exitcode
 0

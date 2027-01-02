@@ -1,0 +1,213 @@
+// What the walk of a parked green thread adds to a view is a function of the bytes that it reads, its record's stack, and the
+// sidecar and the code, which do not change while a program is debugged. So what each such walk gave is kept with what it read,
+// and a thread is walked again only where a read gives something else. A thread that an OS thread runs is walked from that
+// thread's registers, which no read of memory gives, and so each time.
+
+// spanPageBytes is the smallest page that a target maps, so what lies between two reads of one page can be read with them.
+let spanPageBytes = 4096 as Count
+
+// ReadPiece is the bytes that a read of a walk gave, at an address, or at an offset of the walked thread's record.
+type ReadPiece
+	var at as Count
+	var bytes as ByteArray
+
+	static function make(at Count, consumes bytes ByteArray) returns ReadPiece
+		return ReadPiece{at: at, bytes: bytes}
+	end 'make'
+
+	// isIn is whether the bytes read at an offset of `found` are these.
+	function isIn(found ByteArray, offset Count) returns bool
+		for i in 0 upto bytes.count() 'bytes'
+			let was = bytes.get(i)
+			let now = try found.get(plus(offset, by: i)) otherwise return false
+			if was != now then return false
+		end 'bytes'
+		return true
+	end 'isIn'
+end 'ReadPiece'
+
+typealias ReadPieces = Array with ReadPiece
+
+// ReadSpan is the reads that begin in one page, which are made again as one, from the first byte that any of them read to past the
+// last.
+type ReadSpan
+	var start as Count
+	var past as Count
+	var pieces as ReadPieces
+
+	static function empty(start Count) returns ReadSpan
+		return ReadSpan{start: start, past: start, pieces: ReadPieces.create(0)}
+	end 'empty'
+
+	function add(mutates self, consumes piece ReadPiece)
+		start = min(start, piece.at)
+		past = max(past, plus(piece.at, by: piece.bytes.count()))
+		pieces.push(piece)
+	end 'add'
+
+	function stillGives(memory M) uses M returns bool where M implements ProgramMemory
+		let found = try memory.readMemory(start, count: minus(past, by: start)) otherwise return false
+		for piece in pieces 'pieces'
+			if not piece.isIn(found, offset: minus(piece.at, by: start)) then return false
+		end 'pieces'
+		return true
+	end 'stillGives'
+end 'ReadSpan'
+
+// RefusedRead is a read of a walk that the system refused.
+type RefusedRead
+	var address as Count
+	var count as Count
+
+	static function make(address Count, count Count) returns RefusedRead
+		return RefusedRead{address: address, count: count}
+	end 'make'
+end 'RefusedRead'
+
+typealias RefusedReads = Array with RefusedRead
+
+// WalkReads are the reads of a walk, as they are made again: those inside the thread's record, which each listing of the threads
+// reads whole and so costs nothing to compare, those outside it, by the page they begin in, and those that were refused.
+type WalkReads
+	var inRecord as ReadPieces
+	var spans as table.IntMap with ReadSpan
+	var refused as RefusedReads
+
+	static function of(noted JournalReads, record GreenRecord) returns WalkReads
+		var reads = WalkReads{inRecord: ReadPieces.create(0), spans: table.IntMap.new() as table.IntMap with ReadSpan, refused: RefusedReads.create(0)}
+		for entry in noted 'reads'
+			match entry 'read'
+				read(address, bytes) then reads.keep(record, address: address as Count, bytes: bytes.clone())
+				refused(address, count) then reads.refused.push(RefusedRead.make(address as Count, count: count as Count))
+			end 'read'
+		end 'reads'
+		return reads
+	end 'of'
+
+	// keep keeps the bytes that a read at an address gave, with the record's where they are all of it.
+	function keep(mutates self, record GreenRecord, address Count, consumes bytes ByteArray)
+		if bytes.count() == 0 then return
+		if address >= record.address and plus(address, by: bytes.count()) <= plus(record.address, by: record.bytes.count()) 'own'
+			inRecord.push(ReadPiece.make(minus(address, by: record.address), bytes: bytes))
+			return
+		end 'own'
+		let page = address / spanPageBytes
+		var span = try spans.remove(page) otherwise ReadSpan.empty(address)
+		span.add(ReadPiece.make(address, bytes: bytes))
+		spans.insert(page, value: span)
+	end 'keep'
+
+	// stillGive is whether each read gives now what it gave, the record's as its bytes were last listed.
+	function stillGive(memory M, record GreenRecord) uses M returns bool where M implements ProgramMemory
+		for piece in inRecord 'own'
+			if not piece.isIn(record.bytes, offset: piece.at) then return false
+		end 'own'
+		for i in spans.inTableOrder() 'spans'
+			if not spans.valueAt(i).stillGives(memory) then return false
+		end 'spans'
+		for read in refused 'refusedReads'
+			_ = try memory.readMemory(read.address, count: read.count) otherwise continue 'refusedReads'
+			return false
+		end 'refusedReads'
+		return true
+	end 'stillGive'
+end 'WalkReads'
+
+// KeptReads are the reads that a walk is remembered by, unkept where the journal could not hold them all.
+union KeptReads
+	unkept
+	kept(reads WalkReads)
+end 'KeptReads'
+
+// GreenWalk is what the walk of a parked green thread gave a view, with the thread that it walked and what it read.
+type GreenWalk
+	var id as Count
+	var stack as Count
+	var sp as Count
+	var fp as Count
+	var reads as KeptReads
+	var given as HeldElements
+
+	static function make(record GreenRecord, consumes reads KeptReads, consumes given HeldElements) returns GreenWalk
+		return GreenWalk{id: record.id, stack: record.stack, sp: record.sp, fp: record.fp, reads: reads, given: given}
+	end 'make'
+
+	// givesStill is whether a walk of the thread at the record would give what this one gave.
+	function givesStill(memory M, record GreenRecord) uses M returns bool where M implements ProgramMemory
+		if record.id != id or record.stack != stack or record.sp != sp or record.fp != fp then return false
+		return match reads 'reads'
+			kept(noted) gives noted.stillGive(memory, record: record)
+			unkept gives false
+		end 'reads'
+	end 'givesStill'
+end 'GreenWalk'
+
+// GreenWalks are the walks of parked green threads that the last view of the green threads was made with, by the address of each
+// one's record.
+type GreenWalks
+	var walks as table.IntMap with GreenWalk
+
+	static function none() returns GreenWalks
+		return GreenWalks{walks: table.IntMap.new() as table.IntMap with GreenWalk}
+	end 'none'
+
+	// take is the walk of the thread at the record, out of these, where it gives still what it gave.
+	function take(mutates self, memory M, record GreenRecord) uses M returns GreenWalk throws Miss where M implements ProgramMemory
+		let walk = try walks.remove(record.address) otherwise throw Miss.notFound
+		if not walk.givesStill(memory, record: record) then throw Miss.notFound
+		return walk
+	end 'take'
+
+	function keep(mutates self, record Count, consumes walk GreenWalk)
+		walks.insert(record, value: walk)
+	end 'keep'
+end 'GreenWalks'
+
+// holdGreens adds to what the view holds what the frames of every green thread do, thread by thread in their order, and returns how
+// many of them it walked. A parked thread whose kept walk gives still what it gave adds that again, without a walk.
+function holdGreens(engine DebugEngine with H, threads ProgramThreads, mutates view HeldElements, mutates walks GreenWalks) uses H returns Count where H implements DebugHost
+	var next = GreenWalks.none()
+	var walked = 0 as Count
+	for record in threads.greens 'greens'
+		if let runner = try threads.runner(record.address) 'running'
+			holdTrail(engine, trail: threadTrail(engine, thread: runner), view: view)
+			walked = table.successor(walked)
+			continue 'greens'
+		end 'running'
+		if let kept = try walks.take(engine.host, record: record) 'same'
+			view.adopt(kept.given)
+			next.keep(record.address, walk: kept)
+		end 'same' else 'changed'
+			let made = walkParked(engine, threads: threads, record: record)
+			view.adopt(made.given)
+			next.keep(record.address, walk: made)
+			walked = table.successor(walked)
+		end 'changed'
+	end 'greens'
+	walks = next
+	return walked
+end 'holdGreens'
+
+// holdTrail adds to what the view holds what the frames of the trail of one green thread do.
+function holdTrail(engine DebugEngine with H, consumes trail StackTrail, mutates view HeldElements) uses H where H implements DebugHost
+	var holds = FrameHolds.new()
+	var on = trail
+	while on.at.isFrame() 'frames'
+		holds.hold(engine, trail: on, own: false, view: view)
+	end 'frames'
+end 'holdTrail'
+
+// walkParked walks a parked green thread alone, into a view of its own, with the journal of the host noting what it reads.
+function walkParked(engine DebugEngine with H, threads ProgramThreads, record GreenRecord) uses H returns GreenWalk where H implements DebugHost
+	try engine.host.journal().begin() otherwise ignore
+	var given = HeldElements.none()
+	holdTrail(engine, trail: greenTrail(engine, threads: threads, record: record), view: given)
+	return GreenWalk.make(record, reads: readsNoted(engine.host, record: record), given: given)
+end 'walkParked'
+
+// readsNoted are the reads of a walk that the journal of a memory noted, unkept where it has none or the journal could not hold
+// them all.
+function readsNoted(memory M, record GreenRecord) uses M returns KeptReads where M implements ProgramMemory
+	let noted = try (try memory.journal() otherwise return KeptReads.unkept).taken() otherwise return KeptReads.unkept
+	return KeptReads.kept(WalkReads.of(noted, record: record))
+end 'readsNoted'

@@ -35,7 +35,11 @@ typealias SignalCode = int(i32.min to i32.max)
 let groupStopBudgetMs = 2000 as Count
 
 // traceWindowBytes is the most a read or write of ProcessTrace moves at once.
-let traceWindowBytes = 512 as Count
+#if bootstrap(true)
+	let traceWindowBytes = 512 as Count
+#else
+	let traceWindowBytes = 2048 as Count
+#endif
 
 // x64OrigRaxOffset is where user_regs_struct holds orig_rax, the number of the system call a thread is in, noSystemCall outside one.
 let x64OrigRaxOffset = 120 as RegisterOffset
@@ -207,6 +211,7 @@ type PtraceHost implements DebugHost
 	// holding is whether the threads are held (holdThreads), which a thread born meanwhile is too.
 	var holding as bool
 	var closed as bool
+	var reads as ReadJournal
 
 	// launch starts the launch's executable as the debugger's traced child, held at its execve, in its environment and working
 	// directory, with the debug stream on where a ring is given, and learns where its image is. The guards are what it tells a
@@ -225,7 +230,7 @@ type PtraceHost implements DebugHost
 	// over is the host of a traced child whose stop at its execve is still to be taken.
 	static function over(consumes trace ProcessTrace, consumes child ProgramChild, consumes guards StackGuards) returns PtraceHost
 		let id = child.processId() as Count
-		return PtraceHost{trace: trace, processId: id, arch: ast.Target.host().arch, threads: TracedThreads.create(0), child: child, guards: guards, loadedAt: 0, entry: 0, sawLoader: false, queued: HostEvents.create(0), reported: ReportedStop.noThread, breakInsOwed: 0, sentAgain: false, leaderGone: false, holding: false, closed: false}
+		return PtraceHost{trace: trace, processId: id, arch: ast.Target.host().arch, threads: TracedThreads.create(0), child: child, guards: guards, loadedAt: 0, entry: 0, sawLoader: false, queued: HostEvents.create(0), reported: ReportedStop.noThread, breakInsOwed: 0, sentAgain: false, leaderGone: false, holding: false, closed: false, reads: ReadJournal.create()}
 	end 'over'
 
 	// atItsStart takes the started program's stop at its execve, and refuses the launch where it cannot go on from there.
@@ -364,6 +369,10 @@ type PtraceHost implements DebugHost
 		let code = try self.readMemory(self.programCounter(thread), count: arm64InstructionBytes) otherwise return false
 		return word(code, at: 0, width: arm64InstructionBytes) == arm64SystemCallEncoding
 	end 'arm64AtSystemCall'
+
+	function journal() returns borrowed ReadJournal throws Miss
+		return reads
+	end 'journal'
 
 	// readSystem reads whether the program's threads run or not.
 	function readSystem(address Count, count Count) returns ByteArray throws Miss

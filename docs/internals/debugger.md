@@ -127,7 +127,13 @@ that was lent a field or a variable and has parked holds its word while the call
 what the call was passed. The condition reads the word where it is held, and one that nothing tells is unreadable, which
 stops. The walk is made once for a stop, by the first condition there that reads a place: a path past its local, or a local
 that lies in a slot or behind an address, since a call may be lent either. A register and a constant are the frame's alone.
-So a condition that reads a field walks every green thread at each hit, and one on a local that lies in a register does not.
+So a condition that reads a field asks every green thread at each hit what it holds, and one on a local that lies in a
+register does not. A green thread that a thread runs is walked at each hit. The walk of a parked one is a function of the
+bytes that it reads, its record's stack, and the sidecar and the code, so the engine keeps what each such walk gave
+(`GreenWalks`, by the address of the thread's record) with every read that it made, which the journal of the host's reads
+notes (`ReadJournal`), and at the next hit makes those reads again, those of a page as one: where each gives what it gave,
+what the walk gave is added again, and else the thread is walked anew. The journal holds about 8000 words read one by one; a
+thread whose walk reads more, by a deep stack, is walked at each hit. `print` walks every green thread.
 
 The rendering is eager and bounded: an array shows its first 32 elements, a
 String the whole characters of its first 256 bytes, and a value 8 values below the one asked for that has parts of its own is marked `too-deep` and not

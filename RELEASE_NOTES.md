@@ -179,6 +179,12 @@ release's version as its heading when the release is cut.
   a method of that name on a foreign type is `E3006`, where 0.8.0 took it.
   Fix: give the member another name, a C function with `has symbol "workerId"`.
 
+#### Debuggee
+
+- `ProcessTrace.readMemory` and `writeCode` move up to 2048 bytes at once. 0.8.0 threw `unreadable` or `unwritable`
+  for a transfer of more than 512.
+  Fix: nothing, unless a program counted on the refusal: such a one checks the count itself.
+
 #### Commands
 
 - `maxon fix` refuses a spec file, and a directory of them: the compiler's development program fixes them, and `maxon`

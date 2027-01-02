@@ -5868,7 +5868,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     (`readingAtStop`): a word that a frame or a green thread holds out of memory, lent to a call or written by a store that is
     gone, is read where it is held, or is optimized out, and memory never answers for it. A condition reads a place where its
     path goes past its local, or its local lies in a slot or behind an address, either of which a call may be lent; the first
-    of a stop that does walks every green thread, once for the stop. Any other reads the stopped frame alone. A breakpoint
+    of a stop that does takes what every green thread holds, once for the stop, walking each one that a thread runs and
+    each parked one whose last walk no longer reads the same. Any other reads the stopped frame alone. A breakpoint
     fires if it has no condition, the condition holds or the value is unreadable (the local is not live there, its memory is
     unreadable or its value is optimized out).
     If every condition is false, execution continues. The debugger records which breakpoints fired in `StopReport.fired`.

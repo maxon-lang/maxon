@@ -5395,7 +5395,7 @@ they did) and release at `close()`; an operation after `close()` panics. `MachTa
 A thread that a `DebugPort` or a `MachTask` suspends, and a task that a `MachTask` suspends, is held by it until its
 resume, its `close()` or its drop, which lets every hold go, so none is left suspended by an owner that is gone.
 
-A transfer through `ProcessTrace`'s `readMemory` or `writeCode` moves at most 512 bytes. A longer one
+A transfer through `ProcessTrace`'s `readMemory` or `writeCode` moves at most 2048 bytes. A longer one
 throws `unreadable` or `unwritable` before the debuggee is touched. `DebugPort` and `MachTask` move a transfer of any
 length, a window of their scratch region at a time. A transfer of 0 bytes returns at once.
 
@@ -5441,6 +5441,22 @@ byte offsets.
 | `withFlags(flags RegisterWord)` | `RegisterBlock` | `DebuggeeError.outOfBounds` | A new `CONTEXT` with `EFlags` replaced. |
 
 The `CONTEXT` accessors throw `outOfBounds` for a block of any other size.
+
+### ReadJournal
+
+A `ReadJournal` holds the reads of a debuggee's memory that a debugger makes between `begin` and `taken`, each with
+the bytes it gave or that it was refused, so that the debugger can make them again later and compare. It keeps them in
+pages of its own, and a holder that has it only through a borrow adds to it.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `ReadJournal.create()` | `ReadJournal` | — | A journal with its pages reserved; the drop gives them back. |
+| `begin()` | — | — | Forget what the journal holds and keep what is noted from here on. |
+| `note(address DebuggeeAddress, bytes ByteArray)` | — | — | A read at `address` that gave `bytes`; nothing is kept outside `begin` and `taken`. |
+| `noteRefused(address DebuggeeAddress, count DebuggeeByteCount)` | — | — | A read of `count` bytes at `address` that was refused; nothing is kept outside `begin` and `taken`. |
+| `taken()` | `JournalReads` | `ReadJournalError` | The reads noted since `begin`, in their order, after which nothing is kept until the next `begin`: `overflowed` where more was noted than the journal holds, `notKept` where the system refused its pages. |
+
+`JournalRead` is `read(address, bytes)` or `refused(address, count)`, and `JournalReads` an array of them.
 
 ### DebugPort
 

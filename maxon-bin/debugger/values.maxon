@@ -142,6 +142,18 @@ type HeldElements
 		lost = by
 	end 'lose'
 
+	// adopt adds what another view was given: its words in their order, since the first of an address stands, and then what it
+	// hides and the loss, which no word alters.
+	function adopt(mutates self, given HeldElements)
+		for i in 0 upto given.addresses.count() 'words'
+			self.add(given.addressAt(i), width: given.widthAt(i), word: given.wordAt(i))
+		end 'words'
+		for i in 0 upto given.hiddenOffsets.count() 'hidden'
+			self.hide(table.itemAt(given.hiddenOffsets, at: i), width: table.itemAt(given.hiddenWidths, at: i))
+		end 'hidden'
+		if given.lost != LostWords.none then self.lose(given.lost)
+	end 'adopt'
+
 	// withholds is whether memory may not be read for the use: a value that it holds may be a lost word.
 	function withholds(use WordUse) returns bool
 		return use == WordUse.value and lost != LostWords.none
@@ -205,16 +217,31 @@ end 'Place'
 
 // ProgramMemory is the memory of the stopped program.
 export interface ProgramMemory
-	// readSystem is the system's read, which only readMemory asks for.
+	// readSystem is the system's read, which only readMemory and readUnchanging ask for.
 	function readSystem(address Count, count Count) returns ByteArray throws Miss
+	// journal is what notes the reads that readMemory makes while it is begun. A memory that has none throws, and no walk of a
+	// green thread over it is kept.
+	function journal() returns borrowed ReadJournal throws Miss
 end 'ProgramMemory'
 
 extension ProgramMemory
 	// readMemory is count bytes of the program's memory at an address. Any word the program holds may be asked for.
 	function readMemory(address Count, count Count) returns ByteArray throws Miss
 		if reachesPastAddressSpace(address, count: count) then throw Miss.notFound
-		return try self.readSystem(address, count: count)
+		let bytes = try self.readSystem(address, count: count) otherwise 'refused'
+			let refusedBytes = try count as DebuggeeByteCount otherwise throw Miss.notFound
+			try self.journal().noteRefused(address as DebuggeeAddress, count: refusedBytes) otherwise ignore
+			throw Miss.notFound
+		end 'refused'
+		try self.journal().note(address as DebuggeeAddress, bytes: bytes) otherwise ignore
+		return bytes
 	end 'readMemory'
+
+	// readUnchanging is readMemory of what stays as it is while the program is debugged, its code, which no journal need note.
+	function readUnchanging(address Count, count Count) returns ByteArray throws Miss
+		if reachesPastAddressSpace(address, count: count) then throw Miss.notFound
+		return try self.readSystem(address, count: count)
+	end 'readUnchanging'
 
 	// readWord is the little-endian word of the program's memory at an address.
 	function readWord(address Count) returns Count throws Miss

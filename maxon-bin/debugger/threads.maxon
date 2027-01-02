@@ -121,6 +121,8 @@ end 'StackGuards'
 // (listed), as the runtime's greenStatus reads it.
 type GreenRecord
 	var address as Count
+	// bytes are the whole record as it was listed.
+	var bytes as ByteArray
 	var id as Count
 	var status as Count
 	var hold as Count
@@ -129,9 +131,11 @@ type GreenRecord
 	var sp as Count
 	var fp as Count
 
-	static function at(address Count, bytes ByteArray, layout GreenLayout) returns GreenRecord
+	static function at(address Count, consumes bytes ByteArray, layout GreenLayout) returns GreenRecord
 		let status = word(bytes, at: layout.status, width: wordBytes)
-		return GreenRecord{address: address, id: word(bytes, at: layout.id, width: wordBytes), status: minus(status, by: status and layout.listed), hold: word(bytes, at: layout.hold, width: wordBytes), stack: word(bytes, at: layout.stack, width: wordBytes), foreign: word(bytes, at: layout.foreign, width: wordBytes), sp: word(bytes, at: plus(layout.switchRecord, by: layout.switchSp), width: wordBytes), fp: word(bytes, at: plus(layout.switchRecord, by: layout.switchRbp), width: wordBytes)}
+		var record = GreenRecord{address: address, bytes: ByteArray.create(0), id: word(bytes, at: layout.id, width: wordBytes), status: minus(status, by: status and layout.listed), hold: word(bytes, at: layout.hold, width: wordBytes), stack: word(bytes, at: layout.stack, width: wordBytes), foreign: word(bytes, at: layout.foreign, width: wordBytes), sp: word(bytes, at: plus(layout.switchRecord, by: layout.switchSp), width: wordBytes), fp: word(bytes, at: plus(layout.switchRecord, by: layout.switchRbp), width: wordBytes)}
+		record.bytes = bytes
+		return record
 	end 'at'
 end 'GreenRecord'
 
@@ -282,9 +286,10 @@ function liveGreens(engine DebugEngine with H, layout GreenLayout, scheduler Cou
 	while at != 0 and greens.count() <= most 'records'
 		let bytes = try engine.host.readMemory(at, count: layout.recordBytes) otherwise return greens
 		if bytes.count() == 0 then return greens
+		let next = word(bytes, at: layout.allNext, width: wordBytes)
 		let record = GreenRecord.at(at, bytes: bytes, layout: layout)
 		if record.id != layout.noId and record.status != layout.dead then greens.push(record)
-		at = word(bytes, at: layout.allNext, width: wordBytes)
+		at = next
 	end 'records'
 	return greens
 end 'liveGreens'
@@ -424,7 +429,7 @@ end 'walkGreen'
 // its registers, what the function that it called holds of the words that it gives back (wordsGivenAt), and every word that is held out of
 // memory, lent to a call or left unwritten by a store that is gone: over the place of each frame of the trail, each read as that frame's
 // values are, and of every green thread, whose words may be of places that this one lent a coroutine.
-function readingAtStop(engine DebugEngine with H, trail StackTrail, physical Count) uses H returns Reading where H implements DebugHost
+function readingAtStop(engine DebugEngine with H, trail StackTrail, physical Count, mutates walks GreenWalks) uses H returns Reading where H implements DebugHost
 	var held = HeldElements.none()
 	var reading = Reading.framed(0)
 	var kept = FrameHolds.new()
@@ -437,21 +442,11 @@ function readingAtStop(engine DebugEngine with H, trail StackTrail, physical Cou
 		next = table.successor(next)
 	end 'frames'
 	if let threads = try programThreads(engine, most: mostWalkedGreens) 'threads'
-		holdGreens(engine, threads: threads, view: held)
+		_ = holdGreens(engine, threads: threads, view: held, walks: walks)
 	end 'threads'
 	reading.held = held
 	return reading
 end 'readingAtStop'
-
-function holdGreens(engine DebugEngine with H, threads ProgramThreads, mutates view HeldElements) uses H where H implements DebugHost
-	for record in threads.greens 'greens'
-		var other = FrameHolds.new()
-		var on = greenTrail(engine, threads: threads, record: record)
-		while on.at.isFrame() 'frames'
-			other.hold(engine, trail: on, own: false, view: view)
-		end 'frames'
-	end 'greens'
-end 'holdGreens'
 
 // LocalsRead is which locals of a frame a reading is for: every one, or the parameters alone that the function gives back in registers.
 enum LocalsRead
@@ -595,7 +590,8 @@ function frameFocus(engine DebugEngine with H, walk FocusWalk, chosen ChosenFram
 	let logical = chosen.logical.clone()
 	let offset = lookupOffset(chosen.frame, textBase: engine.frameWalk.textBase)
 	let f = try engine.reader.functionAt(offset) otherwise panic("MxdbgReader.functionAt found nothing")
-	let reading = readingAtStop(engine, trail: walk.trail, physical: logical.physical)
+	var every = GreenWalks.none()
+	let reading = readingAtStop(engine, trail: walk.trail, physical: logical.physical, walks: every)
 	let view = walk.view.clone() if logical.physical == 0 else StopView.hiding(0)
 	return FrameFocus.make(LocalScope.make(f, offset: offset, site: logical.site.clone(), view: view), functionName: logical.frame.functionName.clone(), reading: reading)
 end 'frameFocus'

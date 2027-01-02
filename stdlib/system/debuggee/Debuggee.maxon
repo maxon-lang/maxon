@@ -26,7 +26,7 @@ public typealias Win64XmmIndex = int(0 to 15)
 
 /// The most bytes one `ProcessTrace.readMemory` or `writeCode` moves, and the window a `DebugPort` moves a longer transfer
 /// through; a longer transfer of a `ProcessTrace` throws before the target is touched.
-let DebugTransferBytes = 512
+let DebugTransferBytes = 2048
 
 let Win64ContextFlagsOffset = 0x30
 
@@ -167,6 +167,128 @@ export type ScratchPages
 		end 'eachWord'
 	end 'fill'
 end 'ScratchPages'
+
+/// Why a `ReadJournal` has no reads to give: `notKept` where the system refused its pages, `overflowed` where more was
+/// read than it holds.
+public enum ReadJournalError implements Error
+	notKept
+	overflowed
+end 'ReadJournalError'
+
+/// One read that a `ReadJournal` holds: the bytes it gave, or that it was refused.
+public union JournalRead
+	read(address DebuggeeAddress, bytes ByteArray)
+	refused(address DebuggeeAddress, count DebuggeeByteCount)
+end 'JournalRead'
+
+public typealias JournalReads = Array with JournalRead
+
+let JournalPageBytes = 0x40000 as ScratchBytes
+
+// The words before the first read: whether the journal is noting and the offset past the last read.
+let JournalStateSlot = 0 as ScratchOffset
+
+let JournalUsedSlot = 8 as ScratchOffset
+
+let JournalFirstReadSlot = 16 as ScratchOffset
+
+// A read is its address, its count, whether it was refused, and then the bytes it gave, up to a whole word.
+let JournalCountOffset = 8
+
+let JournalRefusedOffset = 16
+
+let JournalBytesOffset = 24
+
+let JournalIdle = 0 as RegisterWord
+
+let JournalNoting = 1 as RegisterWord
+
+let JournalOverflowed = 2 as RegisterWord
+
+/// The reads of a debuggee's memory made between `begin` and `taken`, each with the bytes it gave or that it was
+/// refused. It keeps them in pages of its own, so that a reader which holds the journal through a borrow adds to it.
+public type ReadJournal
+	var pages as ScratchPages
+
+	public static function create() returns ReadJournal
+		return Self{pages: ScratchPages.reserve(JournalPageBytes)}
+	end 'create'
+
+	/// Forgets what the journal holds: what is noted from here on is kept until `taken`.
+	public function begin()
+		if not self.pages.held() then return
+		self.pages.setWord(JournalUsedSlot, value: JournalFirstReadSlot as RegisterWord)
+		self.pages.setWord(JournalStateSlot, value: JournalNoting)
+	end 'begin'
+
+	function isNoting() returns bool
+		return self.pages.held() and self.pages.word(JournalStateSlot) == JournalNoting
+	end 'isNoting'
+
+	/// A read at `address` that gave `bytes`. Nothing is kept outside `begin` and `taken`.
+	public function note(address DebuggeeAddress, bytes ByteArray)
+		if not self.isNoting() then return
+		let count = try bytes.count() as DebuggeeByteCount otherwise panic("ReadJournal.note: a read of more bytes than a debuggee's")
+		let at = try self.placed(address, count: count, refused: false, held: count) otherwise return
+		self.pages.fill(at, content: bytes, from: 0, count: count as ElementIndex)
+	end 'note'
+
+	/// A read of `count` bytes at `address` that was refused. Nothing is kept outside `begin` and `taken`.
+	public function noteRefused(address DebuggeeAddress, count DebuggeeByteCount)
+		if not self.isNoting() then return
+		_ = try self.placed(address, count: count, refused: true, held: 0) otherwise return
+	end 'noteRefused'
+
+	// placed writes the head of a read that holds `held` bytes into a journal that is noting, and answers where they go.
+	// One without room for a read and a word behind it has overflowed from there on: the offset past the last read is then one
+	// inside the pages.
+	function placed(address DebuggeeAddress, count DebuggeeByteCount, refused bool, held DebuggeeByteCount) returns ScratchOffset throws ReadJournalError
+		let at = try self.pages.word(JournalUsedSlot) as ScratchOffset otherwise panic("ReadJournal: a read past its pages")
+		let past = (at as DebuggeeByteCount) + JournalBytesOffset + wholeWords(held)
+		if past >= (JournalPageBytes as DebuggeeByteCount) 'full'
+			self.pages.setWord(JournalStateSlot, value: JournalOverflowed)
+			throw ReadJournalError.overflowed
+		end 'full'
+		self.pages.setWord(at, value: try address as RegisterWord otherwise panic("ReadJournal: an address past a register word"))
+		self.pages.setWord(try at + JournalCountOffset otherwise panic("ReadJournal: a read past its pages"), value: count as RegisterWord)
+		self.pages.setWord(try at + JournalRefusedOffset otherwise panic("ReadJournal: a read past its pages"), value: 1 if refused else 0)
+		self.pages.setWord(JournalUsedSlot, value: past as RegisterWord)
+		return try at + JournalBytesOffset otherwise panic("ReadJournal: a read past its pages")
+	end 'placed'
+
+	/// The reads noted since `begin`, in the order they were made. The journal keeps nothing more until it is begun
+	/// again, and `taken` panics where nothing was begun.
+	public function taken() returns JournalReads throws ReadJournalError
+		if not self.pages.held() then throw ReadJournalError.notKept
+		let state = self.pages.word(JournalStateSlot)
+		self.pages.setWord(JournalStateSlot, value: JournalIdle)
+		if state == JournalOverflowed then throw ReadJournalError.overflowed
+		if state != JournalNoting then panic("ReadJournal.taken: nothing was begun")
+		var reads = JournalReads.create(0)
+		let past = try self.pages.word(JournalUsedSlot) as DebuggeeByteCount otherwise panic("ReadJournal: a read past its pages")
+		var at = JournalFirstReadSlot as DebuggeeByteCount
+		while at < past 'reads'
+			let slot = try at as ScratchOffset otherwise panic("ReadJournal: a read past its pages")
+			let address = try self.pages.word(slot) as DebuggeeAddress otherwise panic("ReadJournal: a negative address")
+			let count = try self.pages.word(try slot + JournalCountOffset otherwise panic("ReadJournal: a read past its pages")) as DebuggeeByteCount otherwise panic("ReadJournal: a count past a debuggee's")
+			var held = count
+			if self.pages.word(try slot + JournalRefusedOffset otherwise panic("ReadJournal: a read past its pages")) == 0 'gave'
+				reads.push(JournalRead.read(address, bytes: self.pages.bytesAt(try slot + JournalBytesOffset otherwise panic("ReadJournal: a read past its pages"), count: count)))
+			end 'gave' else 'refusedRead'
+				reads.push(JournalRead.refused(address, count: count))
+				held = 0
+			end 'refusedRead'
+			at = try at + JournalBytesOffset + wholeWords(held) otherwise panic("ReadJournal: a read past its pages")
+		end 'reads'
+		return reads
+	end 'taken'
+end 'ReadJournal'
+
+// wholeWords is the bytes of the whole words that hold count bytes.
+function wholeWords(count DebuggeeByteCount) returns DebuggeeByteCount
+	let over = count + WordBytes - 1
+	return try over - (over mod WordBytes) otherwise panic("wholeWords: a count past a debuggee's")
+end 'wholeWords'
 
 /// The registers a debuggee hands back: words read at word-aligned byte offsets. The named-register
 /// accessors read a Win64 CONTEXT and throw `outOfBounds` on a block of any other size.

@@ -1,28 +1,29 @@
 let HeldConditionCase = "cli-debug-held-condition"
 
 // HeldConditionStop is a breakpoint of the case: its function, what its line probes, its condition, the path printed where it stops and what
-// that shows there, and whether its condition is one that cannot be read. One that never stops shows nothing.
+// that shows there, and whether its condition is one that cannot be read. One that never stops has no path.
 type HeldConditionStop
 	export var functionName as String
 	export var probe as String
 	export var condition as String
+	export var path as String
 	export var shown as String
 
-	static function make(functionName String, probe String, condition String, shown String) returns Self
-		return Self{functionName: functionName.clone(), probe: probe.clone(), condition: condition.clone(), shown: shown.clone()}
+	static function make(functionName String, probe String, condition String, path String, shown String) returns Self
+		return Self{functionName: functionName.clone(), probe: probe.clone(), condition: condition.clone(), path: path.clone(), shown: shown.clone()}
 	end 'make'
 end 'HeldConditionStop'
 
-test 'a condition reads a word that a coroutine holds out of memory as print does'
-	if not (try harness.sessionsRun()) then return
+typealias HeldConditionStops = Array with HeldConditionStop
+
+// expectHeldStops runs the case's program with each breakpoint of older and of stops, and holds the session to stop at those of stops
+// alone, in their order, each showing at its path what it says.
+function expectHeldStops(older HeldConditionStops, stops HeldConditionStops) throws TestFailure
 	let source = harness.checkoutDocumentText("tests/check/debug-info-condition.maxon")
 	let executable = harness.debuggeeIn(HeldConditionCase, source: source, extraArguments: ["--verify-ir"])
 	let caseDir = harness.testScratchDir().join(HeldConditionCase)
-	// Memory holds 1 at every stop. Each pair is a breakpoint that may not stop and one that must, in the program's order.
-	let olderStops = [HeldConditionStop.make("field", probe: "field older", condition: "box.x == 1", shown: ""), HeldConditionStop.make("variable", probe: "variable older", condition: "n == 1", shown: "")]
-	let stops = [HeldConditionStop.make("field", probe: "field held", condition: "box.x == 5", shown: "\"display\":\"5\""), HeldConditionStop.make("variable", probe: "variable held", condition: "n == 5", shown: "\"display\":\"5\""), HeldConditionStop.make("untold", probe: "untold", condition: "box.x == 5", shown: "\"unavailable\":\"optimized-out\"")]
 	var commands = StringArray.create(0)
-	for stop in olderStops 'older'
+	for stop in older 'older'
 		commands.push("break main.maxon:{sourceLineStarting(source, text: "probe(\"{stop.probe}\")")} if {stop.condition}")
 	end 'older'
 	for stop in stops 'breaks'
@@ -30,7 +31,7 @@ test 'a condition reads a word that a coroutine holds out of memory as print doe
 	end 'breaks'
 	commands.push("run")
 	for stop in stops 'reads'
-		commands.push("print {"n" if stop.functionName == "variable" else "box.x"}")
+		commands.push("print {stop.path}")
 		commands.push("continue")
 	end 'reads'
 	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands={commands.joined(separator: ";")}", executable.path.clone()], staged: caseDir)
@@ -42,10 +43,28 @@ test 'a condition reads a word that a coroutine holds out of memory as print doe
 	try Expect.equal(stopped.count(), expected: stops.count(), message: "the session did not stop where the conditions hold, and there alone. {said}")
 	try Expect.equal(shown.count(), expected: stops.count(), message: "the session did not answer at each stop. {said}")
 	for (at, stop) in stops.enumerated() 'stops'
-		let event = stopped.get(at as Count)
+		let event = try stopped.get(at as Count) otherwise panic("the session has a stop for each expected one")
 		let line = sourceLineStarting(source, text: "probe(\"{stop.probe}\")")
 		try Expect.isTrue(event.contains("\"function\":\"export::{stop.functionName}\",\"file\":\"main.maxon\",\"line\":{line},"), message: "stop {at} is not at `{stop.probe}`. {said}")
 		try Expect.equal(event.contains("\"condition\":\"unreadable\""), expected: stop.functionName == "untold", message: "what stop {at} says of its condition. {said}")
-		try Expect.isTrue(shown.get(at as Count).contains(stop.shown), message: "what stop {at} shows. {said}")
+		let answer = try shown.get(at as Count) otherwise panic("the session has an answer for each expected stop")
+		try Expect.isTrue(answer.contains(stop.shown), message: "what stop {at} shows. {said}")
 	end 'stops'
+end 'expectHeldStops'
+
+test 'a condition reads a word that a coroutine holds out of memory as print does'
+	if not (try harness.sessionsRun()) then return
+	// Memory holds 1 at every stop. Each pair is a breakpoint that may not stop and one that must, in the program's order.
+	let older = [HeldConditionStop.make("field", probe: "field older", condition: "box.x == 1", path: "", shown: ""), HeldConditionStop.make("variable", probe: "variable older", condition: "n == 1", path: "", shown: "")]
+	let stops = [HeldConditionStop.make("field", probe: "field held", condition: "box.x == 5", path: "box.x", shown: "\"display\":\"5\""), HeldConditionStop.make("variable", probe: "variable held", condition: "n == 5", path: "n", shown: "\"display\":\"5\""), HeldConditionStop.make("untold", probe: "untold", condition: "box.x == 5", path: "box.x", shown: "\"unavailable\":\"optimized-out\"")]
+	try expectHeldStops(older, stops: stops)
 end 'a condition reads a word that a coroutine holds out of memory as print does'
+
+// A walk of a parked green thread is kept from one hit to the next: what each of these stops shows differs from what the threads held at the
+// hit before.
+test 'a condition judges at each hit what the coroutines hold then'
+	if not (try harness.sessionsRun()) then return
+	let older = HeldConditionStops.create(0)
+	let stops = [HeldConditionStop.make("rounds", probe: "round", condition: "box.x == 4", path: "box.x", shown: "\"display\":\"4\""), HeldConditionStop.make("replaced", probe: "first parked", condition: "a.x == 5", path: "a.x", shown: "\"display\":\"5\""), HeldConditionStop.make("replaced", probe: "first ended", condition: "a.x == 7", path: "a.x", shown: "\"display\":\"7\""), HeldConditionStop.make("replaced", probe: "second parked", condition: "b.x == 5", path: "b.x", shown: "\"display\":\"5\"")]
+	try expectHeldStops(older, stops: stops)
+end 'a condition judges at each hit what the coroutines hold then'

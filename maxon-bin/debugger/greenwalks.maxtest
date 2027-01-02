@@ -1,0 +1,217 @@
+// The green threads of these cases are parked in main, which holds: a field of a box that a slot of the frame names, an element at an
+// index of the array whose box another names, a word that a call has, at an address that nothing tells, and an element whose slot is
+// past the memory. Every thread's frame names the same box and array, so the first thread's words are the view's.
+let keptFirstRecord = 0x1100 as Count
+
+let keptSecondRecord = 0x1800 as Count
+
+let keptFirstSp = 0x2000 as Count
+
+let keptSecondSp = 0x2100 as Count
+
+let keptBox = 0x2400 as Count
+
+let keptArrayBox = 0x2420 as Count
+
+let keptBuffer = 0x2440 as Count
+
+// How far greenBytes puts a record's frame pointer above its stack pointer.
+let keptFrameBytes = 0x40 as Count
+
+// A displacement from the frame pointer to a slot past the memory of the threads.
+let keptPastMemory = 0x4000 as mxdbg.MxdbgRecordFigure
+
+// The slots of main's frame, by their displacement from its frame pointer.
+let keptBoxSlot = -8 as mxdbg.MxdbgRecordFigure
+
+let keptFieldSlot = -16 as mxdbg.MxdbgRecordFigure
+
+let keptArraySlot = -24 as mxdbg.MxdbgRecordFigure
+
+let keptElementSlot = -32 as mxdbg.MxdbgRecordFigure
+
+let keptIndexSlot = -40 as mxdbg.MxdbgRecordFigure
+
+function keptSidecar() returns mxdbg.MxdbgReader
+	var w = mainSidecarWriter()
+	w.addHeld(0, codeEnd: 16, baseKind: mxdbg.MxdbgLocKind.stackSlot, baseValue: keptBoxSlot, offset: 0, elementKind: mxdbg.MxdbgLocKind.stackSlot, elementValue: keptFieldSlot, elementFlags: 0)
+	w.addHeld(0, codeEnd: 16, baseKind: mxdbg.MxdbgLocKind.stackSlot, baseValue: keptArraySlot, offset: 0, elementKind: mxdbg.MxdbgLocKind.stackSlot, elementValue: keptElementSlot, elementFlags: mxdbg.MxdbgHeldFlagIndexed)
+	w.addHeld(0, codeEnd: 16, baseKind: mxdbg.MxdbgLocKind.optimizedOut, baseValue: 0, offset: 0, elementKind: mxdbg.MxdbgLocKind.stackSlot, elementValue: keptIndexSlot, elementFlags: mxdbg.MxdbgHeldFlagIndex)
+	w.addHeld(0, codeEnd: 16, baseKind: mxdbg.MxdbgLocKind.optimizedOut, baseValue: 0, offset: 8, elementKind: mxdbg.MxdbgLocKind.constant, elementValue: 5, elementFlags: mxdbg.MxdbgHeldFlagIndexed)
+	w.addHeld(0, codeEnd: 16, baseKind: mxdbg.MxdbgLocKind.optimizedOut, baseValue: 0, offset: 0, elementKind: mxdbg.MxdbgLocKind.constant, elementValue: 0, elementFlags: mxdbg.MxdbgHeldFlagIndex)
+	w.addHeld(0, codeEnd: 16, baseKind: mxdbg.MxdbgLocKind.stackSlot, baseValue: keptPastMemory, offset: 0, elementKind: mxdbg.MxdbgLocKind.constant, elementValue: 1, elementFlags: 0)
+	addLinesAndMonitor(w)
+	return sidecarWithThreadKey(w, keyAt: systemKeyAddress as mxdbg.MxdbgIndex)
+end 'keptSidecar'
+
+// placeGreen puts in the memory the record of a parked green thread and its stack, whose slots hold field and element as the values
+// of the held words.
+function placeGreen(mutates words project.CountList, record Count, id Count, sp Count, field Count, element Count)
+	let layout = contractLayout()
+	let bytes = greenBytes(layout, id: id, status: layout.waiting, sp: sp)
+	for i in 0 upto layout.recordBytes / wordBytes 'words'
+		placeWord(words, address: plus(record, by: scaled(i, by: wordBytes)), value: word(bytes, at: scaled(i, by: wordBytes), width: wordBytes))
+	end 'words'
+	let fp = plus(sp, by: keptFrameBytes)
+	placeWord(words, address: sp, value: mainReturn)
+	placeWord(words, address: plus(fp, by: wordBytes), value: outsideImage)
+	placeWord(words, address: slotAt(fp, slot: keptBoxSlot), value: keptBox)
+	placeWord(words, address: slotAt(fp, slot: keptFieldSlot), value: field)
+	placeWord(words, address: slotAt(fp, slot: keptArraySlot), value: keptArrayBox)
+	placeWord(words, address: slotAt(fp, slot: keptElementSlot), value: element)
+	placeWord(words, address: slotAt(fp, slot: keptIndexSlot), value: 2)
+end 'placeGreen'
+
+function slotAt(fp Count, slot mxdbg.MxdbgRecordFigure) returns Count
+	return minus(fp, by: try (0 - slot) as Count otherwise panic("a slot above the frame pointer"))
+end 'slotAt'
+
+// keptEngine is a program of two parked green threads.
+function keptEngine() returns DebugEngine with CodeHost
+	var words = project.CountList.filled(systemMemoryWords, value: 0)
+	placeGreen(words, record: keptFirstRecord, id: 1, sp: keptFirstSp, field: 11, element: 12)
+	placeGreen(words, record: keptSecondRecord, id: 2, sp: keptSecondSp, field: 21, element: 22)
+	placeWord(words, address: keptArrayBox, value: keptBuffer)
+	let host = CodeHost.stepping(ScriptedEvents.create(0), shown: ShownThreads.create(0), stack: WordMemory.of(systemMemoryBase, words: words), codeEnd: monitorEnd)
+	return DebugEngine.make(host, reader: keptSidecar(), textRva: 0, budgetMs: 1000)
+end 'keptEngine'
+
+// listedGreens is the threads as a listing reads them now: the records at the addresses, the one at run on an OS thread.
+function listedGreens(engine DebugEngine with CodeHost, records project.CountList, running Count = 0) returns ProgramThreads
+	let layout = contractLayout()
+	var greens = GreenRecords.create(0)
+	for at in records 'records'
+		let bytes = try engine.host.readMemory(at, count: layout.recordBytes) otherwise panic("the record at {at} is not in the memory")
+		greens.push(GreenRecord.at(at, bytes: bytes, layout: layout))
+	end 'records'
+	var os = OsGreens.create(0)
+	if running != 0 then os.push(OsGreen.make(runtimeThread, named: running, runs: running, onto: 0))
+	return ProgramThreads.make(layout.clone(), scheduler: 0x900, os: os, greens: greens)
+end 'listedGreens'
+
+function viewText(view HeldElements) returns String
+	var text = ""
+	for i in 0 upto view.addresses.count() 'words'
+		let said = match view.wordAt(i) 'word'
+			known(w) gives "{w}"
+			unread(reason) gives reason.clone()
+		end 'word'
+		text = "{text} {view.addressAt(i)}/{view.widthAt(i)}={said}"
+	end 'words'
+	for i in 0 upto view.hiddenOffsets.count() 'hidden'
+		text = "{text} hidden {table.itemAt(view.hiddenOffsets, at: i)}/{table.itemAt(view.hiddenWidths, at: i)}"
+	end 'hidden'
+	if view.lost != LostWords.none then text = "{text} lost {view.lost.reason()}"
+	return text
+end 'viewText'
+
+// expectView makes a view of the threads at the records with the kept walks, which must be the one that walking every thread anew
+// gives, and must walk wanted of them.
+function expectView(mutates walks GreenWalks, engine DebugEngine with CodeHost, records project.CountList, wanted Count, what String, running Count = 0)
+	let threads = listedGreens(engine, records: records, running: running)
+	var kept = HeldElements.none()
+	let walked = holdGreens(engine, threads: threads, view: kept, walks: walks)
+	var every = GreenWalks.none()
+	var full = HeldElements.none()
+	_ = holdGreens(engine, threads: threads, view: full, walks: every)
+	if viewText(kept) != viewText(full) then panic("{what}: the kept walks give '{viewText(kept)}', a walk of every thread '{viewText(full)}'")
+	if walked != wanted then panic("{what}: {walked} threads were walked, want {wanted}")
+end 'expectView'
+
+// bytesRead are the addresses of the bytes that the walk of the first thread reads.
+function bytesRead(engine DebugEngine with CodeHost) returns project.CountList
+	let threads = listedGreens(engine, records: [keptFirstRecord])
+	let record = try threads.greens.get(0) otherwise panic("no green thread is listed")
+	try engine.host.journal().begin() otherwise panic("the memory has no journal")
+	var view = HeldElements.none()
+	holdTrail(engine, trail: greenTrail(engine, threads: threads, record: record), view: view)
+	let noted = try (try engine.host.journal() otherwise panic("the memory has no journal")).taken() otherwise panic("the journal keeps nothing")
+	var found = project.CountList.create(0)
+	for entry in noted 'reads'
+		match entry 'entry'
+			read(address, bytes) then addBytes(found, from: address as Count, count: bytes.count())
+			refused(_, _) then continue 'reads'
+		end 'entry'
+	end 'reads'
+	return found
+end 'bytesRead'
+
+function addBytes(mutates found project.CountList, from Count, count Count)
+	for k in 0 upto count 'bytes'
+		let at = plus(from, by: k)
+		if not found.contains(at) then found.push(at)
+	end 'bytes'
+end 'addBytes'
+
+function changeByte(mutates engine DebugEngine with CodeHost, at Count)
+	let place = minus(at, by: systemMemoryBase)
+	let was = try engine.host.stack.bytes.get(place) otherwise panic("a byte past the memory")
+	try engine.host.stack.bytes.set(place, value: (was xor 1) as Byte) otherwise panic("a byte past the memory")
+end 'changeByte'
+
+test 'a second view walks no parked green thread whose memory is as it was'
+	let engine = keptEngine()
+	var walks = GreenWalks.none()
+	let both = [keptFirstRecord, keptSecondRecord]
+	expectView(walks, engine: engine, records: both, wanted: 2, what: "the first view")
+	expectView(walks, engine: engine, records: both, wanted: 0, what: "the second view")
+	expectView(walks, engine: engine, records: both, wanted: 0, what: "the third view")
+	var view = HeldElements.none()
+	_ = holdGreens(engine, threads: listedGreens(engine, records: both), view: view, walks: walks)
+	let said = viewText(view)
+	let wanted = " {keptBox}/8=11 {plus(keptBuffer, by: 16)}/8=12 lost {LostWords.unplaced.reason()}"
+	if said != wanted then panic("the view of the parked threads is '{said}', want '{wanted}'")
+end 'a second view walks no parked green thread whose memory is as it was'
+
+test 'a parked green thread is walked again where any byte that its walk read has changed'
+	var engine = keptEngine()
+	let read = bytesRead(engine)
+	// The return address, the four slots, the box of the array and the words of its record.
+	if read.count() < 7 * wordBytes then panic("the walk read only {read.count()} bytes")
+	var walks = GreenWalks.none()
+	let first = [keptFirstRecord]
+	expectView(walks, engine: engine, records: first, wanted: 1, what: "the first view")
+	for at in read 'bytes'
+		changeByte(engine, at: at)
+		expectView(walks, engine: engine, records: first, wanted: 1, what: "a change of the byte at {at}")
+		changeByte(engine, at: at)
+		expectView(walks, engine: engine, records: first, wanted: 1, what: "the byte at {at} changed back")
+		expectView(walks, engine: engine, records: first, wanted: 0, what: "the byte at {at} as it was")
+	end 'bytes'
+end 'a parked green thread is walked again where any byte that its walk read has changed'
+
+test 'a parked green thread is walked again where a read that was refused now gives bytes'
+	var engine = keptEngine()
+	var walks = GreenWalks.none()
+	let first = [keptFirstRecord]
+	expectView(walks, engine: engine, records: first, wanted: 1, what: "the read is refused")
+	let past = plus(plus(plus(keptFirstSp, by: keptFrameBytes), by: keptPastMemory as Count), by: wordBytes)
+	while engine.host.stack.bytes.count() < minus(past, by: systemMemoryBase) 'grown'
+		engine.host.stack.bytes.push(0)
+	end 'grown'
+	expectView(walks, engine: engine, records: first, wanted: 1, what: "a read that gives bytes now")
+	expectView(walks, engine: engine, records: first, wanted: 0, what: "the same bytes")
+end 'a parked green thread is walked again where a read that was refused now gives bytes'
+
+test 'a green thread that ended has no kept walk, and one that began in its record is walked'
+	var engine = keptEngine()
+	var walks = GreenWalks.none()
+	let both = [keptFirstRecord, keptSecondRecord]
+	expectView(walks, engine: engine, records: both, wanted: 2, what: "two threads")
+	expectView(walks, engine: engine, records: [keptFirstRecord], wanted: 0, what: "a thread that ended")
+	if walks.walks.count() != 1 then panic("{walks.walks.count()} walks are kept after a thread ended")
+	expectView(walks, engine: engine, records: both, wanted: 1, what: "the record listed again")
+	// The thread that begins in the record of an ended one has another id, whatever its stack holds.
+	let layout = contractLayout()
+	changeByte(engine, at: plus(keptSecondRecord, by: layout.id))
+	expectView(walks, engine: engine, records: both, wanted: 1, what: "a thread that began")
+end 'a green thread that ended has no kept walk, and one that began in its record is walked'
+
+test 'a green thread that an OS thread runs is walked at each view, and its walk is not kept'
+	let engine = keptEngine()
+	var walks = GreenWalks.none()
+	let both = [keptFirstRecord, keptSecondRecord]
+	expectView(walks, engine: engine, records: both, wanted: 2, what: "the first view", running: keptSecondRecord)
+	expectView(walks, engine: engine, records: both, wanted: 1, what: "the second view", running: keptSecondRecord)
+	expectView(walks, engine: engine, records: both, wanted: 1, what: "the thread parked again")
+end 'a green thread that an OS thread runs is walked at each view, and its walk is not kept'
