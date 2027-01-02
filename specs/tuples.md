@@ -3289,7 +3289,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/tuples/error.two-tuples-differing-only-by-brand-name-the-brands.maxon:10:2: cannot assign a value of type '(Ys, Item)' to variable 'pair', which holds '(Xs, Item)'
+error E3005: specs/tuples/error.two-tuples-differing-only-by-brand-name-the-brands.maxon:10:2: cannot assign a value of type '(Ys, Item)' to variable 'pair', which holds '(Xs, Item)'; line 9 gave 'pair' that brand: re-brand this value with 'as', or declare 'pair' of the typealias that it is to hold
 ```
 
 <!-- test: a-borrowed-trivial-tuple-starts-a-service-as-a-copy -->

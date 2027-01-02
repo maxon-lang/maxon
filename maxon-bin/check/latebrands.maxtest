@@ -55,8 +55,8 @@ function linkLines(link LateLink, at Count) returns String
 end 'linkLines'
 
 // lateProgram is a program whose function has count links, each read before the store that gives its brand, and the last
-// of which takes it from a parameter.
-function lateProgram(link LateLink, shape LateBody, count LateChain) returns String
+// of which takes it from a parameter. closed has the last one take the first's too, which makes the chain a ring.
+function lateProgram(link LateLink, shape LateBody, count LateChain, closed bool = false) returns String
 	var declared = ""
 	var chain = ""
 	var reads = ""
@@ -71,7 +71,7 @@ function lateProgram(link LateLink, shape LateBody, count LateChain) returns Str
 		reads = "{reads}\t_ = takesXs(v{at})\n"
 		if at < count then chain = "{chain}{linkLines(link, at: at as Count)}"
 	end 'declared'
-	if link == LateLink.cycled then chain = "{chain}\tv{count} = v0.clone()\n"
+	if closed or link == LateLink.cycled then chain = "{chain}\tv{count} = v0.clone()\n"
 	var body = chain.clone()
 	if shape == LateBody.flat then body = "{reads}{chain}\tv{count} = xs\n"
 	if shape == LateBody.loops 'nested'
@@ -114,14 +114,16 @@ let shortChain = 20 as LateChain
 
 let longChain = 40 as LateChain
 
+let longestRing = 80 as LateChain
+
 // assertBounded holds the checks of a chain of link in a body of shape to mostBodyChecks, and what they read of the longer
 // chain to at most two and a half times that of the shorter.
-function assertBounded(link LateLink, shape LateBody)
-	let short = acceptedCost(lateProgram(link, shape: shape, count: shortChain))
-	let long = acceptedCost(lateProgram(link, shape: shape, count: longChain))
+function assertBounded(link LateLink, shape LateBody, shorter LateChain = shortChain, longer LateChain = longChain, closed bool = false)
+	let short = acceptedCost(lateProgram(link, shape: shape, count: shorter, closed: closed))
+	let long = acceptedCost(lateProgram(link, shape: shape, count: longer, closed: closed))
 	if short.checks < 2 then panic("latebrands: {link.name} in {shape.name} makes no brand come late")
-	if long.checks > mostBodyChecks then panic("latebrands: {link.name} in {shape.name}: {longChain} links took {long.checks} checks, more than {mostBodyChecks}")
-	if (try long.work * 2 otherwise panic("latebrands: a count past memory")) > (try short.work * 5 otherwise panic("latebrands: a count past memory")) then panic("latebrands: {link.name} in {shape.name} read {short.work} for {shortChain} links and {long.work} for {longChain}")
+	if long.checks > mostBodyChecks then panic("latebrands: {link.name} in {shape.name}: {longer} links took {long.checks} checks, more than {mostBodyChecks}")
+	if (try long.work * 2 otherwise panic("latebrands: a count past memory")) > (try short.work * 5 otherwise panic("latebrands: a count past memory")) then panic("latebrands: {link.name} in {shape.name} read {short.work} for {shorter} links and {long.work} for {longer}")
 end 'assertBounded'
 
 test 'no body of a program of a brand that comes late is checked more often than a chain'
@@ -147,3 +149,10 @@ test 'a chain of late brands that closures read, or that stands in a loop in a l
 		assertBounded(link, shape: LateBody.loops)
 	end 'links'
 end 'a chain of late brands that closures read, or that stands in a loop in a loop, costs what its length does'
+
+test 'a ring of late brands is settled in a bounded number of checks, and costs what its length does'
+	for link in [LateLink.cycled, LateLink.copied, LateLink.generic, LateLink.tupled, LateLink.itemStored] 'links'
+		assertBounded(link, shape: LateBody.flat, shorter: shortChain, longer: longChain, closed: true)
+		assertBounded(link, shape: LateBody.flat, shorter: longChain, longer: longestRing, closed: true)
+	end 'links'
+end 'a ring of late brands is settled in a bounded number of checks, and costs what its length does'

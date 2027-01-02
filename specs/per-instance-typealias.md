@@ -571,7 +571,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:26:2: cannot assign a value of type 'WA.Idx' to variable 'n', which holds 'WB.Idx'
+error E3005: specs/per-instance-typealias/error.a-store-of-another-instances-member-is-refused.maxon:26:2: cannot assign a value of type 'WA.Idx' to variable 'n', which holds 'WB.Idx'; line 25 gave 'n' that brand: re-brand this value with 'as', or declare 'n' of the typealias that it is to hold
 ```
 
 ### An operator takes the members of one instance

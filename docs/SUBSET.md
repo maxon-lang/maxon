@@ -1480,9 +1480,10 @@ initializer among them, is judged against what that place holds and joined to th
 conformer bringing an interface's place what its head writes (`check.brandAtPlace`). A store through an argument or a field
 of the value, as `rows.push(ys)` and `cell.value = ys`, gives the part no brand. A `mutates` argument is a store of the brand
 that the parameter has at that call (`check.takesLentBrand`, in the check of the body, also where another module declares
-the callee and the verify binds the call). Where the first store is of another `var` of no brand yet, it brings the brand
-that `var` settles on, settled at the end of the function in the order of the first stores (a `var` whose source is the one
-being settled takes what its own stores bring). A refused store names the line that gave the brand (`check.noteGiver`).
+the callee and the verify binds the call). Where a store is of another `var` of no brand yet, it brings the brand that
+`var` settles on, settled at the end of the function. `var`s that wait for each other are a ring, which the earliest store
+in source order that brings a brand from outside it settles, part by part (`check.settleRing`). A refused store names the
+line that gave the brand (`check.noteGiver`).
 Each use of a `var` is judged by all that it takes, one before a store too: a body in which a `var`'s brand grew after a
 use of it was read is checked again with the `var` declared with it (`check.checkBrandedBody`). `return` re-brands as it
 converts. The elements of a typealias written through another, `typealias Rows = Array with Row`, are `Row`s: a `for`'s

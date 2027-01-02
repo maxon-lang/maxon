@@ -331,3 +331,291 @@ test 'a merge of three branded values is judged alike in every order and groupin
 	end 'doors'
 	assertJudged(program)
 end 'a merge of three branded values is judged alike in every order and grouping'
+
+// A ring is `var`s that wait for each other. The model of one: the stores into any of its members that bring a brand from
+// outside it, in the order that they are written, each give what those before name nothing of, and one that conflicts with
+// them is refused. Each member is of that.
+
+// RingLink is each way in which a member of a ring takes the one that it waits for.
+enum RingLink
+	copied
+	generic
+	destructured
+	item
+	closure
+end 'RingLink'
+
+enum RingShape
+	pair
+	cycle
+	hub
+end 'RingShape'
+
+// A RingWait is the member target, which waits for source.
+type RingWait
+	var target as Count
+	var source as Count
+
+	static function make(target Count, source Count) returns Self
+		return Self{target: target, source: source}
+	end 'make'
+end 'RingWait'
+
+typealias RingWaits = Array with RingWait
+
+function ringWaits(shape RingShape) returns RingWaits
+	return match shape 'shape'
+		pair gives RingWaits from [RingWait.make(0, source: 1), RingWait.make(1, source: 0)]
+		cycle gives RingWaits from [RingWait.make(0, source: 1), RingWait.make(1, source: 2), RingWait.make(2, source: 0)]
+		hub gives RingWaits from [RingWait.make(0, source: 1), RingWait.make(1, source: 0), RingWait.make(1, source: 2), RingWait.make(2, source: 1)]
+	end 'shape'
+end 'ringWaits'
+
+function ringSize(shape RingShape) returns Count
+	return 2 as Count if shape == RingShape.pair else 3 as Count
+end 'ringSize'
+
+// A RingStore is a store into the member, of the value at value.
+type RingStore
+	var member as Count
+	var value as Count
+
+	static function make(member Count, value Count) returns Self
+		return Self{member: member, value: value}
+	end 'make'
+end 'RingStore'
+
+typealias RingStores = Array with RingStore
+
+typealias RingOrders = Array with RingStores
+
+// ringOrders are the stores into different members of size, in every order, each of each of values, from least of them up.
+function ringOrders(size Count, values Count, least Count) returns RingOrders
+	var orders = RingOrders.create(0)
+	var from = RingOrders from [RingStores.create(0)]
+	for length in 1 to size 'lengths'
+		var longer = RingOrders.create(0)
+		for order in from 'orders'
+			for member in 0 upto size 'members'
+				if order.containsWhere(function(store) gives store.member == member) then continue 'members'
+				for value in 0 upto values 'values'
+					var grown = order.clone()
+					grown.push(RingStore.make(member as Count, value: value as Count))
+					longer.push(grown)
+				end 'values'
+			end 'members'
+		end 'orders'
+		if length as Count >= least 'long'
+			for order in longer 'kept'
+				orders.push(order.clone())
+			end 'kept'
+		end 'long'
+		from = longer
+	end 'lengths'
+	return orders
+end 'ringOrders'
+
+// joinedLeaf is what a ring that names what held names is once it takes value, which does not conflict with it.
+function joinedLeaf(held Leaf, value Leaf) returns Leaf
+	var names = Strings.create(0)
+	for (i, name) in held.names.enumerated() 'names'
+		let beside = try value.names.get(i as Count) otherwise panic("brandjoins: two leaves of other instances")
+		names.push(beside.clone() if name.isEmpty() else name.clone())
+	end 'names'
+	return Leaf.make(held.written.clone(), names: names)
+end 'joinedLeaf'
+
+// joinsLeaf takes value into held, and is false where held does not meet it: the store of it is refused, and adds nothing.
+function joinsLeaf(mutates held Leaf, value Leaf) returns bool
+	if held.conflicts(value) then return false
+	held = joinedLeaf(held, value: value)
+	return true
+end 'joinsLeaf'
+
+function storedValue(values Leaves, store RingStore) returns Leaf
+	return (try values.get(store.value) otherwise panic("brandjoins: no value {store.value}")).clone()
+end 'storedValue'
+
+function ringValues() returns Leaves
+	return Leaves from [partedLeaf("Xs", b: ""), partedLeaf("", b: "Ys"), partedLeaf("Ys", b: ""), spentLeaf.clone()]
+end 'ringValues'
+
+let ringHead = ProgramLines from ["typealias Changing = function() returns Count mutates captures", "", "function failing() returns Count throws Fault", "\tthrow Fault.bad", "end 'failing'", ""]
+
+function ringProgram() returns LeafProgram
+	var program = LeafProgram.make()
+	program.addAll(ringHead)
+	return program
+end 'ringProgram'
+
+// addRingOpen writes the head of a function of a ring of size and the declarations of its members, which have no brand.
+function addRingOpen(mutates program LeafProgram, name String, values Leaves, size Count)
+	var params = Strings from ["consumes none {partedLeaf("", b: "").written}"]
+	for (i, value) in values.enumerated() 'params'
+		params.push("consumes p{i} {value.written}")
+	end 'params'
+	params.push("n Count")
+	program.add("function {name}({params.joined(separator: ", ")}) returns Count")
+	for member in 0 upto size 'members'
+		program.add("\tvar v{member} = none.clone()")
+	end 'members'
+end 'addRingOpen'
+
+function addRingLink(mutates program LeafProgram, link RingLink, wait RingWait, number Count)
+	let target = "v{wait.target}"
+	let source = "v{wait.source}"
+	match link 'link'
+		copied then program.add("\t{target} = {source}.clone()")
+		generic then program.add("\t{target} = choose({source}.clone(), y: {source}.clone(), first: n == 0)")
+		destructured then program.addAll(ProgramLines from ["\tlet (t{number}, _) = ({source}.clone(), 1 as Count)", "\t{target} = t{number}.clone()"])
+		item then program.addAll(ProgramLines from ["\tvar s{number} = (none.clone(), 1 as Count)", "\ts{number}.0 = {source}.clone()", "\t{target} = s{number}.0.clone()"])
+		closure then program.addAll(ProgramLines from ["\tlet f{number} = (function() gives try failing() otherwise (e) 'link'", "\t\t{target} = {source}.clone()", "\t\tpanic(\"kept\")", "\tend 'link') as Changing", "\t_ = f{number}()"])
+	end 'link'
+end 'addRingLink'
+
+// addPlacesOf gives the part that each place takes of the variable to it, refused where held does not meet it.
+function addPlacesOf(mutates program LeafProgram, variable String, held Leaf)
+	for place in flatUniverse().places 'places'
+		program.add("\t_ = {place.takenBy}({variable}{place.part})", isRefused: held.conflicts(place.leaf))
+	end 'places'
+end 'addPlacesOf'
+
+function addRingEnd(mutates program LeafProgram, name String)
+	program.add("\treturn n")
+	program.add("end '{name}'")
+	program.add("")
+end 'addRingEnd'
+
+// addRing adds a function whose members wait for each other in the shape, and then take order. through is whether each value
+// reaches its member by a var of no brand that takes it below, and downstream whether a var outside the ring takes a member.
+function addRing(mutates program LeafProgram, name String, shape RingShape, link RingLink, values Leaves, order RingStores, through bool, downstream bool)
+	let size = ringSize(shape)
+	addRingOpen(program, name: name, values: values, size: size)
+	if downstream 'below'
+		program.add("\tvar d = none.clone()")
+		program.add("\td = v0.clone()")
+	end 'below'
+	if through 'above'
+		for (i, _) in order.enumerated() 'vars'
+			program.add("\tvar w{i} = none.clone()")
+		end 'vars'
+	end 'above'
+	for (number, wait) in ringWaits(shape).enumerated() 'waits'
+		addRingLink(program, link: link, wait: wait, number: number as Count)
+	end 'waits'
+	var held = partedLeaf("", b: "")
+	for (i, store) in order.enumerated() 'stores'
+		let given = "w{i}.clone()" if through else "p{store.value}.clone()"
+		program.add("\tv{store.member} = {given}", isRefused: not joinsLeaf(held, value: storedValue(values, store: store)))
+	end 'stores'
+	if through 'settled'
+		for (i, store) in order.enumerated() 'late'
+			program.add("\tw{i} = p{store.value}.clone()")
+		end 'late'
+	end 'settled'
+	for member in 0 upto size 'members'
+		addPlacesOf(program, variable: "v{member}", held: held)
+	end 'members'
+	if downstream then addPlacesOf(program, variable: "d", held: held)
+	addRingEnd(program, name: name)
+end 'addRing'
+
+// addBrandedFirst adds a function of two members that take the values at first and second before they store each other,
+// which is no ring: each is of its own, and a store of the other is refused where the two conflict. A var that takes its
+// brand late has the body settled.
+function addBrandedFirst(mutates program LeafProgram, name String, values Leaves, first Count, second Count)
+	addRingOpen(program, name: name, values: values, size: 2)
+	let one = try values.get(first) otherwise panic("brandjoins: no value {first}")
+	let other = try values.get(second) otherwise panic("brandjoins: no value {second}")
+	let apart = one.conflicts(other)
+	program.add("\tv0 = p{first}.clone()")
+	program.add("\tv1 = p{second}.clone()")
+	program.add("\tv0 = v1.clone()", isRefused: apart)
+	program.add("\tv1 = v0.clone()", isRefused: apart)
+	program.add("\tvar late = none.clone()")
+	program.add("\t_ = takesXs(late.a)")
+	program.add("\tlate = p0.clone()")
+	let both = one.clone() if apart else joinedLeaf(one, value: other)
+	let beside = other.clone() if apart else both.clone()
+	for (member, held) in (Leaves from [both, beside]).enumerated() 'members'
+		addPlacesOf(program, variable: "v{member}", held: held)
+	end 'members'
+	addRingEnd(program, name: name)
+end 'addBrandedFirst'
+
+// addJoinedRings adds a function of two rings of two, the second of which takes a member of the first, among its own stores
+// before the one at crossing: what the first ring is of is a store from outside the second.
+function addJoinedRings(mutates program LeafProgram, name String, values Leaves, inner RingStores, outer RingStores, crossing Count)
+	addRingOpen(program, name: name, values: values, size: 4)
+	for (number, wait) in (RingWaits from [RingWait.make(0, source: 1), RingWait.make(1, source: 0), RingWait.make(2, source: 3), RingWait.make(3, source: 2)]).enumerated() 'waits'
+		addRingLink(program, link: RingLink.copied, wait: wait, number: number as Count)
+	end 'waits'
+	var first = partedLeaf("", b: "")
+	var refusedInner = Truths.create(0)
+	for store in inner 'inner'
+		refusedInner.push(not joinsLeaf(first, value: storedValue(values, store: store)))
+	end 'inner'
+	var held = partedLeaf("", b: "")
+	for at in 0 to outer.count() 'outer'
+		if at as Count == crossing then program.add("\tv2 = v0.clone()", isRefused: not joinsLeaf(held, value: first))
+		let store = try outer.get(at as Count) otherwise continue 'outer'
+		program.add("\tv{table.successor(table.successor(store.member))} = p{store.value}.clone()", isRefused: not joinsLeaf(held, value: storedValue(values, store: store)))
+	end 'outer'
+	for (i, store) in inner.enumerated() 'stores'
+		let refused = try refusedInner.get(i as Count) otherwise panic("brandjoins: no store {i}")
+		program.add("\tv{store.member} = p{store.value}.clone()", isRefused: refused)
+	end 'stores'
+	for (member, of) in (Leaves from [first.clone(), first.clone(), held.clone(), held.clone()]).enumerated() 'places'
+		addPlacesOf(program, variable: "v{member}", held: of)
+	end 'places'
+	addRingEnd(program, name: name)
+end 'addJoinedRings'
+
+test 'a ring of vars is of what its direct stores bring, in the order that they are written'
+	let values = ringValues()
+	var program = ringProgram()
+	for shape in RingShape.allCases 'shapes'
+		for (i, order) in ringOrders(ringSize(shape), values: 3, least: 1).enumerated() 'orders'
+			addRing(program, name: "ring{shape}{i}", shape: shape, link: RingLink.copied, values: values, order: order, through: false, downstream: false)
+		end 'orders'
+	end 'shapes'
+	assertJudged(program)
+end 'a ring of vars is of what its direct stores bring, in the order that they are written'
+
+test 'a ring is settled alike whatever a member waits through, and with chains into it and out of it'
+	let values = ringValues()
+	var program = ringProgram()
+	for link in RingLink.allCases 'links'
+		for shape in [RingShape.pair, RingShape.cycle] 'shapes'
+			for (i, order) in ringOrders(ringSize(shape), values: values.count(), least: ringSize(shape)).enumerated() 'orders'
+				if i mod 7 != 0 then continue 'orders'
+				addRing(program, name: "linked{link}{shape}{i}", shape: shape, link: link, values: values, order: order, through: false, downstream: false)
+			end 'orders'
+		end 'shapes'
+	end 'links'
+	for (i, order) in ringOrders(2, values: values.count(), least: 1).enumerated() 'orders'
+		addRing(program, name: "through{i}", shape: RingShape.pair, link: RingLink.copied, values: values, order: order, through: true, downstream: false)
+		addRing(program, name: "downstream{i}", shape: RingShape.pair, link: RingLink.copied, values: values, order: order, through: false, downstream: true)
+	end 'orders'
+	assertJudged(program)
+end 'a ring is settled alike whatever a member waits through, and with chains into it and out of it'
+
+test 'two rings joined by a link are settled one after the other, and vars branded before they store each other are no ring'
+	let values = ringValues()
+	var program = ringProgram()
+	let orders = ringOrders(2, values: 3, least: 1)
+	for (i, inner) in orders.enumerated() 'inner'
+		for (j, outer) in orders.enumerated() 'outer'
+			if (i + j) mod 5 != 0 then continue 'outer'
+			for crossing in 0 to outer.count() 'crossing'
+				addJoinedRings(program, name: "joined{i}With{j}At{crossing}", values: values, inner: inner, outer: outer, crossing: crossing as Count)
+			end 'crossing'
+		end 'outer'
+	end 'inner'
+	for first in 0 upto values.count() 'first'
+		for second in 0 upto values.count() 'second'
+			addBrandedFirst(program, name: "branded{first}And{second}", values: values, first: first as Count, second: second as Count)
+		end 'second'
+	end 'first'
+	assertJudged(program)
+end 'two rings joined by a link are settled one after the other, and vars branded before they store each other are no ring'

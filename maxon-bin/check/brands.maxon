@@ -93,6 +93,12 @@ function recordPromiseBrand(mutates ms ast.ModuleState, node ast.NodeID, gives a
 	notePartBrand(ms, node: node, index: failedPart, branding: fails)
 end 'recordPromiseBrand'
 
+// forgetPromiseBrand drops what recordPromiseBrand recorded at node.
+function forgetPromiseBrand(mutates ms ast.ModuleState, node ast.NodeID)
+	ms.tables.forgetPartBrand(node, index: promisedPart)
+	ms.tables.forgetPartBrand(node, index: failedPart)
+end 'forgetPromiseBrand'
+
 // notePartBrand records the brand that branding carries, where it carries one, as that of the part at index at node.
 function notePartBrand(mutates ms ast.ModuleState, node ast.NodeID, index Count, branding ast.Branding)
 	let brand = try branding.brand() otherwise return
@@ -1077,6 +1083,8 @@ function noteConformedBrand(c Checker, p ast.Project, mutates ms ast.ModuleState
 		return
 	end 'literal'
 	if not isConformerAt(p, ms: ms, place: joined, valueType: ast.nodeType(c.typing, node: value)) then return
+	// A record of no brand is none (redoBrandStep).
+	ms.tables.forgetPartBrand(value, index: conformedPart)
 	let b = brandAtPlace(c, p: p, ms: ms, e: value, place: joined)
 	notePartBrand(ms, node: value, index: conformedPart, branding: b)
 end 'noteConformedBrand'
@@ -2981,12 +2989,18 @@ end 'joinedBrand'
 function joinsStored(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, got ast.Branding) returns bool
 	if not got.isBranded() then return false
 	let held = c.typing.localAt(writtenVariable(c, local: local) as Count).brand.clone()
-	if brandsConflict(c, p: p, ms: ms, expected: held, got: got) then return false
-	let joined = joinedBrand(c, p: p, ms: ms, held: held, got: got)
+	let joined = joinedWith(c, p: p, ms: ms, held: held, got: got)
 	if joined.equals(held) then return false
 	takeBrand(c, local: local, given: joined)
 	return true
 end 'joinsStored'
+
+// joinedWith is what a variable of the brand held holds after a store of a value of the brand got: held where the two
+// conflict, the store being refused where it is judged.
+function joinedWith(c Checker, p ast.Project, mutates ms ast.ModuleState, held ast.Branding, got ast.Branding) returns ast.Branding
+	if not got.isBranded() or brandsConflict(c, p: p, ms: ms, expected: held, got: got) then return held.clone()
+	return joinedBrand(c, p: p, ms: ms, held: held, got: got)
+end 'joinedWith'
 
 // BrandGiver is a store of a value of the brand brought, at at, into the variable whose declaration starts at declared,
 // which is the same in each check of its body, as the variable's handle is not.

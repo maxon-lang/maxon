@@ -146,7 +146,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/nominal-generic-alias/error.rebind-across-brands.maxon:13:2: cannot assign a value of type 'Xs' to variable 'ys', which holds 'Ys'
+error E3005: specs/nominal-generic-alias/error.rebind-across-brands.maxon:13:2: cannot assign a value of type 'Xs' to variable 'ys', which holds 'Ys'; line 11 gave 'ys' that brand: re-brand this value with 'as', or declare 'ys' of the typealias that it is to hold
 ```
 
 <!-- test: error.an-unbranded-var-adopts-the-brand-of-its-first-branded-store -->
@@ -171,7 +171,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/nominal-generic-alias/error.an-unbranded-var-adopts-the-brand-of-its-first-branded-store.maxon:15:2: cannot assign a value of type 'Ys' to variable 'a', which holds 'Xs'
+error E3005: specs/nominal-generic-alias/error.an-unbranded-var-adopts-the-brand-of-its-first-branded-store.maxon:15:2: cannot assign a value of type 'Ys' to variable 'a', which holds 'Xs'; line 14 gave 'a' that brand: re-brand this value with 'as', or declare 'a' of the typealias that it is to hold
 ```
 
 <!-- test: an-unbranded-var-that-adopted-a-brand-reaches-that-brands-parameter -->
@@ -259,7 +259,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/nominal-generic-alias/error.branches-storing-different-brands-are-refused-at-the-second.maxon:18:3: cannot assign a value of type 'Ys' to variable 'a', which holds 'Xs'
+error E3005: specs/nominal-generic-alias/error.branches-storing-different-brands-are-refused-at-the-second.maxon:18:3: cannot assign a value of type 'Ys' to variable 'a', which holds 'Xs'; line 16 gave 'a' that brand: re-brand this value with 'as', or declare 'a' of the typealias that it is to hold
 ```
 
 <!-- test: error.comparing-two-brands-of-one-instance-is-refused -->
@@ -1257,7 +1257,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/nominal-generic-alias/error.a-view-binding-does-not-take-another-aliass-view.maxon:12:2: cannot assign a value of type '__ManagedMemory (the view of Other)' to variable 'm', which holds '__ManagedMemory (the view of Bytes)'
+error E3005: specs/nominal-generic-alias/error.a-view-binding-does-not-take-another-aliass-view.maxon:12:2: cannot assign a value of type '__ManagedMemory (the view of Other)' to variable 'm', which holds '__ManagedMemory (the view of Bytes)'; line 11 gave 'm' that brand: re-brand this value with 'as', or declare 'm' of the typealias that it is to hold
 ```
 
 <!-- test: error.a-view-join-does-not-merge-two-aliases-views -->
@@ -1585,7 +1585,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/nominal-generic-alias/error.two-vars-each-first-storing-the-other-resolve-from-the-first-store-and-the-later-direct-store-is-refused.maxon:12:2: cannot assign a value of type 'Ys' to variable 'b', which holds 'Xs'
+error E3005: specs/nominal-generic-alias/error.two-vars-each-first-storing-the-other-resolve-from-the-first-store-and-the-later-direct-store-is-refused.maxon:12:2: cannot assign a value of type 'Ys' to variable 'b', which holds 'Xs'; line 9 gave 'b' that brand: re-brand this value with 'as', or declare 'b' of the typealias that it is to hold
 ```
 
 <!-- test: error.an-indirect-call-argument-of-another-brand-is-refused -->

@@ -3976,7 +3976,10 @@ and [Constant Data](#constant-data)).
   `slot` is a `PartX` whose `b` is a `Ys`. A type that implements an interface brings a `var` of that interface the brand
   that its head writes of it. The `var` is of those brands wherever it is used: `takesXs(a)` above `a = ys` is **E3005**,
   and so is such a use in a closure, on an earlier line of a loop, through a copy (`a.clone()`) or through another `var`
-  that holds `a`. A `var` whose first store is another `var` of no brand yet takes the brand that one settles on. A store
+  that holds `a`. A `var` whose first store is another `var` of no brand yet takes the brand that one settles on. `var`s
+  that wait for each other, as `a` and `b` do with `b = a` and `a = b` above the stores that brand them, are a ring: the
+  earliest store in source order into any of them that brings a brand of its own, from outside the ring, settles it, name
+  by name and part by part. With `a = xs` and then `b = ys` below those two, `b = ys` is **E3005**. A store
   through an argument or a field gives a part no brand: where a part has none, `rows.push(ys)`,
   `map.insert(key, value: ys)`, `cell.put(ys)` and `cell.value = ys` leave it without one, and the value is read back as
   any typealias of its instance. Where the part has a brand, such a store is held to it. See
