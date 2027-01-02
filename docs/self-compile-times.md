@@ -2618,6 +2618,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-02 07:34:39 | 07f0be90 | maxon-dev compare sees the differences that it missed | 529661 | 9463 | 8632 | 7593 | 23026944 | 1518.6 | 1537.5 | eric-pc x64-windows | busy machine | 4602 | 129063 | 9.8 | 3.2 | 0.7 | 32268 | — | 254379858818 (index 89.394164, 21dc6f92) |
 | 2027-01-02 07:39:29 | fb196f42 | A program without the scheduler takes a CPU profile's samples by a walk that knows of no green thread | 529666 | 9012 | 10993 | 7033 | 23027456 | 1526.6 | 1544.3 | eric-pc x64-windows | unsettled, Cached +5.1% since 0a53bf7c, Lint +5.4% since 6eb6fc85, Instructions +1.49% since 0a53bf7c | 4674 | 129092 | 1.6 | 1.2 | 2.8 | 28090 | — | 253688224438 (index 88.763664, per 1000 lines) |
 | 2027-01-02 07:47:28 | 5ea1bb84 | A unit's cache entry no longer depends on how many workers wrote it | 529669 | 9217 | 8536 | 6982 | 23027456 | 1538.2 | 1555.3 | eric-pc x64-windows | Peak MB +3.1% since 10187c16, Lint +5.9% since 6eb6fc85, Instructions +0.99% since 0a53bf7c | 4596 | 129092 | 7.2 | 1.3 | 2.3 | 28227 | — | 252443236870 (index 88.327650, per 1000 lines) |
+| 2027-01-02 08:02:49 | e46e3ea5 | Collect every promise in order and count pending completions | 529971 | 9555 | 8757 | 7015 | 23040768 | 1547.1 | 1566.4 | eric-pc x64-windows | Cached +4.8% since 0a53bf7c, Peak MB +3.7% since 10187c16, Lint +5.8% since 6eb6fc85 | 4664 | 129165 | 7.4 | 3.6 | 2.9 | 28212 | — | 250581208441 (index 87.626261, per 1000 lines) |
 
 ## Accepted rises
 
@@ -4438,6 +4439,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-02 07:34:39 | 07f0be90 | eric-pc x64-windows | 6 | 52720226 | 10974.3 | 19343 | 1303.1 | 1.997 | 2.18 | 1.85 | — | 36706023 | 1.999 |
 | 2027-01-02 07:39:29 | fb196f42 | eric-pc x64-windows | 6 | 52725328 | 10974.8 | 18937 | 1295.2 | 1.997 | 2.31 | 1.86 | — | 36706023 | 1.999 |
 | 2027-01-02 07:47:28 | 5ea1bb84 | eric-pc x64-windows | 6 | 52725328 | 10974.8 | 18640 | 1302.3 | 1.997 | 2.30 | 1.86 | — | 36706023 | 1.999 |
+| 2027-01-02 08:02:49 | e46e3ea5 | eric-pc x64-windows | 6 | 52734502 | 10976.0 | 19296 | 1299.4 | 1.997 | 2.36 | 1.88 | — | 36706129 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
