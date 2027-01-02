@@ -107,18 +107,12 @@ public type WallClock
 
 	/// `rfc3339Millis(nanos)` written after the bytes of `into`, with no String made.
 	export static function appendRfc3339Millis(nanos UnixNanos, mutates into ByteArray)
-		appendRfc3339DateTime(nanos, into: into)
-		into.push(DotByte)
-		appendPaddedDigits(nanosIntoSecond(nanos) / NanosPerMillisecond, width: 3, into: into)
-		into.push(ZuluByte)
+		try appendRfc3339(Timestamp.fromUnixNanos(nanos), precision: RfcPrecision.millis, into: into) otherwise panic("every UnixNanos year fits four digits")
 	end 'appendRfc3339Millis'
 
 	/// `rfc3339Nanos(nanos)` written after the bytes of `into`, with no String made.
 	export static function appendRfc3339Nanos(nanos UnixNanos, mutates into ByteArray)
-		appendRfc3339DateTime(nanos, into: into)
-		into.push(DotByte)
-		appendPaddedDigits(nanosIntoSecond(nanos), width: 9, into: into)
-		into.push(ZuluByte)
+		try appendRfc3339(Timestamp.fromUnixNanos(nanos), precision: RfcPrecision.nanos, into: into) otherwise panic("every UnixNanos year fits four digits")
 	end 'appendRfc3339Nanos'
 end 'WallClock'
 
@@ -139,9 +133,8 @@ extension Timestamp
 	/// The moment `nanos` nanoseconds after 1970-01-01 UTC, or before it for a negative count: the seconds are the count divided
 	/// down, rounded toward the past, so the nanoseconds past them are never negative.
 	public static function fromUnixNanos(nanos UnixNanos) returns Timestamp
-		let whole = floorDivide(nanos as CalendarCount, by: NanosPerSecond)
-		let past = try nanosIntoSecond(nanos) as NanosOfSecond otherwise panic("the nanoseconds past a second are below a second")
-		return Timestamp{seconds: whole as UnixSeconds, nanos: past}
+		let (whole, past) = splitCalendarCount(nanos as CalendarCount, by: NanosPerSecond)
+		return Timestamp{seconds: whole as UnixSeconds, nanos: try past as NanosOfSecond otherwise panic("the nanoseconds past a second are below a second")}
 	end 'fromUnixNanos'
 
 	/// The whole seconds since 1970-01-01 UTC, the nanoseconds past them left out; negative before 1970.
@@ -152,16 +145,54 @@ extension Timestamp
 	/// The nanoseconds since 1970-01-01 UTC; it throws `ArithmeticError.overflow` for a moment more than about 292 years from
 	/// 1970, which a count of nanoseconds in a signed word does not reach.
 	public function unixNanos() returns UnixNanos throws ArithmeticError
-		let scaled = try (seconds as CalendarCount) * NanosPerSecond
-		let total = try scaled + (nanos as CalendarCount)
+		// At UnixNanos.min the preceding whole second is out of range. Scale toward zero.
+		let whole = seconds as CalendarCount
+		let part = nanos as CalendarCount
+		if whole < 0 'beforeEpoch'
+			let total = try (whole + 1) * NanosPerSecond - (NanosPerSecond - part)
+			return total as UnixNanos
+		end 'beforeEpoch'
+		let total = try whole * NanosPerSecond + part
 		return total as UnixNanos
 	end 'unixNanos'
+
+	/// The offset determines the instant and is discarded. Fractional digits beyond nanoseconds are truncated.
+	public static function fromRfc3339(text String) returns Timestamp throws parsable.ParseError
+		var at = 0 as Count
+		let year = try rfcDigits(text, at: at, width: YearDigits)
+		try requireRfcByte(text, at: at, expected: DashByte)
+		let monthNumber = try rfcDigits(text, at: at)
+		let month = try monthNumber as CivilMonth otherwise throw parsable.ParseError.invalidFormat
+		try requireRfcByte(text, at: at, expected: DashByte)
+		let dayNumber = try rfcDigits(text, at: at)
+		let day = try dayNumber as CivilDay otherwise throw parsable.ParseError.invalidFormat
+		let civilYear = try year as CivilYear otherwise panic("a four-digit year fits CivilYear")
+		let date = try CivilDate.create(civilYear, month: month, day: day) otherwise throw parsable.ParseError.invalidFormat
+		try requireRfcByte(text, at: at, expected: TimeSeparatorByte)
+		let hourAndMinute = try rfcHourAndMinute(text, at: at)
+		try requireRfcByte(text, at: at, expected: ColonByte)
+		let second = try rfcDigits(text, at: at)
+		if second >= SecondsPerMinute then throw parsable.ParseError.invalidFormat
+		let fraction = try rfcFraction(text, at: at)
+		let offset = try rfcOffset(text, at: at)
+		if at != text.byteLength() then throw parsable.ParseError.invalidFormat
+		let utc = try (date.days() as CalendarCount) * SecondsPerDay + hourAndMinute + second - offset otherwise panic("a four-digit year leaves room for the offset")
+		return Timestamp{seconds: utc as UnixSeconds, nanos: fraction}
+	end 'fromRfc3339'
+
+	/// UTC with trailing fractional zeros omitted. The UTC year must fit four digits.
+	public function toRfc3339() returns String throws ArithmeticError
+		var out = ByteArray.create(0)
+		try appendRfc3339(self, precision: RfcPrecision.trimmed, into: out)
+		return String.from(out)
+	end 'toRfc3339'
 end 'Timestamp'
 
 /// Days since 1970-01-01; negative before it.
-public typealias UnixDays = int(i64.min to i64.max)
+/// The endpoints are January 1 of CivilYear.min and December 31 of CivilYear.max.
+public typealias UnixDays = int(-109_572_750_719_528 to 109_572_749_280_837)
 
-public typealias CivilYear = int(i64.min to i64.max)
+public typealias CivilYear = int(-300_000_000_000 to 300_000_000_000)
 
 public typealias CivilMonth = int(1 to 12)
 
@@ -245,12 +276,8 @@ end 'daysInMonth'
 
 function isLeapYear(year CivilYear) returns bool
 	let yearNumber = year as CalendarCount
-	return dividesEvenly(yearNumber, by: YearsPerLeapCycle) and (not dividesEvenly(yearNumber, by: YearsPerCentury) or dividesEvenly(yearNumber, by: YearsPerEra))
+	return yearNumber mod YearsPerLeapCycle == 0 and (yearNumber mod YearsPerCentury != 0 or yearNumber mod YearsPerEra == 0)
 end 'isLeapYear'
-
-function dividesEvenly(value CalendarCount, by CalendarCount) returns bool
-	return (try floorDivide(value, by: by) * by otherwise panic("out of range")) == value
-end 'dividesEvenly'
 
 /// A date in the proleptic Gregorian calendar, converted to and from `UnixDays`.
 /// @category System
@@ -268,9 +295,8 @@ public type CivilDate
 
 	/// The date `days` days after 1970-01-01, or before it for a negative count.
 	public static function fromDays(days UnixDays) returns CivilDate
-		let shifted = try (days as CalendarCount) + DaysFromMarchOfYearZeroTo1970 otherwise panic("out of range")
-		let era = floorDivide(shifted, by: DaysPerEra)
-		let dayOfEra = try shifted - era * DaysPerEra otherwise panic("out of range")
+		let shifted = (days as CalendarCount) + DaysFromMarchOfYearZeroTo1970
+		let (era, dayOfEra) = splitCalendarCount(shifted, by: DaysPerEra)
 		let yearOfEra = try (dayOfEra - dayOfEra / DaysPerFourYears + dayOfEra / DaysPerCentury - dayOfEra / LastDayOfEra) / DaysPerCommonYear otherwise panic("out of range")
 		let dayOfYear = try dayOfEra - (DaysPerCommonYear * yearOfEra + yearOfEra / YearsPerLeapCycle - yearOfEra / YearsPerCentury) otherwise panic("out of range")
 		let marchMonth = try (MonthsInFiveMonths * dayOfYear + MonthLengthRoundingOffset) / DaysInFiveMonthsFromMarch otherwise panic("out of range")
@@ -281,7 +307,7 @@ public type CivilDate
 		if marchMonth >= MonthsFromMarchToYearEnd 'januaryOrFebruary'
 			return Self{year: try (marchYear + 1) as CivilYear otherwise panic("out of range"), month: try (marchMonth - MonthsFromJanuaryToMarch) as CivilMonth otherwise panic("out of range"), day: dayOfMonth}
 		end 'januaryOrFebruary'
-		return Self{year: marchYear as CivilYear, month: try (marchMonth + MarchMonthOfMarch) as CivilMonth otherwise panic("out of range"), day: dayOfMonth}
+		return Self{year: try marchYear as CivilYear otherwise panic("out of range"), month: try (marchMonth + MarchMonthOfMarch) as CivilMonth otherwise panic("out of range"), day: dayOfMonth}
 	end 'fromDays'
 
 	/// Days from 1970-01-01 to this date; negative before it.
@@ -289,79 +315,148 @@ public type CivilDate
 		let monthNumber = self.month as CalendarCount
 		let yearNumber = self.year as CalendarCount
 		let startsBeforeMarch = monthNumber <= MonthsBeforeMarch
-		let marchYear = (try yearNumber - 1 otherwise panic("out of range")) if startsBeforeMarch else yearNumber
+		let marchYear = yearNumber - 1 if startsBeforeMarch else yearNumber
 		let marchMonth = monthNumber + MonthsFromJanuaryToMarch if startsBeforeMarch else monthNumber - MarchMonthOfMarch
-		let era = floorDivide(marchYear, by: YearsPerEra)
-		let yearOfEra = try marchYear - era * YearsPerEra otherwise panic("out of range")
+		let (era, yearOfEra) = splitCalendarCount(marchYear, by: YearsPerEra)
 		let dayOfYear = (DaysInFiveMonthsFromMarch * marchMonth + MonthLengthRoundingOffset) / MonthsInFiveMonths + (self.day as CalendarCount) - 1
 		let dayOfEra = try yearOfEra * DaysPerCommonYear + yearOfEra / YearsPerLeapCycle - yearOfEra / YearsPerCentury + dayOfYear otherwise panic("out of range")
 		return try (era * DaysPerEra + dayOfEra - DaysFromMarchOfYearZeroTo1970) as UnixDays otherwise panic("out of range")
 	end 'days'
 end 'CivilDate'
 
-function floorDivide(value CalendarCount, by CalendarCount) returns CalendarCount
-	let quotient = try (value / by) otherwise panic("floorDivide: every caller in this file divides by a positive calendar constant")
-	if (try quotient * by otherwise panic("out of range")) > value 'roundedTowardZero'
-		return try quotient - 1 otherwise panic("out of range")
-	end 'roundedTowardZero'
-	return quotient
-end 'floorDivide'
+// Keep a nonnegative remainder without multiplying a rounded-down quotient below i64.min.
+function splitCalendarCount(value CalendarCount, by CalendarCount) returns (CalendarCount, CalendarCount)
+	let quotient = try value / by otherwise panic("each calendar unit is positive")
+	let rest = try value mod by otherwise panic("each calendar unit is positive")
+	if rest < 0 'beforeUnit'
+		return (try quotient - 1 otherwise panic("a negative remainder requires a divisor above one"), try rest + by otherwise panic("the remainder is smaller than the divisor"))
+	end 'beforeUnit'
+	return (quotient, rest)
+end 'splitCalendarCount'
 
-function nanosIntoSecond(nanos UnixNanos) returns CalendarCount
-	let count = nanos as CalendarCount
-	return try count - floorDivide(count, by: NanosPerSecond) * NanosPerSecond otherwise panic("out of range")
-end 'nanosIntoSecond'
+function requireRfcByte(text String, mutates at Count, expected Byte) throws parsable.ParseError
+	if at >= text.byteLength() or text.byteAt(at) != expected then throw parsable.ParseError.invalidFormat
+	at = at + 1
+end 'requireRfcByte'
 
-// appendRfc3339DateTime writes the date and the time of day of an RFC 3339 timestamp, `2026-09-26T12:34:56`.
-function appendRfc3339DateTime(nanos UnixNanos, mutates into ByteArray)
-	let seconds = floorDivide(nanos as CalendarCount, by: NanosPerSecond)
-	let days = floorDivide(seconds, by: SecondsPerDay)
-	let secondOfDay = try seconds - days * SecondsPerDay otherwise panic("out of range")
-	let date = CivilDate.fromDays(days as UnixDays)
-	appendPaddedDigits(date.year as CalendarCount, width: 4, into: into)
+function rfcDigits(text String, mutates at Count, width Count = PairDigits) returns CalendarCount throws parsable.ParseError
+	var value = 0 as CalendarCount
+	for _ in 0 upto width 'field'
+		if at >= text.byteLength() then throw parsable.ParseError.invalidFormat
+		let symbol = text.byteAt(at)
+		if symbol < ZeroDigitByte or symbol > NineDigitByte then throw parsable.ParseError.invalidFormat
+		value = try value * DecimalBase + ((symbol - ZeroDigitByte) as CalendarCount) otherwise panic("a calendar field has at most four digits")
+		at = at + 1
+	end 'field'
+	return value
+end 'rfcDigits'
+
+function rfcHourAndMinute(text String, mutates at Count) returns CalendarCount throws parsable.ParseError
+	let hour = try rfcDigits(text, at: at)
+	try requireRfcByte(text, at: at, expected: ColonByte)
+	let minute = try rfcDigits(text, at: at)
+	if hour >= HoursPerDay or minute >= MinutesPerHour then throw parsable.ParseError.invalidFormat
+	return try hour * SecondsPerHour + minute * SecondsPerMinute otherwise panic("a time of day is below a day")
+end 'rfcHourAndMinute'
+
+function rfcFraction(text String, mutates at Count) returns NanosOfSecond throws parsable.ParseError
+	if at >= text.byteLength() or text.byteAt(at) != DotByte then return 0
+	at = at + 1
+	let start = at
+	var scale = NanosPerSecond as CalendarCount
+	var nanos = 0 as CalendarCount
+	while at < text.byteLength() 'digits'
+		let symbol = text.byteAt(at)
+		if symbol < ZeroDigitByte or symbol > NineDigitByte then break 'digits'
+		scale = scale / DecimalBase
+		nanos = try nanos + ((symbol - ZeroDigitByte) as CalendarCount) * scale otherwise panic("a decimal fraction is below a second")
+		at = at + 1
+	end 'digits'
+	if at == start then throw parsable.ParseError.invalidFormat
+	return try nanos as NanosOfSecond otherwise panic("a decimal fraction is below a second")
+end 'rfcFraction'
+
+function rfcOffset(text String, mutates at Count) returns CalendarCount throws parsable.ParseError
+	if at >= text.byteLength() then throw parsable.ParseError.invalidFormat
+	let sign = text.byteAt(at)
+	at = at + 1
+	if sign == ZuluByte then return 0
+	if sign != PlusByte and sign != DashByte then throw parsable.ParseError.invalidFormat
+	let offset = try rfcHourAndMinute(text, at: at)
+	if sign == DashByte then return try 0 - offset otherwise panic("an offset is below a day")
+	return offset
+end 'rfcOffset'
+
+enum RfcPrecision
+	millis
+	nanos
+	trimmed
+end 'RfcPrecision'
+
+let YearDigits = 4 as Count
+
+let PairDigits = 2 as Count
+
+let MillisDigits = 3 as Count
+
+let NanosDigits = 9 as Count
+
+let DecimalBase = 10
+
+let LastRfcYear = 9_999
+
+let HoursPerDay = 24
+
+let MinutesPerHour = 60
+
+function appendRfc3339(stamp Timestamp, precision RfcPrecision, mutates into ByteArray) throws ArithmeticError
+	let (days, secondOfDay) = splitCalendarCount(stamp.seconds as CalendarCount, by: SecondsPerDay)
+	let date = CivilDate.fromDays(try days as UnixDays otherwise panic("UnixDays covers every Unix second"))
+	if date.year < 0 or date.year > LastRfcYear then throw ArithmeticError.overflow
+	appendPaddedDigits(date.year as CalendarCount, width: YearDigits, into: into)
 	into.push(DashByte)
-	appendPaddedDigits(date.month as CalendarCount, width: 2, into: into)
+	appendPaddedDigits(date.month as CalendarCount, width: PairDigits, into: into)
 	into.push(DashByte)
-	appendPaddedDigits(date.day as CalendarCount, width: 2, into: into)
+	appendPaddedDigits(date.day as CalendarCount, width: PairDigits, into: into)
 	into.push(TimeSeparatorByte)
-	appendPaddedDigits(secondOfDay / SecondsPerHour, width: 2, into: into)
+	appendPaddedDigits(secondOfDay / SecondsPerHour, width: PairDigits, into: into)
 	into.push(ColonByte)
-	appendPaddedDigits((secondOfDay mod SecondsPerHour) / SecondsPerMinute, width: 2, into: into)
+	appendPaddedDigits((secondOfDay mod SecondsPerHour) / SecondsPerMinute, width: PairDigits, into: into)
 	into.push(ColonByte)
-	appendPaddedDigits(secondOfDay mod SecondsPerMinute, width: 2, into: into)
-end 'appendRfc3339DateTime'
+	appendPaddedDigits(secondOfDay mod SecondsPerMinute, width: PairDigits, into: into)
+	let nanos = stamp.nanos as CalendarCount
+	let (fraction, width) = match precision 'precision'
+		millis gives (nanos / NanosPerMillisecond, MillisDigits)
+		nanos gives (nanos, NanosDigits)
+		trimmed gives trimmedFraction(nanos)
+	end 'precision'
+	if width > 0 'fraction'
+		into.push(DotByte)
+		appendPaddedDigits(fraction, width: width, into: into)
+	end 'fraction'
+	into.push(ZuluByte)
+end 'appendRfc3339'
 
-// appendPaddedDigits writes the decimal digits of a value, with zeros before them up to a width, as `{value:0N}` does: a
-// value below 0 (a year before the era) is written with its sign before the zeros.
+function trimmedFraction(nanos CalendarCount) returns (CalendarCount, Count)
+	var fraction = nanos
+	var width = NanosDigits
+	while width > 0 and fraction mod DecimalBase == 0 'zeros'
+		fraction = fraction / DecimalBase
+		width = width - 1
+	end 'zeros'
+	return (fraction, width)
+end 'trimmedFraction'
+
 function appendPaddedDigits(value CalendarCount, width Count, mutates into ByteArray)
-	var magnitude = value
-	var room = width
-	if value < 0 'negative'
-		into.push(DashByte)
-		magnitude = try 0 - value otherwise panic("out of range")
-		room = try width - 1 otherwise 0
-	end 'negative'
-	var digits = 1 as Count
-	var scale = 10 as CalendarCount
-	while magnitude >= scale and digits < MostDecimalDigits 'count'
-		digits = digits + 1
-		scale = try scale * 10 otherwise scale
-	end 'count'
-	while room > digits 'pad'
-		into.push(ZeroDigitByte)
-		room = room - 1
-	end 'pad'
-	appendDigits(magnitude, into: into)
+	if width > 1 then appendPaddedDigits(value / DecimalBase, width: width - 1, into: into)
+	into.push(try ZeroDigitByte + ((value mod DecimalBase) as Byte) otherwise panic("a decimal digit fits a byte"))
 end 'appendPaddedDigits'
 
-function appendDigits(value CalendarCount, mutates into ByteArray)
-	if value >= 10 then appendDigits(value / 10, into: into)
-	into.push(try ZeroDigitByte + ((value mod 10) as Byte) otherwise panic("out of range"))
-end 'appendDigits'
-
-let MostDecimalDigits = 19 as Count
-
 let ZeroDigitByte = 0x30 as Byte
+
+let NineDigitByte = 0x39 as Byte
+
+let PlusByte = 0x2B as Byte
 
 let DashByte = 0x2D as Byte
 

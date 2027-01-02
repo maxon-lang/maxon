@@ -85,7 +85,8 @@ end 'main'
 | `FileSize` | `int(0 to u64.max)` | File |
 | `NanosOfSecond` | `int(0 to 999999999)` | File |
 | `DurationMs`, `InstantMs`, `DurationNanos`, `InstantNanos` | `int(0 to u64.max)` | Clock |
-| `UnixSeconds`, `UnixNanos`, `UnixDays` | `int(i64.min to i64.max)` | Clock |
+| `UnixSeconds`, `UnixNanos` | `int(i64.min to i64.max)` | Clock |
+| `UnixDays` | `int(-109_572_750_719_528 to 109_572_749_280_837)` | Clock |
 | `NetworkPort` | `int(0 to 65535)` | TcpClient; also `URL.port()` |
 | `EnvMap` | `Map with String, String` | Subprocess |
 | `JsonNodeId` / `JsonNodeIdArray` | `int(0 to u64.max)` / `Array with JsonNodeId` | Json |
@@ -117,7 +118,7 @@ alias reaches a `FullRangeFloat` or `JsonFloat` parameter through `as`; a float 
 | `JsonInt` | `int(i64.min to i64.max)` | Json |
 | `JsonFloat` | `float(f64.min to f64.max)` | Json |
 | `Milliseconds` | `int(0 to u64.max)` | Sleep |
-| `CivilYear` / `CivilMonth` / `CivilDay` | `int(i64.min to i64.max)` / `int(1 to 12)` / `int(1 to 31)` | Clock |
+| `CivilYear` / `CivilMonth` / `CivilDay` | `int(-300_000_000_000 to 300_000_000_000)` / `int(1 to 12)` / `int(1 to 31)` | Clock |
 | `LogInteger`, `LogRank` | `int(i64.min to i64.max)` / `int(i32.min to i32.max)` | Log |
 | `LogReal` | `float(f64.min to f64.max)` | Log |
 | `SocketDeadlineMs` | `int(0 to 4294967295)` — a socket deadline | TcpClient |
@@ -10547,8 +10548,8 @@ Readings are always in nanoseconds, but two back-to-back readings can be equal w
 |--------|---------|-------------|
 | `WallClock.nowUnixSeconds()` | `UnixSeconds` | Whole seconds since 1970-01-01 00:00:00 UTC. |
 | `WallClock.nowUnixNanos()` | `UnixNanos` | Nanoseconds since 1970-01-01 00:00:00 UTC. |
-| `WallClock.rfc3339Millis(nanos UnixNanos)` | `String` | `nanos` as an RFC 3339 UTC time with milliseconds: `2023-11-14T22:13:20.123Z`. |
-| `WallClock.rfc3339Nanos(nanos UnixNanos)` | `String` | The same with nanoseconds: `2023-11-14T22:13:20.123456789Z`. |
+| `WallClock.rfc3339Millis(nanos UnixNanos)` | `String` | RFC 3339 in UTC, truncated to three fractional digits, as in `2023-11-14T22:13:20.123Z`. For a `Timestamp`, use `toRfc3339()`. |
+| `WallClock.rfc3339Nanos(nanos UnixNanos)` | `String` | RFC 3339 in UTC with nine fractional digits, as in `2023-11-14T22:13:20.123456789Z`. For a `Timestamp`, use `toRfc3339()`. |
 
 Every reading and format is in UTC. `UnixSeconds` and `UnixNanos` are signed, negative
 before 1970. The wall clock can step backwards (an NTP correction, a resumed virtual machine), so measure
@@ -10571,7 +10572,8 @@ true true
 ### CivilDate
 
 A `CivilDate` is a date in the proleptic Gregorian calendar, converted to and from a count of days since
-1970-01-01 (`UnixDays`, signed).
+1970-01-01 (`UnixDays`, signed). `UnixDays` spans exactly the dates from January 1 of year −300,000,000,000
+through December 31 of year 300,000,000,000. Every `Timestamp` falls within these years.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
@@ -10608,19 +10610,34 @@ end 'CivilDateError'
 ### Timestamp
 
 A `Timestamp` is a moment as whole Unix seconds (`seconds`, `UnixSeconds`, negative before 1970) and the
-nanoseconds past them (`nanos`, `NanosOfSecond`). The clock module gives it its constructors and its conversions to and
-from the wall clock's counts; the core library makes it `Equatable`, `Comparable` and `Stringable`.
+nanoseconds past them (`nanos`, `NanosOfSecond`). The clock module converts between a `Timestamp`, the wall clock's
+counts and RFC 3339 text. The core library makes it `Equatable`, `Comparable` and `Stringable`.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `Timestamp.create(seconds UnixSeconds, nanos NanosOfSecond)` | `Timestamp` | — | The moment `nanos` nanoseconds past the whole second `seconds` after 1970-01-01 UTC. |
 | `Timestamp.fromUnixSeconds(seconds UnixSeconds)` | `Timestamp` | — | The moment `seconds` whole seconds after 1970-01-01 UTC, or before it for a negative count. |
 | `Timestamp.fromUnixNanos(nanos UnixNanos)` | `Timestamp` | — | The moment `nanos` nanoseconds after 1970-01-01 UTC, or before it for a negative count; the seconds are rounded toward the past, so `nanos` past them is never negative. |
+| `Timestamp.fromRfc3339(text String)` | `Timestamp` | `ParseError` | Read an RFC 3339 time, applying the offset and keeping only the moment. |
+| `toRfc3339()` | `String` | `ArithmeticError.overflow` | Write the moment in UTC with a final `Z`. The UTC year must be in `0000` through `9999`. |
 | `unixSeconds()` | `UnixSeconds` | — | The whole seconds since 1970-01-01 UTC, the nanoseconds past them left out. |
 | `unixNanos()` | `UnixNanos` | `ArithmeticError.overflow` | The nanoseconds since 1970-01-01 UTC; it throws for a moment more than about 292 years from 1970, which a signed 64-bit count of nanoseconds does not reach. |
 | `equals(other Timestamp)` | `bool` | — | True when both the seconds and the nanoseconds are the same. |
 | `compare(other Timestamp)` | `Ordering` | — | The order on the timeline: by the seconds, then by the nanoseconds past them. |
-| `toString()` | `String` | — | The decimal Unix time with nine digits of nanoseconds, `1600000000.000000500`, and `-4.500000000` for the moment half a second after second `-5`. It is no calendar form. |
+| `toString()` | `String` | — | The lossless decimal Unix time with nine digits of nanoseconds, `1600000000.000000500`, and `-4.500000000` for the moment half a second after second `-5`. |
+
+`Timestamp.fromRfc3339` reads a Gregorian date and time in the exact form `YYYY-MM-DDThh:mm:ss`,
+an optional fraction and a required offset. Use ASCII digits, uppercase `T` and either uppercase `Z`
+or a signed offset `+hh:mm` or `-hh:mm`. Hours run from `00` to `23` and minutes and seconds from `00`
+to `59`, including the hours and minutes of the offset. `-00:00` gives the same moment as `Z`.
+
+A fraction starts with a point and has at least one digit. The reader checks every digit and truncates
+after the ninth. The writer omits trailing zeros and leaves out the whole fraction for an exact second.
+For example, `1970-01-01T01:00:00.1200000009+01:00` reads as the moment written `1970-01-01T00:00:00.12Z`.
+
+Reading the writer's result always gives the same `Timestamp`. Applying an offset can take a four-digit
+year outside the range the writer accepts. For example, `9999-12-31T23:59:59-00:01` reads successfully,
+but its UTC year is 10000, so `toRfc3339()` throws.
 
 ## Scheduler
 

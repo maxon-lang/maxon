@@ -91,7 +91,8 @@ end 'main'
 | `FileSize` | `int(0 to u64.max)` | File |
 | `NanosOfSecond` | `int(0 to 999999999)` | File |
 | `DurationMs`, `InstantMs`, `DurationNanos`, `InstantNanos` | `int(0 to u64.max)` | Clock |
-| `UnixSeconds`, `UnixNanos`, `UnixDays` | `int(i64.min to i64.max)` | Clock |
+| `UnixSeconds`, `UnixNanos` | `int(i64.min to i64.max)` | Clock |
+| `UnixDays` | `int(-109_572_750_719_528 to 109_572_749_280_837)` | Clock |
 | `NetworkPort` | `int(0 to 65535)` | TcpClient; also `URL.port()` |
 | `EnvMap` | `Map with String, String` | Subprocess |
 | `JsonNodeId` / `JsonNodeIdArray` | `int(0 to u64.max)` / `Array with JsonNodeId` | Json |
@@ -123,7 +124,7 @@ alias reaches a `FullRangeFloat` or `JsonFloat` parameter through `as`; a float 
 | `JsonInt` | `int(i64.min to i64.max)` | Json |
 | `JsonFloat` | `float(f64.min to f64.max)` | Json |
 | `Milliseconds` | `int(0 to u64.max)` | Sleep |
-| `CivilYear` / `CivilMonth` / `CivilDay` | `int(i64.min to i64.max)` / `int(1 to 12)` / `int(1 to 31)` | Clock |
+| `CivilYear` / `CivilMonth` / `CivilDay` | `int(-300_000_000_000 to 300_000_000_000)` / `int(1 to 12)` / `int(1 to 31)` | Clock |
 | `LogInteger`, `LogRank` | `int(i64.min to i64.max)` / `int(i32.min to i32.max)` | Log |
 | `LogReal` | `float(f64.min to f64.max)` | Log |
 | `SocketDeadlineMs` | `int(0 to 4294967295)` — a socket deadline | TcpClient |

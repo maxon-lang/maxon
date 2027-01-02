@@ -3440,7 +3440,8 @@
   so no moment is out of its form. File times carry the nanoseconds the file system gives (Windows' multiples of 100 ns), and
   `File.setTimes` sets them to that resolution (`utimensat` on Linux and macOS). It is `Equatable` and `Comparable` by the
   seconds and then the nanoseconds, and `Stringable` as the plain, lossless decimal `1600000000.000000500` (`-4.500000000`
-  before 1970); a calendar form belongs to the future date-time library (maxon-lang/maxon#396), not to `Timestamp`.
+  before 1970). `Timestamp.fromRfc3339` reads a calendar time with an offset, and `toRfc3339()` writes it in UTC
+  when the UTC year fits four digits.
   `Timestamp.create(seconds, nanos:)`, `fromUnixSeconds` and `fromUnixNanos` make one, `unixSeconds()` and `unixNanos()` (which
   throws `ArithmeticError.overflow` more than about 292 years from 1970) read it, as Go's `Unix`, `UnixNano` do. The converter
   writes `x as Timestamp` as `Timestamp.fromUnixSeconds(x)` and the read of a file's time as a count as `.seconds`.

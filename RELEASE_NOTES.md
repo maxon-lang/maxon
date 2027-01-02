@@ -59,6 +59,11 @@ release's version as its heading when the release is cut.
 
 #### Arithmetic and types
 
+- `CivilYear` runs from −300,000,000,000 to 300,000,000,000 and `UnixDays` from −109,572,750,719,528 to
+  109,572,749,280,837. In 0.8.0 both took the full signed 64-bit range and conversions between dates and days could overflow.
+  Fix: use `CivilYear` and `UnixDays` for calendar inputs. For a wider count, check the conversion with
+  `try year as CivilYear` or `try days as UnixDays` and handle an out-of-range value with `otherwise`.
+
 - `v.clone()` of a value over a type parameter, such as an `Array with T`, is refused (`E3918`) in each function without
   `where T implements Copyable`, also where an earlier function of the module has that bound. 0.8.0 took the bound of the first
   function that asked for that of the others, so it accepted the clone, which copied values that are not `Copyable`.

@@ -508,3 +508,263 @@ end 'main'
 2000-2-29: accepted
 2023-12-31: accepted
 ```
+
+<!-- test: clock.count-endpoints-civil -->
+The first and last civil days are the first and last dates of the supported years.
+
+```maxon
+function show(days UnixDays, year CivilYear, month CivilMonth, day CivilDay)
+	let date = CivilDate.fromDays(days)
+	let direct = try CivilDate.create(year, month: month, day: day) otherwise panic("valid endpoint")
+	print("{date.year}-{date.month}-{date.day} {date.days()} {direct.days()}\n")
+end 'show'
+
+function main() returns ExitCode
+	show(-109572750719528, year: -300000000000, month: 1, day: 1)
+	show(109572749280837, year: 300000000000, month: 12, day: 31)
+	print("{fits(-109572750719529, year: -300000000001)} {fits(109572749280838, year: 300000000001)}\n")
+	return 0
+end 'main'
+
+typealias Wide = int(i64.min to i64.max)
+
+function fits(days Wide, year Wide) returns bool
+	let outsideDays = try days as UnixDays otherwise 'checkYear'
+		let outsideYear = try year as CivilYear otherwise 'neither'
+			return false
+		end 'neither'
+		return (outsideYear as Wide) == year
+	end 'checkYear'
+	return (outsideDays as Wide) == days
+end 'fits'
+```
+```exitcode
+0
+```
+```stdout
+-300000000000-1-1 -109572750719528 -109572750719528
+300000000000-12-31 109572749280837 109572749280837
+false false
+```
+
+<!-- test: clock.count-endpoints-nanos -->
+The earliest count of nanoseconds has a negative floor second and a positive remainder.
+
+```maxon
+function main() returns ExitCode
+	let first = Timestamp.fromUnixNanos(i64.min)
+	let last = Timestamp.fromUnixNanos(i64.max)
+	print("{first.seconds} {first.nanos} {last.seconds} {last.nanos}\n")
+	print("{WallClock.rfc3339Millis(i64.min)} {WallClock.rfc3339Nanos(i64.min)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+-9223372037 145224192 9223372036 854775807
+1677-09-21T00:12:43.145Z 1677-09-21T00:12:43.145224192Z
+```
+
+<!-- test: clock.count-endpoints-inverse -->
+The nanosecond count fits exactly up to both endpoints, including the partial first second.
+
+```maxon
+function show(seconds UnixSeconds, nanos NanosOfSecond)
+	let moment = Timestamp.create(seconds, nanos: nanos)
+	let count = try moment.unixNanos() otherwise 'outside'
+		print("overflow\n")
+		return
+	end 'outside'
+	print("{count}\n")
+end 'show'
+
+function main() returns ExitCode
+	show(-9223372037, nanos: 145224191)
+	show(-9223372037, nanos: 145224192)
+	show(9223372036, nanos: 854775807)
+	show(9223372036, nanos: 854775808)
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+overflow
+-9223372036854775808
+9223372036854775807
+overflow
+```
+
+<!-- test: clock.timestamp-rfc3339-vectors -->
+Each input gives the UTC second, nanoseconds into it and canonical text. An offset can put a valid
+moment outside the four-digit UTC years. Such a moment can be read but cannot be written.
+
+```maxon
+function show(text String)
+	let moment = try Timestamp.fromRfc3339(text) otherwise 'invalid'
+		print("{text} -> refused\n")
+		return
+	end 'invalid'
+	let utc = try moment.toRfc3339() otherwise "outside"
+	print("{text} -> {moment.seconds} {moment.nanos} {utc}\n")
+end 'show'
+
+function main() returns ExitCode
+	show("0000-01-01T00:00:00Z")
+	show("0000-01-01T00:00:00+00:01")
+	show("9999-12-31T23:59:59.999999999Z")
+	show("9999-12-31T23:59:59-00:01")
+	show("1969-12-31T23:59:59.999999999Z")
+	show("1970-01-01T00:00:00Z")
+	show("1970-01-01T00:00:00.000000001Z")
+	show("1970-01-01T00:00:00.1-00:00")
+	show("1970-01-01T00:00:00.0000000009Z")
+	show("1970-01-01T00:00:00.123456789987654321+00:00")
+	show("1970-01-01T00:00:00.0100+23:59")
+	show("1969-12-31T23:59:59-23:59")
+	show("2000-02-29T00:00:00Z")
+	show("2024-02-29T00:00:00Z")
+	show("2024-03-01T01:00:00+01:30")
+	show("")
+	show("2024")
+	show("2024-01-01")
+	show("000-01-01T00:00:00Z")
+	show("10000-01-01T00:00:00Z")
+	show("2024-1-01T00:00:00Z")
+	show("2024-01-1T00:00:00Z")
+	show("2024-00-01T00:00:00Z")
+	show("2024-13-01T00:00:00Z")
+	show("2024-01-00T00:00:00Z")
+	show("2024-01-32T00:00:00Z")
+	show("2024-04-31T00:00:00Z")
+	show("1900-02-29T00:00:00Z")
+	show("2024/01/01T00:00:00Z")
+	show("2024-01-01t00:00:00Z")
+	show("2024-01-01 00:00:00Z")
+	show("2024-01-01T00:00:00z")
+	show("2024-01-01T1:00:00Z")
+	show("2024-01-01T00:1:00Z")
+	show("2024-01-01T00:00:1Z")
+	show("2024-01-01T24:00:00Z")
+	show("2024-01-01T00:60:00Z")
+	show("2024-01-01T23:59:60Z")
+	show("2024-01-01T00:00Z")
+	show("2024-01-01T00-00-00Z")
+	show("2024-01-01T0a:00:00Z")
+	show("2024-01-01T٠٠:00:00Z")
+	show("2024-01-01T00:00:00")
+	show("2024-01-01T00:00:00.Z")
+	show("2024-01-01T00:00:00,1Z")
+	show("2024-01-01T00:00:00.1234567890xZ")
+	show("2024-01-01T00:00:00Z ")
+	show("2024-01-01T00:00:00Z+01:00")
+	show("2024-01-01T00:00:00+24:00")
+	show("2024-01-01T00:00:00-00:60")
+	show("2024-01-01T00:00:00+0130")
+	show("2024-01-01T00:00:00+1:00")
+	show("2024-01-01T00:00:00-00:0")
+	show("2024-01-01T00:00:00+")
+	show("2024-01-01T00:00:00-00:")
+	show("2024-01-01T00:00:00-00:00Z")
+	show("2024-01-01T00:00:0001:00")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+0000-01-01T00:00:00Z -> -62167219200 0 0000-01-01T00:00:00Z
+0000-01-01T00:00:00+00:01 -> -62167219260 0 outside
+9999-12-31T23:59:59.999999999Z -> 253402300799 999999999 9999-12-31T23:59:59.999999999Z
+9999-12-31T23:59:59-00:01 -> 253402300859 0 outside
+1969-12-31T23:59:59.999999999Z -> -1 999999999 1969-12-31T23:59:59.999999999Z
+1970-01-01T00:00:00Z -> 0 0 1970-01-01T00:00:00Z
+1970-01-01T00:00:00.000000001Z -> 0 1 1970-01-01T00:00:00.000000001Z
+1970-01-01T00:00:00.1-00:00 -> 0 100000000 1970-01-01T00:00:00.1Z
+1970-01-01T00:00:00.0000000009Z -> 0 0 1970-01-01T00:00:00Z
+1970-01-01T00:00:00.123456789987654321+00:00 -> 0 123456789 1970-01-01T00:00:00.123456789Z
+1970-01-01T00:00:00.0100+23:59 -> -86340 10000000 1969-12-31T00:01:00.01Z
+1969-12-31T23:59:59-23:59 -> 86339 0 1970-01-01T23:58:59Z
+2000-02-29T00:00:00Z -> 951782400 0 2000-02-29T00:00:00Z
+2024-02-29T00:00:00Z -> 1709164800 0 2024-02-29T00:00:00Z
+2024-03-01T01:00:00+01:30 -> 1709249400 0 2024-02-29T23:30:00Z
+ -> refused
+2024 -> refused
+2024-01-01 -> refused
+000-01-01T00:00:00Z -> refused
+10000-01-01T00:00:00Z -> refused
+2024-1-01T00:00:00Z -> refused
+2024-01-1T00:00:00Z -> refused
+2024-00-01T00:00:00Z -> refused
+2024-13-01T00:00:00Z -> refused
+2024-01-00T00:00:00Z -> refused
+2024-01-32T00:00:00Z -> refused
+2024-04-31T00:00:00Z -> refused
+1900-02-29T00:00:00Z -> refused
+2024/01/01T00:00:00Z -> refused
+2024-01-01t00:00:00Z -> refused
+2024-01-01 00:00:00Z -> refused
+2024-01-01T00:00:00z -> refused
+2024-01-01T1:00:00Z -> refused
+2024-01-01T00:1:00Z -> refused
+2024-01-01T00:00:1Z -> refused
+2024-01-01T24:00:00Z -> refused
+2024-01-01T00:60:00Z -> refused
+2024-01-01T23:59:60Z -> refused
+2024-01-01T00:00Z -> refused
+2024-01-01T00-00-00Z -> refused
+2024-01-01T0a:00:00Z -> refused
+2024-01-01T٠٠:00:00Z -> refused
+2024-01-01T00:00:00 -> refused
+2024-01-01T00:00:00.Z -> refused
+2024-01-01T00:00:00,1Z -> refused
+2024-01-01T00:00:00.1234567890xZ -> refused
+2024-01-01T00:00:00Z  -> refused
+2024-01-01T00:00:00Z+01:00 -> refused
+2024-01-01T00:00:00+24:00 -> refused
+2024-01-01T00:00:00-00:60 -> refused
+2024-01-01T00:00:00+0130 -> refused
+2024-01-01T00:00:00+1:00 -> refused
+2024-01-01T00:00:00-00:0 -> refused
+2024-01-01T00:00:00+ -> refused
+2024-01-01T00:00:00-00: -> refused
+2024-01-01T00:00:00-00:00Z -> refused
+2024-01-01T00:00:0001:00 -> refused
+```
+
+<!-- test: clock.timestamp-rfc3339-round-trip -->
+Writing and reading preserve both fields over the UTC calendar range. The limits of signed seconds
+are outside that range.
+
+```maxon
+function show(seconds UnixSeconds)
+	let text = try Timestamp.fromUnixSeconds(seconds).toRfc3339() otherwise "outside"
+	print("{seconds} {text}\n")
+end 'show'
+
+function main() returns ExitCode
+	show(i64.min)
+	show(i64.max)
+	var random = SeededRandom.create(3339)
+	for _ in 0 upto 512 'moments'
+		let seconds = random.between(-62167219200, high: 253402300799) as UnixSeconds
+		let nanos = try random.below(1000000000) as NanosOfSecond otherwise panic("below a second")
+		let moment = Timestamp.create(seconds, nanos: nanos)
+		let text = try moment.toRfc3339() otherwise panic("inside four-digit UTC years")
+		let decoded = try Timestamp.fromRfc3339(text) otherwise panic("invalid output")
+		if decoded != moment then panic("round trip of {moment} through {text} gave {decoded}")
+	end 'moments'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+-9223372036854775808 outside
+9223372036854775807 outside
+```
