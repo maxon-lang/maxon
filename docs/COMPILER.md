@@ -786,11 +786,20 @@ maxon-bin/.maxon/maxon-dev compare --base=<checkout of the base>/maxon-bin/.maxo
 
 A generator writes the program of a seed (`maxon-bin/dev/fuzz`), either to be accepted or with one rule broken, about
 half of each. Both compilers `check` one file of it, and where both accept it, build it with `--emit-ir`. Compared are the exit,
-what each says word for word, with the directories of its library and runtime named alike, and the text of the IR. A
-panic or a passed deadline of either is a difference, even when both do it. A program that both refuse alike, as it was
-written to be, is repaired by taking out what the first message names and compared again, so that the later stages are
-compared too. A difference is reduced for as long as it stays the same one. Answers that are alike and are not what the
-program was written for, a valid program refused or a broken one accepted, are findings as well and are not reduced.
+what each says word for word, standard output and standard error apart, with the directories of its library and runtime
+named alike, and the text of the IR. A panic or a passed deadline of either is a difference, even when both do it, and so
+is a process that a compiler leaves running. While the two agree on whether a program is accepted, a difference in what
+they say ends nothing: a program that both accept is still built, and one that both refuse, as it was written to be, is
+repaired by taking out what the first message names and compared again, so that the later stages are compared too.
+
+A difference is reduced for as long as it stays the same one, and one seed may show several. A difference of the answers is
+known by the two exits, by which of the exit and the streams are apart, and by the words of the first error that only one of
+the two says and its stream, without the names and numbers in them; a difference of the IR is known by the function that holds the first differing line and by what the two
+lines do. Each report ends with the command that prints the seed's program as it was written.
+
+Answers that are not what the program was written for are findings as well and are not reduced: a valid program refused, a
+broken one accepted, and a broken one refused with no code of the rule that it breaks. A program that both still refuse after
+every repair that can be made is counted in the last lines as stopped short, and is no finding.
 
 The generator of ownership and lends (`--generator=ownership`) writes moves, borrows, values that have to be ended,
 branches, loops, returns in the middle and coroutines that are lent what they read and change. Its rules of refusal are
@@ -823,8 +832,8 @@ it rests no rule on the brand of a generic call's result. Its rules of refusal a
 (`maxon-bin/dev/fuzz/compareinterfaces.maxon`).
 
 To add a generator, add a member to `CompareGenerator`
-(`maxon-bin/dev/compare.maxon`) with its library file and the program it draws. A run of about 2,000 seeds takes some
-minutes.
+(`maxon-bin/dev/compare.maxon`) with its library file and the program it draws, and for each rule that it breaks the codes of
+the errors that refuse it. A run of about 2,000 seeds takes some minutes.
 
 ### Tests
 

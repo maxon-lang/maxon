@@ -44,6 +44,24 @@ enum OwnedBreak
 	viewOutlives
 	// readUnset reads a variable that is assigned on one path only.
 	readUnset
+
+	// codes are those of the errors that refuse a program that breaks the rule.
+	function codes() returns StringList
+		return match self 'rule'
+			useGone gives [diag.errUseAfterMove, diag.errPromiseConsumed] as StringList
+			useStaleView or
+			changeHeld or
+			aliasChanged gives [diag.errExclusivity] as StringList
+			useLent gives [diag.errLentToCoroutine, diag.errUseAfterMove] as StringList
+			moveBorrowed gives [diag.errMoveOutOfBorrow] as StringList
+			moveInLoop gives [diag.errUseAfterMove] as StringList
+			leaveDue or
+			endInOneArm gives [diag.errNotDroppable, diag.errTiedPromise, diag.errPromiseDropped] as StringList
+			captureDue gives [diag.errNotDroppable, diag.errPromiseBorrowed] as StringList
+			viewOutlives gives [diag.errBorrowEscapes] as StringList
+			readUnset gives [diag.errUseBeforeInit] as StringList
+		end 'rule'
+	end 'codes'
 end 'OwnedBreak'
 
 enum OwnedKind
@@ -93,6 +111,16 @@ enum OwnedReply
 	nothing
 	db
 end 'OwnedReply'
+
+// repliedLine is the statement that takes the reply that the expression gives.
+function repliedLine(reply OwnedReply, expression String) returns String
+	return match reply 'reply'
+		number or
+		text gives reported(expression)
+		nothing gives expression.clone()
+		db gives "sink({expression})"
+	end 'reply'
+end 'repliedLine'
 
 // OwnedUse is what a statement does with a name.
 enum OwnedUse
@@ -438,12 +466,7 @@ type OwnedWriter implements ComparedWriter
 	end 'pairUse'
 
 	function awaitLine(mutates self, each OwnedName) returns String
-		return match each.reply 'reply'
-			number or
-			text gives reported("{kwAwait} {each.name}")
-			nothing gives "{kwAwait} {each.name}"
-			db gives "sink({kwAwait} {each.name})"
-		end 'reply'
+		return repliedLine(each.reply, expression: "{kwAwait} {each.name}")
 	end 'awaitLine'
 
 	// changeLine is a statement of one line that changes what the name holds or assigns it.
@@ -682,9 +705,11 @@ type OwnedWriter implements ComparedWriter
 	function capturedDue(mutates self, name String)
 		let each = self.named(name)
 		let closure = self.namer.fresh("c")
-		let body = "{kwAwait} {name}" if each.kind == OwnedKind.promise else "{name}.n"
+		let awaits = each.kind == OwnedKind.promise
+		let body = "{kwAwait} {name}" if awaits else "{name}.n"
 		self.put("{kwLet} {closure} = {kwFunction}() {kwGives} {body}")
-		self.put(reported("{closure}()"))
+		let call = "{closure}()"
+		self.put(repliedLine(each.reply, expression: call) if awaits else reported(call))
 	end 'capturedDue'
 
 	function aliased(mutates self, name String)
@@ -704,6 +729,10 @@ type OwnedWriter implements ComparedWriter
 	function rulesMet() returns StringList
 		return self.chances.rules.clone()
 	end 'rulesMet'
+
+	function codesOf(rule String) returns StringList
+		return (try OwnedBreak.fromName(rule) otherwise panic("fuzz: no rule of ownership is named {rule}")).codes()
+	end 'codesOf'
 
 	function takeChance(mutates self, place Count)
 		self.chances.taken = ChanceTaken.at(place)

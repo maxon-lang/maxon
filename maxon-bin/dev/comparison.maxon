@@ -1,46 +1,168 @@
-// What `maxon-dev compare` holds two compilers' answers about one program to: the same exit, the same diagnostics word for
-// word, no panic and no deadline of either, and the same IR of a program that both accept. Answers that are alike are held
-// to what the program was written to be.
+// What `maxon-dev compare` holds two compilers' answers about one program to: the same exit, the same text on each stream,
+// no panic, no deadline and no process left running of either, and the same IR of a program that both accept. Answers that
+// are alike are held to what the program was written to be.
+
+// AnswerStream is a stream that a compiler writes on.
+enum AnswerStream
+	stdout
+	stderr
+end 'AnswerStream'
+
+// Answered is what a compiler that came to an answer exited with and wrote on each stream.
+type Answered
+	export var code as ExitInt
+	export var stdout as String
+	export var stderr as String
+
+	static function make(code ExitInt, consumes stdout String, consumes stderr String) returns Answered
+		return Answered{code: code, stdout: stdout, stderr: stderr}
+	end 'make'
+
+	function accepted() returns bool
+		return self.code == 0
+	end 'accepted'
+
+	function written(stream AnswerStream) returns String
+		return match stream 'stream'
+			stdout gives self.stdout.clone()
+			stderr gives self.stderr.clone()
+		end 'stream'
+	end 'written'
+
+	function shown() returns String
+		return "exit {self.code}\n{streamsShown(self.stdout, stderr: self.stderr)}"
+	end 'shown'
+
+	// diagnostics are the errors that the streams list.
+	function diagnostics() returns diag.ErrorList
+		var all = diag.ErrorList.create(0)
+		for stream in AnswerStream.allCases 'streams'
+			let listed = try diag.errorsSaid(self.written(stream)) otherwise continue 'streams'
+			all.append(listed)
+		end 'streams'
+		return all
+	end 'diagnostics'
+
+	// parts are the diagnostics of each stream, and the whole of a stream that holds no list of them.
+	function parts() returns SaidParts
+		var all = SaidParts.create(0)
+		for stream in AnswerStream.allCases 'streams'
+			let written = self.written(stream)
+			if written.isEmpty() then continue 'streams'
+			if let listed = try diag.errorsSaid(written) 'listed'
+				for e in listed 'errors'
+					all.push(SaidPart.make(stream, text: e.format(), words: "{e.code} {keptWords(e.message)}"))
+				end 'errors'
+			end 'listed' else 'unlisted'
+				all.push(SaidPart.make(stream, text: written.clone(), words: keptWords(written)))
+			end 'unlisted'
+		end 'streams'
+		return all
+	end 'parts'
+end 'Answered'
+
+// keptWords are the words of a message that a smaller program keeps: those of its first line, for the lines after it list
+// what the program holds, with names and numbers taken out.
+function keptWords(message String) returns String
+	let first = (try message.split("\n").get(0) otherwise panic("compare: a text of no line")).clone()
+	return withoutNamesAndNumbers(first)
+end 'keptWords'
+
+// streamsShown is what a compiler wrote, each stream under its name.
+function streamsShown(stdout String, stderr String) returns String
+	var shown = ""
+	if not stdout.isEmpty() then shown = "{AnswerStream.stdout.name}:\n{lineEnded(stdout)}"
+	if not stderr.isEmpty() then shown = "{shown}{AnswerStream.stderr.name}:\n{lineEnded(stderr)}"
+	return shown
+end 'streamsShown'
+
+function lineEnded(text String) returns String
+	if text.endsWith("\n") then return text.clone()
+	return "{text}\n"
+end 'lineEnded'
+
+// SaidPart is one thing that a compiler said on a stream.
+type SaidPart
+	export var stream as AnswerStream
+	export var text as String
+	// words are what a difference in this part is known by.
+	export var words as String
+
+	static function make(stream AnswerStream, consumes text String, consumes words String) returns SaidPart
+		return SaidPart{stream: stream, text: text, words: words}
+	end 'make'
+end 'SaidPart'
+
+typealias SaidParts = Array with SaidPart
+
+// Unsaid says that there is no such part, or that a compiler came to no answer.
+enum Unsaid implements Error
+	unsaid
+end 'Unsaid'
+
+// twinOf is where among the parts the one that says on the same stream what part says stands.
+function twinOf(part SaidPart, among SaidParts) returns Count throws Unsaid
+	for (at, each) in among.enumerated() 'parts'
+		if each.stream == part.stream and each.text == part.text then return at as Count
+	end 'parts'
+	throw Unsaid.unsaid
+end 'twinOf'
+
+// firstApart is the words of the first part that has no twin among others, after a space and its stream, and of parts
+// that all have one it is empty. One part is enough to know a difference by, so a smaller program may drop the others.
+function firstApart(parts SaidParts, others SaidParts) returns String
+	var left = others.clone()
+	for part in parts 'parts'
+		let at = try twinOf(part, among: left) otherwise return " {part.stream.name} {part.words}"
+		_ = try left.remove(at) otherwise panic("compare: a twin past the parts")
+	end 'parts'
+	return ""
+end 'firstApart'
+
+// leftRunningIdentity is that of a compiler that left processes running, whichever they were.
+let leftRunningIdentity = "left a process running"
 
 // CompilerAnswer is what a compiler answered about a program: what it said and exited with, or, where it did not come to an
-// answer, how it broke.
+// answer, how it broke, or that it left processes running, which is a finding whatever it answered.
 union CompilerAnswer
-	answered(code ExitInt, said String)
+	answered(said Answered)
 	broke(report String)
+	leftRunning(report String)
 
 	function accepted() returns bool
 		return match self 'answer'
-			answered(code, _) gives code == 0
-			broke(_) gives false
+			answered(said) gives said.accepted()
+			broke or
+			leftRunning gives false
 		end 'answer'
 	end 'accepted'
+
+	function said() returns Answered throws Unsaid
+		return match self 'answer'
+			answered(said) gives said.clone()
+			broke or
+			leftRunning throws Unsaid.unsaid
+		end 'answer'
+	end 'said'
 
 	// shown is the answer as a difference reports it.
 	function shown() returns String
 		return match self 'answer'
-			answered(code, said) gives "exit {code}\n{said}"
+			answered(said) gives said.shown()
 			broke(report) gives "broke: {report}\n"
+			leftRunning(report) gives "left running: {report}\n"
 		end 'answer'
 	end 'shown'
 
-	// identity is what of the answer a smaller program has to keep: its exit and the codes it names, or how it broke.
+	// identity is what of the answer a smaller program has to keep where the other side's is no answer to hold it beside.
 	function identity() returns String
 		return match self 'answer'
-			answered(code, said) gives "{code}{answeredCodes(said)}"
+			answered(said) gives "{said.code}"
 			broke(report) gives findingIdentity(FindingEvidence.death(WorkerRun.ofExit("", said: report)))
+			leftRunning gives leftRunningIdentity.clone()
 		end 'answer'
 	end 'identity'
 end 'CompilerAnswer'
-
-// answeredCodes are the codes of the errors that said lists, each after a space.
-function answeredCodes(said String) returns String
-	let errs = try diag.errorsSaid(said) otherwise return " ?"
-	var codes = ""
-	for e in errs 'errors'
-		codes = "{codes} {e.code}"
-	end 'errors'
-	return codes
-end 'answeredCodes'
 
 // Difference is what the two compilers' answers differ by.
 type Difference
@@ -53,48 +175,91 @@ type Difference
 	end 'make'
 end 'Difference'
 
+typealias Differences = Array with Difference
+
 // Same says that the two answers are one.
 enum Same implements Error
 	same
 end 'Same'
 
-// answerDifference is how the answers differ. An answer of a compiler that broke differs from every answer, its own twin too.
+// answerDifference is how the answers differ. An answer of a compiler that broke, or that left processes running, differs
+// from every answer, its own twin too. Two answers are known by what is apart in them, by their exits and by what only one
+// of them says, so that a smaller program may drop what both say.
 function answerDifference(base CompilerAnswer, other CompilerAnswer) returns Difference throws Same
-	let same = match base 'base'
-		broke(_) gives false
-		answered(code, said) gives match other 'other'
-			broke(_) gives false
-			answered(otherCode, otherSaid) gives code == otherCode and said == otherSaid
-		end 'other'
-	end 'base'
-	if same then throw Same.same
-	return Difference.make("answers {base.identity()} / {other.identity()}", shown: "base: {base.shown()}other: {other.shown()}")
+	let shown = "base: {base.shown()}other: {other.shown()}"
+	let first = try base.said() otherwise return Difference.make("answers {base.identity()} / {other.identity()}", shown: shown.clone())
+	let second = try other.said() otherwise return Difference.make("answers {base.identity()} / {other.identity()}", shown: shown.clone())
+	var apart = ast.StringList.create(0)
+	if first.code != second.code then apart.push("the exit code")
+	var streams = ast.StringList.create(0)
+	for stream in AnswerStream.allCases 'streams'
+		if first.written(stream) != second.written(stream) then streams.push(stream.name)
+	end 'streams'
+	apart.append(streams)
+	if apart.isEmpty() then throw Same.same
+	let firstParts = first.parts()
+	let secondParts = second.parts()
+	let onlyFirst = firstApart(firstParts, others: secondParts)
+	let onlySecond = firstApart(secondParts, others: firstParts)
+	let named = apart.joined(separator: ", ")
+	return Difference.make("answers {first.code}{onlyFirst} / {second.code}{onlySecond}, apart in {named}", shown: "they differ in {named}\n{shown}")
 end 'answerDifference'
 
-// Expected is what a generator wrote a program to be.
+// Parted says that the two compilers do not both accept the program or both refuse it.
+enum Parted implements Error
+	parted
+end 'Parted'
+
+// agreedAnswer is base's answer where both came to one and agree on whether the program is accepted.
+function agreedAnswer(base CompilerAnswer, other CompilerAnswer) returns Answered throws Parted
+	let first = try base.said() otherwise throw Parted.parted
+	let second = try other.said() otherwise throw Parted.parted
+	if first.accepted() != second.accepted() then throw Parted.parted
+	return first
+end 'agreedAnswer'
+
+// Expected is what a generator wrote a program to be: accepted, or refused by one of the codes of the rule it breaks.
 union Expected
 	accepted
-	refused(rule String)
+	refused(rule String, codes dev.fuzz.StringList)
 
 	function breaksARule() returns bool
 		return match self 'expected'
 			accepted gives false
-			refused(_) gives true
+			refused(_, _) gives true
 		end 'expected'
 	end 'breaksARule'
+
+	// refusesBy says whether the code is one of the rule that the program breaks.
+	function refusesBy(code String) returns bool
+		return match self 'expected'
+			accepted gives false
+			refused(_, codes) gives codes.contains(code)
+		end 'expected'
+	end 'refusesBy'
 
 	function writtenAs() returns String
 		return match self 'expected'
 			accepted gives "written to be accepted"
-			refused(rule) gives "written to break {rule}"
+			refused(rule, codes) gives "written to break {rule}, which {codes.joined(separator: " or ")} refuses"
 		end 'expected'
 	end 'writtenAs'
 end 'Expected'
+
+// errorCodes are the codes of the errors, by which a refusal is held to the rule that a program breaks.
+function errorCodes(errs diag.ErrorList) returns ast.StringList
+	var codes = ast.StringList.create(0)
+	for each in errs 'errors'
+		codes.push(each.code.clone())
+	end 'errors'
+	return codes
+end 'errorCodes'
 
 // Misjudgement is an answer of both compilers that is not what the program was written for.
 enum Misjudgement
 	validRefused = "valid and refused"
 	brokenAccepted = "broken and accepted"
+	refusedOtherwise = "broken and refused for another rule"
 end 'Misjudgement'
 
 // Met says that the answer is the one the program was written for.
@@ -102,13 +267,21 @@ enum Met implements Error
 	met
 end 'Met'
 
-// misjudgement is what is wrong with accepting, or with refusing, a program that was written to be expected.
-function misjudgement(expected Expected, accepts bool) returns Misjudgement throws Met
-	if accepts != expected.breaksARule() then throw Met.met
-	return Misjudgement.brokenAccepted if accepts else Misjudgement.validRefused
+// misjudgement is what is wrong with accepting, or with refusing by the codes, a program that was written to be expected.
+function misjudgement(expected Expected, accepts bool, codes ast.StringList) returns Misjudgement throws Met
+	if accepts 'accepting'
+		if expected.breaksARule() then return Misjudgement.brokenAccepted
+		throw Met.met
+	end 'accepting'
+	if not expected.breaksARule() then return Misjudgement.validRefused
+	for code in codes 'codes'
+		if expected.refusesBy(code) then throw Met.met
+	end 'codes'
+	return Misjudgement.refusedOtherwise
 end 'misjudgement'
 
-// irDifference is the first line at which the two IR texts differ, below the last line of each that begins no indented one.
+// irDifference is the first line at which the two IR texts differ. It is known by the function that holds it and by the kind
+// of the line on each side, which hold no number that a smaller program would change.
 function irDifference(base String, other String) returns Difference throws Same
 	if base == other then throw Same.same
 	let baseLines = base.split("\n")
@@ -117,12 +290,46 @@ function irDifference(base String, other String) returns Difference throws Same
 	var at = 0 as Count
 	while at < baseLines.count() and at < otherLines.count() 'common'
 		let line = baseLines.get(at)
-		let there = otherLines.get(at)
-		if line != there then break 'common'
-		if not line.isEmpty() and not line.startsWith(" ") and not line.startsWith("\t") then heading = line.clone()
+		if line != otherLines.get(at) then break 'common'
+		if line.startsWith(irFunctionOpening) then heading = line.clone()
 		at = at + 1
 	end 'common'
-	let first = try baseLines.get(at) otherwise "(the end)"
-	let second = try otherLines.get(at) otherwise "(the end)"
-	return Difference.make("ir", shown: "the IR differs at line {at + 1 as Count}, in {heading}\nbase:  {first}\nother: {second}\n")
+	let first = try baseLines.get(at) otherwise irEnd
+	let second = try otherLines.get(at) otherwise irEnd
+	// A line that begins a function belongs to none before it.
+	if first.startsWith(irFunctionOpening) or second.startsWith(irFunctionOpening) then heading = ""
+	let place = "" if heading.isEmpty() else " in {irFunctionName(heading)}"
+	let shownIn = "" if heading.isEmpty() else ", in {heading}"
+	return Difference.make("ir{place}: {irLineKind(first)} / {irLineKind(second)}", shown: "the IR differs at line {at + 1 as Count}{shownIn}\nbase:  {first}\nother: {second}\n")
 end 'irDifference'
+
+// irEnd stands for the line of a text that has no more.
+let irEnd = "(the end)"
+
+let irFunctionOpening = "function "
+
+let irParamsMark = " params "
+
+// irResultMark stands between the register that a line of an instruction sets and its operation.
+let irResultMark = " = "
+
+// irFunctionName is the name in the line that begins a function of the IR.
+function irFunctionName(line String) returns String
+	let named = (try line.cutPrefix(irFunctionOpening) otherwise panic("compare: the line of no function")).clone()
+	return (try named.split(irParamsMark).get(0) otherwise panic("compare: a text of no line")).clone()
+end 'irFunctionName'
+
+// irLineKind is what a line of the IR is: the operation of an instruction, without its result and its operands.
+function irLineKind(line String) returns String
+	if line == irEnd then return "the end"
+	if line.isEmpty() then return "the end of the function"
+	if line.startsWith(irFunctionOpening) then return "{irFunctionOpening}{irFunctionName(line)}"
+	if not line.startsWith(" ") then return "a block"
+	var text = line.trim().clone()
+	if text.startsWith("%") 'result'
+		let halves = text.split(irResultMark)
+		if halves.count() > 1 then text = halves.get(1).clone()
+	end 'result'
+	let spaced = (try text.split(" ").get(0) otherwise panic("compare: a text of no word")).clone()
+	return (try spaced.split("(").get(0) otherwise panic("compare: a text of no word")).clone()
+end 'irLineKind'

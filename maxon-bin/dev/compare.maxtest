@@ -1,12 +1,39 @@
+// comparedError is the line of the diagnostic of the code at the line, saying the message.
+function comparedError(code String, line Count, message String = "use of moved value 's'") returns String
+	return "error {code}: main.maxon:{line}:9: {message}\n"
+end 'comparedError'
+
+// comparedSaid is an answer that exits with the code and writes the text on standard error.
+function comparedSaid(code ExitInt, stderr String) returns CompilerAnswer
+	return CompilerAnswer.answered(Answered.make(code, stdout: "", stderr: stderr.clone()))
+end 'comparedSaid'
+
 // comparedRefusal is an answer that refuses a program with the diagnostic of the code at the line.
 function comparedRefusal(code String, line Count) returns CompilerAnswer
-	return CompilerAnswer.answered(1, said: "error {code}: main.maxon:{line}:9: use of moved value 's'\n")
+	return comparedSaid(1, stderr: comparedError(code, line: line))
 end 'comparedRefusal'
 
+function differenceOf(base CompilerAnswer, other CompilerAnswer) returns Difference
+	return try answerDifference(base, other: other) otherwise panic("compare: the two answers are read as one")
+end 'differenceOf'
+
 function requireDifference(base CompilerAnswer, other CompilerAnswer, identity String) throws TestFailure
-	let difference = try answerDifference(base, other: other) otherwise panic("compare: the two answers are read as one")
-	try Expect.equal(difference.identity, expected: identity)
+	try Expect.equal(differenceOf(base, other: other).identity, expected: identity)
 end 'requireDifference'
+
+// ranAs is the answer that a made run of a compiler is read as.
+function ranAs(consumes run driver.ExecutableRun) returns CompilerAnswer
+	let compiler = ComparedCompiler.make("maxon", home: ast.Home.none())
+	return try answerOfRun(run, compiler: compiler) otherwise panic("compare: a made run is read as no answer")
+end 'ranAs'
+
+function madeOutput(code ExitInt, stdout String, stderr String) returns driver.ProgramOutput
+	return driver.ProgramOutput.make(TerminationStatus.exited(code), stdout: stdout.clone(), stderr: stderr.clone())
+end 'madeOutput'
+
+function leftAsleep(code ExitInt, stderr String) returns CompilerAnswer
+	return ranAs(driver.ExecutableRun.leftRunning(madeOutput(code, stdout: "", stderr: stderr), running: ["71 sleep"] as ast.StringList))
+end 'leftAsleep'
 
 test 'answers that say the same are no difference'
 	if let difference = try answerDifference(comparedRefusal("E3102", line: 8), other: comparedRefusal("E3102", line: 8)) 'alike'
@@ -15,38 +42,121 @@ test 'answers that say the same are no difference'
 end 'answers that say the same are no difference'
 
 test 'answers differ by a word of a diagnostic, by the exit, or because a compiler broke, its twin too'
-	try requireDifference(comparedRefusal("E3102", line: 8), other: comparedRefusal("E3102", line: 9), identity: "answers 1 E3102 / 1 E3102")
-	try requireDifference(comparedRefusal("E3102", line: 8), other: CompilerAnswer.answered(0, said: ""), identity: "answers 1 E3102 / 0")
+	let moved = "stderr E3102 use of moved value _"
+	try requireDifference(comparedRefusal("E3102", line: 8), other: comparedRefusal("E3102", line: 9), identity: "answers 1 {moved} / 1 {moved}, apart in stderr")
+	try requireDifference(comparedRefusal("E3102", line: 8), other: comparedSaid(0, stderr: ""), identity: "answers 1 {moved} / 0, apart in the exit code, stderr")
 	let died = CompilerAnswer.broke("signal 11\n")
 	try requireDifference(died.clone(), other: died.clone(), identity: "answers {died.identity()} / {died.identity()}")
 end 'answers differ by a word of a diagnostic, by the exit, or because a compiler broke, its twin too'
 
+test 'a text that moves from one stream to the other is a difference, which says the streams'
+	let said = comparedError("E3102", line: 8)
+	let base = ranAs(driver.ExecutableRun.ran(madeOutput(1, stdout: "", stderr: said)))
+	let other = ranAs(driver.ExecutableRun.ran(madeOutput(1, stdout: said, stderr: "")))
+	let difference = differenceOf(base, other: other)
+	try Expect.equal(difference.identity, expected: "answers 1 stderr E3102 use of moved value _ / 1 stdout E3102 use of moved value _, apart in stdout, stderr")
+	try Expect.equal(difference.shown, expected: "they differ in stdout, stderr\nbase: exit 1\nstderr:\n{said}other: exit 1\nstdout:\n{said}")
+end 'a text that moves from one stream to the other is a difference, which says the streams'
+
+test 'a compiler that leaves a process running is a finding, where both do it too'
+	let left = leftAsleep(0, stderr: "")
+	try Expect.equal(left.accepted(), expected: false)
+	try requireDifference(left.clone(), other: left.clone(), identity: "answers left a process running / left a process running")
+	let both = leftAsleep(70, stderr: "panic at fold.maxon:12: no such block\n")
+	let difference = differenceOf(both, other: comparedSaid(0, stderr: ""))
+	if not difference.identity.startsWith("answers panic at fold.maxon:12:") then try Expect.fail("the panic is not what the finding is known by: {difference.identity}")
+	if not difference.shown.contains("71 sleep") then try Expect.fail("the process that was left is not named: {difference.shown}")
+end 'a compiler that leaves a process running is a finding, where both do it too'
+
+test 'a difference of words is known by the words that differ, without their names and places'
+	let first = differenceOf(comparedSaid(1, stderr: comparedError("E3005", line: 3, message: "cannot add 'a' to 'b'")), other: comparedSaid(0, stderr: ""))
+	let renamed = differenceOf(comparedSaid(1, stderr: comparedError("E3005", line: 7, message: "cannot add 'c' to 'd'")), other: comparedSaid(0, stderr: ""))
+	let elsewhere = differenceOf(comparedSaid(1, stderr: comparedError("E3005", line: 3, message: "cannot compare 'a' to 'b'")), other: comparedSaid(0, stderr: ""))
+	try Expect.equal(renamed.identity, expected: first.identity)
+	if elsewhere.identity == first.identity then try Expect.fail("two refusals of different words are one difference: {first.identity}")
+	let shared = comparedError("E3102", line: 2)
+	let beside = differenceOf(comparedSaid(1, stderr: "{shared}{comparedError("E3005", line: 3, message: "one")}"), other: comparedSaid(1, stderr: "{shared}{comparedError("E3005", line: 3, message: "two")}"))
+	try Expect.equal(beside.identity, expected: "answers 1 stderr E3005 one / 1 stderr E3005 two, apart in stderr")
+	let more = differenceOf(comparedSaid(1, stderr: "{comparedError("E3005", line: 3, message: "one")}{comparedError("E3005", line: 4, message: "three")}"), other: comparedSaid(1, stderr: comparedError("E3005", line: 3, message: "two")))
+	try Expect.equal(more.identity, expected: beside.identity)
+end 'a difference of words is known by the words that differ, without their names and places'
+
+test 'a difference of words ends nothing where both compilers accept the program or both refuse it'
+	var found = Differences.create(0)
+	let warned = stageCourse(comparedSaid(0, stderr: comparedError("W3001", line: 1)), other: comparedSaid(0, stderr: ""), found: found)
+	try Expect.equal(warned.goesOn(), expected: true)
+	try Expect.equal(found.count(), expected: 1)
+	match stageCourse(comparedRefusal("E3102", line: 8), other: comparedRefusal("E3005", line: 8), found: found) 'refused'
+		refused(answer) then try Expect.equal(errorCodes(answer.diagnostics()).joined(separator: " "), expected: "E3102")
+		accepted or
+		parted or
+		unrunnable then try Expect.fail("two refusals are not repaired")
+	end 'refused'
+	try Expect.equal(found.count(), expected: 2)
+	match stageCourse(comparedRefusal("E3102", line: 8), other: comparedSaid(0, stderr: ""), found: found) 'parted'
+		parted then try Expect.equal(found.count(), expected: 3)
+		accepted or
+		refused or
+		unrunnable then try Expect.fail("a program that only one compiler accepts is taken further")
+	end 'parted'
+end 'a difference of words ends nothing where both compilers accept the program or both refuse it'
+
 test 'an answer that both give is a finding where it is not the one the program was written for'
 	let lawful = Expected.accepted
-	let unlawful = Expected.refused("leaveDue")
-	let refused = try misjudgement(lawful, accepts: false) otherwise panic("compare: a valid program that is refused is taken for met")
+	let unlawful = Expected.refused("useGone", codes: ["E3102", "E3142"] as dev.fuzz.StringList)
+	let none = ast.StringList.create(0)
+	let refused = try misjudgement(lawful, accepts: false, codes: ["E3102"] as ast.StringList) otherwise panic("compare: a valid program that is refused is taken for met")
 	try Expect.equal(refused.rawValue, expected: "valid and refused")
-	let accepted = try misjudgement(unlawful, accepts: true) otherwise panic("compare: a broken program that is accepted is taken for met")
+	let accepted = try misjudgement(unlawful, accepts: true, codes: none) otherwise panic("compare: a broken program that is accepted is taken for met")
 	try Expect.equal(accepted.rawValue, expected: "broken and accepted")
-	if let wrong = try misjudgement(lawful, accepts: true) 'accepted'
+	let another = try misjudgement(unlawful, accepts: false, codes: ["E3005"] as ast.StringList) otherwise panic("compare: a refusal for another rule is taken for met")
+	try Expect.equal(another.rawValue, expected: "broken and refused for another rule")
+	if let wrong = try misjudgement(lawful, accepts: true, codes: none) 'accepted'
 		try Expect.fail("a valid program that is accepted is {wrong.rawValue}")
 	end 'accepted'
-	if let wrong = try misjudgement(unlawful, accepts: false) 'refused'
-		try Expect.fail("a broken program that is refused is {wrong.rawValue}")
+	if let wrong = try misjudgement(unlawful, accepts: false, codes: ["E3005", "E3142"] as ast.StringList) 'refused'
+		try Expect.fail("a program refused by a code of its rule is {wrong.rawValue}")
 	end 'refused'
 end 'an answer that both give is a finding where it is not the one the program was written for'
 
-test 'the difference of two texts of IR is their first line apart, in the function that holds it'
-	let base = "func @f0\n  b0:\n    add\nfunc @main\n"
+test 'the difference of two texts of IR is their first line apart, known by its function and the kinds of the lines'
+	let base = "function f0 params 0\nb0:\n  %1 = add %2, %3\n\nfunction main params 0\n"
 	if let difference = try irDifference(base, other: base) 'alike'
 		try Expect.fail("one text differs from itself: {difference.shown}")
 	end 'alike'
-	let changed = try irDifference(base, other: "func @f0\n  b0:\n    sub\nfunc @main\n") otherwise panic("compare: two texts of IR are read as one")
-	try Expect.equal(changed.identity, expected: "ir")
-	try Expect.equal(changed.shown, expected: "the IR differs at line 3, in func @f0\nbase:      add\nother:     sub\n")
-	let longer = try irDifference("func @f0", other: "func @f0\nfunc @main") otherwise panic("compare: a text and a longer one are read as one")
-	try Expect.equal(longer.shown, expected: "the IR differs at line 2, in func @f0\nbase:  (the end)\nother: func @main\n")
-end 'the difference of two texts of IR is their first line apart, in the function that holds it'
+	let changed = try irDifference(base, other: "function f0 params 0\nb0:\n  %1 = sub %2, %3\n\nfunction main params 0\n") otherwise panic("compare: two texts of IR are read as one")
+	try Expect.equal(changed.identity, expected: "ir in f0: add / sub")
+	try Expect.equal(changed.shown, expected: "the IR differs at line 3, in function f0 params 0\nbase:    %1 = add %2, %3\nother:   %1 = sub %2, %3\n")
+	let smaller = try irDifference("function f0 params 1\nb0:\n  %7 = add %8, %9\n", other: "function f0 params 1\nb0:\n  %7 = sub %8, %9\n") otherwise panic("compare: two smaller texts of IR are read as one")
+	try Expect.equal(smaller.identity, expected: changed.identity)
+	let elsewhere = try irDifference("function f1 params 0\nb0:\n  %1 = add %2, %3\n", other: "function f1 params 0\nb0:\n  %1 = sub %2, %3\n") otherwise panic("compare: two texts of another function are read as one")
+	try Expect.equal(elsewhere.identity, expected: "ir in f1: add / sub")
+	let longer = try irDifference("function f0 params 0", other: "function f0 params 0\nfunction main params 0") otherwise panic("compare: a text and a longer one are read as one")
+	try Expect.equal(longer.identity, expected: "ir: the end / function main")
+	try Expect.equal(longer.shown, expected: "the IR differs at line 2\nbase:  (the end)\nother: function main params 0\n")
+	let dropped = try irDifference("function f0 params 0\nb0:\n  drop %1\n\n", other: "function f0 params 0\nb0:\n\n") otherwise panic("compare: a text and one without an instruction are read as one")
+	try Expect.equal(dropped.identity, expected: "ir in f0: drop / the end of the function")
+end 'the difference of two texts of IR is their first line apart, known by its function and the kinds of the lines'
+
+test 'a finding ends with the command that writes the program of its seed as it was first compared'
+	let seed = ComparedSeed.begun(5, generator: CompareGenerator.ranges, expected: Expected.accepted)
+	let report = findingText(seed, what: "ir in f0: add / sub", shown: "shown\n", source: "reduced")
+	try Expect.equal(report, expected: "compare: seed 5, ranges: ir in f0: add / sub\nshown\nprogram:\nreduced\nas written: maxon-dev compare --generator=ranges --seed=5 --dump\n")
+	let options = try readCompareOptions(["compare", "--generator=ranges", "--seed=5", "--dump"] as StringArray) otherwise panic("compare: the command of a report is refused")
+	try Expect.equal(options.first, expected: 5)
+	try Expect.equal(options.generatorOf(options.first).name, expected: "ranges")
+end 'a finding ends with the command that writes the program of its seed as it was first compared'
+
+test 'the last lines count the programs that stayed refused after every repair'
+	var tally = CompareTally.new(CompareGenerator.ownership)
+	var seed = ComparedSeed.begun(1, generator: CompareGenerator.ownership, expected: Expected.accepted)
+	seed.refused = true
+	tally.count(seed)
+	seed.ending = SeedEnding.reachedIr
+	tally.count(seed)
+	try Expect.equal(tally.line(), expected: "compare: ownership: 2 compared, 0 written with a rule broken, 2 refused, 1 reached the IR; 0 differ, 0 valid and refused, 0 broken and accepted, 0 broken and refused for another rule; 1 stopped short\n")
+	try Expect.equal(tally.findings(), expected: 0)
+end 'the last lines count the programs that stayed refused after every repair'
 
 // requireRefusedFlag requires that the command does not take the flags.
 function requireRefusedFlag(flags StringArray) throws TestFailure
