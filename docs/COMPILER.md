@@ -6815,9 +6815,12 @@ what a later pass such as reference counting or an optimization changes.
     ahead of an edge, the last to begin has to be the one that the edge passes (`HandOver.holdArm`). An arm that begins on a way
     beside that of another and comes back to it cuts the join there, as it touches the outermost place that any arm of its join is made in
     (`HandOver.findHomes`).
+  - **Each arm names the place itself** in front of its first write, where that is an area of the frame, or the function's own, whose
+    address is made behind the branch (`HandOver.placeAt`), as do the copy of a kept arm and what reads the value behind the join before that
+    address is made. So none of them stands between a comparison and its branch, which would no longer be one instruction, or lives across it.
   - **What the arms of a join write for it does not cut that join** for a source that is made before it and copied behind it (`Ways.passArms`),
     since the two are held against each other as two sources are, and two arms as above. Against another source the join counts from where its
-    first arm begins, or its ways part, and that is where a place made behind it has its address made ahead.
+    first arm begins, or its ways part.
 
   The join's parameter goes with the copy, and what the edges passed it (`Editor.dropParam`).
 
