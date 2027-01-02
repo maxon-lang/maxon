@@ -345,8 +345,18 @@ test 'a chain whose cases or arms are one past what is scanned lowers as one at 
 	LimitChain.lowered(18, arms: 17, repeats: false).expectPaths()
 end 'a chain whose cases or arms are one past what is scanned lowers as one at the limit does'
 
+// addOnEdges adds the statements of onTrue and onFalse to f's debug list, each on one edge of block's branch alone.
+function addOnEdges(mutates f ir.IrFunction, block ir.BlockID, onTrue Count, onFalse Count)
+	for (number, slot) in [(onTrue, ir.trueSlot), (onFalse, ir.falseSlot)] 'edge'
+		var alone = ir.DebugEntry.statement(statementSpan(number), block: ir.blockIndex(block), offset: 1)
+		alone.edge = slot
+		ir.pushDebug(f, entry: alone)
+	end 'edge'
+end 'addOnEdges'
+
 // The statements of a chain's tests stand together at each way out of it, but where a local of a test, or a statement on one edge of
-// one, stands between: what each way passes is in the order that the tests ran.
+// one, stands between: what each way passes is in the order that the tests ran. What is on the edges of test 3 is ahead of its statement in
+// the debug list, as where a pass adds a statement to a block behind them, and happens after it all the same.
 test 'a way out of a chain passes the statements of its tests and what stands between them in their order'
 	var p = ir.irProject()
 	var b = ir.BpFn.ofTwoWords(p)
@@ -361,14 +371,9 @@ test 'a way out of a chain passes the statements of its tests and what stands be
 		b.b.terminate(arm, t: ir.newRet(sum))
 		let key = b.konst(test, value: limitKey(i))
 		if i == 4 then _ = b.holdsNamed("between", r: key, block: test, offset: 1)
+		if i == 3 then addOnEdges(b.b.f, block: test, onTrue: 23, onFalse: 24)
 		ir.pushDebug(b.b.f, entry: ir.DebugEntry.statement(statementSpan(i), block: ir.blockIndex(test), offset: 1))
-		if i == 6 'edges'
-			for (number, slot) in [(20 as Count, ir.trueSlot), (21 as Count, ir.falseSlot)] 'edge'
-				var alone = ir.DebugEntry.statement(statementSpan(number), block: ir.blockIndex(test), offset: 1)
-				alone.edge = slot
-				ir.pushDebug(b.b.f, entry: alone)
-			end 'edge'
-		end 'edges'
+		if i == 6 then addOnEdges(b.b.f, block: test, onTrue: 20, onFalse: 21)
 		b.branchOn(test, op: ir.CmpOp.cmpEq, left: input, right: key, ifTrue: arm, ifFalse: next)
 		test = next
 	end 'tests'
@@ -391,7 +396,7 @@ test 'a way out of a chain passes the statements of its tests and what stands be
 		if entry.marksStatements() then said = statementsOf(f, i: i).joined(separator: ",")
 		table.setItemAt(passed, at: arm, value: "{table.itemAt(passed, at: arm)}{said} ")
 	end 'entries'
-	for (arm, want) in [(0 as Count, ""), (1 as Count, "2 "), (2 as Count, "2,3 "), (3 as Count, "2,3,4 "), (4 as Count, "2,3,4 end 5 "), (6 as Count, "2,3,4 end 5,6,7 21 "), (8 as Count, "2,3,4 end 5,6,7,22,8,9 ")] 'arms'
+	for (arm, want) in [(0 as Count, ""), (1 as Count, "2 "), (2 as Count, "2,3 "), (3 as Count, "2,3,4 24 "), (4 as Count, "2,3,4,25 end 5 "), (6 as Count, "2,3,4,25 end 5,6,7 21 "), (8 as Count, "2,3,4,25 end 5,6,7,22,8,9 ")] 'arms'
 		table.assertEqStr(table.itemAt(passed, at: arm), expected: want, label: "what the way to arm {arm} passes")
 	end 'arms'
 end 'a way out of a chain passes the statements of its tests and what stands between them in their order'

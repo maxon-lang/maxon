@@ -578,6 +578,50 @@ The four earliest rows predate the automated log; their numbers are reconstructe
 git, so they are accurate but were not written by the tool. They also predate the exponent table,
 which is why it starts empty.
 
+**2027-01-02 — A FUNCTION OF MANY JOINS IS BUILT IN TIME THAT GROWS WITH ITS LENGTH (#1273).** Processor time of the phase named, in ms, one thread,
+each change beside the compiler from just before it. The rows were taken on different machines and days, so only the two sides of one row
+compare. Each program is one function with N times the shape.
+
+| shape | phase | before, 1,000 / 2,000 / 4,000 | after |
+|---|---|---:|---:|
+| two tests of one condition, one variable | `encoding` | 646 / 3,234 / 14,879 | 22 / 47 / 106 |
+| the same | `threading` | 71 / 391 / 1,584 | 10 / 23 / 46 |
+| a long else-if chain | `lowering` | - / - / 94 | - / - / 16 |
+| a loop in every arm of a chain | `unrolling` | - / 840 / 3,700 | - / 1.3 / 2.8 |
+| a loop in every arm | `verify` | 34 / 73 / 149 | 27 / 55 / 115 |
+| a return in every arm | `bodies` | - / - / 191 | - / - / 17 |
+| a return in every arm | `lowering` | 9.8 / 31.2 / 100.3 | 5.3 / 11.2 / 22.8 |
+| a return in every arm | `switches` | 3 / 10.7 / 36 | 1.9 / 4.3 / 9.2 |
+| N variables live across N joins | `ssa` | 19.9 / 63.3 / 258.0 | 5.5 / 11.3 / 24.5 |
+| a variable of short life in every arm | `ssa` | 4.0 / 9.0 / 18.4 | 4.0 / 8.6 / 19.5 |
+| N loops under one borrowed element | `emit` | 532 / 1,353 / 3,562 | 393 / 909 / 2,029 |
+| N errors E3944 | `verify` | 354 / 1,453 / 6,837 | 48 / 115 / 319 |
+| N errors E3005 | `bodies` | 223 / 815 / 3,455 | 14 / 28 / 57 |
+
+Two shapes wrote debug info that grew with the square or the cube:
+
+| shape | | before | after |
+|---|---|---:|---:|
+| a chain on sparse values, 500 / 1,000 arms | sidecar, MB | 6.94 / 25.2 | 0.94 / 1.10 |
+| | `emit`, ms | 394 / 1,903 | 18 / 41 |
+| the same with a `let` between the tests, 200 / 400 / 800 | sidecar, MB | 12.9 / 90.2 / 686 | 2.6 / 8.2 / 30.5 |
+| | `emit`, ms | 251 / 1,957 / 23,617 | 105 / 585 / 2,905 |
+
+- **One cause in most rows: a list of the whole function gone over once for each thing in it**, the equal words of a name, the scopes open at a
+  return, the cases of a switch, the parents of an expression, the locals of a state. Each has an index now that the writes keep, or a walk that
+  starts where the answer is.
+- **`ssa` has no one walk that is short in both of its rows.** The segments where a slot is live are N for a long life, and the joins of its
+  unpruned frontier are N for a short life deep in a chain. The two walks take turns at a budget that doubles, so a slot costs about the
+  lesser. 99.4% of the slots of a self compile end within the first budget, in the walk they always had.
+- **A way out of a lowered chain says which statements it passed as a window of one list**, in place of a copy of each.
+- **Still square:** a slot long in both ways; a nest of scopes that all hold something, at each exit; a state of the checker that knows something of all N
+  locals, at N / 32; and for a chain with a `let` between its tests the places and the records of the locals, which need another format of the sidecar.
+- **The self compile did not pay for the changes up to the fixes of errors:** -0.1% instructions with `--verify-ir`, medians of three.
+- **Three faults of the debug info came out on the way:** a name kept its old value behind a threaded join that changed it, twice, and the places of a
+  statement took cubic time on a sparse chain, 22.4 s at 1,000 arms.
+- **One change here made main red** (bb2549a4, mended by 5ea1bb84): an empty window kept a start that depended on how many workers had
+  written the unit, so the build cache's entries were not reproducible.
+
 **2026-12-29 — `maxon profile run` HAS THE PROGRAM TAKE ITS OWN SAMPLES (#740).** Release 0.7.0, which looked at the program from
 outside, beside the change. x64-linux, kernel 6.18 with 250 ticks a second, 4 processors that other builds shared; each program compiled by
 the compiler that profiles it, at that compiler's default rate (1000 samples a second for 0.7.0, 100 for the change).

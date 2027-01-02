@@ -164,16 +164,88 @@ function passedChain(mutates p ast.Project, count Count, each bool, mixed bool) 
 	for i in 0 upto count 'chain'
 		if mixed and i mod 3 == 1 then table.setItemAt(f.spans, at: table.predecessor(f.blockAt(i).endAt), value: table.itemAt(f.chained, at: i / 2))
 		ir.holdIn(f, binding: kept, r: param, block: i, offset: 0)
-		if each 'apart'
-			for j in 0 to i 'passed'
-				f.debug.push(ir.DebugEntry.statement(table.itemAt(f.chained, at: j), block: i, offset: 0))
-			end 'passed'
-		end 'apart' else 'together'
-			f.debug.push(ir.DebugEntry.chainedStatements(0, count: table.successor(i), block: i, offset: 0))
-		end 'together'
+		anchorPassed(f, count: table.successor(i), block: i, each: each)
 	end 'chain'
 	return harvested(p, f: f, symbol: "passed")
 end 'passedChain'
+
+// anchorPassed anchors at the start of block the first count of f's chained statements, as one entry of them or, with each, as an entry of
+// each.
+function anchorPassed(mutates f ir.IrFunction, count Count, block Count, each bool)
+	if not each 'together'
+		f.debug.push(ir.DebugEntry.chainedStatements(0, count: count, block: block, offset: 0))
+		return
+	end 'together'
+	for j in 0 upto count 'passed'
+		f.debug.push(ir.DebugEntry.statement(table.itemAt(f.chained, at: j), block: block, offset: 0))
+	end 'passed'
+end 'anchorPassed'
+
+// codeBehindWindow is a selector that has harvested a function of three blocks in turn, of which the last is anchored in by four statements
+// of a chain, and the second holds the code of the third of them.
+function codeBehindWindow(mutates p ast.Project, each bool) returns Selector
+	(var f, _, _) = addingChain(p, name: "behind", count: 3, codeLine: 1)
+	for delta in [2 as diag.U32, 3, 4, 5] 'statements'
+		f.chained.push(ir.ownSpan(f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: delta))
+	end 'statements'
+	table.setItemAt(f.spans, at: table.predecessor(f.blockAt(1).endAt), value: table.itemAt(f.chained, at: 2))
+	anchorPassed(f, count: 4, block: 2, each: each)
+	return harvested(p, f: f, symbol: "behind")
+end 'codeBehindWindow'
+
+// A pass may lay a statement's code ahead of where the chain passes the statement.
+test 'a statement of a window whose code comes before the window has no place at it'
+	var p = ir.irProject()
+	let together = codeBehindWindow(p, each: false)
+	var q = ir.irProject()
+	table.assertEqStr(statementPlacesText(together.u), expected: statementPlacesText(codeBehindWindow(q, each: true).u), label: "the places of a window behind code of its statement")
+	if statementPlacesText(together.u).contains(" {ir.movedSpan(ir.spanAtOrigin(0, delta: 4), base: 0)} ") then panic("the statement whose code ran has a place: {statementPlacesText(together.u)}")
+end 'a statement of a window whose code comes before the window has no place at it'
+
+// sharedLineBytes is the length of each line of the text of sharedLine, its newline with it.
+let sharedLineBytes = 10
+
+typealias SharedLine = int(1 to 4)
+
+typealias SharedLines = Array with SharedLine
+
+// sharedLine is a selector that has harvested a function whose text has lines, and two of whose statements start on line 1 of them: the
+// first behind a call that runs straight into a join, where no address tells one way from the other, and the second in a window at the
+// join, of a statement on each of lines.
+function sharedLine(mutates p ast.Project, lines SharedLines, each bool) returns Selector
+	let text = "statement\nstatement\nstatement\nstatement\nstatement\n"
+	let files = [ast.FileSpan.make("lines.maxon", start: 0, endOff: (sharedLineBytes * 5) as diag.U32, place: 0)] as ast.FileSpanList
+	p.moduleToChange(ast.modIndex(p.rootModule)).tree = freeze(ast.Tree.new(p.rootModule, text: text.clone(), lineTable: ast.LineTable.of(text, files: files)))
+	p.moduleToChange(ast.modIndex(p.rootModule)).anchors = freeze(ast.AnchorTable.of(ast.ParsedModule.new(p.rootModule, files: files.clone())))
+	p.moduleToChange(ast.modIndex(p.rootModule)).files = freeze(files)
+	(var b, let span, let v) = paramFunction(p, name: "shared")
+	let limit = b.constant(3)
+	let low = b.cmp(ir.CmpOp.cmpLe, left: v, right: limit, unsigned: false)
+	b.finish(ir.newBranch(low, ifTrue: ir.block(1), ifFalse: ir.block(2)))
+	b.finish(ir.newJump(ir.block(3)))
+	_ = b.call(addFunction(p, name: "observe", errTy: ast.noType), args: ir.regs1(v), errReg: ir.noReg)
+	b.finish(ir.newJump(ir.block(3)))
+	b.finish(ir.newRet(v))
+	ir.spanEach(b.f, span: span)
+	let heading = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: sharedLineBytes as diag.U32)
+	b.f.debug.push(ir.DebugEntry.statement(heading, block: 2, offset: 1))
+	for line in lines 'statements'
+		let delta = sharedLineBytes + 4 if line == 1 else sharedLineBytes * line
+		b.f.chained.push(ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: delta as diag.U32))
+	end 'statements'
+	anchorPassed(b.f, count: lines.count(), block: 3, each: each)
+	return harvested(p, f: b.f, symbol: "shared")
+end 'sharedLine'
+
+test 'a statement of a window gives its line a place where the statement that heads the line has none'
+	for lines in [[1, 2], [2, 1], [2, 1, 3, 4], [2, 3, 1, 4]] as Array with SharedLines 'orders'
+		var p = ir.irProject()
+		let together = statementPlacesText(sharedLine(p, lines: lines, each: false).u)
+		var q = ir.irProject()
+		table.assertEqStr(together, expected: statementPlacesText(sharedLine(q, lines: lines, each: true).u), label: "the places of a line that two statements start on, in a window of lines {lines.joined(separator: " ")}")
+		if not together.contains(" {ir.spanAtOrigin(0, delta: sharedLineBytes as diag.U32)} ") then panic("the line that two statements start on has no place: {together}")
+	end 'orders'
+end 'a statement of a window gives its line a place where the statement that heads the line has none'
 
 // statementPlacesText is a line for each statement that a place of u is of, in their order.
 function statementPlacesText(u CodeUnit) returns String

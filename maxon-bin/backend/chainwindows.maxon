@@ -314,10 +314,39 @@ extension StatementPlaces
 			for w in 0 upto chains.entries.count() 'windows'
 				if self.line(on).placed then continue 'rest'
 				if not chains.holds(w, m: m) then continue 'windows'
-				_ = self.placeFor(u, f: f, fn: fn, lay: lay, reach: reach, i: table.itemAt(chains.entries, at: w), member: m, on: on)
+				let i = table.itemAt(chains.entries, at: w)
+				_ = self.placeFor(u, f: f, fn: fn, lay: lay, reach: reach, i: i, member: m, on: on)
+				if self.line(on).placed then self.cutPlacesAt(m, i: i, u: u)
 			end 'windows'
 		end 'rest'
 	end 'placeRest'
+
+	// cutPlacesAt parts each place of the window of entry i that says for members on both sides of m, which has a place of its own there:
+	// orderPlaces puts that one between them.
+	function cutPlacesAt(mutates self, m Count, i Count, mutates u CodeUnit)
+		let placed = placedBy.count()
+		let ahead = try u.debugPlaces.count() - placed otherwise panic("backend: more places of a function than its unit's")
+		for n in 0 upto placed 'places'
+			let first = table.itemAt(placedMember, at: n)
+			let at = addCounts(ahead, b: n)
+			var place = table.itemAt(u.debugPlaces, at: at).clone()
+			if table.itemAt(placedBy, at: n) != i or place.chainCount == 0 or first > m then continue 'places'
+			let kept = try table.itemAt(chains.headsBefore, at: m) - table.itemAt(chains.headsBefore, at: first) otherwise panic("backend: fewer members ahead of one than ahead of an earlier")
+			if kept >= place.chainCount then continue 'places'
+			if kept == 0 'behind'
+				table.setItemAt(placedMember, at: n, value: table.successor(m))
+				continue 'places'
+			end 'behind'
+			var behind = place.clone()
+			behind.passes(addCounts(place.chainFirst, b: kept), count: place.chainCount - kept)
+			place.passes(place.chainFirst, count: kept)
+			table.setItemAt(u.debugPlaces, at: at, value: place)
+			u.debugPlaces.push(behind)
+			placedBy.push(i)
+			placedMember.push(table.successor(m))
+			placedApart.push(table.itemAt(placedApart, at: n))
+		end 'places'
+	end 'cutPlacesAt'
 
 	// heldOn leaves in heldWindows and heldMembers each window of block b at a point from from up to to with each member on the line on that
 	// it holds, and is whether there is one.

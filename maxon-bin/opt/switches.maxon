@@ -522,10 +522,14 @@ export type Switches
 		end 'held'
 		for k in 1 upto chain.count() 'chain'
 			anchors.entriesIn(table.itemAt(chain, at: k), out: listed)
-			for j in 0 upto listed.count() 'entries'
-				let i = table.itemAt(listed, at: j)
-				self.carryFromChain(f, i: i, head: head, endOffset: endOffset, k: k, slot: f.debugAt(i).edge)
-			end 'entries'
+			// What is on an edge alone happens once the block's terminator has run, wherever the list has it.
+			for onEdge in [false, true] 'parts'
+				for j in 0 upto listed.count() 'entries'
+					let i = table.itemAt(listed, at: j)
+					let slot = f.debugAt(i).edge
+					if (slot != ir.noAnchor) == onEdge then self.carryFromChain(f, i: i, head: head, endOffset: endOffset, k: k, slot: slot)
+				end 'entries'
+			end 'parts'
 		end 'chain'
 		self.closeRun(f, head: head, endOffset: endOffset)
 		if yieldBody == ir.noBlock then return
@@ -606,7 +610,7 @@ export type Switches
 	// of its run (listRan).
 	function carryOut(mutates self, mutates f ir.IrFunction, i Count, head Count, endOffset Count, lo Count, hi Count)
 		if lo != hi and f.debugAt(i).kind == ir.DebugKind.debugStatement and not f.debugAt(i).loops and not f.debugAt(i).bypassed 'statement'
-			self.listRan(f, i: i, lo: lo, head: head, endOffset: endOffset)
+			self.listRan(f, i: i, lo: lo)
 			return
 		end 'statement'
 		let upTo = table.successor(hi)
@@ -644,9 +648,10 @@ export type Switches
 
 	// listRan adds the statement i, which the outcomes from lo on ran, to the run of them that no other entry to every out comes
 	// between. Each out then has those that all its outcomes ran, the first so many of the run (settleOut), as one entry: naming each
-	// statement at each out would take the square of the chain.
-	function listRan(mutates self, mutates f ir.IrFunction, i Count, lo Count, head Count, endOffset Count)
-		if runRanFrom.count() > 0 and (lo < table.itemAt(runRanFrom, at: table.predecessor(runRanFrom.count())) or lo <= runSettled) then self.closeRun(f, head: head, endOffset: endOffset)
+	// statement at each out would take the square of the chain. carryChain goes through the tests in their order, so no out that got the
+	// run already has an outcome that ran the statement.
+	function listRan(mutates self, mutates f ir.IrFunction, i Count, lo Count)
+		if runRanFrom.count() > 0 and (lo < table.itemAt(runRanFrom, at: table.predecessor(runRanFrom.count())) or lo <= runSettled) then panic("opt: a statement of a chain behind what a later test ran")
 		if runRanFrom.count() == 0 then runEntry = i
 		runRanFrom.push(lo)
 		f.chained.push(f.debugAt(i).call)

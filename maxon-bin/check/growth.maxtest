@@ -63,21 +63,32 @@ test 'the range states of a function grow with the locals that change'
 	assertLinear(ifWork(growthLocals), large: ifWork(growthLocals * 2), sites: growthLocals, perSite: trieWidth * 3, what: "if/elses")
 end 'the range states of a function grow with the locals that change'
 
+// LoopSide is which state a join of the one where a loop is entered with the one of its body takes first.
+enum LoopSide
+	entered
+	body
+end 'LoopSide'
+
 // loopChunks is the chunks of locals that a state copy or a walk passes over, over a function of n loops, each of which
-// relates a local of its own that no code past the loop knows, in a chunk that no loop before it reached.
-function loopChunks(n GrowthSize) returns Count
+// relates a local of its own that no code past the loop knows, in a chunk that no loop before it reached. Where the body
+// comes first, a local in a chunk past those of the loops is known before them.
+function loopChunks(n GrowthSize, first LoopSide) returns Count
 	var states = States.new()
 	let m = states.mark()
 	var st = states.state(1 as Count)
 	let outer = Place.local(0 as Count)
 	states.equate(st, v: Place.local(1 as Count), w: outer, by: ast.I128.one())
+	if first == LoopSide.body then states.equate(st, v: Place.local((n as Count + 1) * chunkSpots), w: outer, by: ast.I128.one())
 	var passed = 0 as Count
 	for i in 1 upto n + 1 'loops'
 		states.listAt(st).kept = true
 		let body = states.copyOf(st)
 		states.equate(body, v: Place.local((i as Count) * chunkSpots), w: outer, by: ast.I128.zero())
 		passed = try passed + states.listAt(body).compared.locals.count() otherwise panic("growth: a count past memory")
-		st = states.joined(st, b: body)
+		st = match first 'first'
+			entered gives states.joined(st, b: body)
+			body gives states.joined(body, b: st)
+		end 'first'
 		passed = try passed + states.listAt(st).compared.locals.count() otherwise panic("growth: a count past memory")
 	end 'loops'
 	states.release(m)
@@ -85,8 +96,32 @@ function loopChunks(n GrowthSize) returns Count
 end 'loopChunks'
 
 test 'the locals that loops one after another relate cost the states past them nothing'
-	assertLinear(loopChunks(growthLocals), large: loopChunks(growthLocals * 2), sites: growthLocals, perSite: 3 as Count, what: "chunks of locals of loops one after another")
+	assertLinear(loopChunks(growthLocals, first: LoopSide.entered), large: loopChunks(growthLocals * 2, first: LoopSide.entered), sites: growthLocals, perSite: 3 as Count, what: "chunks of locals of loops one after another")
+	assertLinear(loopChunks(growthLocals, first: LoopSide.body), large: loopChunks(growthLocals * 2, first: LoopSide.body), sites: growthLocals, perSite: 5 as Count, what: "chunks of locals of loops whose body a join takes first")
 end 'the locals that loops one after another relate cost the states past them nothing'
+
+// chunksListed is how many chunks of locals the state s passes over.
+function chunksListed(states States, s Count) returns Count
+	return states.listAt(s).compared.locals.count()
+end 'chunksListed'
+
+test 'a state passes over no chunk of which nothing is known'
+	var states = States.new()
+	let s = states.state(3 * chunkSpots)
+	let outer = Place.local(0 as Count)
+	let far = Place.local(chunkSpots)
+	// Two of the first chunk, which stay related when the one of the second goes.
+	states.equate(s, v: Place.local(1 as Count), w: outer, by: ast.I128.one())
+	states.equate(s, v: far, w: outer, by: ast.I128.one())
+	states.listAt(s).kept = true
+	let forgot = states.copyOf(s)
+	states.forget(forgot, p: far, compares: false)
+	if chunksListed(states, s: forgot) != 1 then panic("growth: {chunksListed(states, s: forgot)} chunks after the one local of the second was forgotten")
+	// The two know a local of one chunk each, and not the same one.
+	states.equate(forgot, v: Place.local(chunkSpots + 1), w: outer, by: ast.I128.one())
+	let joined = states.joined(s, b: forgot)
+	if chunksListed(states, s: joined) != 1 then panic("growth: {chunksListed(states, s: joined)} chunks where the two know no local of the second")
+end 'a state passes over no chunk of which nothing is known'
 
 // startSpan is the span a state starts slot at: by turns above 0, below 0, from 0, and around 0 without it, so that
 // every way a span can hold or exclude 0 meets the join.
