@@ -2637,6 +2637,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-02 13:02:10 | 51e1ec36 | The brands that bounds bring are found in time linear in the bounds | 531715 | 10017 | 8959 | 7230 | 23149888 | 1526.3 | 1547.4 | eric-pc x64-windows | Lint +2.9% since 6eb6fc85, Instructions +2.57% since a6e5f010 | 4609 | 129244 | 5.4 | 1.5 | 0.7 | 27519 | — | 253295413455 (index 89.707712, a6e5f010) |
 | 2027-01-02 13:18:07 | 7e078d8b | Represent discarded IR results independently of register zero | 531722 | 9445 | 8803 | 7039 | 23154688 | 1556.8 | 1575.7 | eric-pc x64-windows | Peak MB +4.0% since 10187c16, Lint +3.4% since 6eb6fc85, Instructions +2.10% since a6e5f010 | 4603 | 129244 | 10.5 | 1.8 | 2.4 | 27660 | — | 257164962066 (index 89.302696, a6e5f010) |
 | 2027-01-02 13:26:45 | 817e4670 | A `var` is of the brand that it takes wherever it is used | 531847 | 9394 | 8840 | 7523 | 23167680 | 1550.9 | 1571.6 | eric-pc x64-windows | C2 +9.1% since 1d83f8db, Peak MB +3.6% since 10187c16, Lint +8.1%, Instructions +2.74% since a6e5f010 | 4656 | 129244 | 2.7 | 6.2 | 1.6 | 28897 | — | 257814152905 (index 89.859446, a6e5f010) |
+| 2027-01-02 13:56:18 | 39036f41 | A frozen value, a member that is Self and a deferred Reply keep their brands | 531930 | 9197 | 9078 | 6894 | 23169728 | 1540.4 | 1559.6 | eric-pc x64-windows | Cached +4.4% since 0a53bf7c, Lint +3.8% since 817e4670, Instructions +2.63% since a6e5f010 | 4659 | 129244 | 10.1 | 1.0 | 1.4 | 27756 | — | 255474410164 (index 89.759512, a6e5f010) |
 
 ## Accepted rises
 
@@ -4476,6 +4477,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-02 13:02:10 | 51e1ec36 | eric-pc x64-windows | 6 | 52424580 | 10968.2 | 19093 | 1307.4 | 1.997 | 2.41 | 1.88 | — | 36379559 | 1.999 |
 | 2027-01-02 13:18:07 | 7e078d8b | eric-pc x64-windows | 6 | 52440131 | 10969.0 | 18968 | 1305.2 | 1.997 | 2.29 | 1.86 | — | 36394887 | 1.999 |
 | 2027-01-02 13:26:45 | 817e4670 | eric-pc x64-windows | 6 | 52737432 | 10976.9 | 20312 | 1305.1 | 1.997 | 1.86 | 1.79 | — | 36582213 | 1.999 |
+| 2027-01-02 13:56:18 | 39036f41 | eric-pc x64-windows | 6 | 52737432 | 10976.9 | 18703 | 1302.6 | 1.997 | 2.21 | 1.83 | — | 36582213 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
