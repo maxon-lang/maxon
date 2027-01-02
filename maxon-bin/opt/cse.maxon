@@ -137,6 +137,8 @@ export type Cse
 	var slotVersion as Array with Count
 	var slotCalm as Array with Count
 	var slotStamp as Array with Count
+	// A probe must not construct a spot: the process seed decides how many collisions it visits.
+	var keys as Array with Reading
 	var stamp as Count
 	var mask as Count
 	var filled as Array with Count
@@ -173,7 +175,7 @@ export type Cse
 	let arch as ast.TargetArch
 
 	export static function new(arch ast.TargetArch) returns Cse
-		return Cse{arch: arch, decided: 0, merged: 0, editor: Editor.new(), entry: Array.create(0), exit: Array.create(0), outsideEntry: Array.create(0), outsideExit: Array.create(0), versions: 0, parent: Array.create(0), madeBy: Array.create(0), calm: 0, calms: 0, calmExit: Array.create(0), overwritable: Array.create(0), lastEntered: 0, repl: ir.RegList.create(0), replaced: false, slotInstr: Array.create(0), slotVersion: Array.create(0), slotCalm: Array.create(0), slotStamp: Array.create(0), stamp: 0, mask: 0, filled: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), regs: ir.RegList.create(0), constant: Array.create(0), constantValue: Array.create(0), foldedAt: Array.create(0), reads: Array.create(0), known: Array.create(0), learned: ir.RegList.create(0), learnedMarks: Array.create(0), writesKnown: false, knownTerms: Array.create(0), knownStarts: Array.create(0), knownRegs: ir.RegList.create(0), knownWords: ir.WordList.create(0), asked: Condition.new(), pathFact: Condition.new(), probe: ir.Instr.make(ir.Opcode.opCmp)}
+		return Cse{arch: arch, decided: 0, merged: 0, editor: Editor.new(), entry: Array.create(0), exit: Array.create(0), outsideEntry: Array.create(0), outsideExit: Array.create(0), versions: 0, parent: Array.create(0), madeBy: Array.create(0), calm: 0, calms: 0, calmExit: Array.create(0), overwritable: Array.create(0), lastEntered: 0, repl: ir.RegList.create(0), replaced: false, slotInstr: Array.create(0), slotVersion: Array.create(0), slotCalm: Array.create(0), slotStamp: Array.create(0), keys: Array.create(0), stamp: 0, mask: 0, filled: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), regs: ir.RegList.create(0), constant: Array.create(0), constantValue: Array.create(0), foldedAt: Array.create(0), reads: Array.create(0), known: Array.create(0), learned: ir.RegList.create(0), learnedMarks: Array.create(0), writesKnown: false, knownTerms: Array.create(0), knownStarts: Array.create(0), knownRegs: ir.RegList.create(0), knownWords: ir.WordList.create(0), asked: Condition.new(), pathFact: Condition.new(), probe: ir.Instr.make(ir.Opcode.opCmp)}
 	end 'new'
 
 	// eliminate removes the redundant instructions of f, which is in SSA form and keeps the verifier's rules, and which
@@ -384,21 +386,16 @@ export type Cse
 
 	// answers is whether the instruction a of the table gives what x, found by reading, computes or reads, or says what the spot that x
 	// writes holds.
-	function answers(f ir.IrFunction, a ir.Instr, x ir.Instr, reading Reading, analysis Analysis) returns bool
+	function answers(f ir.IrFunction, k Count, x ir.Instr, reading Reading, analysis Analysis) returns bool
+		let a = f.instrAt(k)
 		return match reading 'reading'
 			computation gives self.sameComputation(f, a: a, b: x)
-			memory(spot, moved) gives self.sameMemory(f, a: a, x: x, spot: spot, moved: moved, analysis: analysis)
+			memory(spot, moved) gives match table.itemAt(keys, at: k) 'candidate'
+				computation gives false
+				memory(at, bits) gives moved == bits and at.sameAs(f, defs: analysis.flow.defs, other: spot) and compatibleAccess(f, a: a, x: x)
+			end 'candidate'
 		end 'reading'
 	end 'answers'
-
-	function sameMemory(f ir.IrFunction, a ir.Instr, x ir.Instr, spot Spot, moved ir.AccessCode, analysis Analysis) returns bool
-		let at = try spotOf(f, defs: analysis.flow.defs, x: a) otherwise return false
-		if not at.sameAs(f, defs: analysis.flow.defs, other: spot) or spotBits(f, x: a, spot: at) != moved then return false
-		if plainStore(x) then return true
-		if plainStore(a) then return f.kindAt(x.dst) == ir.IrKind.kindScalar and f.holdsAt(storedValue(a)) == f.holdsAt(x.dst)
-		if f.formAt(a.dst) != f.formAt(x.dst) or ir.computingFlags(a) != ir.computingFlags(x) then return false
-		return a.op == x.op or (readsPlace(a) and readsPlace(x))
-	end 'sameMemory'
 
 	// computationHash is the hash of what the instruction x of f computes: its operation, its operands and its immediates.
 	function computationHash(f ir.IrFunction, x ir.Instr) returns Count
@@ -504,6 +501,9 @@ export type Cse
 		stamp = table.successor(stamp)
 		mask = table.predecessor(size)
 		filled.clear()
+		while keys.count() < f.instrs.count() 'roomForKeys'
+			keys.push(Reading.computation)
+		end 'roomForKeys'
 	end 'startTable'
 
 	// walk visits the segments the entry reaches in preorder of the dominator tree, over a stack of its own, since a
@@ -953,7 +953,7 @@ export type Cse
 		var slot = self.hashOf(f, x: x, reading: reading, v: v) and mask
 		while (try slotStamp.get(slot) otherwise panic("slotStamp: index out of range")) == stamp 'probe'
 			let other = try slotInstr.get(slot) otherwise panic("slotInstr: index out of range")
-			if (try slotVersion.get(slot) otherwise panic("slotVersion: index out of range")) == v and self.answers(f, a: f.instrAt(table.predecessor(other)), x: x, reading: reading, analysis: analysis) 'hit'
+			if (try slotVersion.get(slot) otherwise panic("slotVersion: index out of range")) == v and self.answers(f, k: table.predecessor(other), x: x, reading: reading, analysis: analysis) 'hit'
 				return table.successor(slot)
 			end 'hit'
 			slot = table.successor(slot) and mask
@@ -961,8 +961,9 @@ export type Cse
 		return noEntry
 	end 'lookupAt'
 
-	function record(mutates self, f ir.IrFunction, k Count, reading Reading, v Count)
+	function record(mutates self, f ir.IrFunction, k Count, consumes reading Reading, v Count)
 		self.put(f, k: k, reading: reading, v: v, calmed: calm)
+		table.setItemAt(keys, at: k, value: reading)
 	end 'record'
 
 	// put adds the instruction k, which is found by reading at version v and stands in the stretch calmed.
@@ -978,6 +979,13 @@ export type Cse
 		filled.push(slot)
 	end 'put'
 end 'Cse'
+
+function compatibleAccess(f ir.IrFunction, a ir.Instr, x ir.Instr) returns bool
+	if plainStore(x) then return true
+	if plainStore(a) then return f.kindAt(x.dst) == ir.IrKind.kindScalar and f.holdsAt(storedValue(a)) == f.holdsAt(x.dst)
+	if f.formAt(a.dst) != f.formAt(x.dst) or ir.computingFlags(a) != ir.computingFlags(x) then return false
+	return a.op == x.op or (readsPlace(a) and readsPlace(x))
+end 'compatibleAccess'
 
 // foldSpot folds into h what tells one spot, and the bits moved there, from another.
 function foldSpot(spot Spot, moved ir.AccessCode, mutates h table.WordHash)

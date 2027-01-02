@@ -1766,6 +1766,35 @@ test 'what is stored or read as an address answers no read of a number, nor the 
 	end 'by'
 end 'what is stored or read as an address answers no read of a number, nor the reverse'
 
+function memoryLookup(f ir.IrFunction, mutates analysis Analysis) returns Cse
+	analysis.dominance(f)
+	var cse = Cse.new(ast.TargetArch.x64)
+	cse.startTable(f)
+	return cse
+end 'memoryLookup'
+
+test 'probing a memory key allocates nothing whatever the process seed'
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	let field = fieldRead(s, offset: ir.wordBytes)
+	let element = elementAt(s, index: s.y)
+	s.returnsSum(field, right: element)
+	let f = s.b.b.finish()
+	var analysis = Analysis.new()
+	var cse = memoryLookup(f, analysis: analysis)
+	for r in [field, element] 'reads'
+		let k = defOf(analysis.flow.defs, r: r)
+		let x = f.instrAt(k)
+		let reading = cse.readingOf(f, x: x, analysis: analysis)
+		cse.record(f, k: k, reading: cse.readingOf(f, x: x, analysis: analysis), v: noVersion)
+		let before = HeapStats.threadAllocations()
+		let slot = cse.lookupAt(f, x: x, reading: reading, v: noVersion, analysis: analysis)
+		let made = try HeapStats.threadAllocations() - before otherwise panic("the thread's count of allocations fell")
+		if slot == noEntry then panic("the read of %{r} did not find its own key")
+		if made != 0 then panic("probing for %{r} made {made} allocations")
+	end 'reads'
+end 'probing a memory key allocates nothing whatever the process seed'
+
 test 'two reads of one spot give one value only where they move the same bits'
 	var p = ir.irProject()
 	for signed in [true, false] 'signed'
@@ -1775,11 +1804,12 @@ test 'two reads of one spot give one value only where they move the same bits'
 		s.returnsSum(first, right: second)
 		let f = s.b.b.finish()
 		var analysis = Analysis.new()
-		analysis.dominance(f)
+		var cse = memoryLookup(f, analysis: analysis)
 		let x = instrOf(f, r: second)
-		let spot = try spotOf(f, defs: analysis.flow.defs, x: x) otherwise panic("a read of no spot")
+		let k = defOf(analysis.flow.defs, r: first)
+		cse.record(f, k: k, reading: cse.readingOf(f, x: f.instrAt(k), analysis: analysis), v: noVersion)
 		// The table compares them only where their hashes meet, so the question is asked of the comparison.
-		let same = Cse.new(ast.TargetArch.x64).sameMemory(f, a: instrOf(f, r: first), x: x, spot: spot, moved: spotBits(f, x: x, spot: spot), analysis: analysis)
+		let same = cse.answers(f, k: k, x: x, reading: cse.readingOf(f, x: x, analysis: analysis), analysis: analysis)
 		if same == signed then panic("signed {signed}: a read of the byte without its sign answers {same}")
 	end 'signed'
 end 'two reads of one spot give one value only where they move the same bits'
