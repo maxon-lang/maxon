@@ -1,0 +1,100 @@
+function demandRoot(mutates lines CodeLines, start Count, kind mxdbg.MxdbgLocKind, figure mxdbg.MxdbgRecordFigure)
+	lines.localFunctions.push(lines.starts.count())
+	lines.starts.push(start)
+	lines.locals.push(DebugLocal.make("loan", ty: 0, kind: kind, value: figure, inData: kind == mxdbg.MxdbgLocKind.remade, start: start, stop: table.successor(start), second: false, byRef: true, body: ir.ownBody, piece: 0))
+end 'demandRoot'
+
+function forwardingCall(mutates code CheckedCode, name String, callee String, kind mxdbg.MxdbgLocKind)
+	code.u.beginSection(SectionKind.compiled)
+	code.u.defineCode(name)
+	code.call(callee)
+	let pc = table.predecessor(code.u.asm.pos())
+	code.u.addEntry(pc, place: 2, kind: mxdbg.MxdbgLocKind.incoming, figure: 2)
+	code.u.addEntry(pc, place: 1, kind: kind, figure: 1)
+	code.finish()
+end 'forwardingCall'
+
+test 'entry demand visits a ladder or ring once with many callers'
+	for n in [2048, 4096] as project.CountList 'sizes'
+		for ring in [false, true] 'shapes'
+			var code = CheckedCode.new(ast.TargetArch.x64)
+			let names = numberedNames("caller", count: n)
+			code.plain(checkRoot, kind: SectionKind.compiled, stack: 0, calls: names)
+			for name in names 'callers'
+				forwardingCall(code, name: name, callee: "step0", kind: mxdbg.MxdbgLocKind.frameAddress)
+			end 'callers'
+			let last = table.predecessor(n)
+			for i in 0 upto last 'ladder'
+				forwardingCall(code, name: "step{i}", callee: "step{table.successor(i)}", kind: mxdbg.MxdbgLocKind.incoming)
+			end 'ladder'
+			if ring 'ring'
+				forwardingCall(code, name: "step{last}", callee: "step0", kind: mxdbg.MxdbgLocKind.incoming)
+			end 'ring' else 'leaf'
+				code.plain("step{last}", kind: SectionKind.compiled, stack: 0, calls: noCalls)
+			end 'leaf'
+			forwardingCall(code, name: "dead", callee: "step0", kind: mxdbg.MxdbgLocKind.incoming)
+			table.reverse(code.u.entries)
+			var linked = DepthLink.of(code.u)
+			_ = layOut(linked.links, arch: code.arch)
+			var lines = CodeLines.none()
+			let root = linkAt(linked.links, i: 0).placedStart(addCounts(n, b: n))
+			let rootKind = mxdbg.MxdbgLocKind.registerIncoming if ring else mxdbg.MxdbgLocKind.incoming
+			let figure = mxdbg.registerWithIncoming(2, incoming: 1) if ring else 1 as mxdbg.MxdbgRecordFigure
+			demandRoot(lines, start: root, kind: rootKind, figure: figure)
+			let visits = linkEntrySources(lines, links: linked.links, units: linked.units, defined: linked.defined)
+			let count = addCounts(n, b: n if ring else last)
+			if visits != n or lines.calls.count() != count then panic("entry demand visited {visits} pairs and kept {lines.calls.count()} calls for {n}, ring {ring}")
+			var previous = 0 as Count
+			for (i, row) in lines.calls.enumerated() 'sources'
+				let kind = mxdbg.MxdbgLocKind.frameAddress if i < n else mxdbg.MxdbgLocKind.incoming
+				if row.place != 1 or row.kind != kind or row.pc <= previous then panic("wrong caller at {i} for {n}, ring {ring}")
+				previous = row.pc
+			end 'sources'
+		end 'shapes'
+	end 'sizes'
+end 'entry demand visits a ladder or ring once with many callers'
+
+function forwardedRecipe(place Count) returns mxdbg.MxdbgRemade
+	return mxdbg.MxdbgRemade.make(mxdbg.MxdbgWordPlace.make(mxdbg.MxdbgLocKind.incoming, figure: figureOf(place)), from: mxdbg.MxdbgRemadeFrom.word, index: mxdbg.MxdbgRemadeIndex.none, displacement: wordBytes, to: mxdbg.MxdbgRemadeTo.place)
+end 'forwardedRecipe'
+
+test 'entry recipes follow the resolved body and the return PC through a cut'
+	for arch in checkArchs 'archs'
+		var code = CheckedCode.new(arch)
+		code.checked(checkRoot, stack: 32, calls: ["middle"])
+		code.checked("middle", stack: 32, calls: ["leaf"])
+		code.checked("leaf", stack: 32, calls: noCalls)
+		code.slowPath(wordBytes)
+		for fixup in code.u.asm.symbolFixups.clone() 'calls'
+			let pc = table.predecessor(addCounts(fixup.pos, b: linkFieldBytes))
+			if fixup.symbol == "middle" 'outer'
+				code.u.addEntry(pc, place: 2, kind: mxdbg.MxdbgLocKind.frameAddress, figure: -8)
+			end 'outer'
+			if fixup.symbol == "leaf" 'inner'
+				code.u.addEntryRecipe(pc, place: 2, recipe: forwardedRecipe(1))
+				code.u.addEntryRecipe(pc, place: 1, recipe: forwardedRecipe(2))
+			end 'inner'
+		end 'calls'
+		var linked = code.linked()
+		_ = layOut(linked.links, arch: arch)
+		let l = linkAt(linked.links, i: 0)
+		if not l.cutAt(0) or not l.cutAt(1) then panic("uncut caller")
+		var lines = CodeLines.none()
+		let recipe = forwardedRecipe(1).words()
+		for word in recipe 'local'
+			target.pushU64(lines.constData, v: word)
+		end 'local'
+		demandRoot(lines, start: l.placedStart(2), kind: mxdbg.MxdbgLocKind.remade, figure: 0)
+		let visits = linkEntrySources(lines, links: linked.links, units: linked.units, defined: linked.defined)
+		if visits != 2 or lines.calls.count() != 2 then panic("a missing or unneeded call")
+		let outer = table.itemAt(lines.calls, at: 0)
+		let inner = table.itemAt(lines.calls, at: 1)
+		if outer.place != 2 or outer.figure != -8 or inner.place != 1 then panic("wrong forwarded register")
+		let size = target.product(recipe.count(), b: wordBytes)
+		if inner.figure != figureOf(size) or lines.constData.count() != target.sum(size, b: size) then panic("wrong recipe selection")
+		for (i, row) in lines.calls.enumerated() 'placed'
+			let pc = table.itemAt(code.u.entries, at: i as Count).pc
+			if row.pc != l.placed(i as Count, offset: pc) then panic("wrong return PC after cut")
+		end 'placed'
+	end 'archs'
+end 'entry recipes follow the resolved body and the return PC through a cut'

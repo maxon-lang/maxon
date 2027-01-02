@@ -73,6 +73,17 @@ export type MxdbgRemade
 			strides(place, stride) gives [base.bits(), place.bits(), halves(stride, high: past), displacement, halves(beyond, high: 0)]
 		end 'index'
 	end 'words'
+
+	export static function fromWords(baseBits Count, indexBits Count, reach Count, displacement Count, beyondBits Count) returns MxdbgRemade throws Miss
+		let base = try partOf(baseBits)
+		let beyond = lowHalf(beyondBits)
+		let past = highHalf(reach)
+		let from = MxdbgRemadeFrom.word if past == MxdbgRemadeNone else MxdbgRemadeFrom.memory(past)
+		let to = MxdbgRemadeTo.place if beyond == MxdbgRemadeNone else MxdbgRemadeTo.box(beyond)
+		let stride = lowHalf(reach)
+		if stride == 0 then return MxdbgRemade.make(base, from: from, index: MxdbgRemadeIndex.none, displacement: displacement, to: to)
+		return MxdbgRemade.make(base, from: from, index: MxdbgRemadeIndex.strides(try partOf(indexBits), stride: stride), displacement: displacement, to: to)
+	end 'fromWords'
 end 'MxdbgRemade'
 
 function halves(low MxdbgIndex, high MxdbgIndex) returns Count
@@ -89,18 +100,7 @@ end 'highHalf'
 
 // mxdbgHoldsPart is whether the base or the index of a remade address may be at a place of the location kind.
 function mxdbgHoldsPart(kind MxdbgLocKind) returns bool
-	return match kind 'kind'
-		stackSlot or
-		areaSlot or
-		frameAddress or
-		areaAddress or
-		register gives true
-		optimizedOut or
-		constant or
-		constantAddress or
-		lent or
-		remade gives false
-	end 'kind'
+	return kind == MxdbgLocKind.incoming or mxdbgFramePlace(kind)
 end 'mxdbgHoldsPart'
 
 // partOf is the place that the bits of a base or an index say, and misses where a remade address has none there.
@@ -112,18 +112,13 @@ end 'partOf'
 
 extension MxdbgReader
 	// remadeAt is what the constant data at the offset says of a remade address.
-	function remadeAt(offset Count) returns MxdbgRemade throws Miss
-		let base = try partOf(try self.constantWord(offset))
+	export function remadeAt(offset Count) returns MxdbgRemade throws Miss
+		let baseBits = try self.constantWord(offset)
 		let indexBits = try self.constantWord(sumOf(offset, b: machineWordBytes))
 		let reach = try self.constantWord(sumOf(offset, b: 2 * machineWordBytes))
 		let displacement = try self.constantWord(sumOf(offset, b: 3 * machineWordBytes))
-		let beyond = lowHalf(try self.constantWord(sumOf(offset, b: 4 * machineWordBytes)))
-		let past = highHalf(reach)
-		let from = MxdbgRemadeFrom.word if past == MxdbgRemadeNone else MxdbgRemadeFrom.memory(past)
-		let to = MxdbgRemadeTo.place if beyond == MxdbgRemadeNone else MxdbgRemadeTo.box(beyond)
-		let stride = lowHalf(reach)
-		if stride == 0 then return MxdbgRemade.make(base, from: from, index: MxdbgRemadeIndex.none, displacement: displacement, to: to)
-		return MxdbgRemade.make(base, from: from, index: MxdbgRemadeIndex.strides(try partOf(indexBits), stride: stride), displacement: displacement, to: to)
+		let beyondBits = try self.constantWord(sumOf(offset, b: 4 * machineWordBytes))
+		return try MxdbgRemade.fromWords(baseBits, indexBits: indexBits, reach: reach, displacement: displacement, beyondBits: beyondBits)
 	end 'remadeAt'
 
 	// remadeLocal is how the address of the remade local i is made, which parse holds to the format.

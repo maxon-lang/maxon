@@ -60,6 +60,7 @@ export type MxdbgReader
 	export var globals as MxdbgTable
 	export var places as MxdbgTable
 	export var unsettled as MxdbgTable
+	var calls as MxdbgTable
 	var coverage as MxdbgTable
 
 	// parse reads a sidecar's bytes, of a program of one of the targets.
@@ -69,9 +70,9 @@ export type MxdbgReader
 		if version != MxdbgFormatVersion 'version'
 			return MxdbgParse.refused("it is version {version} of the format, and this compiler reads version {MxdbgFormatVersion}")
 		end 'version'
-		var r = MxdbgReader{image: ByteArray.create(0), pool: MxdbgTable.make(readDword(image, offset: MxdbgOffStringPoolOff) as Count, count: readDword(image, offset: MxdbgOffStringPoolSize) as Count, stride: byteStride), files: tableAt(image, at: MxdbgOffFileTableOff, stride: MxdbgFileEntrySize), funcs: tableAt(image, at: MxdbgOffFuncTableOff, stride: MxdbgFuncEntrySize), lines: tableAt(image, at: MxdbgOffLineTableOff, stride: MxdbgLineEntrySize), types: tableAt(image, at: MxdbgOffTypeTableOff, stride: MxdbgTypeEntrySize), fields: tableAt(image, at: MxdbgOffFieldTableOff, stride: MxdbgFieldEntrySize), locals: tableAt(image, at: MxdbgOffLocalTableOff, stride: MxdbgLocalEntrySize), held: tableAt(image, at: MxdbgOffHeldTableOff, stride: MxdbgHeldEntrySize), sites: tableAt(image, at: MxdbgOffInlineSiteTableOff, stride: MxdbgInlineSiteEntrySize), ranges: tableAt(image, at: MxdbgOffInlineRangeTableOff, stride: MxdbgInlineRangeEntrySize), figures: tableAt(image, at: MxdbgOffLayoutTableOff, stride: MxdbgLayoutEntrySize), consts: tableAt(image, at: MxdbgOffConstTableOff, stride: MxdbgConstEntrySize), globals: tableAt(image, at: MxdbgOffGlobalTableOff, stride: MxdbgGlobalEntrySize), places: tableAt(image, at: MxdbgOffPlaceTableOff, stride: MxdbgPlaceEntrySize), unsettled: tableAt(image, at: MxdbgOffUnsettledTableOff, stride: MxdbgUnsettledEntrySize), coverage: tableAt(image, at: MxdbgOffCovTableOff, stride: MxdbgCovEntrySize)}
+		var r = MxdbgReader{image: ByteArray.create(0), pool: MxdbgTable.make(readDword(image, offset: MxdbgOffStringPoolOff) as Count, count: readDword(image, offset: MxdbgOffStringPoolSize) as Count, stride: byteStride), files: tableAt(image, at: MxdbgOffFileTableOff, stride: MxdbgFileEntrySize), funcs: tableAt(image, at: MxdbgOffFuncTableOff, stride: MxdbgFuncEntrySize), lines: tableAt(image, at: MxdbgOffLineTableOff, stride: MxdbgLineEntrySize), types: tableAt(image, at: MxdbgOffTypeTableOff, stride: MxdbgTypeEntrySize), fields: tableAt(image, at: MxdbgOffFieldTableOff, stride: MxdbgFieldEntrySize), locals: tableAt(image, at: MxdbgOffLocalTableOff, stride: MxdbgLocalEntrySize), held: tableAt(image, at: MxdbgOffHeldTableOff, stride: MxdbgHeldEntrySize), sites: tableAt(image, at: MxdbgOffInlineSiteTableOff, stride: MxdbgInlineSiteEntrySize), ranges: tableAt(image, at: MxdbgOffInlineRangeTableOff, stride: MxdbgInlineRangeEntrySize), figures: tableAt(image, at: MxdbgOffLayoutTableOff, stride: MxdbgLayoutEntrySize), consts: tableAt(image, at: MxdbgOffConstTableOff, stride: MxdbgConstEntrySize), globals: tableAt(image, at: MxdbgOffGlobalTableOff, stride: MxdbgGlobalEntrySize), places: tableAt(image, at: MxdbgOffPlaceTableOff, stride: MxdbgPlaceEntrySize), unsettled: tableAt(image, at: MxdbgOffUnsettledTableOff, stride: MxdbgUnsettledEntrySize), calls: tableAt(image, at: MxdbgOffCallTableOff, stride: MxdbgCallEntrySize), coverage: tableAt(image, at: MxdbgOffCovTableOff, stride: MxdbgCovEntrySize)}
 		let size = image.count()
-		if not fits(r.pool, size: size) or not fits(r.files, size: size) or not fits(r.funcs, size: size) or not fits(r.lines, size: size) or not fits(r.types, size: size) or not fits(r.fields, size: size) or not fits(r.locals, size: size) or not fits(r.held, size: size) or not fits(r.sites, size: size) or not fits(r.ranges, size: size) or not fits(r.figures, size: size) or not fits(r.consts, size: size) or not fits(r.globals, size: size) or not fits(r.places, size: size) or not fits(r.unsettled, size: size) or not fits(r.coverage, size: size) 'past'
+		if not fits(r.pool, size: size) or not fits(r.files, size: size) or not fits(r.funcs, size: size) or not fits(r.lines, size: size) or not fits(r.types, size: size) or not fits(r.fields, size: size) or not fits(r.locals, size: size) or not fits(r.held, size: size) or not fits(r.sites, size: size) or not fits(r.ranges, size: size) or not fits(r.figures, size: size) or not fits(r.consts, size: size) or not fits(r.globals, size: size) or not fits(r.places, size: size) or not fits(r.unsettled, size: size) or not fits(r.calls, size: size) or not fits(r.coverage, size: size) 'past'
 			return MxdbgParse.refused("a table reaches past the end of the file")
 		end 'past'
 		r.image = image
@@ -395,6 +396,25 @@ export type MxdbgReader
 		end 'search'
 		return low
 	end 'firstAbove'
+
+	export function callCount() returns Count
+		return calls.count
+	end 'callCount'
+
+	export function callSource(codeOffset Count, place Count) returns MxdbgWordPlace throws Miss
+		var past = self.firstAbove(calls, field: MxdbgCallCodeOffset, offset: codeOffset, lo: 0, hi: calls.count)
+		while past > 0 'arguments'
+			past = past - 1
+			if self.word(calls, i: past, field: MxdbgCallCodeOffset) as Count != codeOffset then break
+			let packed = self.word(calls, i: past, field: MxdbgCallPlaceKind)
+			let register = callPlace(packed) as Count
+			if register < place then break
+			if register != place then continue
+			let kind = try mxdbgLocKindOf(callKindWord(packed)) otherwise panic("a call source of a kind parse refuses")
+			return MxdbgWordPlace.make(kind, figure: self.figureAt(calls, i: past, field: MxdbgCallFigure))
+		end 'arguments'
+		throw Miss.notFound
+	end 'callSource'
 
 	// functionOfLocal is the function that local k is of.
 	export function functionOfLocal(k Count) returns Count

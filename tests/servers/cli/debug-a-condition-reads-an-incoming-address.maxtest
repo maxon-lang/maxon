@@ -1,0 +1,58 @@
+let IncomingCase = "cli-debug-incoming"
+
+let IncomingSource = "typealias Flag = int(0 to 10)\n\ntype Box\n\texport var x as Flag\n\n\tstatic function make() returns Self\n\t\treturn Self\{x: 1\}\n\tend 'make'\nend 'Box'\n\nfunction change(mutates n Flag)\n\tfor value in [5, 7] 'changes'\n\t\tn = value as Flag\n\t\tScheduler.yield()\n\tend 'changes'\n\tprint(\"changed \{n\}\\n\")\nend 'change'\n\nfunction forward(mutates box Box, depth Flag)\n\tif depth > 0 'more'\n\t\tforward(box, depth: depth - 1)\n\t\treturn\n\tend 'more'\n\tchange(box.x)\nend 'forward'\n\nfunction worker(mutates box Box)\n\tlet depth = (2 if CommandLine.args().count() == 1 else 0) as Flag\n\tforward(box, depth: depth)\n\tprint(\"worker \{box.x\}\\n\")\nend 'worker'\n\nfunction main() returns ExitCode\n\tvar box = Box.make()\n\tlet changing = async worker(box)\n\tScheduler.yield()\n\tprint(\"first\\n\")\n\tScheduler.yield()\n\tprint(\"second\\n\")\n\tawait changing\n\tprint(\"done \{box.x\}\\n\")\n\treturn 0\nend 'main'\n"
+
+function incomingEvent(mutates debugger harness.TypedDebugger, command String) returns String
+	debugger.send(command)
+	return (try debugger.answered().first() otherwise panic("no reply to {command}")).clone()
+end 'incomingEvent'
+
+// The runtime frames above the suspended call vary by target.
+function incomingNumber(text String, list String, name String, line Count, key String) returns JsonInt
+	let doc = try Json.parse(text) otherwise panic("{text}")
+	let rows = try doc.getChild(doc.root, key: list) otherwise panic("{text}")
+	let count = try doc.arrayLength(rows) otherwise panic("{text}")
+	for i in 0 upto count 'rows'
+		let row = try doc.arrayAt(rows, index: i) otherwise panic("{text}")
+		if not doc.hasChild(row, key: "function") then continue 'rows'
+		if (try doc.getString(row, key: "function") otherwise panic("{text}")) != name then continue 'rows'
+		if (try doc.getInt(row, key: "line") otherwise panic("{text}")) != (try line as JsonInt otherwise panic("a line")) then continue 'rows'
+		if doc.hasChild(row, key: "inlined") then panic("expected a physical frame: {text}")
+		return try doc.getInt(row, key: key) otherwise panic("{text}")
+	end 'rows'
+	panic("no {name} at {line} in {text}")
+end 'incomingNumber'
+
+test 'a condition and a parked caller read the same field through an incoming address'
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(IncomingCase, source: IncomingSource)
+	let first = sourceLineStarting(IncomingSource, text: "print(\"first")
+	let second = sourceLineStarting(IncomingSource, text: "print(\"second")
+	let parked = sourceLineStarting(IncomingSource, text: "Scheduler.yield()")
+	let call = sourceLineStarting(IncomingSource, text: "forward(box, depth: depth - 1)")
+	var debugger = harness.TypedDebugger.batch(executable)
+	_ = debugger.answered()
+	_ = incomingEvent(debugger, command: "break main.maxon:{first} if box.x == 5")
+	_ = incomingEvent(debugger, command: "break main.maxon:{second} if box.x == 7")
+	var results = StringArray.create(0)
+	for command in ["run", "continue"] 'hits'
+		debugger.send(command)
+		let stop = debugger.answered().joined(separator: "\n")
+		if not stop.contains("\"event\":\"stop\"") or stop.contains("\"condition\":\"unreadable\"") then panic("{stop}")
+		results.push(incomingEvent(debugger, command: "print box.x"))
+		let id = incomingNumber(incomingEvent(debugger, command: "threads"), list: "green", name: "export::change", line: parked, key: "id")
+		_ = incomingEvent(debugger, command: "gt {id}")
+		let frame = incomingNumber(incomingEvent(debugger, command: "backtrace"), list: "frames", name: "export::forward", line: call, key: "frame")
+		let selected = incomingEvent(debugger, command: "frame {frame}")
+		if not selected.contains("\"function\":\"export::forward\"") then panic("{selected}")
+		results.push(incomingEvent(debugger, command: "print box.x"))
+	end 'hits'
+	debugger.send("continue")
+	let ending = debugger.answered().joined(separator: "\n")
+	let finished = debugger.finish()
+	harness.discardStagedDir(harness.testScratchDir().join(IncomingCase))
+	try Expect.contains(ending, needle: "\"event\":\"exit\",\"code\":0", message: "{ending}{finished.errors}")
+	for (at, value) in ["5", "5", "7", "7"].enumerated() 'reads'
+		try Expect.contains(results.get(at as Count), needle: "\"display\":\"{value}\"", message: results.joined(separator: "\n"))
+	end 'reads'
+end 'a condition and a parked caller read the same field through an incoming address'

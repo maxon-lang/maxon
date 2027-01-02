@@ -167,11 +167,17 @@ type ReplayRows
 		end 'outside'
 	end 'ranges'
 
-	function projectRows(mutates u CodeUnit, locals Count, held Count, places Count, statements StatementPlaces)
+	function projectRows(mutates u CodeUnit, locals Count, held Count, places Count, firstEntry Count, statements StatementPlaces)
 		if runs.count() == 0 then return
 		var pieces = ReplayRanges.new()
 		projectIntervals(u.debugLocals, first: locals, rows: self, pieces: pieces)
 		projectIntervals(u.debugHeld, first: held, rows: self, pieces: pieces)
+		self.projectEntries(u.entries, first: firstEntry)
+		var projected = self.projectLines(u, statements: statements)
+		self.projectPlaces(u.debugPlaces, first: places, projected: projected)
+	end 'projectRows'
+
+	function projectLines(mutates u CodeUnit, statements StatementPlaces) returns DebugPlaceList
 		var rows = ReplayEvents.new(u.firstRow)
 		var projected = DebugPlaceList.create(0)
 		for r in 0 upto runs.count() 'runs'
@@ -186,8 +192,28 @@ type ReplayRows
 		u.lineOffsets.append(rows.offsets)
 		u.lineSpans.append(rows.spans)
 		u.lineArrivals.append(rows.arrivals)
-		self.projectPlaces(u.debugPlaces, first: places, projected: projected)
-	end 'projectRows'
+		return projected
+	end 'projectLines'
+
+	function projectEntries(mutates entries Array with EntrySource, first Count)
+		for i in first upto entries.count() 'entries'
+			let pc = entries.get(i).pc
+			let r = table.countAtMost(ends, at: pc)
+			if r < runs.count() and pc >= table.itemAt(runs, at: r).start 'inside'
+				let run = table.itemAt(runs, at: r)
+				// Only the return address is an instruction boundary. Its preceding byte owns the call.
+				let endAt = run.instruction(table.successor(pc))
+				for t in 1 upto run.turns.count() 'copies'
+					var copy = table.itemAt(entries, at: i).clone()
+					copy.pc = table.predecessor(table.itemAt(run.turns, at: t).pc(endAt))
+					entries.push(copy)
+				end 'copies'
+				entries.get(i).pc = table.predecessor(table.itemAt(run.turns, at: 0).pc(endAt))
+			end 'inside' else 'outside'
+				entries.get(i).pc = addCounts(pc, b: self.shiftBefore(r))
+			end 'outside'
+		end 'entries'
+	end 'projectEntries'
 
 	// resumeStops adds places after the anchors have been ordered. Their PCs can
 	// go backwards; at a shared PC keep the statements in their original order.

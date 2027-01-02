@@ -1,0 +1,140 @@
+test 'a suspended call can read a private pointer slot but cannot read back the pointer it lets the callee replace'
+	var p = ir.irProject()
+	(var callee, let body) = spanningBuilder(p, name: "replace", params: 3)
+	let replacement = callee.loadedParam(0, form: ir.RegForm.address)
+	let old = callee.loadedParam(1, form: ir.RegForm.address)
+	let cell = callee.loadedParam(2, form: ir.RegForm.address)
+	callee.emit(ir.newStoreAt(cell, src: replacement, place: ir.rawAccess()))
+	let result = callee.loadWord(old, offset: 0)
+	spannedReturn(callee, r: result, span: body)
+	_ = harvested(p, f: callee.f, symbol: "replace")
+	(var b, let span) = spanningBuilder(p, name: "owner", params: 2)
+	let plain = b.f.newFormSlot(ir.RegForm.address)
+	let lent = b.f.newFormSlot(ir.RegForm.address)
+	let first = b.loadedParam(0, form: ir.RegForm.address)
+	let second = b.loadedParam(1, form: ir.RegForm.address)
+	b.emit(ir.newStoreSlot(plain, src: first, borrow: true))
+	b.emit(ir.newStoreSlot(lent, src: second, borrow: true))
+	let a = b.address()
+	let other = b.address()
+	let address = b.address()
+	b.emit(ir.newLoadSlot(a, slot: plain))
+	b.emit(ir.newLoadSlot(other, slot: lent))
+	b.emit(ir.newSlotAddr(address, slot: lent))
+	var args = ir.regs2(a, b: other)
+	args.push(address)
+	let call = b.call(callee.f.decl, args: args, errReg: ir.noReg)
+	spannedReturn(b, r: call, span: span)
+	let sel = harvested(p, f: b.f, symbol: "owner")
+	var intact = false
+	var writable = false
+	for row in sel.u.entries 'entries'
+		if row.place == internalArg(sel.arch, index: 0) as Count 'plain'
+			let disp = slotOffset(sel, slot: plain) as mxdbg.MxdbgRecordFigure
+			intact = row.kind == mxdbg.MxdbgLocKind.stackSlot and row.figure == disp
+		end 'plain' else if row.place == internalArg(sel.arch, index: 1) as Count 'lent'
+			panic("the old pointer is read back after the callee can replace it")
+		end 'lent' else if row.place == internalArg(sel.arch, index: 2) as Count 'address'
+			writable = row.kind == mxdbg.MxdbgLocKind.areaAddress or row.kind == mxdbg.MxdbgLocKind.frameAddress
+		end 'address'
+	end 'entries'
+	if not intact or not writable then panic("the private pointer or the address of the lent slot is missing")
+end 'a suspended call can read a private pointer slot but cannot read back the pointer it lets the callee replace'
+
+function harvestedForwarder(aliasPiece bool) returns Selector
+	var p = ir.irProject()
+	(var b, let span) = spanningBuilder(p, name: "forward", params: 2)
+	let base = b.loadedParam(1, form: ir.RegForm.address)
+	var address = base
+	if aliasPiece 'alias'
+		let alias = ir.passedAddress(b.f, name: "field", r: base, offset: b.f.instrs.count())
+		(try b.f.debug.get(alias) otherwise panic("no alias")).lentForScope = true
+		(try b.f.debug.get(alias) otherwise panic("no alias")).piece = wordBytes
+	end 'alias' else 'field'
+		address = b.address()
+		b.emit(ir.newFieldAddr(address, obj: base, offset: wordBytes, place: ir.rawArea()))
+	end 'field'
+	let call = b.call(addFunction(p, name: "observe", errTy: ast.noType), args: ir.regs1(address), errReg: ir.noReg)
+	spannedReturn(b, r: call, span: span)
+	return harvested(p, f: b.f, symbol: "forward")
+end 'harvestedForwarder'
+
+test 'an unnamed forwarder supplies the incoming base of a field address'
+	let sel = harvestedForwarder(false)
+	if sel.u.entries.count() != 1 then panic("the forwarded field needs one source")
+	let row = table.itemAt(sel.u.entries, at: 0)
+	if row.kind != mxdbg.MxdbgLocKind.remade or row.place != internalArg(sel.arch, index: 0) as Count then panic("no field recipe for the outgoing argument")
+	let recipe = table.itemAt(sel.u.entryRecipes, at: try row.figure as Count otherwise panic("negative recipe index"))
+	if recipe.base.kind != mxdbg.MxdbgLocKind.incoming or recipe.base.figure != internalArg(sel.arch, index: 1) as mxdbg.MxdbgRecordFigure or recipe.displacement != wordBytes then panic("the recipe lost the entry register or the field offset")
+end 'an unnamed forwarder supplies the incoming base of a field address'
+
+test 'an alias without a parameter flag keeps its piece and uses the incoming address only in the call'
+	let sel = harvestedForwarder(true)
+	let row = table.itemAt(sel.u.entries, at: 0)
+	let input = internalArg(sel.arch, index: 1) as mxdbg.MxdbgRecordFigure
+	if row.kind != mxdbg.MxdbgLocKind.incoming or row.figure != input then panic("wrong forwarded pointer")
+	let records = recordsOf(sel, name: "field", kind: mxdbg.MxdbgLocKind.registerIncoming)
+	if records.count() != 1 then panic("the register and its fallback need one record")
+	let record = table.itemAt(records, at: 0)
+	let size = match sel.arch 'arch'
+		x64 gives callNearBytes
+		arm64 gives arm64WordBytes as Count
+		wasm32 gives panic("wasm32 has no native call")
+	end 'arch'
+	if addCounts(record.start, b: size) > record.stop or record.stop != table.successor(row.pc) then panic("the record must cover the first byte and the suspension")
+	if mxdbg.directRegister(record.value) != figureOf(row.place) or mxdbg.fallbackRegister(record.value) != input then panic("wrong direct register or incoming address")
+	if record.piece != wordBytes then panic("lost the piece of the alias")
+end 'an alias without a parameter flag keeps its piece and uses the incoming address only in the call'
+
+test 'adjacent definitions in one register keep separate incoming addresses at their calls'
+	var p = ir.irProject()
+	(var b, _) = spanningBuilder(p, name: "redefined", params: 2)
+	let binding = ir.declaredLocal(b.f, name: "address", slot: ir.noBinding)
+	(try b.f.debug.get(binding) otherwise panic("no binding")).lentForScope = true
+	let fn = MirFunction.new("redefined", canThrow: false, arch: ast.TargetArch.x64)
+	var calls = SuspendedCalls.find(fn, lay: BlockLayout.new(ast.TargetSystem.windows), needed: false)
+	var harvest = LocalHarvest.new(false)
+	harvest.nameOf.push(0)
+	let direct = internalArg(fn.arch, index: 0) as FullRangeInt
+	var u = CodeUnit.new()
+	var start = 0 as Count
+	for i in 0 upto b.f.paramCount 'definitions'
+		let stop = addCounts(start, b: callNearBytes)
+		calls.spans.join(table.successor(start), stop: stop)
+		harvest.remakes.entries.inputs.push(internalArg(fn.arch, index: i) as Count)
+		harvest.pendWhole(binding, def: paramValue(b.f, place: i), kind: mxdbg.MxdbgLocKind.register, value: direct, start: start, stop: stop)
+		harvest.pendingType.push(0)
+		start = stop
+	end 'definitions'
+	for i in 0 upto b.f.paramCount 'fallbacks'
+		harvest.pendEntry(u, f: b.f, fn: fn, calls: calls, p: i)
+	end 'fallbacks'
+	var constants = LocalConstants.new()
+	harvest.settle(u, f: b.f, constants: constants, word: firstWord)
+	if u.debugLocals.count() != b.f.paramCount then panic("the definitions merged or a call split a definition")
+	for (i, record) in u.debugLocals.enumerated() 'records'
+		let input = internalArg(fn.arch, index: i as Count) as mxdbg.MxdbgRecordFigure
+		if record.kind != mxdbg.MxdbgLocKind.registerIncoming or mxdbg.fallbackRegister(record.value) != input then panic("wrong fallback for definition {i}")
+	end 'records'
+end 'adjacent definitions in one register keep separate incoming addresses at their calls'
+
+test 'the copy used to pass an operand cannot hide an intact spill from the suspended caller'
+	var words = WordSweep.new()
+	let places = ValuePlaces.new()
+	let c = Colourer.new(ast.TargetArch.x64)
+	for suspended in [false, true] 'uses'
+		words.begin(forCall: suspended)
+		words.addPiece(0, lo: 0, hi: 1, member: noValue, key: entryKey, binding: 0, disp: 0, fixed: noValue, value: 0, rank: 0)
+		words.addPiece(0, lo: 0, hi: 1, member: noValue, key: entryKey, binding: 0, disp: 0, fixed: target.X64Register.rcx.rawValue as Count, value: 0, rank: 1)
+		words.over.clear()
+		words.here.clear()
+		for i in 0 upto words.pieceBinding.count() 'pieces'
+			words.here.push(i)
+		end 'pieces'
+		for i in 0 upto words.here.count() 'places'
+			words.pushOver(i, places: places, c: c)
+		end 'places'
+		let fixed = table.itemAt(words.pieceFixed, at: words.bestOver())
+		if (fixed == noValue) != suspended then panic("wrong source for the operand with suspended = {suspended}")
+	end 'uses'
+end 'the copy used to pass an operand cannot hide an intact spill from the suspended caller'

@@ -122,6 +122,12 @@ function unitText(u CodeUnit) returns String
 	for held in u.debugHeld 'held'
 		text = "{text}\nheld {held.start} {held.stop} {held.offset} {held.bits as Count} {foldText(held.base)} {foldText(held.element)} {held.overwritten}"
 	end 'held'
+	for entry in u.entries 'entries'
+		text = "{text}\nentry {entry.pc} {entry.place} {entry.kind.name} {entry.figure}"
+	end 'entries'
+	for recipe in u.entryRecipes 'recipes'
+		text = "{text}\nrecipe {recipe.words().joined(separator: " ")}"
+	end 'recipes'
 	for place in u.debugPlaces 'places'
 		text = "{text}\nplace {place.at} {place.span} {place.when.name} {place.elements}"
 		for k in 0 upto place.unsettledCount 'unsettled'
@@ -391,3 +397,22 @@ end 'writeDebug'
 test 'the rows, the inline sites, the frames, the locals and their data of joined units are those of one unit'
 	requireJoined(function(mutates u CodeUnit, n CaseNumber) gives writeDebug(u, n: n))
 end 'the rows, the inline sites, the frames, the locals and their data of joined units are those of one unit'
+
+function writeEntrySources(mutates u CodeUnit, n CaseNumber)
+	writeOnce(u, symbol: "shared", bits: 1)
+	writeCode(u, n: n)
+	let pc = table.predecessor(lastField32(u.asm.code))
+	u.addEntry(pc, place: 0, kind: mxdbg.MxdbgLocKind.stackSlot, figure: -16)
+	u.addEntry(pc, place: 2, kind: mxdbg.MxdbgLocKind.incoming, figure: 1)
+	let base = mxdbg.MxdbgWordPlace.make(mxdbg.MxdbgLocKind.incoming, figure: 2)
+	let index = mxdbg.MxdbgWordPlace.make(mxdbg.MxdbgLocKind.areaSlot, figure: 24)
+	let recipe = mxdbg.MxdbgRemade.make(base, from: mxdbg.MxdbgRemadeFrom.memory(8), index: mxdbg.MxdbgRemadeIndex.strides(index, stride: 16), displacement: n as Count, to: mxdbg.MxdbgRemadeTo.box(32))
+	u.addEntryRecipe(pc, place: 1, recipe: recipe)
+end 'writeEntrySources'
+
+test 'a cached or joined unit keeps call sources with their code and their recipes'
+	let write = function(mutates u CodeUnit, n CaseNumber) gives writeEntrySources(u, n: n)
+	requireJoined(write)
+	let u = writtenUnit(0, upTo: joinedFunctions, write: write)
+	table.assertEqStr(unitText(keptUnit(u)), expected: unitText(u), label: "kept call sources")
+end 'a cached or joined unit keeps call sources with their code and their recipes'

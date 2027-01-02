@@ -23,10 +23,7 @@ test 'a global and the constant words round-trip from the writer to the reader'
 	var w = addressWriter()
 	_ = w.addConstantWord(-1)
 	w.addGlobal("g.mainContext", imageOffset: 8192, slotBytes: 64)
-	let r = match consumes MxdbgReader.parse(built(w), targets: testTargets()) 'parsed'
-		read(reader) gives reader
-		refused(reason) gives panic("the sidecar was refused: {reason}")
-	end 'parsed'
+	let r = readOf(built(w))
 	if r.globalCount() != 1 or r.nameOf(r.globals, i: 0) != "g.mainContext" then panic("the global's name")
 	if not r.namesFunction("main") or r.namesFunction("g.mainContext") then panic("the function's link name")
 	if r.word(r.globals, i: 0, field: MxdbgGlobalImageOffset) != 8192 or r.word(r.globals, i: 0, field: MxdbgGlobalSlotBytes) != 64 then panic("the global's offset and bytes")
@@ -52,10 +49,7 @@ test 'a global and the figures of the contract are read by name'
 	for f in contract 'figures'
 		w.addLayoutFigure(f.name, figure: f.figure)
 	end 'figures'
-	let r = match consumes MxdbgReader.parse(built(w), targets: testTargets()) 'parsed'
-		read(reader) gives reader
-		refused(reason) gives panic("the sidecar was refused: {reason}")
-	end 'parsed'
+	let r = readOf(built(w))
 	let global = try r.globalNamed("g.mainContext") otherwise panic("MxdbgReader.globalNamed found nothing")
 	if global.imageOffset != 8192 or global.bytes != 192 then panic("the global named g.mainContext")
 	if let absent = try r.globalNamed("g.exitCode") 'held'
@@ -109,14 +103,27 @@ test 'a constant address past the constant data is refused'
 end 'a constant address past the constant data is refused'
 
 test 'a location kind the format does not have is refused, naming the version'
-	for kind in [4, 11] 'kinds'
+	for kind in [4, 13] 'kinds'
 		var w = addressWriter()
 		requirePatchedRefused(w, inLocals: true, at: MxdbgLocalLocKind, value: kind as MxdbgIndex, want: "local 0 names location kind {kind}, which version {MxdbgFormatVersion} of the format does not have")
 	end 'kinds'
 end 'a location kind the format does not have is refused, naming the version'
 
+test 'a local register and its incoming fallback share one figure'
+	var w = writerOfMain()
+	let kind = MxdbgLocKind.registerIncoming
+	w.addLocal("part", locKind: kind, locValue: registerWithIncoming(3, incoming: 9), typeId: 0, scopeStart: 0, scopeEnd: 16, flags: MxdbgLocalFlagByRef, site: MxdbgNoInlineSite, pieceOffset: 8)
+	let r = readOf(built(w))
+	let figure = r.figureAt(r.locals, i: 0, field: MxdbgLocalLocValue)
+	if r.localKind(0) != kind or figure != 0x0903 then panic("lost the fallback")
+	if directRegister(figure) != 3 or fallbackRegister(figure) != 9 then panic("wrong registers")
+	requirePatchedRefused(w, inLocals: true, at: MxdbgLocalLocValue, value: 0x0910, want: "local 0 names register 16, which is not a general register of x64-linux")
+	requirePatchedRefused(w, inLocals: true, at: MxdbgLocalLocValue, value: 0x1003, want: "local 0 names register 16, which is not a general register of x64-linux")
+	requirePatchedRefused(w, inLocals: true, at: MxdbgLocalLocValue, value: 0x10903, want: "local 0 has nonzero bits above its two registers")
+end 'a local register and its incoming fallback share one figure'
+
 test 'a sidecar of another version of the format is refused'
-	for version in [17, 25, 26] 'versions'
+	for version in [17, 25, 26, 27] 'versions'
 		var w = addressWriter()
 		requirePatchedRefused(w, inLocals: false, at: MxdbgOffVersion, value: version as MxdbgIndex, want: "it is version {version} of the format, and this compiler reads version {MxdbgFormatVersion}")
 	end 'versions'
@@ -138,10 +145,7 @@ test 'split piece local records round-trip from the writer to the reader'
 	w.addLocal("split", locKind: MxdbgLocKind.stackSlot, locValue: -16, typeId: 0, scopeStart: 0, scopeEnd: 16, flags: 0, site: MxdbgNoInlineSite, pieceOffset: 8)
 	// Piece offset 16 exceeds Pair's 8-byte type size, as a FrameArea of a builtinView does.
 	w.addLocal("split", locKind: MxdbgLocKind.constant, locValue: try first as MxdbgRecordFigure otherwise panic("a figure past 32 bits"), typeId: 0, scopeStart: 0, scopeEnd: 16, flags: MxdbgLocalFlagConstantWords, site: MxdbgNoInlineSite, pieceOffset: 16)
-	let r = match consumes MxdbgReader.parse(built(w), targets: testTargets()) 'parsed'
-		read(reader) gives reader
-		refused(reason) gives panic("the sidecar was refused: {reason}")
-	end 'parsed'
+	let r = readOf(built(w))
 	if r.localCount() != 4 then panic("expected 4 locals, got {r.localCount()}")
 	if r.word(r.locals, i: 0, field: MxdbgLocalPieceOffset) != MxdbgWholeLocal then panic("whole local piece offset")
 	if r.word(r.locals, i: 1, field: MxdbgLocalPieceOffset) != 0 then panic("piece 0 offset")
@@ -333,11 +337,11 @@ end 'an odd offset is refused of a held element that takes more bytes than one'
 test 'an invalid held element is refused by the reader'
 	requireHeldRefused(0, field: MxdbgHeldCodeEnd, value: 0, want: "held element 0 holds over no code")
 	requireHeldRefused(0, field: MxdbgHeldCodeStart, value: 5, want: "held element 1 starts before the one before it, and the records are in the order of the code")
-	for kind in [3, 4, 5] 'bases'
+	for kind in [3, 4, 5, 12] 'bases'
 		requireHeldRefused(0, field: MxdbgHeldBaseKind, value: kind as MxdbgIndex, want: "held element 0 names location kind {kind} for the address of its buffer, which none is")
 	end 'bases'
 	requireHeldRefused(0, field: MxdbgHeldOffset, value: 4, want: "held element 0 has offset 4, which is not a multiple of 8")
-	for kind in [4, 5, 10] 'values'
+	for kind in [4, 5, 10, 12] 'values'
 		requireHeldRefused(0, field: MxdbgHeldElementKind, value: kind as MxdbgIndex, want: "held element 0 names location kind {kind} for its value, which none is")
 	end 'values'
 	requireHeldRefused(0, field: MxdbgHeldElementFlags, value: MxdbgLocalFlagConstantWords, want: "held element 0 has flags 8 that its value cannot carry")

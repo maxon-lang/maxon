@@ -55,6 +55,28 @@ function searchMir(arch ast.TargetArch, depth Count = 2, lead Count = 0, inside 
 	return fn
 end 'searchMir'
 
+test 'sanitizer lines without debugger locals cover every search copy and the exit'
+	let target = ast.Target.host()
+	var fn = searchMir(target.arch, inside: 1)
+	fn.keepsSpans = true
+	for b in 0 upto fn.blocks.count() 'blocks'
+		let span = statementSpan(try b as diag.U32 otherwise panic("block past a span"))
+		for _ in fn.blockAt(b).first upto fn.blockEnd(b) 'instructions'
+			fn.spans.push(span)
+		end 'instructions'
+	end 'blocks'
+	var sel = Selector.new(false, target: target)
+	sel.debugInfo = false
+	encodeFunction(sel, fn: fn, instance: false)
+	let run = table.itemAt(sel.layout.replays.runs, at: 0)
+	if run.turns.count() != searchTurns then panic("the search did not repeat")
+	for turn in run.turns 'copies'
+		if not sel.u.lineOffsets.contains(turn.pc(0)) then panic("missing line at a search copy")
+	end 'copies'
+	if not sel.u.lineOffsets.contains(run.last().endPC()) then panic("missing line after the search")
+	if not sel.u.debugPlaces.isEmpty() then panic("sanitizer lines added debugger places")
+end 'sanitizer lines without debugger locals cover every search copy and the exit'
+
 function encodedX64Search(fn MirFunction, mutates lay BlockLayout) returns CodeUnit
 	var u = CodeUnit.new()
 	encodeX64Function(u, fn: fn, instance: false, placement: CodePlacement.outsideRuntime(), lay: lay)

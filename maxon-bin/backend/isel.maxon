@@ -173,7 +173,8 @@ export type Selector
 	var system as ast.TargetSystem
 	// level is the CPU level of the function being selected (docs/COMPILER.md, "CPU levels"): the instructions its rules may pick.
 	var level as ast.CpuLevel
-	// harvest describes the locals of a function that keeps spans (locals.maxon).
+	// The sanitizer needs spans even when the build omits debugger locals.
+	var debugInfo = true
 	var harvest as LocalHarvest
 	// statements finds where its statements that have no row are (statements.maxon).
 	var statements as StatementPlaces
@@ -200,6 +201,10 @@ export type Selector
 	static function new(verifies bool, target ast.Target) returns Selector
 		return Selector{selectMask: SelectMask.none, passesOn: noMReg, u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), ownWords: ir.WordPlan.new(), calleeWords: WordPlans.new(), passedWords: ir.WordPlan.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: NamedTables.new(), due: ir.WitnessTableList.create(0), thunks: ThunkSet.new(), dueThunks: DueThunks.create(0), asyncArguments: CoroutineLayouts.new(), datums: NamedDatums.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, pairs: BlockPairs.new(), dead: DeadCode.new(), homes: FrameHomes.new(), takeNotes: TakeNotes.new(), addressWalk: AddressWalk.new(), layout: BlockLayout.new(target.system), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), statements: StatementPlaces.new(), harvestInstrs: 0, sharedWords: WordSharing.new(), dueHere: project.CountList.create(0), spareInstrs: MInstrList.create(0), placement: CodePlacement.outsideRuntime(), zeroing: SlotZeroing.new(), slotPlaces: FrameSlots.new(), sanitized: false, latePlaces: Array.create(0)}
 	end 'new'
+
+	function collectsLocals(f ir.IrFunction) returns bool
+		return debugInfo and f.keepsSpans
+	end 'collectsLocals'
 
 	// prepare names what the function's instructions ask for by handle: the symbols of its callees, and the drop and copy
 	// routines of its types, which are asked for in the order the code does.
@@ -946,6 +951,26 @@ export type Selector
 		return argRegs
 	end 'passRegisterArgs'
 
+	function noteEntryArgs(mutates self, f ir.IrFunction, ins ir.Instr)
+		let first = mir.entryArgs.count()
+		var word = 0 as Count
+		for i in 0 upto ir.callArgsCount(ins) 'arguments'
+			let r = f.argAt(try ir.callArgsStart(ins) + i otherwise panic("backend: an argument past the pool"))
+			let place = table.itemAt(places, at: word)
+			let holds = f.holdsAt(r)
+			if holds == ir.Representation.dataAddress and not isStackPlace(arch, place: place) 'address'
+				mir.entryArgs.push(EntryArg.at(r, place: place))
+			end 'address'
+			word = table.successor(word)
+			if holds == ir.Representation.string then word = table.successor(word)
+		end 'arguments'
+		if word != places.count() then panic("backend: a direct call's words do not match its places")
+		if mir.entryArgs.count() == first then return
+		let k = try callBefore(mir, b: mir.writing(), at: mir.instrs.count()) otherwise panic("backend: no selected direct call")
+		let next = table.successor(refIndex(mir.instrAt(k)))
+		table.setPadded(mir.entryStarts, at: next, value: mir.entryArgs.count(), filler: first)
+	end 'noteEntryArgs'
+
 	function store(mutates self, base MReg, disp Imm32, src MReg)
 		match arch 'arch'
 			x64 then self.x64Store(base, disp: disp, src: src)
@@ -1689,6 +1714,7 @@ function emitCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let callee = ir.callCallee(fn, x: ins) as Count
 	sel.addArgs(fn, start: ir.callArgsStart(ins), count: ir.callArgsCount(ins), floats: ir.callFloats(fn, x: ins), first: 0)
 	sel.callSymbol(symbol)
+	if sel.collectsLocals(fn) then sel.noteEntryArgs(fn, ins: ins)
 	if let slot = try sel.calleeWords.find(callee) 'words'
 		takeWords(sel, fn: fn, count: sel.calleeWords.valueAt(slot).registers())
 	end 'words'
@@ -2652,7 +2678,8 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	sel.mir.endBlock()
 	sel.anchors.anchor(f, fn: sel.mir)
 	var mir = exchange(sel.mir, value: MirFunction.new("", canThrow: false, arch: sel.arch))
-	if f.keepsSpans 'named'
+	let localsKept = sel.collectsLocals(f)
+	if localsKept 'named'
 		let named = namedValues(sel, f: f)
 		// The harvest keeps its lists' room from one function to the next, so that they grow once. Room for more than
 		// harvestKeptInstrs instructions is released at a function of less than half of it, or the largest function's room
@@ -2664,12 +2691,13 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 		end 'release'
 		sel.harvestInstrs = max(sel.harvestInstrs, instrs)
 		sel.harvest.named = named
-		sel.harvest.remakes.find(f)
+		sel.harvest.spareConstants.reset(f)
+		sel.harvest.remakes.find(f, fn: mir, defs: sel.defs, constants: sel.harvest.spareConstants, paramWordAt: sel.paramWordAt, paramPlaces: sel.paramPlaces)
 	end 'named'
 	legalizeClasses(mir, moves: sel.allocator.spiller.moves)
 	if sel.avx2() then vexify(mir)
 	sel.dead.remove(mir, moves: sel.allocator.spiller.moves)
-	if f.keepsSpans 'copied'
+	if localsKept 'copied'
 		followCopies(sel.harvest.named, dead: sel.dead)
 		followCopies(sel.harvest.remakes.operands, dead: sel.dead)
 	end 'copied'
@@ -2679,7 +2707,7 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 		settleHomes(sel.homes, fn: mir, moves: sel.allocator.spiller.moves, objects: frameObjectsOf(sel, f: f), verifies: sel.allocator.verifies)
 		if mir.areaBytes > 0 and takesNoArea(symbol) then panic("backend: '{symbol}' takes an area, which it is called to make")
 		mir.takePlace = sel.takeNotes.placeOf(mir, homes: sel.homes, f: f)
-		if f.keepsSpans 'homed'
+		if localsKept 'homed'
 			nameHomes(sel.harvest.named, homes: sel.homes, fn: mir)
 			nameHomes(sel.harvest.remakes.operands, homes: sel.homes, fn: mir)
 		end 'homed'
@@ -2702,15 +2730,17 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	requireHomes(sel.addressWalk, fn: mir, convs: sel.allocator.spiller.convs)
 	encodeFunction(sel, fn: mir, instance: instance)
 	if instance then sel.u.noteLowered(f)
-	if f.keepsSpans 'locals'
+	if localsKept 'locals'
+		let calls = SuspendedCalls.find(mir, lay: sel.layout, needed: sel.harvest.remakes.entries.hasInputs or not sel.harvest.remakes.values.isEmpty() or not mir.entryArgs.isEmpty())
 		let locals = sel.u.debugLocals.count()
 		let held = sel.u.debugHeld.count()
 		let places = sel.u.debugPlaces.count()
-		sel.harvest.harvest(sel.u, f: f, fn: mir, s: sel.allocator.spiller, c: sel.allocator.colourer, lay: sel.layout, functionEnd: sel.layout.replays.compact(sel.u.asm.pos()))
+		let firstEntry = sel.u.entries.count()
+		sel.harvest.harvest(sel.u, f: f, fn: mir, s: sel.allocator.spiller, c: sel.allocator.colourer, lay: sel.layout, functionEnd: sel.layout.replays.compact(sel.u.asm.pos()), forCall: not calls.arguments.isEmpty())
 		sel.harvest.areaCode.find(mir, held: sel.addressWalk.area, lay: sel.layout)
-		sel.harvest.finish(sel.u, f: f, fn: mir, lay: sel.layout, convs: sel.allocator.spiller.convs, system: sel.system, slots: sel.slotPlaces)
+		sel.harvest.finish(sel.u, f: f, fn: mir, lay: sel.layout, convs: sel.allocator.spiller.convs, system: sel.system, slots: sel.slotPlaces, calls: calls)
 		sel.statements.describe(sel.u, p: p, f: f, fn: mir, lay: sel.layout, reach: sel.harvest.reach)
-		sel.layout.replays.projectRows(sel.u, locals: locals, held: held, places: places, statements: sel.statements)
+		sel.layout.replays.projectRows(sel.u, locals: locals, held: held, places: places, firstEntry: firstEntry, statements: sel.statements)
 		sel.allocator.spiller.clock.placeSteps = addCounts(sel.allocator.spiller.clock.placeSteps, b: sel.statements.takeSteps())
 	end 'locals'
 	sel.spareInstrs = exchange(mir.instrs, value: MInstrList.create(0))
@@ -2773,6 +2803,10 @@ function encodeFunction(mutates sel Selector, fn MirFunction, instance bool)
 		arm64 then encodeArm64Function(sel.u, fn: fn, instance: instance, placement: sel.placement, lay: sel.layout)
 		wasm32 then panic("backend: wasm32 has no encodeFunction")
 	end 'arch'
+	// Debugger places need compact offsets until the harvest finishes. Sanitizer lines alone can expand immediately.
+	if not sel.debugInfo and fn.keepsSpans and sel.layout.replays.runs.count() > 0 'lines'
+		_ = sel.layout.replays.projectLines(sel.u, statements: sel.statements)
+	end 'lines'
 	sel.u.setSectionStack(stackTaken(fn, framed: sel.layout.framed))
 	sel.u.setSectionArea(fn.areaBytes)
 	if fn.areaBytes > 0 then sel.u.setAreaTake(AreaTake.make(fn.takePlace.clone(), objects: fn.areaObjects.clone()))
@@ -3268,18 +3302,18 @@ end 'unitOrigin'
 // source form of a function where a hot loop of it does not fit. With verifies, register allocation holds each function to
 // its invariants. shares says when the functions are made in shares, each by a worker of its own, which the unit does not show
 // (emitShares). clock is charged the time of each phase.
-export function emitModule(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, mutates code C, mutates forms F, verifies bool, mutates shares table.Shares, mutates clock EmitClock, mutates errs diag.ErrorList, searchPlant SearchPlant = SearchPlant.unplanted) uses C, F returns CodeUnit where C implements FunctionCode and Droppable, F implements SourceForms and Droppable
+export function emitModule(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, mutates code C, mutates forms F, verifies bool, mutates shares table.Shares, mutates clock EmitClock, mutates errs diag.ErrorList, debugInfo bool = true, searchPlant SearchPlant = SearchPlant.unplanted) uses C, F returns CodeUnit where C implements FunctionCode and Droppable, F implements SourceForms and Droppable
 	var unrecorded = ast.TargetReads.none()
 	if p.targetReadBy(unrecorded).isWasm() then return wasmEmitModule(p, ms: ms, fns: fns, code: code, forms: forms)
 	let weights = ir.functionWeights(fns)
-	var sel = moduleSelector(p, ms: ms, verifies: verifies, searchPlant: searchPlant)
+	var sel = moduleSelector(p, ms: ms, verifies: verifies, debugInfo: debugInfo, searchPlant: searchPlant)
 	beginClock(sel, clock: clock)
 	var run = table.OrderedRun.of(table.SharedWork.emitting, leastShare: leastEmitShareInstrs)
 	for at in 0 upto fns.count() 'each'
 		if run.splitsAt(at, weights: weights, shares: shares) 'split'
 			var join = UnitJoin.empty()
 			if at > 0 then join.append(finishedUnit(sel, clock: clock))
-			emitShares(join, p: p, ms: ms, fns: fns, starts: run.starts, code: code, forms: forms, verifies: verifies, shares: shares, clock: clock, errs: errs, searchPlant: searchPlant)
+			emitShares(join, p: p, ms: ms, fns: fns, starts: run.starts, code: code, forms: forms, verifies: verifies, shares: shares, clock: clock, errs: errs, debugInfo: debugInfo, searchPlant: searchPlant)
 			return join.finish()
 		end 'split'
 		selectModuleFunction(sel, p: p, ms: ms, fns: fns, at: at, code: code, forms: forms, errs: errs)
@@ -3316,7 +3350,7 @@ typealias EmitShares = Array with EmitShare
 // emitShares adds to join the code of the functions, each share of them from one of starts to the next made by a worker of its own. The
 // joined unit does not tell how they were split: a share's functions are selected as in one run of them all, and the join gives what that run
 // gives. The task makes again, in its turn, a share that asked for a source form, with forms and the state that the shares before it left.
-function emitShares(mutates join UnitJoin, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, starts Array with Count, mutates code C, mutates forms F, verifies bool, mutates shares table.Shares, mutates clock EmitClock, mutates errs diag.ErrorList, searchPlant SearchPlant) uses C, F where C implements FunctionCode and Droppable, F implements SourceForms and Droppable
+function emitShares(mutates join UnitJoin, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, starts Array with Count, mutates code C, mutates forms F, verifies bool, mutates shares table.Shares, mutates clock EmitClock, mutates errs diag.ErrorList, debugInfo bool, searchPlant SearchPlant) uses C, F where C implements FunctionCode and Droppable, F implements SourceForms and Droppable
 	var runs = EmitShares.create(0)
 	for i in 1 upto starts.count() 'shares'
 		runs.push(EmitShare.make(starts.get(i - 1), past: starts.get(i), clock: clock.another()))
@@ -3326,7 +3360,7 @@ function emitShares(mutates join UnitJoin, p ast.Project, mutates ms ast.ModuleS
 		var ownForms = forms.beside()
 		// Made here and not with the share, so that there are no more of them at once than processors.
 		var ownCode = code.beside()
-		share.unit = runUnit(p, ms: own, fns: fns, first: share.first, past: share.past, code: ownCode, forms: ownForms, verifies: verifies, clock: share.clock, errs: share.errs, searchPlant: searchPlant)
+		share.unit = runUnit(p, ms: own, fns: fns, first: share.first, past: share.past, code: ownCode, forms: ownForms, verifies: verifies, clock: share.clock, errs: share.errs, debugInfo: debugInfo, searchPlant: searchPlant)
 		share.codeClock = ownCode.takeClock()
 		share.made = ast.shapesBeside(own, ms: ms)
 		share.asked = ownForms.askedBeside()
@@ -3341,7 +3375,7 @@ function emitShares(mutates join UnitJoin, p ast.Project, mutates ms ast.ModuleS
 		if share.asked 'again'
 			shares.note(table.SharedWork.reEmitting)
 			clock.lap(EmitPhase.encoding)
-			unit = runUnit(p, ms: ms, fns: fns, first: share.first, past: share.past, code: code, forms: forms, verifies: verifies, clock: clock, errs: errs, searchPlant: searchPlant)
+			unit = runUnit(p, ms: ms, fns: fns, first: share.first, past: share.past, code: code, forms: forms, verifies: verifies, clock: clock, errs: errs, debugInfo: debugInfo, searchPlant: searchPlant)
 		end 'again' else 'made'
 			ast.giveShapes(ms, made: exchange(share.made, value: ast.ShapesMade.none()))
 			errs.append(exchange(share.errs, value: diag.ErrorList.create(0)))
@@ -3352,8 +3386,8 @@ function emitShares(mutates join UnitJoin, p ast.Project, mutates ms ast.ModuleS
 end 'emitShares'
 
 // runUnit is the unit of the functions from first up to past, or of some of them where forms stops the emit.
-function runUnit(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, first Count, past Count, mutates code C, mutates forms F, verifies bool, mutates clock EmitClock, mutates errs diag.ErrorList, searchPlant SearchPlant) uses C, F returns CodeUnit where C implements FunctionCode and Droppable, F implements SourceForms
-	var sel = moduleSelector(p, ms: ms, verifies: verifies, searchPlant: searchPlant)
+function runUnit(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, first Count, past Count, mutates code C, mutates forms F, verifies bool, mutates clock EmitClock, mutates errs diag.ErrorList, debugInfo bool, searchPlant SearchPlant) uses C, F returns CodeUnit where C implements FunctionCode and Droppable, F implements SourceForms
+	var sel = moduleSelector(p, ms: ms, verifies: verifies, debugInfo: debugInfo, searchPlant: searchPlant)
 	beginClock(sel, clock: clock)
 	for at in first upto past 'each'
 		selectModuleFunction(sel, p: p, ms: ms, fns: fns, at: at, code: code, forms: forms, errs: errs)
@@ -3363,12 +3397,13 @@ function runUnit(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionLis
 end 'runUnit'
 
 // moduleSelector is a selector of the functions of the module of ms, which holds none yet.
-function moduleSelector(p ast.Project, ms ast.ModuleState, verifies bool, searchPlant SearchPlant) returns Selector
+function moduleSelector(p ast.Project, ms ast.ModuleState, verifies bool, debugInfo bool, searchPlant SearchPlant) returns Selector
 	var unrecorded = ast.TargetReads.none()
 	var sel = Selector.new(verifies, target: p.targetReadBy(unrecorded))
 	sel.u.system = UnitSystem.targeted(p.targetReadBy(unrecorded).system)
 	sel.u.origin = unitOrigin(p, ms: ms)
 	sel.harvest = LocalHarvest.new(p.reportsReach)
+	sel.debugInfo = debugInfo
 	sel.layout.searchPlant = searchPlant
 	return sel
 end 'moduleSelector'

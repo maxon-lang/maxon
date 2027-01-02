@@ -5608,8 +5608,20 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   a base in a register or a slot, or the word in memory at an offset past it, the strides of an index, a displacement, and for an
   element or a field that is a box the word there. An element's address that
   nothing reads any more goes with all that says how it is made, so the binding holds the equal one made before it that is read, where there
-  is one (`Cse.nameTwins`). Nothing is kept alive for it, so the code is the same, and an address whose array or
-  record is gone too, as that of a parameter which only its caller's register had, stays optimized out. A
+  is one (`Cse.nameTwins`). Nothing is kept alive for it, so the code is the same.
+  When a suspended call can overwrite the last register holding a scoped address or its recipe's base, the harvest
+  can name its incoming argument register (`EntryHarvest`). The binding's reaching definition identifies the parameter,
+  even through a load of it in an inline alias. A `registerIncoming` record holds both the register to read at the stop,
+  including the first byte of a call, and the incoming register to follow when the frame is suspended. The harvest
+  pairs them before joining adjacent records so a register reused for another parameter keeps the right fallback
+  at each call. An incoming stack word has a fixed place above the frame pointer.
+  For each direct call the selector records the address operands and their actual argument registers. After allocation
+  the harvest looks for each operand over the whole suspension, in a preserved register, a spill slot or a private
+  pointer slot, as the address of a frame or area object, or as an incoming argument of this function. A private slot
+  has one store before the load in the same block and no use by address, since a callee could replace a pointer lent
+  for writing. A field or element address can also use arithmetic on surviving operands. A scoped loan keeps the
+  intermediate boxes of its recipe intact, but an arbitrary outgoing argument gives no such guarantee, so its recipe
+  uses no intermediate loads. This works in a forwarder with no named locals. A
   split-aggregate piece binding (`DebugLocal.piece != ir.noPiece`) emits
   uniform 64-bit word records (a two-word String piece at offset `off` emits its first word at `off` and its second word at
   `off + 8`, both without the `secondWord` flag), describes a piece by its constant where its register is made from constants,
@@ -5617,7 +5629,12 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   notes where each
   instruction's code starts, and where two instructions are written as one (an `ldp` or `stp`, a `lea`, a branch over a
   jump) puts the second where that one ends, so a record that starts or stops between them does so there. The link
-  places each unit's records with its live sections (`describeLines`), with each function's frame: its size below the
+  places each unit's records with its live sections (`describeLines`). For a local or an address recipe that needs
+  an incoming register, `linkEntrySources` looks up the direct calls to the physical function by their resolved
+  symbol fixups. It visits each requested function and register once, following forwarded addresses through callers
+  even when the caller has no local name for them. It keeps the selected sources and their recipes, ordering the
+  sources by the byte before the return address after entry checks are cut, then by argument register.
+  The link also describes each function's frame, including its size below the
   caller's stack pointer, its parameters, where it keeps the address of its room in the stack's area (`MxdbgFuncAreaBase`, 0 for a function
   that has none), by which a debugger finds a local that lies there (the places `areaSlot` and `areaAddress`; `nameHomes`), and where its
   prologue ends (`prologueEndOf`): at the end of its frame setup, before
@@ -5677,7 +5694,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   is the variable's address, which `byAddress` (this compiler's) says. `payload` (this compiler's) says of a union that its location has
   the payload of the case that carries one, as a call has it, from which the debugger makes the word (`carryingWord`). `parameter` (this compiler's) marks each record of a
   parameter of the function, and none of a body inlined into it: what a closure captured is no parameter of its body.
-- **The sidecar** uses version 27 of maxon's layout (`maxon-bin/mxdbg/format.maxon`, its figures the `sidecar` rows of `abi.tsv`). It holds a 184-byte header (the target, the
+- **The sidecar** uses version 28 of maxon's layout (`maxon-bin/mxdbg/format.maxon`, its figures the `sidecar` rows of `abi.tsv`). It holds a 192-byte header (the target, the
   build id, the root as an absolute path whatever its spelling on the command line, the image base, the compiler), the files (each named by `mxdbg.MxdbgSourcePlaces.recordedName` and read back by its
   `sourcePath`, one pair over `mxdbg.rootDirectory`: a file of a tier of the library by the tier's directory and its path below it,
   `runtime/<file>`, `stdlib/<path>` or `scriptlib/<path>` as maxon names them, read from that tier of the compiler that reads the
@@ -5709,7 +5726,17 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   records holding the code offset, the file, line and column, the inline site, whether the statement precedes the instruction
   there, follows it or holds on one way of a branch, whether a place before the instruction also ends a step (`--dump-info`
   marks it `[line entry]`), whether the held elements are unsettled, and the window of the unsettled
-  locals, each a 12-byte record of its name and inline site), the globals and the layout figures: `ImageTextRva` and `ImageTextBytes`, and the
+  locals, each a 12-byte record of its name and inline site), the sources of incoming addresses, the globals and the layout figures.
+  An `incoming` location in a local or a recipe names the integer register that supplied the address on entry.
+  A local with a `register-incoming` location holds the current register number in the low byte of its figure and the
+  incoming register number in the next byte. The upper two bytes are zero. The debugger reads the current register
+  first and uses the incoming address when that register is unavailable. Each 12-byte
+  call source holds three words in order. The first is the code offset of the last byte of a direct call (the linked return
+  address minus one, relative to the code). The second holds the argument register above the low byte, which names the
+  location kind in the caller. The third is that location's figure. The records ascend strictly by code offset and then
+  register. A source can itself be `incoming` or use an incoming address in a recipe. The reader follows each such reference
+  into the next physical caller and requires an exact match for both keys.
+  The layout figures are `ImageTextRva` and `ImageTextBytes`, and the
   figures of the runtime's records that a debugger reads, each `const` row of `maxon-bin/backend/abi.tsv` whose files name
   `debugger`, under the row's name and in bytes (`mxdbg.contractFigures`, generated): a debugger reads them by name
   (`MxdbgReader.figureCountNamed`) from the sidecar of the program it debugs and never from its own build, so it reads the
@@ -6072,7 +6099,14 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     it is. When a call can overwrite the register holding a lent address, the caller's record uses the surviving base
     and index to make the address again where it can. This lets the lender see the current value of a field in a box
     or an element of a `for mutates` loop while the callee changes it. At the call's first byte the register still holds
-    the address. The register is `in-register` where the lookup ends with nothing: one that the call may change, which is never read, and one below
+    the address. A `registerIncoming` local names its direct register and the register that carried the address on entry.
+    Only a suspended frame whose direct register the walk cannot recover asks for the entry address. An `incoming`
+    place names the entry register alone. For each such place of the
+    selected frame or a recipe, `readingAtStop` asks the next physical caller for its source at the return address minus
+    one. It takes saved registers from that caller's walk and follows only the incoming places the source itself needs.
+    A missing source, an indirect call or the end of the program's frames ends that lookup. With the held words of the
+    stop collected, `incomingWords` resolves the addresses from the outermost caller inward, each in its own frame.
+    The register is `in-register` where the lookup ends with nothing: one that the call may change, which is never read, and one below
     `rt.stackSwitch` in the middle of it, or below code of the system's that may keep it where it likes. An array's element that a held record of the stopped code covers is read from where the record says, never from
     the buffer's memory, which the loop has not written yet, and what lies past the bytes that the record gives it is read from memory: a record that says optimized out makes the element
     `optimized-out`, and one at an index that cannot be told makes its whole array so, and, since another name may reach the element, hides every value that memory holds. Where the record cannot tell the buffer's address, so is every element over those bytes of any array,

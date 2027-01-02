@@ -1,8 +1,8 @@
 // testTargets are the targets these tests read sidecars of, with the sizes of their register files.
 function testTargets() returns MxdbgTargets
 	var targets = Array.create(0) as MxdbgTargets
-	for (triple, registers) in [("x64-windows", 32 as Count), ("x64-linux", 32 as Count), ("arm64-linux", 64 as Count), ("arm64-macos", 64 as Count)] 'targets'
-		targets.push(MxdbgTarget.make(triple.clone(), registers: registers))
+	for (triple, registers, generals) in [("x64-windows", 32 as Count, 16 as Count), ("x64-linux", 32 as Count, 16 as Count), ("arm64-linux", 64 as Count, 32 as Count), ("arm64-macos", 64 as Count, 32 as Count)] 'targets'
+		targets.push(MxdbgTarget.make(triple.clone(), registers: registers, generals: generals))
 	end 'targets'
 	return targets
 end 'testTargets'
@@ -47,6 +47,9 @@ function richWriter() returns MxdbgWriter
 	w.addUnsettled("x", site: MxdbgNoInlineSite)
 	w.addCoveragePoint(4, fileId: 0, line: 2, column: 1, branchLine: 0, branchColumn: 0, module: "export", owner: "main", flags: mxdbgCovKindFlags(MxdbgCovKind.statement))
 	w.addGlobal("g.mainContext", imageOffset: 8192, slotBytes: 192)
+	w.addCall(31, place: 1, kind: MxdbgLocKind.stackSlot, figure: -8)
+	w.addCall(31, place: 6, kind: MxdbgLocKind.incoming, figure: 2)
+	w.addCall(79, place: 0, kind: MxdbgLocKind.register, figure: 3)
 	w.addLayoutFigure(ImageTextBytesFigureName, figure: 80)
 	w.addLayoutFigure(GreenBytesFigureName, figure: 1408)
 	return w
@@ -102,6 +105,29 @@ end 'expectAll'
 test 'the rich sidecar is read'
 	if accepted(richSidecar(), want: "") != "read, not refused: \n" then panic("the genuine sidecar was refused")
 end 'the rich sidecar is read'
+
+test 'a call source belongs to one return address and one argument register'
+	let r = readOf(richSidecar())
+	if r.callCount() != 3 then panic("the call table lost a source")
+	for (pc, place, kind, figure) in [(31 as Count, 1 as Count, MxdbgLocKind.stackSlot, -8), (31 as Count, 6 as Count, MxdbgLocKind.incoming, 2), (79 as Count, 0 as Count, MxdbgLocKind.register, 3)] 'sources'
+		let source = try r.callSource(pc, place: place) otherwise panic("no source at {pc} for {place}")
+		if source.kind != kind or source.figure != figure then panic("another source at {pc} for {place}")
+	end 'sources'
+	for (pc, place) in [(30 as Count, 1 as Count), (31 as Count, 0 as Count), (31 as Count, 2 as Count), (31 as Count, 7 as Count), (32 as Count, 6 as Count), (80 as Count, 0 as Count)] 'missing'
+		if let source = try r.callSource(pc, place: place) 'other'
+			panic("unexpected source {source.figure} at {pc} for {place}")
+		end 'other'
+	end 'missing'
+end 'a call source belongs to one return address and one argument register'
+
+test 'a damaged call source or a repeated or unsorted key is refused'
+	let t = MxdbgOffCallTableOff
+	let s = MxdbgCallEntrySize
+	let order = "call source 1 does not follow the previous code offset and argument register in strict order"
+	var w = richWriter()
+	requirePatchedRefused(w, inLocals: false, at: t, value: MxdbgNone, want: "a table reaches past the end of the file")
+	expectAll([Damage.make(t, stride: s, record: 1, field: MxdbgCallCodeOffset, value: 30, want: order.clone()), Damage.make(t, stride: s, record: 1, field: MxdbgCallPlaceKind, value: 0x10B, want: order), Damage.make(t, stride: s, record: 2, field: MxdbgCallCodeOffset, value: 80, want: "call source 2 lies outside every function"), Damage.make(t, stride: s, record: 0, field: MxdbgCallPlaceKind, value: 0x1000, want: "call source 0 names register 16, which is not a general register of x64-linux"), Damage.make(t, stride: s, record: 1, field: MxdbgCallFigure, value: 16, want: "call source 1 names register 16, which is not a general register of x64-linux"), Damage.make(t, stride: s, record: 2, field: MxdbgCallFigure, value: 99, want: "call source 2 names register 99, which is not a general register of x64-linux"), Damage.make(t, stride: s, record: 0, field: MxdbgCallPlaceKind, value: 0x102, want: "call source 0 names location kind 2, which cannot hold an address"), Damage.make(t, stride: s, record: 0, field: MxdbgCallPlaceKind, value: 0x10A, want: "call source 0 is made from constant words past the table or of places that hold no word")])
+end 'a damaged call source or a repeated or unsorted key is refused'
 
 test 'a damaged function record is refused'
 	let t = MxdbgOffFuncTableOff

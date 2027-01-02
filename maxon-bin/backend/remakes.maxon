@@ -40,12 +40,27 @@ end 'Remake'
 
 typealias RemakeList = Array with Remake
 
+type SuspendedArgs
+	var first as Count
+	var past as Count
+	var start as Count
+	var stop as Count
+
+	static function make(first Count, past Count, start Count, stop Count) returns SuspendedArgs
+		return SuspendedArgs{first: first, past: past, start: start, stop: stop}
+	end 'make'
+end 'SuspendedArgs'
+
+typealias SuspendedArgList = Array with SuspendedArgs
+
 type SuspendedCalls
 	var spans as HeldSpans
 	var changed as RegMask
+	var arguments as SuspendedArgList
 
 	static function find(fn MirFunction, lay BlockLayout, needed bool) returns SuspendedCalls
 		var spans = HeldSpans.none()
+		var arguments = SuspendedArgList.create(0)
 		if needed 'calls'
 			for pos in 0 upto lay.order.count() 'blocks'
 				let b = lay.orderAt(pos) as Count
@@ -54,10 +69,19 @@ type SuspendedCalls
 					if not isCallInstr(fn.instrAt(k)) then continue 'instructions'
 					let (start, stop) = suspendedRange(fn, lay: lay, b: b, k: k)
 					if start < stop then spans.join(start, stop: stop)
+					if fn.refAt(k) != MRef.symbol then continue 'instructions'
+					let ref = refIndex(fn.instrAt(k))
+					let next = table.successor(ref)
+					if next >= fn.entryStarts.count() then continue 'instructions'
+					let first = table.itemAt(fn.entryStarts, at: ref)
+					let past = table.itemAt(fn.entryStarts, at: next)
+					if first == past then continue 'instructions'
+					if start >= stop then panic("backend: a direct call with no suspended code")
+					arguments.push(SuspendedArgs.make(first, past: past, start: start, stop: stop))
 				end 'instructions'
 			end 'blocks'
 		end 'calls'
-		return SuspendedCalls{spans: spans, changed: internalCallerSaved(fn.arch)}
+		return SuspendedCalls{spans: spans, changed: internalCallerSaved(fn.arch), arguments: arguments}
 	end 'find'
 
 	function loses(kind mxdbg.MxdbgLocKind, value FullRangeInt) returns bool
@@ -69,6 +93,8 @@ end 'SuspendedCalls'
 // Remakes are the ways to make the addresses that f's definitions give to the bindings whose place stays theirs
 // (ir.DebugEntry.lentForScope), and where their operands are.
 type Remakes
+	var entries as EntryHarvest
+	var filledChanged as BoolList
 	// By IR register, the first of its ways and the one past its last, noValue for a register with none sought. The ways of one
 	// come in the order of the arithmetic that made it, the last step first.
 	var wayFirst as project.CountList
@@ -78,9 +104,6 @@ type Remakes
 	// The words that the ways read, each with its place here for its binding, and by IR register that place, or noValue.
 	var operands as MNamedList
 	var operandOf as project.CountList
-	// By IR register, the instruction that makes it by the arithmetic of an address, or noValue.
-	var madeAt as project.CountList
-	var constantDefs as project.CountList
 	// By operand, its records among those of the sweep (WordSweep), and then among these, which hold only code in which the area
 	// they may name is taken.
 	var sweptFirst as project.CountList
@@ -99,40 +122,45 @@ type Remakes
 	var filledStop as project.CountList
 
 	static function new() returns Remakes
-		return Remakes{wayFirst: project.CountList.create(0), wayPast: project.CountList.create(0), ways: RemakeList.create(0), values: project.CountList.create(0), operands: MNamedList.create(0), operandOf: project.CountList.create(0), madeAt: project.CountList.create(0), constantDefs: project.CountList.create(0), sweptFirst: project.CountList.create(0), sweptPast: project.CountList.create(0), recordFirst: project.CountList.create(0), recordPast: project.CountList.create(0), recordStart: project.CountList.create(0), recordStop: project.CountList.create(0), recordPlace: Array.create(0), filledBinding: project.CountList.create(0), filledValue: project.CountList.create(0), filledFigure: project.CountList.create(0), filledStart: project.CountList.create(0), filledStop: project.CountList.create(0)}
+		return Remakes{entries: EntryHarvest.new(), filledChanged: BoolList.create(0), wayFirst: project.CountList.create(0), wayPast: project.CountList.create(0), ways: RemakeList.create(0), values: project.CountList.create(0), operands: MNamedList.create(0), operandOf: project.CountList.create(0), sweptFirst: project.CountList.create(0), sweptPast: project.CountList.create(0), recordFirst: project.CountList.create(0), recordPast: project.CountList.create(0), recordStart: project.CountList.create(0), recordStop: project.CountList.create(0), recordPlace: Array.create(0), filledBinding: project.CountList.create(0), filledValue: project.CountList.create(0), filledFigure: project.CountList.create(0), filledStart: project.CountList.create(0), filledStop: project.CountList.create(0)}
 	end 'new'
 
 	// find finds the ways of f, which has just been selected.
-	function find(mutates self, f ir.IrFunction)
+	function find(mutates self, f ir.IrFunction, fn MirFunction, defs DefAtList, constants LocalConstants, paramWordAt project.CountList, paramPlaces project.CountList)
 		ways.clear()
 		values.clear()
 		operands.clear()
 		sweptFirst.clear()
 		sweptPast.clear()
-		if not lendsForScope(f) then return
+		entries.find(f, fn: fn, paramWordAt: paramWordAt, paramPlaces: paramPlaces)
+		if fn.entryArgs.isEmpty() and not lendsForScope(f) then return
 		fillNone(wayFirst, n: f.regs.count())
 		fillNone(wayPast, n: f.regs.count())
 		fillNone(operandOf, n: f.regs.count())
-		fillNone(madeAt, n: f.regs.count())
-		for k in 0 upto f.instrs.count() 'instrs'
-			if isStep(f, x: f.instrAt(k)) then table.setItemAt(madeAt, at: ir.regIndex(f.instrAt(k).dst), value: k)
-		end 'instrs'
-		ir.constantDefinitions(f, defAt: constantDefs)
 		for entry in f.debug 'definitions'
 			if not entry.definesRegisterValue() or not f.debugAt(entry.binding).lentForScope then continue 'definitions'
-			if table.itemAt(wayFirst, at: ir.regIndex(entry.reg)) == noValue then self.addWays(f, r: entry.reg)
+			self.addWays(f, defs: defs, constants: constants, r: entry.reg)
 		end 'definitions'
+		for arg in fn.entryArgs 'arguments'
+			_ = self.operand(arg.reg)
+			self.addWays(f, defs: defs, constants: constants, r: arg.reg, local: false)
+		end 'arguments'
 	end 'find'
 
 	// addWays adds the ways of r: what each step of its arithmetic starts from. A step that reads a box or the elements of an array is the
 	// last of a way, or the first where no index comes after it.
-	function addWays(mutates self, f ir.IrFunction, r ir.Reg)
+	function addWays(mutates self, f ir.IrFunction, defs DefAtList, constants LocalConstants, r ir.Reg, local bool = true)
+		if table.itemAt(wayFirst, at: ir.regIndex(r)) != noValue then return
 		table.setItemAt(wayFirst, at: ir.regIndex(r), value: ways.count())
 		var way = Remake.place()
 		var at = r
-		while table.itemAt(madeAt, at: ir.regIndex(at)) != noValue 'steps'
-			let x = f.instrAt(table.itemAt(madeAt, at: ir.regIndex(at)))
+		while true 'steps'
+			let d = try defs.get(ir.regIndex(at)) otherwise panic("defs: index out of range")
+			if d == noDefAt then break 'steps'
+			let x = f.instrAt(d as Count)
+			if not isStep(f, x: x) then break 'steps'
 			if readsBox(x.op) 'read'
+				if not local then break 'steps'
 				if let past = try way.pastBox() 'boxed'
 					way.beyond = past
 					way.displacement = 0
@@ -141,12 +169,12 @@ type Remakes
 					break 'steps'
 				end 'started'
 			end 'read'
-			at = try self.stepBack(f, x: x, way: way) otherwise break 'steps'
+			at = try self.stepBack(f, constants: constants, x: x, way: way) otherwise break 'steps'
 			way.base = self.operand(at)
 			ways.push(way.clone())
 		end 'steps'
 		table.setItemAt(wayPast, at: ir.regIndex(r), value: ways.count())
-		if self.isRemade(ir.regIndex(r)) then values.push(ir.regIndex(r))
+		if local and self.isRemade(ir.regIndex(r)) then values.push(ir.regIndex(r))
 	end 'addWays'
 
 	// addRead adds the way that starts with the read x of the word at an offset past a register.
@@ -160,13 +188,13 @@ type Remakes
 
 	// stepBack adds to way what the step x of an address adds to the register that it starts from, which it returns. It misses where
 	// the way has an index already, or the sum is past a word.
-	function stepBack(mutates self, f ir.IrFunction, x ir.Instr, mutates way Remake) returns ir.Reg throws Miss
+	function stepBack(mutates self, f ir.IrFunction, constants LocalConstants, x ir.Instr, mutates way Remake) returns ir.Reg throws Miss
 		if x.op == ir.Opcode.opElemAddrAt 'address'
-			try self.addIndex(f, way: way, index: ir.elemAddrAtIndex(x), stride: ir.elemAddrAtStride(x), disp: ir.elemAddrAtDisp(x))
+			try self.addIndex(f, constants: constants, way: way, index: ir.elemAddrAtIndex(x), stride: ir.elemAddrAtStride(x), disp: ir.elemAddrAtDisp(x))
 			return ir.elemAddrAtData(x)
 		end 'address'
 		if x.op == ir.Opcode.opElemAt 'element'
-			try self.addIndex(f, way: way, index: ir.elemAtIndex(x), stride: ir.strideOfShift(ir.elemAtShift(x)), disp: ir.elemAtDisp(x))
+			try self.addIndex(f, constants: constants, way: way, index: ir.elemAtIndex(x), stride: ir.strideOfShift(ir.elemAtShift(x)), disp: ir.elemAtDisp(x))
 			return ir.elemAtData(x)
 		end 'element'
 		if x.op == ir.Opcode.opFieldAddr 'field'
@@ -178,10 +206,10 @@ type Remakes
 	end 'stepBack'
 
 	// addIndex adds to way the strides that index and disp together say, a constant index as a displacement.
-	function addIndex(mutates self, f ir.IrFunction, mutates way Remake, index ir.Reg, stride Count, disp ir.Word) throws Miss
+	function addIndex(mutates self, f ir.IrFunction, constants LocalConstants, mutates way Remake, index ir.Reg, stride Count, disp ir.Word) throws Miss
 		let size = try stride as ir.Word otherwise throw Miss.notFound
 		var strides = disp
-		if let place = try self.constantOf(f, r: index) 'constant'
+		if let place = try constants.constantOf(f, r: index) 'constant'
 			strides = try strides + place otherwise throw Miss.notFound
 		end 'constant' else 'variable'
 			if way.index != noValue or stride >= noFigure then throw Miss.notFound
@@ -191,12 +219,6 @@ type Remakes
 		let past = try strides * size otherwise throw Miss.notFound
 		way.displacement = try way.displacement + past otherwise throw Miss.notFound
 	end 'addIndex'
-
-	function constantOf(f ir.IrFunction, r ir.Reg) returns ir.Word throws Miss
-		let place = table.itemAt(constantDefs, at: ir.regIndex(r))
-		if place == ir.notConstant or f.constantAt(place).op != ir.Opcode.opConst then throw Miss.notFound
-		return ir.constValue(f.constantAt(place))
-	end 'constantOf'
 
 	// operand is the place of the IR register r among the operands.
 	function operand(mutates self, r ir.Reg) returns Count
@@ -250,6 +272,7 @@ type Remakes
 	end 'addRecord'
 
 	function clearFilled(mutates self)
+		filledChanged.clear()
 		filledBinding.clear()
 		filledValue.clear()
 		filledFigure.clear()
@@ -313,7 +336,8 @@ type Remakes
 	end 'lostOperand'
 
 	function offer(mutates self, mutates u CodeUnit, way Remake, base Count, index Count, binding Count, value Count, start Count, stop Count, calls SuspendedCalls, preserved bool)
-		if preserved and (self.lostOperand(calls, record: base) or (index != noValue and self.lostOperand(calls, record: index))) 'changed'
+		let lost = self.lostOperand(calls, record: base) or (index != noValue and self.lostOperand(calls, record: index))
+		if preserved and lost 'changed'
 			var available = HeldSpans.none()
 			calls.spans.addGaps(available, start: start, stop: stop)
 			for g in 0 upto available.starts.count() 'gaps'
@@ -321,7 +345,7 @@ type Remakes
 			end 'gaps'
 			return
 		end 'changed'
-		self.add(u, way: way, base: base, index: index, binding: binding, value: value, start: start, stop: stop)
+		self.add(u, way: way, base: base, index: index, binding: binding, value: value, start: start, stop: stop, changed: lost)
 	end 'offer'
 
 	// firstRecordPast is the first record of the operand that holds code past at: they are in the order of the code.
@@ -330,18 +354,23 @@ type Remakes
 	end 'firstRecordPast'
 
 	// add adds a filled stretch of the way with its base at the record base and its index at the record index.
-	function add(mutates self, mutates u CodeUnit, way Remake, base Count, index Count, binding Count, value Count, start Count, stop Count)
+	function add(mutates self, mutates u CodeUnit, way Remake, base Count, index Count, binding Count, value Count, start Count, stop Count, changed bool = false)
 		if start >= stop then return
-		let from = mxdbg.MxdbgRemadeFrom.word if way.through == noValue else mxdbg.MxdbgRemadeFrom.memory(mxdbg.mxdbgWord(way.through))
-		let strides = mxdbg.MxdbgRemadeIndex.none if index == noValue else mxdbg.MxdbgRemadeIndex.strides(self.placeAt(index), stride: mxdbg.mxdbgWord(way.stride))
-		let to = mxdbg.MxdbgRemadeTo.place if way.beyond == noValue else mxdbg.MxdbgRemadeTo.box(mxdbg.mxdbgWord(way.beyond))
-		let remade = mxdbg.MxdbgRemade.make(self.placeAt(base), from: from, index: strides, displacement: ir.bitsOfWord(way.displacement), to: to)
+		let remade = self.recipe(way, base: self.placeAt(base), index: index)
 		filledBinding.push(binding)
 		filledValue.push(value)
 		filledFigure.push(u.debugData.runOffset(remade.words()))
 		filledStart.push(start)
 		filledStop.push(stop)
+		filledChanged.push(changed)
 	end 'add'
+
+	function recipe(way Remake, consumes base mxdbg.MxdbgWordPlace, index Count) returns mxdbg.MxdbgRemade
+		let from = mxdbg.MxdbgRemadeFrom.word if way.through == noValue else mxdbg.MxdbgRemadeFrom.memory(mxdbg.mxdbgWord(way.through))
+		let strides = mxdbg.MxdbgRemadeIndex.none if index == noValue else mxdbg.MxdbgRemadeIndex.strides(self.placeAt(index), stride: mxdbg.mxdbgWord(way.stride))
+		let to = mxdbg.MxdbgRemadeTo.place if way.beyond == noValue else mxdbg.MxdbgRemadeTo.box(mxdbg.mxdbgWord(way.beyond))
+		return mxdbg.MxdbgRemade.make(base, from: from, index: strides, displacement: ir.bitsOfWord(way.displacement), to: to)
+	end 'recipe'
 
 	function placeAt(record Count) returns mxdbg.MxdbgWordPlace
 		return (try recordPlace.get(record) otherwise panic("recordPlace: index out of range")).clone()

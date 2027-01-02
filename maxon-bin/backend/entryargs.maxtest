@@ -1,0 +1,63 @@
+test 'direct address arguments follow their call through layout'
+	for arch in layoutArches() 'arches'
+		var b = ir.Builder.new()
+		b.keepsSpans = true
+		b.start(ast.noFunc, name: "caller", paramCount: 0)
+		let number = b.f.newReg(ir.IrKind.kindScalar)
+		let text = b.f.newReg(ir.IrKind.kindString)
+		let box = b.f.newReg(ir.IrKind.kindManaged)
+		let address = b.f.newAddress()
+		var args = ir.RegList.create(0)
+		args.push(number)
+		args.push(text)
+		args.push(box)
+		args.push(address)
+		for _ in 0 upto internalArgCount(arch) 'overflow'
+			args.push(number)
+		end 'overflow'
+		args.push(address)
+		let floats = table.withArg(table.noArgs, place: 0, places: args.count(), wide: b.f.wideArgs)
+		let callee = 0 as ast.FuncID
+		let sig = ir.FloatSignature.make(floats, result: false)
+		let live = b.call(ir.noReg, target: callee, args: args, area: ir.noReg, err: ir.noReg, sig: sig)
+		table.setItemAt(args, at: 2, value: address)
+		let dead = b.call(ir.noReg, target: callee, args: args, area: ir.noReg, err: ir.noReg, sig: sig)
+		var sel = Selector.new(true, target: ast.Target.make(arch, system: ast.TargetSystem.linux))
+		sel.calleeSymbols.insert(callee as Count, value: "callee")
+		sel.mir.keepsSpans = true
+		sel.classes.choose(b.f, fn: sel.mir)
+		sel.pairStrings(b.f)
+		_ = sel.mir.startBlock()
+		emitCall(sel, fn: b.f, ins: dead)
+		let kept = sel.mir.startBlock()
+		emitCall(sel, fn: b.f, ins: live)
+		sel.mir.endBlock()
+		sel.mir.order.clear()
+		sel.mir.order.push(kept)
+		entryFirst(sel.mir)
+		var moves = MirMoves.new()
+		writeLayout(sel.mir, moves: moves)
+		var lay = BlockLayout.new(ast.TargetSystem.linux)
+		lay.order = sel.mir.order.clone()
+		for k in 0 upto sel.mir.instrs.count() 'instructions'
+			lay.codeAt.push(addCounts(k, b: k))
+		end 'instructions'
+		let endAt = sel.mir.blockEnd(0)
+		lay.codeEnd.push(addCounts(endAt, b: endAt))
+		let calls = SuspendedCalls.find(sel.mir, lay: lay, needed: true)
+		if calls.arguments.count() != 1 then panic("expected only the live call")
+		let call = table.itemAt(calls.arguments, at: 0)
+		let k = try callBefore(sel.mir, b: 0, at: endAt) otherwise panic("the live call is missing")
+		let (start, stop) = suspendedRange(sel.mir, lay: lay, b: 0, k: k)
+		if call.start != start or call.stop != stop then panic("the call moved away from its arguments")
+		let count = try call.past - call.first otherwise panic("a reversed argument slice")
+		if count != 2 then panic("expected only the live call's two address registers")
+		for i in 0 upto count 'arguments'
+			let arg = table.itemAt(sel.mir.entryArgs, at: addCounts(call.first, b: i))
+			let expected = box if i == 0 else address
+			if arg.reg != expected then panic("the wrong call's address")
+			let place = internalArg(arch, index: i + 2)
+			if arg.place != place as Count then panic("an address out of order after a float and a String")
+		end 'arguments'
+	end 'arches'
+end 'direct address arguments follow their call through layout'

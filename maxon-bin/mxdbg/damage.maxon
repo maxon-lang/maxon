@@ -2,13 +2,14 @@
 // table, every file, site, register number and offset into the code, and every order a reader searches by. A panic of an
 // accessor, or of a consumer of one, on a record rests on these.
 
-// MxdbgTarget is a target whose debug info a reader takes: its triple, and how many registers its register file numbers.
+// A target numbers the general registers before the vector registers.
 export type MxdbgTarget
 	export var triple as String
 	export var registers as Count
+	export var generals as Count
 
-	export static function make(consumes triple String, registers Count) returns MxdbgTarget
-		return MxdbgTarget{triple: triple, registers: registers}
+	export static function make(consumes triple String, registers Count, generals Count) returns MxdbgTarget
+		return MxdbgTarget{triple: triple, registers: registers, generals: generals}
 	end 'make'
 end 'MxdbgTarget'
 
@@ -28,10 +29,11 @@ let mostHeapRecordBytes = 4096 as Count
 type DamageBounds
 	var triple as String
 	var registers as Count
+	var generals as Count
 	var codeBytes as Count
 
-	static function make(consumes triple String, registers Count, codeBytes Count) returns DamageBounds
-		return DamageBounds{triple: triple, registers: registers, codeBytes: codeBytes}
+	static function make(target MxdbgTarget, codeBytes Count) returns DamageBounds
+		return DamageBounds{triple: target.triple.clone(), registers: target.registers, generals: target.generals, codeBytes: codeBytes}
 	end 'make'
 end 'DamageBounds'
 
@@ -47,6 +49,7 @@ enum DamageCheck
 	ranges
 	callEntries
 	locals
+	calls
 	held
 	places
 	unsettled
@@ -62,6 +65,7 @@ enum DamageCheck
 			ranges then try rangesDamage(r, bounds: bounds)
 			callEntries then try callEntriesDamage(r)
 			locals then try localsDamage(r, bounds: bounds)
+			calls then try callsDamage(r, bounds: bounds)
 			held then try heldDamage(r, bounds: bounds)
 			places then try placesDamage(r)
 			unsettled then try unsettledDamage(r)
@@ -76,7 +80,7 @@ function mxdbgDamage(r MxdbgReader, targets MxdbgTargets) throws MxdbgFlaw
 	let triple = r.target()
 	for target in targets 'targets'
 		if target.triple != triple then continue 'targets'
-		let bounds = DamageBounds.make(triple.clone(), registers: target.registers, codeBytes: codeBytesOf(r))
+		let bounds = DamageBounds.make(target, codeBytes: codeBytesOf(r))
 		for check in DamageCheck.allCases 'checks'
 			try check.refusal(r, bounds: bounds)
 		end 'checks'
@@ -246,23 +250,74 @@ function localDamage(r MxdbgReader, i Count, f Count, codeStart MxdbgIndex, code
 	end 'payload'
 	try optionalSiteRefusal(r, records: r.locals, i: i, field: MxdbgLocalSite, what: "local")
 	try mxdbgLocalScopeRefusal(i, start: r.word(r.locals, i: i, field: MxdbgLocalScopeStart), stop: r.word(r.locals, i: i, field: MxdbgLocalScopeEnd), codeStart: codeStart, codeEnd: codeEnd, f: f)
-	if locKind == MxdbgLocKind.register then try registerRefusal("local", i: i, figure: value, bounds: bounds)
-	if locKind == MxdbgLocKind.remade then try remadeDamage(r, i: i, offset: value as Count, bounds: bounds)
+	if locKind == MxdbgLocKind.registerIncoming 'pair'
+		let figure = mxdbgSignedWord(value)
+		let number = directRegister(figure)
+		let incoming = fallbackRegister(figure)
+		if registerWithIncoming(number, incoming: incoming) != figure 'reserved'
+			throw MxdbgFlaw.broken("local {i} has nonzero bits above its two registers")
+		end 'reserved'
+		try generalRefusal("local", i: i, figure: mxdbgFigureWord(number), bounds: bounds)
+		try generalRefusal("local", i: i, figure: mxdbgFigureWord(incoming), bounds: bounds)
+	end 'pair' else 'single'
+		try locationDamage(r, what: "local", i: i, kind: locKind, value: value, bounds: bounds, address: false)
+	end 'single'
 end 'localDamage'
 
-// remadeDamage holds the words at the offset of the constant data, which say how the address of local i is made, to the format.
-function remadeDamage(r MxdbgReader, i Count, offset Count, bounds DamageBounds) throws MxdbgFlaw
-	let remade = try r.remadeAt(offset) otherwise throw MxdbgFlaw.broken("local {i} is made from constant words past the table or of places that hold no word")
-	try partDamage(i, place: remade.base, bounds: bounds)
+function callsDamage(r MxdbgReader, bounds DamageBounds) throws MxdbgFlaw
+	var previous = 0 as Count
+	var f = 0 as Count
+	for i in 0 upto r.calls.count 'sources'
+		let offset = r.word(r.calls, i: i, field: MxdbgCallCodeOffset)
+		let packed = r.word(r.calls, i: i, field: MxdbgCallPlaceKind)
+		let place = callPlace(packed)
+		let key = halves(place, high: offset)
+		if i > 0 and key <= previous 'order'
+			throw MxdbgFlaw.broken("call source {i} does not follow the previous code offset and argument register in strict order")
+		end 'order'
+		previous = key
+		while f < r.funcs.count and r.word(r.funcs, i: f, field: MxdbgFuncCodeEnd) <= offset 'before'
+			f = f + 1
+		end 'before'
+		if f == r.funcs.count or r.word(r.funcs, i: f, field: MxdbgFuncCodeStart) > offset 'outside'
+			throw MxdbgFlaw.broken("call source {i} lies outside every function")
+		end 'outside'
+		try generalRefusal("call source", i: i, figure: place, bounds: bounds)
+		let word = callKindWord(packed)
+		if not mxdbgHoldsWord(word) 'invalid'
+			throw MxdbgFlaw.broken("call source {i} names location kind {word}, which cannot hold an address")
+		end 'invalid'
+		let kind = try mxdbgLocKindOf(word) otherwise panic("a word holds an address with no location kind")
+		try locationDamage(r, what: "call source", i: i, kind: kind, value: r.word(r.calls, i: i, field: MxdbgCallFigure), bounds: bounds, address: true)
+	end 'sources'
+end 'callsDamage'
+
+function locationDamage(r MxdbgReader, what String, i Count, kind MxdbgLocKind, value MxdbgIndex, bounds DamageBounds, address bool) throws MxdbgFlaw
+	if kind != MxdbgLocKind.remade 'plain'
+		try partDamage(what, i: i, kind: kind, value: value, bounds: bounds, address: address)
+		return
+	end 'plain'
+	let remade = try r.remadeAt(value as Count) otherwise throw MxdbgFlaw.broken("{what} {i} is made from constant words past the table or of places that hold no word")
+	try partDamage(what, i: i, kind: remade.base.kind, value: mxdbgFigureWord(remade.base.figure), bounds: bounds, address: address)
 	match remade.index 'index'
 		none then return
-		strides(place, _) then try partDamage(i, place: place, bounds: bounds)
+		strides(place, _) then try partDamage(what, i: i, kind: place.kind, value: mxdbgFigureWord(place.figure), bounds: bounds, address: address)
 	end 'index'
-end 'remadeDamage'
+end 'locationDamage'
 
-function partDamage(i Count, place MxdbgWordPlace, bounds DamageBounds) throws MxdbgFlaw
-	if place.kind == MxdbgLocKind.register then try registerRefusal("local", i: i, figure: mxdbgFigureWord(place.figure), bounds: bounds)
+function partDamage(what String, i Count, kind MxdbgLocKind, value MxdbgIndex, bounds DamageBounds, address bool) throws MxdbgFlaw
+	if kind == MxdbgLocKind.incoming or (kind == MxdbgLocKind.register and address) 'general'
+		try generalRefusal(what, i: i, figure: value, bounds: bounds)
+	end 'general' else if kind == MxdbgLocKind.register 'any'
+		try registerRefusal(what, i: i, figure: value, bounds: bounds)
+	end 'any'
 end 'partDamage'
+
+function generalRefusal(what String, i Count, figure MxdbgIndex, bounds DamageBounds) throws MxdbgFlaw
+	if figure as Count < bounds.generals then return
+	let number = mxdbgSignedWord(figure)
+	throw MxdbgFlaw.broken("{what} {i} names register {number}, which is not a general register of {bounds.triple}")
+end 'generalRefusal'
 
 function heldDamage(r MxdbgReader, bounds DamageBounds) throws MxdbgFlaw
 	var order = MxdbgHeldOrder.none()

@@ -1,0 +1,115 @@
+function incomingSidecar() returns mxdbg.MxdbgReader
+	var w = mainSidecarWriter()
+	for (name, place) in [("area", 1 as mxdbg.MxdbgIndex), ("kept", 2), ("missing", 3), ("element", 4), ("slot", 5)] 'locals'
+		addOverMain(w, name: name, kind: mxdbg.MxdbgLocKind.incoming, value: place, typeId: 0, flags: mxdbg.MxdbgLocalFlagByRef)
+	end 'locals'
+	var base = mxdbg.MxdbgWordPlace.make(mxdbg.MxdbgLocKind.incoming, figure: 4)
+	let field = mxdbg.MxdbgRemade.make(base.clone(), from: mxdbg.MxdbgRemadeFrom.word, index: mxdbg.MxdbgRemadeIndex.none, displacement: 8, to: mxdbg.MxdbgRemadeTo.place)
+	let next = addConstantWords(w, words: wordsOf(field))
+	addOverMain(w, name: "next", kind: mxdbg.MxdbgLocKind.remade, value: next, typeId: 0, flags: mxdbg.MxdbgLocalFlagByRef)
+	let index = mxdbg.MxdbgWordPlace.make(mxdbg.MxdbgLocKind.register, figure: 6)
+	base.figure = 5
+	let element = mxdbg.MxdbgRemade.make(base, from: mxdbg.MxdbgRemadeFrom.memory(0), index: mxdbg.MxdbgRemadeIndex.strides(index, stride: 8), displacement: 0, to: mxdbg.MxdbgRemadeTo.place)
+	let recipe = addConstantWords(w, words: wordsOf(element))
+	w.addCall(15, place: 1, kind: mxdbg.MxdbgLocKind.incoming, figure: 5)
+	w.addCall(15, place: 2, kind: mxdbg.MxdbgLocKind.register, figure: 3)
+	w.addCall(15, place: 4, kind: mxdbg.MxdbgLocKind.remade, figure: try recipe as mxdbg.MxdbgRecordFigure otherwise panic("recipe too far"))
+	w.addCall(15, place: 5, kind: mxdbg.MxdbgLocKind.stackSlot, figure: -8)
+	return withIncomingCallers(w)
+end 'incomingSidecar'
+
+function withIncomingCallers(mutates w mxdbg.MxdbgWriter) returns mxdbg.MxdbgReader
+	w.addFunction("outer", displayName: "outer", origin: mxdbg.MxdbgOrigin.authored, codeStart: 16, codeEnd: 32, prologueOffset: 0, frameSize: 16, paramCount: 0, areaBase: -8)
+	w.addCall(31, place: 2, kind: mxdbg.MxdbgLocKind.stackSlot, figure: 24)
+	w.addCall(31, place: 3, kind: mxdbg.MxdbgLocKind.frameAddress, figure: 8)
+	w.addCall(31, place: 5, kind: mxdbg.MxdbgLocKind.areaAddress, figure: 0)
+	addFramelessFunction(w, name: "stub", displayName: "stub", origin: mxdbg.MxdbgOrigin.runtime, codeStart: 32, codeEnd: 48)
+	w.addCall(47, place: 1, kind: mxdbg.MxdbgLocKind.frameAddress, figure: 8)
+	return readSidecar(w)
+end 'withIncomingCallers'
+
+test 'each incoming address uses its own caller and a missing place cannot skip a frame'
+	let reader = incomingSidecar()
+	var inputs = project.CountList.create(0)
+	var candidates = RegisterFallbacks.create(0)
+	let localRegisters = registersNamedAt(reader, offset: 0, locals: LocalsRead.every, needed: inputs, candidates: candidates)
+	if localRegisters.count() != 0 or inputs.count() != 5 then panic("confused incoming and saved registers")
+	let fp = heldFramePointer
+	let host = WordMemory.of(fp - 8, words: [fp, 0, 11, 22, 33, fp + 8])
+	var reading = Reading.framed(fp + 64)
+	reading.kept.push(KeptRegister.make(3, word: fp + 8))
+	reading.held.add(fp, width: wordBytes, word: ProgramWord.known(fp + 8))
+	reading.held.add(fp + 16, width: wordBytes, word: ProgramWord.known(88))
+	var calls = IncomingCalls.create(0)
+	for (pc, pointer) in [(16 as Count, fp + 40), (32, fp)] 'frames'
+		let frame = PhysicalFrame.make(pc, sp: pointer, fp: pointer, link: FrameLink.unlinked, top: false)
+		var numbers = project.CountList.create(0)
+		var needed = project.CountList.create(0)
+		var call = try incomingCall(reader, frame: frame, offset: lookupOffset(frame, textBase: 0), inputs: inputs, numbers: numbers, needed: needed) otherwise panic("missing call at {pc}")
+		if pc == 16 'first'
+			if not numbers.contains(3) or not numbers.contains(6) then panic("missing saved register")
+			if needed.count() != 1 or not needed.contains(5) then panic("forwarded the wrong place")
+			call.reading.kept.push(KeptRegister.make(3, word: fp + 24))
+			call.reading.kept.push(KeptRegister.make(6, word: 1))
+		end 'first' else 'second'
+			if needed.count() != 0 or numbers.count() != 0 then panic("unexpected dependency in outer")
+		end 'second'
+		inputs = needed
+		calls.push(call)
+	end 'frames'
+	reading.incoming = incomingWords(host, reader: reader, calls: calls, view: reading.held)
+	expectSplitPaths(host, reader: reader, reading: reading, paths: ["area", "kept", "missing", "element", "slot", "next"], wanted: ["{fp + 8}|", "33|", "|{inRegisterReason}", "88|", "11|", "33|"])
+end 'each incoming address uses its own caller and a missing place cannot skip a frame'
+
+test 'incoming addresses stop at a missing direct call or a stack boundary'
+	let reader = incomingSidecar()
+	for (offset, top, behind) in [(14 as Count, false, Behind.call), (15, true, Behind.call), (15, false, Behind.system), (15, false, Behind.door(FrameRegisters.unheld)), (15, false, Behind.switched(0)), (15, false, Behind.preempted), (47, false, Behind.call)] 'edges'
+		let frame = PhysicalFrame.make(table.successor(offset), sp: 0, fp: 0, link: FrameLink.unlinked, top: top, behind: behind.clone())
+		var numbers = project.CountList.create(0)
+		var needed = project.CountList.create(0)
+		if let call = try incomingCall(reader, frame: frame, offset: offset, inputs: [1], numbers: numbers, needed: needed) 'found'
+			panic("followed a call in function {call.func} at {offset}")
+		end 'found'
+		if needed.count() != 0 or numbers.count() != 0 then panic("looked past a boundary")
+	end 'edges'
+end 'incoming addresses stop at a missing direct call or a stack boundary'
+
+test 'only a suspended frame without its direct register asks the caller for the incoming address'
+	var w = mainSidecarWriter()
+	let figure = mxdbg.registerWithIncoming(0, incoming: 2)
+	w.addLocal("lent", locKind: mxdbg.MxdbgLocKind.registerIncoming, locValue: figure, typeId: 0, scopeStart: 0, scopeEnd: 16, flags: mxdbg.MxdbgLocalFlagByRef, site: mxdbg.MxdbgNoInlineSite)
+	w.addCall(15, place: 2, kind: mxdbg.MxdbgLocKind.frameAddress, figure: 16)
+	let reader = withIncomingCallers(w)
+	var needed = project.CountList.create(0)
+	var candidates = RegisterFallbacks.create(0)
+	let registers = registersNamedAt(reader, offset: 0, locals: LocalsRead.every, needed: needed, candidates: candidates)
+	if registers.count() != 1 or not registers.contains(0) then panic("the live register was not requested")
+	if needed.count() != 0 then panic("asked for an incoming register before looking for the live one")
+	let fp = heldFramePointer
+	let host = WordMemory.of(fp, words: [11, 22, 33, fp + 32, 44])
+	var top = readingOf(FrameRegisters.held(splitRegisters(fp)))
+	var failed = Reading.make(FrameRegisters.unheld, fp: fp)
+	var saved = Reading.framed(fp)
+	saved.kept.push(KeptRegister.make(0, word: fp + 8))
+	top.selectFallbacks(true, candidates: candidates, needed: needed)
+	failed.selectFallbacks(true, candidates: candidates, needed: needed)
+	saved.selectFallbacks(false, candidates: candidates, needed: needed)
+	if needed.count() != 0 then panic("asked for a fallback at the top or with the register saved")
+	failed.incoming.push(KeptRegister.make(2, word: fp + 16))
+	expectSplitPaths(host, reader: reader, reading: top, paths: ["lent"], wanted: ["11|"])
+	expectSplitPaths(host, reader: reader, reading: failed, paths: ["lent"], wanted: ["|{readFailedReason}"])
+	expectSplitPaths(host, reader: reader, reading: saved, paths: ["lent"], wanted: ["22|"])
+	for (pc, wanted) in [(16 as Count, "33|"), (32, "44|")] 'callers'
+		var reading = Reading.framed(fp)
+		var inputs = project.CountList.create(0)
+		reading.selectFallbacks(false, candidates: candidates, needed: inputs)
+		if inputs.count() != 1 or not inputs.contains(2) then panic("the incoming register is missing")
+		let frame = PhysicalFrame.make(pc, sp: fp, fp: fp, link: FrameLink.unlinked, top: false)
+		var numbers = project.CountList.create(0)
+		let call = try incomingCall(reader, frame: frame, offset: lookupOffset(frame, textBase: 0), inputs: inputs, numbers: numbers, needed: needed) otherwise panic("missing caller at {pc}")
+		var calls = IncomingCalls.create(0)
+		calls.push(call)
+		reading.incoming = incomingWords(host, reader: reader, calls: calls, view: reading.held)
+		expectSplitPaths(host, reader: reader, reading: reading, paths: ["lent"], wanted: [wanted.clone()])
+	end 'callers'
+end 'only a suspended frame without its direct register asks the caller for the incoming address'

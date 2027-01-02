@@ -1,0 +1,156 @@
+// Keys use the start of the physical function, including the part of its entry check that survived the link.
+// The symbol can stand inside that check, and an inline site's locals belong to the frame of its caller.
+type EntryDemand
+	var seen as table.IntMap with Count
+	var queue as project.CountList
+
+	static function new() returns EntryDemand
+		return EntryDemand{seen: table.IntMap.new(), queue: project.CountList.create(0)}
+	end 'new'
+
+	function need(mutates self, start Count, figure mxdbg.MxdbgRecordFigure)
+		let place = try figure as Count otherwise panic("link: a negative incoming register")
+		let key = table.pairKey(start, value: place)
+		let fresh = queue.count()
+		if table.placeFor(seen, key: key, fresh: fresh) == fresh then queue.push(key)
+	end 'need'
+
+	function operand(mutates self, start Count, place mxdbg.MxdbgWordPlace)
+		if place.kind == mxdbg.MxdbgLocKind.incoming then self.need(start, figure: place.figure)
+	end 'operand'
+
+	function operands(mutates self, start Count, recipe mxdbg.MxdbgRemade)
+		self.operand(start, place: recipe.base)
+		match recipe.index 'index'
+			none then return
+			strides(place, _) then self.operand(start, place: place)
+		end 'index'
+	end 'operands'
+
+	function roots(mutates self, lines CodeLines)
+		for (i, local) in lines.locals.enumerated() 'locals'
+			if local.kind != mxdbg.MxdbgLocKind.registerIncoming and local.kind != mxdbg.MxdbgLocKind.incoming and local.kind != mxdbg.MxdbgLocKind.remade then continue 'locals'
+			let start = lines.startAt(lines.localFunctionAt(i as Count))
+			if local.kind == mxdbg.MxdbgLocKind.registerIncoming 'fallback'
+				self.need(start, figure: mxdbg.fallbackRegister(local.value))
+			end 'fallback' else if local.kind == mxdbg.MxdbgLocKind.incoming 'direct'
+				self.need(start, figure: local.value)
+			end 'direct' else 'recipe'
+				let offset = try local.value as Count otherwise panic("link: a local recipe before the constant data")
+				let recipe = try mxdbg.MxdbgRemade.fromWords(recipeWord(lines.constData, offset: offset, index: 0), indexBits: recipeWord(lines.constData, offset: offset, index: 1), reach: recipeWord(lines.constData, offset: offset, index: 2), displacement: recipeWord(lines.constData, offset: offset, index: 3), beyondBits: recipeWord(lines.constData, offset: offset, index: 4)) otherwise panic("link: invalid local recipe")
+				self.operands(start, recipe: recipe)
+			end 'recipe'
+		end 'locals'
+	end 'roots'
+end 'EntryDemand'
+
+function recipeWord(bytes ByteArray, offset Count, index Count) returns Count
+	return target.readLittle(bytes, at: try offset + index * mxdbg.machineWordBytes otherwise panic("link: a recipe past memory"), width: mxdbg.machineWordBytes)
+end 'recipeWord'
+
+type EntryLinks
+	var incoming as table.IntMap with table.Places
+	var sources as project.CountList
+	var sections as project.CountList
+
+	static function new() returns EntryLinks
+		return EntryLinks{incoming: table.IntMap.new(), sources: project.CountList.create(0), sections: project.CountList.create(0)}
+	end 'new'
+
+	function indexUnit(mutates self, unit Count, u CodeUnit, links LinkUnitList, defined LinkTargetList)
+		if u.entries.isEmpty() then return
+		let l = linkAt(links, i: unit)
+		var calls = table.IntMap.sized(u.asm.symbolFixups.count()) as table.IntMap with Count
+		for s in 0 upto l.liveCode.count() 'sections'
+			if not l.liveCodeAt(s) then continue 'sections'
+			let kept = l.keptStart(s)
+			for j in l.sectionAt(s).symbolFixups upto l.sectionAt(table.successor(s)).symbolFixups 'fixups'
+				let fixup = u.asm.symbolFixupAt(j)
+				if fixup.pos < kept or (fixup.kind != FixupKind.rel32 and fixup.kind != FixupKind.branch26) then continue 'fixups'
+				// The x64 displacement and the arm64 branch instruction both end at the return PC.
+				let pc = table.predecessor(addCounts(fixup.pos, b: linkFieldBytes))
+				calls.insert(pc, value: table.pairKey(s, value: l.targetAt(j)))
+			end 'fixups'
+		end 'sections'
+		var past = 0 as Count
+		while past < u.entries.count() 'entries'
+			let first = past
+			let pc = table.itemAt(u.entries, at: first).pc
+			past = table.successor(first)
+			while past < u.entries.count() and table.itemAt(u.entries, at: past).pc == pc 'same'
+				past = table.successor(past)
+			end 'same'
+			let call = try calls.get(pc) otherwise continue 'entries'
+			let called = targetOf(defined, id: table.pairValue(call))
+			if called.kind != LinkTargetKind.linkCode then continue 'entries'
+			let callee = linkAt(links, i: called.unit).placedStart(called.part)
+			let section = table.pairFirst(call)
+			for i in first upto past 'arguments'
+				let source = table.itemAt(u.entries, at: i)
+				table.pushPlace(incoming, key: table.pairKey(callee, value: source.place), place: sources.count())
+				sources.push(table.pairKey(unit, value: i))
+				sections.push(section)
+			end 'arguments'
+		end 'entries'
+	end 'indexUnit'
+
+	function retain(mutates demand EntryDemand, units LinkUnits, links LinkUnitList, mutates lines CodeLines)
+		var selected = project.CountList.create(0)
+		var keys = project.CountList.create(0)
+		var next = 0 as Count
+		while next < demand.queue.count() 'work'
+			let key = table.itemAt(demand.queue, at: next)
+			next = table.successor(next)
+			let slot = try incoming.find(key) otherwise continue 'work'
+			for edge in incoming.valueAt(slot) 'edges'
+				let ref = table.itemAt(sources, at: edge)
+				let unit = table.pairFirst(ref)
+				let u = units.at(unit)
+				let source = table.itemAt(u.entries, at: table.pairValue(ref))
+				let l = linkAt(links, i: unit)
+				let section = table.itemAt(sections, at: edge)
+				selected.push(ref)
+				keys.push(table.pairKey(l.placed(section, offset: source.pc), value: source.place))
+				if source.kind == mxdbg.MxdbgLocKind.incoming 'direct'
+					demand.need(l.placedStart(section), figure: source.figure)
+				end 'direct' else if source.kind == mxdbg.MxdbgLocKind.remade 'recipe'
+					demand.operands(l.placedStart(section), recipe: entryRecipe(u, source: source))
+				end 'recipe'
+			end 'edges'
+		end 'work'
+		var order = project.CountList.create(0)
+		var scratch = project.CountList.create(0)
+		var tally = project.CountList.create(0)
+		orderByCount(order, counts: keys, moved: scratch, tally: tally)
+		var recipes = DataSection.new()
+		for i in order 'ordered'
+			let ref = table.itemAt(selected, at: i)
+			let u = units.at(table.pairFirst(ref))
+			let source = table.itemAt(u.entries, at: table.pairValue(ref))
+			var figure = source.figure
+			if source.kind == mxdbg.MxdbgLocKind.remade 'recipe'
+				let offset = recipes.runOffset(entryRecipe(u, source: source).words())
+				figure = figureOf(addCounts(lines.constData.count(), b: offset))
+			end 'recipe'
+			lines.calls.push(EntrySource.make(table.pairFirst(table.itemAt(keys, at: i)), place: source.place, kind: source.kind, figure: figure))
+		end 'ordered'
+		lines.constData.append(exchange(recipes.bytes, value: ByteArray.create(0)))
+	end 'retain'
+end 'EntryLinks'
+
+function entryRecipe(u CodeUnit, source EntrySource) returns borrowed mxdbg.MxdbgRemade
+	let index = try source.figure as Count otherwise panic("link: a negative call recipe index")
+	return table.itemAt(u.entryRecipes, at: index)
+end 'entryRecipe'
+
+function linkEntrySources(mutates lines CodeLines, links LinkUnitList, units LinkUnits, defined LinkTargetList) returns Count
+	var demand = EntryDemand.new()
+	demand.roots(lines)
+	if demand.queue.isEmpty() then return 0
+	var edges = EntryLinks.new()
+	for unit in 0 upto units.count() 'units'
+		edges.indexUnit(unit, u: units.at(unit), links: links, defined: defined)
+	end 'units'
+	edges.retain(demand, units: units, links: links, lines: lines)
+	return demand.queue.count()
+end 'linkEntrySources'

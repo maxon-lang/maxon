@@ -292,6 +292,8 @@ function placeAs(kind mxdbg.MxdbgLocKind, disp FullRangeInt) returns FullRangeIn
 		frameAddress gives 2
 		areaAddress gives 3
 		optimizedOut gives 4
+		incoming or
+		registerIncoming or
 		register or
 		constant or
 		constantAddress or
@@ -434,7 +436,7 @@ type LocalHarvest
 
 	// harvest finds where each named word of fn is, which s spilled, c coloured and rewrote and the encoder has just written
 	// into u as lay says, up to functionEnd.
-	function harvest(mutates self, u CodeUnit, f ir.IrFunction, fn MirFunction, s Spiller, c Colourer, lay BlockLayout, functionEnd Count)
+	function harvest(mutates self, u CodeUnit, f ir.IrFunction, fn MirFunction, s Spiller, c Colourer, lay BlockLayout, functionEnd Count, forCall bool)
 		groupFirst.clear()
 		groupPast.clear()
 		groupBinding.clear()
@@ -464,17 +466,17 @@ type LocalHarvest
 			let first = table.itemAt(keyFirst, at: key)
 			if table.itemAt(keyMembers, at: first) == i then self.describeGroup(fn, f: f, s: s, c: c, lay: lay, functionEnd: functionEnd, first: first, upTo: table.itemAt(keyFirst, at: table.successor(key)))
 		end 'groups'
-		self.describeOperands(fn, s: s, c: c, lay: lay, functionEnd: functionEnd)
+		self.describeOperands(fn, s: s, c: c, lay: lay, functionEnd: functionEnd, forCall: forCall)
 	end 'harvest'
 
 	// describeOperands finds the records of each operand of a remade address over the whole function, which are those of the group that
 	// described its value where one did.
-	function describeOperands(mutates self, fn MirFunction, s Spiller, c Colourer, lay BlockLayout, functionEnd Count)
+	function describeOperands(mutates self, fn MirFunction, s Spiller, c Colourer, lay BlockLayout, functionEnd Count, forCall bool)
 		within = ir.ownBody
 		pastRead = true
 		for o in 0 upto remakes.operands.count() 'operands'
 			let word = (try remakes.operands.get(o) otherwise panic("operands: index out of range")).clone()
-			words.begin()
+			words.begin(forCall: forCall)
 			if word.reg == noMReg 'framed'
 				let ready = frameSetupEndOf(fn, lay: lay)
 				if ready != notPlaced and ready < functionEnd then words.record(o, kind: placeKind(word.disp), value: placeFigure(word.disp), start: ready, stop: functionEnd, def: word.value)
@@ -483,7 +485,7 @@ type LocalHarvest
 			end 'framed'
 			let root = places.describedAs(s, r: word.reg)
 			let group = noValue if root == noValue else table.itemAt(describer, at: root)
-			if group != noValue 'described'
+			if group != noValue and (not words.preferHeld or places.heldOf.rowStart(root) == places.heldOf.rowEnd(root)) 'described'
 				remakes.noteSwept(table.itemAt(groupFirst, at: group), past: table.itemAt(groupPast, at: group))
 				continue 'operands'
 			end 'described'
@@ -704,7 +706,7 @@ type LocalHarvest
 		var everywhere = emptySet
 		for v in 0 upto reach.values.count() 'constants'
 			let value = table.itemAt(reach.values, at: v)
-			let constant = value < reach.constantDefs.count() and table.itemAt(reach.constantDefs, at: value) != ir.notConstant
+			let constant = value < spareConstants.defAt.count() and table.itemAt(spareConstants.defAt, at: value) != ir.notConstant
 			if constant or value >= paramValue(f, place: f.paramCount) then everywhere = withRow(pool, set: everywhere, firsts: reach.pairFirst, row: v)
 		end 'constants'
 		for value in remakes.values 'remade'
@@ -763,7 +765,7 @@ type LocalHarvest
 			let b = table.itemAt(fn.anchorBlock, at: i)
 			if not f.debugAt(i).definesRegisterValue() or b == ir.noAnchor then continue 'definitions'
 			let r = ir.regIndex(f.debugAt(i).reg)
-			let fused = table.itemAt(reads, at: r) > 0 and table.itemAt(reach.constantDefs, at: r) == ir.notConstant
+			let fused = table.itemAt(reads, at: r) > 0 and table.itemAt(spareConstants.defAt, at: r) == ir.notConstant
 			if not (f.debugAt(i).lost or fused) then continue 'definitions'
 			let at = try fn.blockAt(b).first + table.itemAt(fn.anchorOffset, at: i) otherwise panic("backend: an anchor past memory")
 			let place = firstColouredAtLeast(c, from: c.origBlockAt(b).first, to: c.origBlockAt(b).endAt, at: at)
@@ -865,20 +867,19 @@ type LocalHarvest
 
 	// finish gives the unit the frame of fn, which f was selected into and the encoder has just written as lay says, and the
 	// records of its locals at their places in the code: a binding with none is optimized out over the whole function.
-	function finish(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, convs Conventions, system ast.TargetSystem, slots FrameSlots)
+	function finish(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, convs Conventions, system ast.TargetSystem, slots FrameSlots, calls SuspendedCalls)
 		if nameOf.count() != f.debug.count() then panic("backend: the locals of a function that harvest did not name")
 		let functionEnd = lay.replays.compact(u.asm.pos())
 		u.debugFrames.push(DebugFrame.make(lay.codeStart, size: debugFrameSize(fn, framed: lay.framed), params: f.paramCount, prologue: try prologueEndOf(fn, lay: lay) - lay.codeStart otherwise panic("backend: a prologue that ends before its function"), areaBase: areaBaseFigure(fn)))
 		var placed = BoolList.create(f.debug.count())
 		var constants = exchange(self.spareConstants, value: LocalConstants.new())
-		constants.reset(f)
 		let registers = soleRegisters(f)
 		let firstRecord = u.debugLocals.count()
 		self.countLocals(f)
 		placedKey.clear()
 		placedStart.clear()
-		let calls = SuspendedCalls.find(fn, lay: lay, needed: not remakes.values.isEmpty())
 		remakes.takeRecords(words, areaCode: areaCode)
+		remakes.passArguments(u, f: f, fn: fn, slots: slots, calls: calls, paramOfReg: paramOfReg, areaCode: areaCode)
 		for g in 0 upto shareOf.count() 'groups'
 			let binding = table.itemAt(groupBinding, at: g)
 			let share = table.itemAt(shareOf, at: g)
@@ -894,7 +895,14 @@ type LocalHarvest
 				end 'records'
 			end 'own'
 			self.pendConstants(u, f: f, constants: constants, placed: placed, binding: binding, word: table.itemAt(groupWord, at: g))
-			if table.itemAt(groupWord, at: g) == firstWord then self.pendRemade(u, f: f, constants: constants, placed: placed, key: wordKeyOf(nameOf, binding: binding, word: firstWord), calls: calls)
+			if table.itemAt(groupWord, at: g) == firstWord 'address'
+				self.pendRemade(u, f: f, fn: fn, constants: constants, placed: placed, key: wordKeyOf(nameOf, binding: binding, word: firstWord), calls: calls)
+				if remakes.entries.hasInputs and not calls.spans.starts.isEmpty() 'suspended'
+					for p in 0 upto pendingStart.count() 'registers'
+						if self.lostInCall(calls, p: p) then self.pendEntry(u, f: f, fn: fn, calls: calls, p: p)
+					end 'registers'
+				end 'suspended'
+			end 'address'
 			self.settle(u, f: f, constants: constants, word: table.itemAt(groupWord, at: g))
 		end 'groups'
 		self.addParamGaps(u, f: f, placed: placed, firstRecord: firstRecord, start: lay.codeStart, stop: functionEnd)
@@ -1100,7 +1108,7 @@ type LocalHarvest
 
 	// pendRemade makes pending how the address that a local of the name whose first word has the key holds is made again, over the
 	// code of its definitions' reach that none of the pending records, which are all of the name, holds it over.
-	function pendRemade(mutates self, mutates u CodeUnit, f ir.IrFunction, mutates constants LocalConstants, mutates placed BoolList, key Count, calls SuspendedCalls)
+	function pendRemade(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, mutates constants LocalConstants, mutates placed BoolList, key Count, calls SuspendedCalls)
 		remakes.clearFilled()
 		var located = HeldSpans.none()
 		var direct = HeldSpans.none()
@@ -1142,6 +1150,7 @@ type LocalHarvest
 			let pending = pendingStart.count()
 			self.pendWhole(table.itemAt(remakes.filledBinding, at: i), def: table.itemAt(remakes.filledValue, at: i), kind: mxdbg.MxdbgLocKind.remade, value: figureOf(table.itemAt(remakes.filledFigure, at: i)) as FullRangeInt, start: start, stop: stop)
 			self.notePending(u, f: f, placed: placed, binding: table.itemAt(remakes.filledBinding, at: i), pending: pending)
+			if remakes.entries.hasInputs and table.itemAt(remakes.filledChanged, at: i) then self.pendEntry(u, f: f, fn: fn, calls: calls, p: pending)
 		end 'filled'
 		for p in 0 upto nowhere 'nowhere'
 			if self.isNowherePending(u, f: f, constants: constants, p: p) or self.lostInCall(calls, p: p) then self.takePending(p, taken: filled)
@@ -1422,7 +1431,8 @@ function slotFold(fn MirFunction, slots FrameSlots, slot Count) returns LocalFol
 end 'slotFold'
 
 function isInRegister(u CodeUnit, r Count) returns bool
-	return table.itemAt(u.debugLocals, at: r).kind == mxdbg.MxdbgLocKind.register
+	let kind = table.itemAt(u.debugLocals, at: r).kind
+	return kind == mxdbg.MxdbgLocKind.register or kind == mxdbg.MxdbgLocKind.registerIncoming
 end 'isInRegister'
 
 // takeOut takes the code from start up to stop out of the record r of u, which becomes two where it goes on past it.
@@ -1737,6 +1747,12 @@ type LocalConstants
 		end 'room'
 		ir.resetFlags(found, n: n)
 	end 'reset'
+
+	function constantOf(f ir.IrFunction, r ir.Reg) returns ir.Word throws Miss
+		let place = table.itemAt(defAt, at: ir.regIndex(r))
+		if place == ir.notConstant or f.constantAt(place).op != ir.Opcode.opConst then throw Miss.notFound
+		return ir.constValue(f.constantAt(place))
+	end 'constantOf'
 
 	// isPair is whether the register v is a pair made with a constant second word (ir.constantDefinitions).
 	function isPair(f ir.IrFunction, v Count) returns bool

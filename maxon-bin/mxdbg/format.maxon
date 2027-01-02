@@ -296,7 +296,8 @@ end 'caseWordsRefusal'
 // displacement from the frame pointer or into the area, that of an object there which no register has to keep. A lent one's value is
 // what the function that the frame has called holds for the parameter it gives back as the word of that number (mxdbgGivenWordOf): the
 // call has the value, and the frame takes it back when it returns. A remade one is an address that the words of the constant data
-// at the figure say how to make (MxdbgRemade).
+// at the figure say how to make (MxdbgRemade). An incoming address is the value the caller passed in the register at the
+// figure, even when that register no longer holds it.
 export enum MxdbgLocKind
 	stackSlot = 0
 	areaSlot = 6
@@ -308,6 +309,8 @@ export enum MxdbgLocKind
 	constantAddress = 5
 	lent = 9
 	remade = 10
+	incoming = 11
+	registerIncoming = 12
 end 'MxdbgLocKind'
 
 // mxdbgLocKindWord is the word a location kind is written as.
@@ -334,8 +337,33 @@ export function mxdbgLocKindName(kind MxdbgLocKind) returns String
 		areaAddress gives "area-address"
 		lent gives "lent"
 		remade gives "remade"
+		incoming gives "incoming"
+		registerIncoming gives "register-incoming"
 	end 'kind'
 end 'mxdbgLocKindName'
+
+export function registerWithIncoming(number MxdbgRecordFigure, incoming MxdbgRecordFigure) returns MxdbgRecordFigure
+	if number < 0 or incoming < 0 or number as Count > byteMask or incoming as Count > byteMask 'invalid'
+		panic("mxdbg: register {number} or incoming register {incoming} does not fit a byte")
+	end 'invalid'
+	return try ((number as Count) or ((incoming as Count) shl byteBits)) as MxdbgRecordFigure otherwise panic("mxdbg: two bytes past a figure")
+end 'registerWithIncoming'
+
+export function directRegister(figure MxdbgRecordFigure) returns MxdbgRecordFigure
+	return ((mxdbgFigureWord(figure) as Count) and byteMask) as MxdbgRecordFigure
+end 'directRegister'
+
+export function fallbackRegister(figure MxdbgRecordFigure) returns MxdbgRecordFigure
+	return (((mxdbgFigureWord(figure) as Count) shr byteBits) and byteMask) as MxdbgRecordFigure
+end 'fallbackRegister'
+
+function callPlace(packed MxdbgIndex) returns MxdbgIndex
+	return mxdbgWord((packed as Count) shr byteBits)
+end 'callPlace'
+
+function callKindWord(packed MxdbgIndex) returns MxdbgIndex
+	return mxdbgWord((packed as Count) and byteMask)
+end 'callKindWord'
 
 // A local's flags: indirect, maxon's, says that its location holds an address (of the box of a record, a union or an array,
 // or of the words of a record held in place); secondWord, this compiler's, that the record is of the second word of a String, the
@@ -465,7 +493,7 @@ export function mxdbgIsCopiedWord(number MxdbgRecordFigure) returns bool
 	return number >= givenWordNumbers as MxdbgRecordFigure
 end 'mxdbgIsCopiedWord'
 
-let machineWordBytes = 8 as Count
+export let machineWordBytes = 8 as Count
 
 // MxdbgFlaw is a rule of a sidecar's records that one breaks.
 union MxdbgFlaw implements Error
@@ -530,27 +558,16 @@ function mxdbgPieceLocalRefusal(i Count, pieceOffset MxdbgIndex, kindWord MxdbgI
 	if (flags and MxdbgLocalFlagSecondWord) != 0 or (flags and (MxdbgLocalFlagIndirect or MxdbgLocalFlagByRef)) == MxdbgLocalFlagIndirect 'flags'
 		throw MxdbgFlaw.broken("local {i} has piece offset {pieceOffset} with flags {flags} that a split piece cannot carry")
 	end 'flags'
-	if (flags and MxdbgLocalFlagByRef) != 0 and not mxdbgHoldsWord(kindWord) 'address'
+	if (flags and MxdbgLocalFlagByRef) != 0 and not mxdbgHoldsWord(kindWord, local: true) 'address'
 		throw MxdbgFlaw.broken("local {i} has piece offset {pieceOffset} past an address that no register or slot holds")
 	end 'address'
 end 'mxdbgPieceLocalRefusal'
 
 // mxdbgHoldsWord is whether a place of the kind word may hold an address: a register, a word or a place of the frame or the area, or
 // what one is made again from.
-function mxdbgHoldsWord(kindWord MxdbgIndex) returns bool
+function mxdbgHoldsWord(kindWord MxdbgIndex, local bool = false) returns bool
 	let kind = try mxdbgLocKindOf(kindWord) otherwise return false
-	return match kind 'place'
-		stackSlot or
-		areaSlot or
-		frameAddress or
-		areaAddress or
-		register or
-		remade gives true
-		optimizedOut or
-		constant or
-		constantAddress or
-		lent gives false
-	end 'place'
+	return kind == MxdbgLocKind.remade or mxdbgHoldsPart(kind) or (local and kind == MxdbgLocKind.registerIncoming)
 end 'mxdbgHoldsWord'
 
 // mxdbgHoldsConstantWords is whether a local of the kind word and the flags is the word the constant words at its figure
@@ -575,20 +592,26 @@ function constantWordRefusal(what String, i Count, offset MxdbgIndex, bytes Coun
 	end 'past'
 end 'constantWordRefusal'
 
-// mxdbgMayHoldBase is whether the address of a held element's buffer may have the location kind.
-function mxdbgMayHoldBase(kind MxdbgLocKind) returns bool
+function mxdbgFramePlace(kind MxdbgLocKind) returns bool
 	return match kind 'held'
 		stackSlot or
 		areaSlot or
 		frameAddress or
 		areaAddress or
-		register or
-		optimizedOut gives true
+		register gives true
+		optimizedOut or
 		constant or
 		constantAddress or
 		lent or
+		incoming or
+		registerIncoming or
 		remade gives false
 	end 'held'
+end 'mxdbgFramePlace'
+
+// mxdbgMayHoldBase is whether the address of a held element's buffer may have the location kind.
+function mxdbgMayHoldBase(kind MxdbgLocKind) returns bool
+	return kind == MxdbgLocKind.optimizedOut or mxdbgFramePlace(kind)
 end 'mxdbgMayHoldBase'
 
 // mxdbgNamesHeldBase is whether the word writes a location kind that the address of a held element's buffer may have.
@@ -606,18 +629,7 @@ end 'mxdbgHeldBaseKindOf'
 
 // mxdbgMayHoldElement is whether a held element's value may have the location kind.
 function mxdbgMayHoldElement(kind MxdbgLocKind) returns bool
-	return match kind 'held'
-		stackSlot or
-		areaSlot or
-		frameAddress or
-		areaAddress or
-		register or
-		constant or
-		optimizedOut or
-		lent gives true
-		constantAddress or
-		remade gives false
-	end 'held'
+	return kind == MxdbgLocKind.constant or kind == MxdbgLocKind.lent or mxdbgMayHoldBase(kind)
 end 'mxdbgMayHoldElement'
 
 // mxdbgNamesHeldElement is whether the word writes a location kind that a held element's value may have.

@@ -102,7 +102,12 @@ the foreign function that the program called. `finish` of a frame whose caller i
 below it that is, as `step` and `next` off its end do. A thread stopped amid a switch of stacks is walked
 on the one its stack pointer is in, by the registers its switch record holds. Every walk ends at its entry. A question about one frame walks as far as it takes, and a list of frames that ends before the stack does
 says so. A local's word is read from the register or the frame slot its record names, or taken from the record's constant or the
-sidecar's constant words. A known value that is an address (of a long String literal's bytes, of a constant's box) is a
+sidecar's constant words. An address that came in a register can also be read through the direct calls that passed it.
+Where the record gives both a live register and an entry register, the top frame uses the live register alone.
+A suspended frame asks for the entry register only if the walk cannot recover the live one.
+Each lookup uses the immediate physical caller's return address minus one and the register number on entry to the
+callee. A caller can forward an address in a different register. Each step uses that caller's frame pointer and saved
+registers, and a missing record ends the chain. A known value that is an address (of a long String literal's bytes, of a constant's box) is a
 constant address, which is none of the program's: every value is read by `recordedBytes`, which serves a constant address from
 the sidecar's constant data and every other address from the program, and the value is rendered by its type.
 A loop that keeps an array's elements in registers has not written them to the buffer yet, so the sidecar's held elements

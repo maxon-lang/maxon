@@ -20,20 +20,32 @@ end 'shapes'
 test 'how an address is made again is read back as it was written'
 	for shape in shapes() 'shapes'
 		var w = remadeWriter(shape.words())
-		let r = match consumes MxdbgReader.parse(built(w), targets: testTargets()) 'parsed'
-			read(reader) gives reader
-			refused(reason) gives panic("the sidecar was refused: {reason}")
-		end 'parsed'
+		let r = readOf(built(w))
 		if r.remadeLocal(0).words() != shape.words() then panic("an address is read back as another")
 	end 'shapes'
 end 'how an address is made again is read back as it was written'
+
+test 'incoming addresses may supply a piece and the base of a remade call source'
+	let shape = MxdbgRemade.make(MxdbgWordPlace.make(MxdbgLocKind.incoming, figure: 9), from: MxdbgRemadeFrom.word, index: MxdbgRemadeIndex.none, displacement: 16, to: MxdbgRemadeTo.place)
+	var w = remadeWriter(shape.words())
+	w.addLocal("part", locKind: MxdbgLocKind.incoming, locValue: 1, typeId: 0, scopeStart: 0, scopeEnd: 16, flags: MxdbgLocalFlagByRef, site: MxdbgNoInlineSite, pieceOffset: 8)
+	w.addCall(15, place: 1, kind: MxdbgLocKind.remade, figure: 0)
+	let r = readOf(built(w))
+	if r.localKind(1) != MxdbgLocKind.incoming then panic("lost the incoming piece")
+	let source = try r.callSource(15, place: 1) otherwise panic("no source for the call")
+	let offset = try source.figure as Count otherwise panic("negative recipe offset")
+	let remade = try r.remadeAt(offset) otherwise panic("no recipe for the call")
+	if source.kind != MxdbgLocKind.remade or remade.words() != shape.words() then panic("lost the incoming base")
+	requirePatchedRefused(w, inLocals: true, at: MxdbgLocalEntrySize + MxdbgLocalLocValue, value: 16, want: "local 1 names register 16, which is not a general register of x64-linux")
+end 'incoming addresses may supply a piece and the base of a remade call source'
 
 test 'an address made of a register the target does not have, of a place that holds no word or of words past the table is refused'
 	let none = "local 0 is made from constant words past the table or of places that hold no word"
 	let held = MxdbgWordPlace.make(MxdbgLocKind.register, figure: 3)
 	let strange = MxdbgWordPlace.make(MxdbgLocKind.register, figure: 40)
 	let constant = MxdbgWordPlace.make(MxdbgLocKind.constant, figure: 3)
-	for (base, index, want) in [(strange.clone(), held.clone(), "local 0 names register 40, which x64-linux does not have"), (held.clone(), strange, "local 0 names register 40, which x64-linux does not have"), (constant.clone(), held.clone(), none.clone()), (held.clone(), constant, none.clone())] 'places'
+	let pair = MxdbgWordPlace.make(MxdbgLocKind.registerIncoming, figure: registerWithIncoming(3, incoming: 9))
+	for (base, index, want) in [(strange.clone(), held.clone(), "local 0 names register 40, which x64-linux does not have"), (held.clone(), strange, "local 0 names register 40, which x64-linux does not have"), (constant.clone(), held.clone(), none.clone()), (held.clone(), constant, none.clone()), (pair.clone(), held.clone(), none.clone()), (held, pair, none.clone())] 'places'
 		let remade = MxdbgRemade.make(base.clone(), from: MxdbgRemadeFrom.word, index: MxdbgRemadeIndex.strides(index.clone(), stride: 8), displacement: 0, to: MxdbgRemadeTo.place)
 		var w = remadeWriter(remade.words())
 		requireImageRefused(built(w), want: want)

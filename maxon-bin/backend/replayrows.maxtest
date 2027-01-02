@@ -45,7 +45,7 @@ test 'repeated rows preserve line entries, conditional stops and unsettled names
 	removedRecord(u, name: "index", ty: 0, held: true, start: 14, stop: 20, value: 7)
 	let reg = LocalFold.make(mxdbg.MxdbgLocKind.register, value: 4, inData: false)
 	u.debugHeld.push(DebugHeld.make(6, stop: 14, offset: 0, bits: 1, base: reg.clone(), element: reg.clone(), index: HeldIndex.at(reg.clone())))
-	rows.projectRows(u, locals: 0, held: 0, places: 0, statements: StatementPlaces.new())
+	rows.projectRows(u, locals: 0, held: 0, places: 0, firstEntry: 0, statements: StatementPlaces.new())
 	if not u.lineOffsets.equals([0, 10, 14, 20, 28, 34, 38, 44, 48, 54, 59]) then panic("wrong row offsets")
 	if not u.lineSpans.equals([1, 2, 3, 2, 3, 2, 3, 2, 3, 4, 5]) then panic("wrong repeated spans")
 	if u.debugLocals.count() != 4 or u.debugHeld.count() != 4 then panic("a turn is missing a location")
@@ -138,7 +138,7 @@ test 'repeated rows preserve a statement on an omitted latch before the next tur
 	var statements = StatementPlaces.new()
 	statements.stopAt.push(20)
 	statements.stopKept.push(StopKept.row(1))
-	rows.projectRows(u, locals: 0, held: 0, places: 0, statements: statements)
+	rows.projectRows(u, locals: 0, held: 0, places: 0, firstEntry: 0, statements: statements)
 	var spans = ir.SpanList.create(0)
 	var at = project.CountList.create(0)
 	for place in u.debugPlaces 'places'
@@ -150,3 +150,30 @@ test 'repeated rows preserve a statement on an omitted latch before the next tur
 	if not at.equals([10, 20, 20, 34, 34, 44, 44]) then panic("a stop is at the wrong instruction")
 	if not u.lineOffsets.equals([10, 20, 34, 44, 54]) then panic("a stop replaced an actual row")
 end 'repeated rows preserve a statement on an omitted latch before the next turn'
+
+test 'repeated calls keep every argument at the byte before each projected return'
+	let rows = projectedSearch()
+	var u = CodeUnit.new()
+	u.addEntry(13, place: 0, kind: mxdbg.MxdbgLocKind.register, figure: 12)
+	u.addEntry(9, place: 0, kind: mxdbg.MxdbgLocKind.frameAddress, figure: -32)
+	u.addEntry(13, place: 1, kind: mxdbg.MxdbgLocKind.incoming, figure: 2)
+	u.addEntry(13, place: 2, kind: mxdbg.MxdbgLocKind.incoming, figure: 1)
+	u.addEntry(28, place: 0, kind: mxdbg.MxdbgLocKind.areaAddress, figure: 16)
+	rows.projectRows(u, locals: 0, held: 0, places: 0, firstEntry: 1, statements: StatementPlaces.new())
+	var single = project.CountList.create(0)
+	var left = project.CountList.create(0)
+	var right = project.CountList.create(0)
+	for entry in u.entries 'entries'
+		if entry.place == 0 'single'
+			single.push(entry.pc)
+		end 'single' else if entry.place == 1 and entry.figure == 2 'left'
+			left.push(entry.pc)
+		end 'left' else if entry.place == 2 and entry.figure == 1 'right'
+			right.push(entry.pc)
+		end 'right' else 'lost'
+			panic("a replay changed an argument source")
+		end 'lost'
+	end 'entries'
+	if not single.equals([13, 9, 62]) then panic("wrong shift for a call outside repeated code")
+	if not left.equals([13, 27, 37, 47]) or not right.equals(left) then panic("a projected call lost an argument")
+end 'repeated calls keep every argument at the byte before each projected return'

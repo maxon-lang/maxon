@@ -328,6 +328,8 @@ type KeptRegister
 	end 'make'
 end 'KeptRegister'
 
+typealias RegisterFallbacks = Array with mxdbg.MxdbgRecordFigure
+
 // Reading is what a value is read with: the stopped frame's registers and frame pointer, why a register local has no
 // value where the registers are not there, what the thread's view holds out of memory, and the words of the parameters that the function
 // it has called gives back, by their number (wordsGivenAt): none for a frame that stands in no such call. kept are the registers of such a
@@ -339,15 +341,39 @@ type Reading
 	var held as HeldElements
 	var lent as Array with ProgramWord
 	var kept as Array with KeptRegister
+	var incoming as Array with KeptRegister
+	var fallbacks as RegisterFallbacks
 
 	static function make(consumes registers FrameRegisters, fp Count) returns Reading
-		return Reading{registers: registers, fp: fp, unreadRegister: readFailedReason.clone(), held: HeldElements.none(), lent: Array.create(0), kept: Array.create(0)}
+		return Reading{registers: registers, fp: fp, unreadRegister: readFailedReason.clone(), held: HeldElements.none(), lent: Array.create(0), kept: Array.create(0), incoming: Array.create(0), fallbacks: RegisterFallbacks.create(0)}
 	end 'make'
 
 	// framed is the reading of a frame by its frame pointer alone, whose registers no OS thread holds.
 	static function framed(fp Count) returns Reading
-		return Reading{registers: FrameRegisters.unheld, fp: fp, unreadRegister: inRegisterReason.clone(), held: HeldElements.none(), lent: Array.create(0), kept: Array.create(0)}
+		return Reading{registers: FrameRegisters.unheld, fp: fp, unreadRegister: inRegisterReason.clone(), held: HeldElements.none(), lent: Array.create(0), kept: Array.create(0), incoming: Array.create(0), fallbacks: RegisterFallbacks.create(0)}
 	end 'framed'
+
+	// A top frame can be at the call's first byte, with its incoming register already reused.
+	function selectFallbacks(mutates self, top bool, candidates RegisterFallbacks, mutates needed project.CountList)
+		if top then return
+		for figure in candidates 'candidates'
+			match registerWord(self, value: mxdbg.directRegister(figure)) 'direct'
+				known then continue 'candidates'
+				unread then break
+			end 'direct'
+			fallbacks.push(figure)
+			noteRegister(mxdbg.fallbackRegister(figure), numbers: needed)
+		end 'candidates'
+	end 'selectFallbacks'
+
+	// The same register can hold a different word at the stop and at entry.
+	function incomingWord(value mxdbg.MxdbgRecordFigure) returns ProgramWord
+		if value < 0 then return ProgramWord.unread(inRegisterReason.clone())
+		for entry in incoming 'entries'
+			if entry.number == value as Count then return ProgramWord.known(entry.word)
+		end 'entries'
+		return ProgramWord.unread(inRegisterReason.clone())
+	end 'incomingWord'
 
 	// lentWord is the word that the function called has of the parameter it gives back as the word of the number.
 	function lentWord(word mxdbg.MxdbgRecordFigure) returns ProgramWord
@@ -417,6 +443,7 @@ type Reading
 	function heldPlace(host M, reader mxdbg.MxdbgReader, func Count, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure) uses M returns ProgramWord where M implements ProgramMemory
 		return match kind 'kind'
 			register gives registerWord(self, value: value)
+			incoming gives self.incomingWord(value)
 			stackSlot gives recordedWord(host, reader: reader, held: HeldElements.none(), address: plus(fp, by: displacementWord(value)))
 			areaSlot gives areaWord(host, reader: reader, held: HeldElements.none(), fp: fp, func: func, value: value)
 			frameAddress gives ProgramWord.known(plus(fp, by: displacementWord(value)))
@@ -425,16 +452,17 @@ type Reading
 			constant or
 			constantAddress or
 			lent or
-			remade gives panic("debugger: a held element's buffer is at a constant, lent or remade, which the sidecar's reader refuses")
+			registerIncoming or
+			remade gives panic("debugger: a held element's buffer has a location kind that the sidecar's reader refuses")
 		end 'kind'
 	end 'heldPlace'
 
 	// remadeWord is the address that the words of the constant data say how to make from what the frame of func holds.
-	function remadeWord(host M, reader mxdbg.MxdbgReader, func Count, remade mxdbg.MxdbgRemade) uses M returns ProgramWord where M implements ProgramMemory
+	function remadeWord(host M, reader mxdbg.MxdbgReader, func Count, remade mxdbg.MxdbgRemade, view HeldElements) uses M returns ProgramWord where M implements ProgramMemory
 		let base = try knownWord(self.heldPlace(host, reader: reader, func: func, kind: remade.base.kind, value: remade.base.figure)) otherwise return ProgramWord.unread(unreadRegister.clone())
 		var address = match remade.from 'from'
 			word gives base
-			memory(past) gives try knownWord(recordedWord(host, reader: reader, held: held, address: plus(base, by: past as Count), use: WordUse.structure)) otherwise return ProgramWord.unread(readFailedReason.clone())
+			memory(past) gives try knownWord(recordedWord(host, reader: reader, held: view, address: plus(base, by: past as Count), use: WordUse.structure)) otherwise return ProgramWord.unread(readFailedReason.clone())
 		end 'from'
 		match remade.index 'index'
 			none then break
@@ -443,7 +471,7 @@ type Reading
 		let made = plus(address, by: remade.displacement)
 		return match remade.to 'to'
 			place gives ProgramWord.known(made)
-			box(past) gives ProgramWord.known(plus(try knownWord(recordedWord(host, reader: reader, held: held, address: made, use: WordUse.structure)) otherwise return ProgramWord.unread(readFailedReason.clone()), by: past as Count))
+			box(past) gives ProgramWord.known(plus(try knownWord(recordedWord(host, reader: reader, held: view, address: made, use: WordUse.structure)) otherwise return ProgramWord.unread(readFailedReason.clone()), by: past as Count))
 		end 'to'
 	end 'remadeWord'
 end 'Reading'
@@ -661,6 +689,8 @@ function recordReadsPlaces(reader mxdbg.MxdbgReader, k Count) returns bool
 		stackSlot or
 		areaSlot or
 		areaAddress or
+		incoming or
+		registerIncoming or
 		remade gives true
 		register or
 		frameAddress or
@@ -804,6 +834,8 @@ function placedWord(host M, record Count, reader mxdbg.MxdbgReader, reading Read
 	let value = reader.figureAt(reader.locals, i: record, field: mxdbg.MxdbgLocalLocValue)
 	return match reader.localKind(record) 'kind'
 		register gives registerWord(reading, value: value)
+		registerIncoming gives reading.incomingWord(mxdbg.fallbackRegister(value)) if reading.fallbacks.contains(value) else registerWord(reading, value: mxdbg.directRegister(value))
+		incoming gives reading.incomingWord(value)
 		stackSlot gives recordedWord(host, reader: reader, held: reading.held, address: plus(reading.fp, by: displacementWord(value)), use: useOfRecord(reader, record: record))
 		areaSlot gives areaWord(host, reader: reader, held: reading.held, fp: reading.fp, func: reader.functionOfLocal(record), value: value, use: useOfRecord(reader, record: record))
 		frameAddress gives ProgramWord.known(plus(reading.fp, by: displacementWord(value)))
@@ -811,7 +843,7 @@ function placedWord(host M, record Count, reader mxdbg.MxdbgReader, reading Read
 		constant gives constantProgramWord(reader, record: record)
 		constantAddress gives ProgramWord.known(reader.constantAddress(record))
 		lent gives reading.lentWord(value)
-		remade gives reading.remadeWord(host, reader: reader, func: reader.functionOfLocal(record), remade: reader.remadeLocal(record))
+		remade gives reading.remadeWord(host, reader: reader, func: reader.functionOfLocal(record), remade: reader.remadeLocal(record), view: reading.held)
 		optimizedOut gives panic("debugger: an optimized-out record has no word, and renderLocal reads none")
 	end 'kind'
 end 'placedWord'

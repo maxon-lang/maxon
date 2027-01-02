@@ -433,20 +433,91 @@ function readingAtStop(engine DebugEngine with H, trail StackTrail, physical Cou
 	var held = HeldElements.none()
 	var reading = Reading.framed(0)
 	var kept = FrameHolds.new()
+	var needed = project.CountList.create(0)
+	var calls = IncomingCalls.create(0)
 	var on = trail.clone()
 	var next = 0 as Count
 	while true 'frames'
 		let at = try on.at.reached() otherwise break 'frames'
-		if next == physical then reading = kept.reading(engine, frame: at, locals: LocalsRead.every)
+		if next == physical 'chosen'
+			reading = kept.reading(engine, frame: at, locals: LocalsRead.every, needed: needed)
+		end 'chosen' else if needed.count() > 0 'caller'
+			let inputs = exchange(needed, value: project.CountList.create(0))
+			let offset = lookupOffset(at, textBase: engine.frameWalk.textBase)
+			var numbers = project.CountList.create(0)
+			if let call = try incomingCall(engine.reader, frame: at, offset: offset, inputs: inputs, numbers: numbers, needed: needed) 'found'
+				var caller = call
+				caller.reading.kept = kept.registers(engine, frame: at, numbers: numbers)
+				calls.push(caller)
+			end 'found'
+		end 'caller'
 		kept.hold(engine, trail: on, own: true, view: held)
 		next = table.successor(next)
 	end 'frames'
 	if let threads = try programThreads(engine, most: mostWalkedGreens) 'threads'
 		_ = holdGreens(engine, threads: threads, view: held, walks: walks)
 	end 'threads'
+	reading.incoming = incomingWords(engine.host, reader: engine.reader, calls: calls, view: held)
 	reading.held = held
 	return reading
 end 'readingAtStop'
+
+typealias ArgumentSources = Array with ((Count, mxdbg.MxdbgWordPlace))
+
+typealias IncomingCalls = Array with IncomingCall
+
+type IncomingCall
+	var func as Count
+	var reading as Reading
+	var sources as ArgumentSources
+
+	static function make(func Count, fp Count, consumes sources ArgumentSources) returns IncomingCall
+		return IncomingCall{func: func, reading: Reading.framed(fp), sources: sources}
+	end 'make'
+end 'IncomingCall'
+
+// Only direct calls have sources. A missing row ends that argument's chain even when an older call names the same register.
+function incomingCall(reader mxdbg.MxdbgReader, frame PhysicalFrame, offset Count, inputs project.CountList, mutates numbers project.CountList, mutates needed project.CountList) returns IncomingCall throws Miss
+	if frame.top then throw Miss.notFound
+	match frame.behind 'edge'
+		call then break
+		door or
+		system or
+		preempted or
+		switched then throw Miss.notFound
+	end 'edge'
+	let func = try reader.functionAt(offset) otherwise throw Miss.notFound
+	if isRuntimeCode(reader, f: func) then throw Miss.notFound
+	var sources = ArgumentSources.create(0)
+	for number in inputs 'inputs'
+		let source = try reader.callSource(offset, place: number) otherwise continue 'inputs'
+		noteSource(reader, kind: source.kind, value: source.figure, numbers: numbers, needed: needed)
+		sources.push((number, source))
+	end 'inputs'
+	if sources.count() == 0 then throw Miss.notFound
+	return IncomingCall.make(func, fp: frame.fp, sources: sources)
+end 'incomingCall'
+
+// Resolve from the outermost caller inward so a recipe reads the complete held view and each frame supplies each argument once.
+function incomingWords(host M, reader mxdbg.MxdbgReader, mutates calls IncomingCalls, view HeldElements) uses M returns Array with KeptRegister where M implements ProgramMemory
+	var words = Array.create(0) as Array with KeptRegister
+	while calls.count() > 0 'calls'
+		var call = calls.pop()
+		call.reading.incoming = exchange(words, value: Array.create(0))
+		for (number, source) in call.sources 'arguments'
+			var word as ProgramWord
+			if source.kind == mxdbg.MxdbgLocKind.remade 'recipe'
+				word = call.reading.remadeWord(host, reader: reader, func: call.func, remade: sourceRecipe(reader, value: source.figure), view: view)
+			end 'recipe' else 'plain'
+				word = call.reading.heldPlace(host, reader: reader, func: call.func, kind: source.kind, value: source.figure)
+			end 'plain'
+			if let value = try knownWord(word) 'known'
+				words.push(KeptRegister.make(number, word: value))
+			end 'known'
+		end 'arguments'
+	end 'calls'
+	return words
+end 'incomingWords'
 
 // LocalsRead is which locals of a frame a reading is for: every one, or the parameters alone that the function gives back in registers.
 enum LocalsRead
@@ -471,7 +542,8 @@ type FrameHolds
 		let frame = try trail.at.reached() otherwise panic("debugger: a walk with no frame to hold")
 		engine.frameWalk.goOn(engine.host, code: engine, trail: trail)
 		let offset = lookupOffset(frame, textBase: engine.frameWalk.textBase)
-		let reading = self.reading(engine, frame: frame, locals: LocalsRead.given)
+		var needed = project.CountList.create(0)
+		let reading = self.reading(engine, frame: frame, locals: LocalsRead.given, needed: needed)
 		reading.hold(engine.host, reader: engine.reader, offset: offset, hides: own and frame.top, view: view)
 		lent = wordsGivenIn(engine, offset: offset, reading: reading)
 		inner.push(frame)
@@ -479,21 +551,30 @@ type FrameHolds
 
 	// reading is what the values of the frame that called the last are read with: the registers of a thread that stands in it, and else each
 	// register that a record of its place names, as far as it can be told (FrameWalk.registerOf).
-	function reading(mutates self, engine DebugEngine with H, frame PhysicalFrame, locals LocalsRead) uses H returns Reading where H implements DebugHost
+	function reading(mutates self, engine DebugEngine with H, frame PhysicalFrame, locals LocalsRead, mutates needed project.CountList) uses H returns Reading where H implements DebugHost
 		let stands = frame.top and frame.registers.isHeld()
 		var reading = readingOf(frame.registers.clone()) if stands else Reading.framed(frame.fp)
 		reading.lent = lent.clone()
-		if stands then return reading
-		for number in registersNamedAt(engine.reader, offset: lookupOffset(frame, textBase: engine.frameWalk.textBase), locals: locals) 'registers'
-			let word = try engine.frameWalk.registerOf(engine.host, code: engine, frame: frame, inner: inner, number: number, saves: saves) otherwise continue 'registers'
-			reading.kept.push(KeptRegister.make(number, word: word))
-		end 'registers'
+		if stands and locals == LocalsRead.given then return reading
+		var candidates = RegisterFallbacks.create(0)
+		let numbers = registersNamedAt(engine.reader, offset: lookupOffset(frame, textBase: engine.frameWalk.textBase), locals: locals, needed: needed, candidates: candidates)
+		if not stands then reading.kept = self.registers(engine, frame: frame, numbers: numbers)
+		reading.selectFallbacks(frame.top, candidates: candidates, needed: needed)
 		return reading
 	end 'reading'
+
+	function registers(mutates self, engine DebugEngine with H, frame PhysicalFrame, numbers project.CountList) uses H returns Array with KeptRegister where H implements DebugHost
+		var kept = Array.create(0) as Array with KeptRegister
+		for number in numbers 'numbers'
+			let word = try engine.frameWalk.registerOf(engine.host, code: engine, frame: frame, inner: inner, number: number, saves: saves) otherwise continue 'numbers'
+			kept.push(KeptRegister.make(number, word: word))
+		end 'numbers'
+		return kept
+	end 'registers'
 end 'FrameHolds'
 
 // registersNamedAt are the registers, by their numbers, that the records of a code offset name: of its held elements, and of its locals.
-function registersNamedAt(reader mxdbg.MxdbgReader, offset Count, locals LocalsRead) returns project.CountList
+function registersNamedAt(reader mxdbg.MxdbgReader, offset Count, locals LocalsRead, mutates needed project.CountList, mutates candidates RegisterFallbacks) returns project.CountList
 	var numbers = project.CountList.create(0)
 	let f = try reader.functionAt(offset) otherwise return numbers
 	for i in reader.heldAt(f, offset: offset) 'held'
@@ -505,23 +586,42 @@ function registersNamedAt(reader mxdbg.MxdbgReader, offset Count, locals LocalsR
 		if locals == LocalsRead.given and not mxdbg.mxdbgIsGivenWord(reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalFlags)) then continue 'locals'
 		if not holdsAt(reader, k: k, offset: offset) then continue 'locals'
 		let kind = reader.localKind(k)
-		if kind == mxdbg.MxdbgLocKind.register then noteRegister(reader.figureAt(reader.locals, i: k, field: mxdbg.MxdbgLocalLocValue), numbers: numbers)
-		if kind == mxdbg.MxdbgLocKind.remade then notePartRegisters(reader.remadeLocal(k), numbers: numbers)
+		let value = reader.figureAt(reader.locals, i: k, field: mxdbg.MxdbgLocalLocValue)
+		if kind == mxdbg.MxdbgLocKind.registerIncoming 'fallback'
+			noteRegister(mxdbg.directRegister(value), numbers: numbers)
+			if not candidates.contains(value) then candidates.push(value)
+		end 'fallback' else 'plain'
+			noteSource(reader, kind: kind, value: value, numbers: numbers, needed: needed)
+		end 'plain'
 	end 'locals'
+	if (needed.count() > 0 or candidates.count() > 0) and isRuntimeCode(reader, f: f) 'boundary'
+		needed.clear()
+		candidates.clear()
+	end 'boundary'
 	return numbers
 end 'registersNamedAt'
 
-// notePartRegisters notes the registers that a remade address is made from.
-function notePartRegisters(remade mxdbg.MxdbgRemade, mutates numbers project.CountList)
-	noteRegisterOf(remade.base, numbers: numbers)
+function sourceRecipe(reader mxdbg.MxdbgReader, value mxdbg.MxdbgRecordFigure) returns mxdbg.MxdbgRemade
+	let offset = displacementWord(value) and (u32.max as Count)
+	return try reader.remadeAt(offset) otherwise panic("debugger: a remade address that parse refuses")
+end 'sourceRecipe'
+
+function noteSource(reader mxdbg.MxdbgReader, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, mutates numbers project.CountList, mutates needed project.CountList)
+	if kind != mxdbg.MxdbgLocKind.remade 'plain'
+		noteRegisterOf(kind, value: value, numbers: numbers, needed: needed)
+		return
+	end 'plain'
+	let remade = sourceRecipe(reader, value: value)
+	noteRegisterOf(remade.base.kind, value: remade.base.figure, numbers: numbers, needed: needed)
 	match remade.index 'index'
 		none then return
-		strides(place, _) then noteRegisterOf(place, numbers: numbers)
+		strides(place, _) then noteRegisterOf(place.kind, value: place.figure, numbers: numbers, needed: needed)
 	end 'index'
-end 'notePartRegisters'
+end 'noteSource'
 
-function noteRegisterOf(place mxdbg.MxdbgWordPlace, mutates numbers project.CountList)
-	if place.kind == mxdbg.MxdbgLocKind.register then noteRegister(place.figure, numbers: numbers)
+function noteRegisterOf(kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, mutates numbers project.CountList, mutates needed project.CountList)
+	if kind == mxdbg.MxdbgLocKind.register then noteRegister(value, numbers: numbers)
+	if kind == mxdbg.MxdbgLocKind.incoming then noteRegister(value, numbers: needed)
 end 'noteRegisterOf'
 
 function noteRegister(value mxdbg.MxdbgRecordFigure, mutates numbers project.CountList)
