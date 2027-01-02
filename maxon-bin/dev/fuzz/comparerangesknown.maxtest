@@ -1,11 +1,86 @@
-// What the model that compareranges.maxon writes its programs by (RelatedKnown) takes of a test.
+// What the model that compareranges.maxon writes its programs by (RelatedKnown) takes of a test and of a call.
+
+// heldNames are names of Nums that no collection holds, of the names given.
+function heldNames(names ast.StringList) returns RelatedPlaces
+	var places = RelatedPlaces.create(0)
+	for (at, name) in names.enumerated() 'names'
+		places.push(RelatedPlace.make(name.clone(), bounded: true, at: RelatedWhere.held(at as Count)))
+	end 'names'
+	return places
+end 'heldNames'
+
+// testOfFirst is the test of the first of those names by a number.
+function testOfFirst(relation RelatedRelation, number RelatedNumber) returns RelatedAtom
+	return RelatedAtom.make(RelatedOperand.place(0), relation: relation, right: RelatedOperand.number(number))
+end 'testOfFirst'
+
+// assumeFirst takes that a test of the first name by a number held.
+function assumeFirst(mutates known RelatedKnown, relation RelatedRelation, number RelatedNumber)
+	known.assume(RelatedCondition.every([testOfFirst(relation, number: number)] as RelatedAtoms), truth: true)
+end 'assumeFirst'
+
+// assumeHighOr takes that the first name was above 900 or else passed the test of it by a number.
+function assumeHighOr(mutates known RelatedKnown, relation RelatedRelation, number RelatedNumber)
+	known.assume(RelatedCondition.either(testOfFirst(RelatedRelation.above, number: 900), second: testOfFirst(relation, number: number)), truth: true)
+end 'assumeHighOr'
+
+// firstAtMost is whether the first name is known to be the number or less.
+function firstAtMost(known RelatedKnown, number RelatedNumber) returns bool
+	return known.knows(RelatedFact.apart(RelatedOperand.number(number), right: RelatedOperand.place(0), gap: 0))
+end 'firstAtMost'
 
 test 'a test that two names known to be equal differ is one that nothing passes'
-	let places = [RelatedPlace.make("a", bounded: true, at: RelatedWhere.held(0)), RelatedPlace.make("b", bounded: true, at: RelatedWhere.held(1))] as RelatedPlaces
-	var known = RelatedKnown.new(places)
+	var known = RelatedKnown.new(heldNames(["a", "b"] as ast.StringList))
 	known.assumeAtom(RelatedAtom.make(RelatedOperand.place(0), relation: RelatedRelation.same, right: RelatedOperand.place(1), offset: 3))
 	known.assumeAtom(RelatedAtom.make(RelatedOperand.place(0), relation: RelatedRelation.differs, right: RelatedOperand.place(1), offset: 2))
 	try Expect.equal(known.impossible, expected: false)
 	known.assumeAtom(RelatedAtom.make(RelatedOperand.place(0), relation: RelatedRelation.differs, right: RelatedOperand.place(1), offset: 3))
 	try Expect.equal(known.impossible, expected: true)
 end 'a test that two names known to be equal differ is one that nothing passes'
+
+test 'a test of a name that the checker may know more of keeps nothing known of it before'
+	var known = RelatedKnown.new(heldNames(["a"] as ast.StringList))
+	assumeFirst(known, relation: RelatedRelation.atMost, number: 500)
+	assumeFirst(known, relation: RelatedRelation.above, number: 5)
+	try Expect.equal(firstAtMost(known, number: 500), expected: true)
+	known.setUnsettled(0, value: true)
+	assumeFirst(known, relation: RelatedRelation.above, number: 10)
+	try Expect.equal(firstAtMost(known, number: 500), expected: false)
+	try Expect.equal(known.lowOf(0), expected: 11)
+end 'a test of a name that the checker may know more of keeps nothing known of it before'
+
+test 'a condition that may have gone no way keeps nothing known of its names'
+	var known = RelatedKnown.new(heldNames(["a"] as ast.StringList))
+	assumeFirst(known, relation: RelatedRelation.atMost, number: 500)
+	assumeHighOr(known, relation: RelatedRelation.below, number: 3)
+	try Expect.equal(firstAtMost(known, number: 500), expected: true)
+	assumeHighOr(known, relation: RelatedRelation.above, number: 700)
+	try Expect.equal(firstAtMost(known, number: 500), expected: false)
+end 'a condition that may have gone no way keeps nothing known of its names'
+
+test 'a method that changes a record changes all of it'
+	let places = heldNames(["p.a", "p.b", "o.b"] as ast.StringList)
+	for action in [RelatedAction.bumpBox(RelatedRecord.p), RelatedAction.addBox(RelatedRecord.p)] 'methods'
+		let written = actionChange(action, places: places).written()
+		try Expect.equal(written.count(), expected: 2)
+		try Expect.equal(written.contains(1), expected: true)
+	end 'methods'
+end 'a method that changes a record changes all of it'
+
+test 'where paths meet that the checker may find no run to come by, what the others say is kept too'
+	var fn = RelatedFunction.new("f")
+	fn.places = heldNames(["a"] as ast.StringList)
+	let before = RelatedKnown.new(fn.places)
+	let study = RelatedStudy.make(RelatedFlags.create(0), slots: RelatedSeens.create(0), calls: RelatedSeens.create(0), loops: RelatedSeens.create(0))
+	let dead = RelatedKnown.unreached(fn.places)
+	var taken = before.copied()
+	var doubted = before.copied()
+	doubted.setUnsettled(0, value: true)
+	assumeFirst(taken, relation: RelatedRelation.atMost, number: 5)
+	assumeFirst(doubted, relation: RelatedRelation.atMost, number: 5)
+	let met = study.met(fn, before: before, paths: [taken, dead.copied()] as RelatedKnowns)
+	try Expect.equal(firstAtMost(met, number: 5), expected: true)
+	let both = study.met(fn, before: before, paths: [doubted, dead.copied()] as RelatedKnowns)
+	try Expect.equal(firstAtMost(both, number: 5), expected: false)
+	try Expect.equal(both.isDead(), expected: false)
+end 'where paths meet that the checker may find no run to come by, what the others say is kept too'

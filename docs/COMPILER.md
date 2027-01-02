@@ -816,9 +816,14 @@ for known all it knew but that, with the test; a counted loop that no run enters
 Where the test is one comparison that no value of the types meets, it takes for known all it knew, without the test, and
 in a counted loop from a place up to itself all it knew, with the counter at or above that place. Elsewhere there it takes
 only the types and the last comparison of the test. It writes bare what is so known, leaves out
-everything else and breaks no rule there. One kind of statement writes such a test after the guards that make it one, of new names, and reads
-in its branch what else is known of them. Its
-rules of refusal are those of `RelatedBreak` (`maxon-bin/dev/fuzz/compareranges.maxon`).
+everything else and breaks no rule there. The checker may find that no value meets a test where the model cannot: where
+the checker may know more of a name than the model does, or which way a condition went that says one of several
+comparisons held. There the model keeps nothing it knew of the names that the test compares, and takes of them only what
+the test says. Where paths meet and the checker may find that no run takes any of those the model holds for taken, the
+model keeps there what the other paths say too. A method that changes a record forgets everything of it, as it does to
+the checker. One kind of statement writes such a test after the guards that make it one, of new names, and reads in its
+branch what else is known of them. Its rules of refusal are those of `RelatedBreak`
+(`maxon-bin/dev/fuzz/compareranges.maxon`).
 
 The generator of generic types (`--generator=generics`) writes records, unions and functions of one to three type parameters,
 with bounds by interfaces of the program and of the library; instances over numbers, text, records, unions, arrays and other

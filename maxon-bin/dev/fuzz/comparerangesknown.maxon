@@ -23,6 +23,9 @@ type RelatedKnown
 	var impossible as bool
 	// dead is whether no run comes this way.
 	var dead as bool
+	// doubtful is whether the checker may find that no run comes this way where this does not: a test came before of which
+	// it may know more than this says.
+	var doubtful as bool
 
 	static function new(places RelatedPlaces) returns RelatedKnown
 		var limits = RelatedFlags.create(0)
@@ -49,7 +52,7 @@ type RelatedKnown
 		for at in sizePlaces(places, list: RelatedList.fixed.index()) 'fixed'
 			table.setItemAt(unsettled, at: at, value: true)
 		end 'fixed'
-		return RelatedKnown{size: places.count(), bounded: limits, narrows: narrows, relates: relates, low: lows, high: highs, related: ties, gaps: least, unsettled: unsettled, impossible: false, dead: false}
+		return RelatedKnown{size: places.count(), bounded: limits, narrows: narrows, relates: relates, low: lows, high: highs, related: ties, gaps: least, unsettled: unsettled, impossible: false, dead: false, doubtful: false}
 	end 'new'
 
 	// unreached is what is known where no run comes, before anything is said there: what the types say.
@@ -67,6 +70,14 @@ type RelatedKnown
 	function die(mutates self)
 		self.dead = true
 	end 'die'
+
+	function isDoubtful() returns bool
+		return self.doubtful
+	end 'isDoubtful'
+
+	function doubt(mutates self)
+		self.doubtful = true
+	end 'doubt'
 
 	function pair(x Count, y Count) returns Count
 		return try x * self.size + y otherwise panic("fuzz: a pair past a Count")
@@ -108,7 +119,7 @@ type RelatedKnown
 	end 'setRelated'
 
 	function copied() returns RelatedKnown
-		return RelatedKnown{size: self.size, bounded: self.bounded.clone(), narrows: self.narrows.clone(), relates: self.relates.clone(), low: self.low.clone(), high: self.high.clone(), related: self.related.clone(), gaps: self.gaps.clone(), unsettled: self.unsettled.clone(), impossible: self.impossible, dead: self.dead}
+		return RelatedKnown{size: self.size, bounded: self.bounded.clone(), narrows: self.narrows.clone(), relates: self.relates.clone(), low: self.low.clone(), high: self.high.clone(), related: self.related.clone(), gaps: self.gaps.clone(), unsettled: self.unsettled.clone(), impossible: self.impossible, dead: self.dead, doubtful: self.doubtful}
 	end 'copied'
 
 	// forget drops all that is known of the place. What was known of two others through it stays, each chain being followed
@@ -383,43 +394,93 @@ type RelatedKnown
 		match condition 'condition'
 			every(atoms) then self.assumeEvery(atoms, truth: truth)
 			denied(atoms) then self.assumeEvery(atoms, truth: not truth)
-			either(first, second) then self.assumeEither(first, second: second, truth: truth)
+			either(first, second) then self.assumeEvery([first.denied(), second.denied()] as RelatedAtoms, truth: not truth)
 		end 'condition'
 	end 'assume'
 
 	// unfollowed unsettles the places of a test of which this takes nothing.
 	function unfollowed(mutates self, atom RelatedAtom)
-		if let at = try atom.left.namedPlace() 'left'
+		for at in atom.namedPlaces() 'places'
 			self.setUnsettled(at, value: true)
-		end 'left'
-		if let at = try atom.right.namedPlace() 'right'
-			self.setUnsettled(at, value: true)
-		end 'right'
+		end 'places'
 	end 'unfollowed'
-
-	function assumeEither(mutates self, first RelatedAtom, second RelatedAtom, truth bool)
-		if truth 'one'
-			self.unfollowed(first)
-			return
-		end 'one'
-		self.assumeAtom(first.denied())
-		self.assumeAtom(second.denied())
-	end 'assumeEither'
 
 	function assumeEvery(mutates self, atoms RelatedAtoms, truth bool)
 		if truth 'all'
-			self.assumeAll(atoms)
+			self.assumeTested(atoms)
 			return
 		end 'all'
 		// Every way that a conjunction fails says its first test or the first test failed, so only of the places of that
 		// one can the checker, which joins the ways, know more.
 		if atoms.count() != 1 'one'
+			if not self.surelyFails(atoms) then self.forgetNamed(atoms)
 			self.unfollowed(try atoms.get(0) otherwise panic("compare: a condition of no test"))
 			return
 		end 'one'
 		let only = atoms.get(0)
-		self.assumeAtom(only.denied())
+		self.assumeTested([only.denied()] as RelatedAtoms)
 	end 'assumeEvery'
+
+	// A test that no value the checker knows meets takes from it what it knew of the places that the test names
+	// (LANGUAGE_REFERENCE, "A branch that can never run"), and it may find a test so where this does not: by what it knows
+	// of a place beyond this (unsettled), or of which way a condition went. So where that may be, only the tests are taken
+	// of the places that they name.
+
+	// assumeTested is assumeAll of tests that the program makes.
+	function assumeTested(mutates self, atoms RelatedAtoms)
+		self.forgetDoubted(atoms)
+		self.assumeAll(atoms)
+	end 'assumeTested'
+
+	// forgetDoubted keeps all where the tests contradict what is known, since they then do so for the checker too, and
+	// forgetting would hide it: a path that no run comes by is dropped where paths meet, and the other must be known to be one.
+	function forgetDoubted(mutates self, atoms RelatedAtoms)
+		var doubted = RelatedAtoms.create(0)
+		for atom in atoms 'atoms'
+			if self.anyUnsettled(atom.namedPlaces()) then doubted.push(atom.clone())
+		end 'atoms'
+		if doubted.count() == 0 then return
+		var met = self.copied()
+		met.assumeAll(atoms)
+		if not met.impossible then self.forgetNamed(doubted)
+	end 'forgetDoubted'
+
+	// forgetNamed is for tests that the checker may find to hold of no value.
+	function forgetNamed(mutates self, atoms RelatedAtoms)
+		for atom in atoms 'atoms'
+			self.forgetAll(atom.namedPlaces())
+			self.doubt()
+		end 'atoms'
+	end 'forgetNamed'
+
+	function anyUnsettled(places project.CountList) returns bool
+		for at in places 'places'
+			if self.isUnsettled(at) then return true
+		end 'places'
+		return false
+	end 'anyUnsettled'
+
+	// surelyFails is whether some way for the conjunction to fail, a test denied after those before it, is one that some
+	// value the checker knows meets.
+	function surelyFails(atoms RelatedAtoms) returns bool
+		var held = RelatedAtoms.create(0)
+		for atom in atoms 'ways'
+			var way = held.clone()
+			way.push(atom.denied())
+			if self.surelyMet(way) then return true
+			held.push(atom.clone())
+		end 'ways'
+		return false
+	end 'surelyFails'
+
+	function surelyMet(atoms RelatedAtoms) returns bool
+		for atom in atoms 'atoms'
+			if self.anyUnsettled(atom.namedPlaces()) then return false
+		end 'atoms'
+		var met = self.copied()
+		met.assumeAll(atoms)
+		return not met.impossible
+	end 'surelyMet'
 
 	// assign records that the target now holds what value does, plus offset, which its type holds.
 	function assign(mutates self, target Count, value RelatedOperand, offset RelatedNumber)
@@ -568,6 +629,7 @@ type RelatedKnown
 			end 'pairs'
 		end 'places'
 		self.impossible = self.impossible and other.impossible
+		self.doubtful = self.doubtful and other.doubtful
 	end 'join'
 end 'RelatedKnown'
 
@@ -702,8 +764,9 @@ function actionChange(action RelatedAction, places RelatedPlaces) returns Relate
 		createInner(record) then return RelatedChange.forgetting(innerPlaces(places, record: record))
 		zeroBox(record) then return RelatedChange.forgetting(recordPlaces(places, record: record))
 		resetBox(record) then return RelatedChange.forgetting(recordPlaces(places, record: record))
-		bumpBox(record) then return RelatedChange.forgetting(fieldPlaces(places, record: record, field: RelatedField.a))
-		addBox(record) then return RelatedChange.forgetting(sizePlaces(places, list: record.items().index()))
+		// A method that changes its receiver changes all of it to the checker, whatever the method writes.
+		bumpBox(record) then return RelatedChange.forgetting(recordPlaces(places, record: record))
+		addBox(record) then return RelatedChange.forgetting(recordPlaces(places, record: record))
 		stepPlace(target) then return RelatedChange.forgetting([target] as project.CountList)
 		handZero(record) then return RelatedChange.forgetting(recordPlaces(places, record: record))
 		handStep(target) then return RelatedChange.forgetting([target] as project.CountList)

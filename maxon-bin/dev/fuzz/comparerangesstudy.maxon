@@ -135,7 +135,14 @@ type RelatedStudy
 			end 'paths'
 		end 'live'
 		if reached.count() == 0 then return RelatedKnown.unreached(fn.places)
-		return joinedKnown(reached)
+		var joined = joinedKnown(reached)
+		if not joined.isDoubtful() then return joined
+		// The checker may find that no run comes by any of these, and then keeps where they meet what the others say too.
+		for path in paths 'paths'
+			if path.isDead() then joined.join(path)
+		end 'paths'
+		joined.doubt()
+		return joined
 	end 'met'
 
 	function stepBranch(mutates self, fn RelatedFunction, condition RelatedCondition, taken project.CountList, other project.CountList, mutates known RelatedKnown) returns bool
@@ -206,7 +213,7 @@ type RelatedStudy
 			operation(inner) gives known.knowsAll(inner.facts)
 		end 'inner'
 		var judged = known.copied()
-		judged.assumeAll(slot.outer.runs)
+		judged.assumeTested(slot.outer.runs)
 		seen.outerKnown = seen.innerKnown and judged.knowsAll(slot.outer.facts)
 		setSeen(self.slots, at: which, seen: seen.clone())
 		applySlot(fn, slot: slot, proven: seen.outerKnown, known: known)
@@ -341,7 +348,11 @@ type RelatedStudy
 		start.forget(index)
 		let bounded = not changed.contains(index) and isUnchanged(first, changed: changed) and isUnchanged(past, changed: changed)
 		var inside = start.copied()
-		if bounded then boundIndex(inside, index: index, first: first, past: past)
+		if bounded 'bounded'
+			// A run of no value is a test that no value meets.
+			inside.forgetDoubted([RelatedAtom.make(first.clone(), relation: RelatedRelation.below, right: past.clone())] as RelatedAtoms)
+			boundIndex(inside, index: index, first: first, past: past)
+		end 'bounded'
 		if start.isDead() or inside.impossible then inside = deadInside(fn, start: start, index: index, bounded: bounded, first: first, past: past)
 		known = self.walkEach(fn, loop: loop, head: start, inside: inside)
 	end 'stepCounted'
