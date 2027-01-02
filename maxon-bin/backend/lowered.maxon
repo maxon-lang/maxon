@@ -220,7 +220,7 @@ export function runtimeShape(fn ir.IrFunction, ins ir.Instr, constants RuntimeCo
 	if symbol == ir.Rt.rtServiceEnding then return RuntimeShape.serviceEnding
 	if symbol == ir.Rt.rtFrozenFreeze then return RuntimeShape.freeze
 	if (symbol == ir.Rt.rtReplyGive or symbol == ir.Rt.rtReplyAnswer) and isStringReg(fn, r: fn.argAt(table.successor(start))) then return RuntimeShape.boxReply(boxReplyCall(symbol))
-	if (symbol == ir.Rt.rtAsyncAwait or symbol == ir.Rt.rtAsyncTake) and isStringResult(fn, ins: ins) then return RuntimeShape.boxedString(entryCall(symbol))
+	if (symbol == ir.Rt.rtAsyncAwait or symbol == ir.Rt.rtAsyncTake) and isStringResult(fn, ins: ins) then return RuntimeShape.boxedString(rtCallOfOne(symbol))
 	let reads = ir.readsElementInPlace(symbol)
 	// An element of an array of records held in place is written in place where its size is a constant, as lowering gives it.
 	let records = symbol == ir.Rt.rtRecsElem or symbol == ir.Rt.rtRecsOpen or symbol == ir.Rt.rtRecsOpenSized
@@ -256,12 +256,19 @@ export function runtimeShape(fn ir.IrFunction, ins ir.Instr, constants RuntimeCo
 	return RuntimeShape.inPlace(entry, keeps: keeps, size: unit if unit != 0 else size)
 end 'runtimeShape'
 
-// entryCall is the call of a runtime entry with the call's operands, each with its words.
-export function entryCall(symbol ir.Rt) returns LoweredCall
+export function rtCallOfOne(entry ir.Rt) returns LoweredCall
 	var args = CallArgs.create(0)
-	args.push(CallArg.operandsFrom(0))
-	return LoweredCall.make(CallCallee.symbol(ir.rtSymbol(symbol)), args: args)
-end 'entryCall'
+	if entry == ir.Rt.rtFree 'free'
+		args.push(CallArg.subject)
+	end 'free' else if entry == ir.Rt.rtFrozenFreeze 'freeze'
+		args.push(CallArg.firstWord)
+	end 'freeze' else if entry == ir.Rt.rtAsyncAwait or entry == ir.Rt.rtAsyncTake 'boxedString'
+		args.push(CallArg.operandsFrom(0))
+	end 'boxedString' else 'unknown'
+		panic("backend: no single argument for {ir.rtSymbol(entry)}")
+	end 'unknown'
+	return LoweredCall.make(CallCallee.symbol(ir.rtSymbol(entry)), args: args)
+end 'rtCallOfOne'
 
 // boxReplyCall is the call of the entry that gives or answers a reply whose value is a String: the reply's cell, the box of
 // the String's words that the call is made for (CallArg.subject), which the entry takes, and, of a give, the error.
@@ -275,13 +282,6 @@ end 'boxReplyCall'
 
 // boxedReplyErrorOperand is the operand of a give of a reply that holds its error, after the cell and the value.
 let boxedReplyErrorOperand = 2 as Count
-
-// freeBoxCall is the call that frees the box the call is made for (CallArg.subject).
-export function freeBoxCall() returns LoweredCall
-	var args = CallArgs.create(0)
-	args.push(CallArg.subject)
-	return LoweredCall.make(CallCallee.symbol(ir.rtSymbol(ir.Rt.rtFree)), args: args)
-end 'freeBoxCall'
 
 // appendedWidthOf is how many bytes of a word a byte array's appendWord writes in place, 0 where it is written by the entry:
 // a count that is no constant from 1 to a word's, or an order that is not the little-endian one.
@@ -356,14 +356,6 @@ export function witnessCall(slot Count, recv ir.ReceiverConv) returns LoweredCal
 	call.frees = recv == ir.ReceiverConv.receiverMoved
 	return call
 end 'witnessCall'
-
-// freezeCall is the call that freezes a value: rt.frozen.freeze with the first word of the value, whose box then holds a
-// String's second word at frozenSecondWordAt.
-export function freezeCall() returns LoweredCall
-	var args = CallArgs.create(0)
-	args.push(CallArg.firstWord)
-	return LoweredCall.make(CallCallee.symbol(ir.rtSymbol(ir.Rt.rtFrozenFreeze)), args: args)
-end 'freezeCall'
 
 export function frozenSecondWordAt() returns Count
 	return frozenValueOffset + stringWordOffset

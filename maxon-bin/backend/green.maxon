@@ -196,7 +196,7 @@ function emitStackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.mov(wipeCursor, src: target.X64Register.rsp)
 	u.asm.lea(wipeLow, base: wipeCursor, disp: imm32Of(wordBytes))
 	u.asm.sub(wipeLow, src: argWord())
-	emitX64LoadStackWord(u, system: system, dst: wipeCursor)
+	emitX64LoadContextWord(u, system: system, dst: wipeCursor, disp: stackWordDisp, offset: ir.Rt.rtTlsStackOffset)
 	// What rt.moreStack kept in the thread's block at the last growth, where the thread has one.
 	let noBlock = u.asm.newLabel()
 	emitX64LoadBlock(u, system: system, dst: argWord())
@@ -237,7 +237,7 @@ function emitStackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.bind(done)
 	let areaDone = u.asm.newLabel()
 	u.asm.jumpIfZero(wipeArea, label: areaDone)
-	emitX64LoadStackWord(u, system: system, dst: wipeLow)
+	emitX64LoadContextWord(u, system: system, dst: wipeLow, disp: stackWordDisp, offset: ir.Rt.rtTlsStackOffset)
 	u.asm.load(wipeLow, base: wipeLow, disp: imm32Of(stackRecordAreaTopOffset))
 	u.asm.mov(wipeCursor, src: wipeLow)
 	u.asm.add(wipeCursor, src: wipeArea)
@@ -521,9 +521,9 @@ end 'emitX64UseHandlerRecord'
 
 // emitX64KeepHandlerWords stores the thread's stack word at wordAt and limit word at 0 from rsp, then installs x64HandlerRecord.
 function emitX64KeepHandlerWords(mutates u CodeUnit, wordAt Count)
-	emitX64LoadStackWord(u, system: ast.TargetSystem.linux, dst: x64HandlerWord)
+	emitX64LoadContextWord(u, system: ast.TargetSystem.linux, dst: x64HandlerWord, disp: stackWordDisp, offset: ir.Rt.rtTlsStackOffset)
 	u.asm.store(target.X64Register.rsp, disp: imm32Of(wordAt), src: x64HandlerWord)
-	emitX64LoadLimitWord(u, system: ast.TargetSystem.linux, dst: x64HandlerWord)
+	emitX64LoadContextWord(u, system: ast.TargetSystem.linux, dst: x64HandlerWord, disp: stackLimitDisp, offset: ir.Rt.rtTlsLimitOffset)
 	u.asm.store(target.X64Register.rsp, disp: 0, src: x64HandlerWord)
 	emitX64SetStackWord(u, system: ast.TargetSystem.linux, record: x64HandlerRecord, limit: x64HandlerWord, scratch: x64HandlerWord)
 end 'emitX64KeepHandlerWords'
@@ -629,9 +629,9 @@ export let fromCKeptBytes = 16
 function emitX64EnterFromC(mutates u CodeUnit, system ast.TargetSystem, keeps Imm32, roomTaken bool)
 	let found = target.X64Register.rax
 	let record = target.X64Register.r11
-	emitX64LoadLimitWord(u, system: system, dst: found)
+	emitX64LoadContextWord(u, system: system, dst: found, disp: stackLimitDisp, offset: ir.Rt.rtTlsLimitOffset)
 	u.asm.store(target.X64Register.rbp, disp: x64KeptLimitAt(keeps), src: found)
-	emitX64LoadStackWord(u, system: system, dst: found)
+	emitX64LoadContextWord(u, system: system, dst: found, disp: stackWordDisp, offset: ir.Rt.rtTlsStackOffset)
 	u.asm.store(target.X64Register.rbp, disp: keeps, src: found)
 	u.asm.movImm(found, imm: 0)
 	if not roomTaken then u.asm.subImm(target.X64Register.rsp, imm: imm32Of(MadeRecord.entry.bytes()))
@@ -644,9 +644,9 @@ function emitX64LeaveToC(mutates u CodeUnit, system ast.TargetSystem, keeps Imm3
 	let found = target.X64Register.rax
 	let scratch = target.X64Register.r10
 	u.asm.load(found, base: target.X64Register.rbp, disp: keeps)
-	emitX64StoreStackWord(u, system: system, record: found, scratch: scratch)
+	emitX64StoreContextWord(u, system: system, disp: stackWordDisp, offset: ir.Rt.rtTlsStackOffset, src: found, scratch: scratch)
 	u.asm.load(found, base: target.X64Register.rbp, disp: x64KeptLimitAt(keeps))
-	emitX64StoreLimitWord(u, system: system, limit: found, scratch: scratch)
+	emitX64StoreContextWord(u, system: system, disp: stackLimitDisp, offset: ir.Rt.rtTlsLimitOffset, src: found, scratch: scratch)
 end 'emitX64LeaveToC'
 
 export function x64KeptLimitAt(keeps Imm32) returns Imm32

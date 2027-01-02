@@ -2,7 +2,7 @@
 
 // intrinsicCall lowers a call of a built-in whose receiver and arguments are lowered.
 function intrinsicCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, op ast.Intrinsic, c CallSite, recv EntryReceiver, args RegList) returns Reg
-	if op == ast.Intrinsic.intrArrayCreate then return lowerArrayCreate(l, p: p, ms: ms, c: c, args: args)
+	if op == ast.Intrinsic.intrArrayCreate then return lowerArrayZeroed(l, p: p, ms: ms, c: c, args: args)
 	if op == ast.Intrinsic.intrArrayCreateZeroed then return lowerArrayCreateZeroed(l, p: p, ms: ms, c: c, args: args)
 	if op == ast.Intrinsic.intrArrayFromMemory then return lowerArrayFromMemory(l, p: p, ms: ms, c: c, args: args)
 	if op == ast.Intrinsic.intrArrayFilled then return lowerArrayFilled(l, p: p, ms: ms, c: c, args: args)
@@ -151,7 +151,7 @@ function intrinsicCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		return lowerArrayAppendString(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrArrayAppendString'
 	if op == ast.Intrinsic.intrArrayViewCount 'intrArrayViewCount'
-		return lowerArrayViewCount(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerBoxPartRead(l, p: p, ms: ms, recv: recv.required(), part: BoxPart.viewCount)
 	end 'intrArrayViewCount'
 	if op == ast.Intrinsic.intrArrayViewIsEmpty 'intrArrayViewIsEmpty'
 		return lowerArrayViewIsEmpty(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
@@ -184,7 +184,7 @@ function intrinsicCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		return lowerArrayViewSource(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrArrayViewSource'
 	if op == ast.Intrinsic.intrArrayViewStart 'intrArrayViewStart'
-		return lowerArrayViewStart(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerBoxPartRead(l, p: p, ms: ms, recv: recv.required(), part: BoxPart.viewStart)
 	end 'intrArrayViewStart'
 	if op == ast.Intrinsic.intrArrayViewEquals 'intrArrayViewEquals'
 		return lowerArrayViewEquals(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
@@ -268,9 +268,7 @@ function intrinsicCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	end 'intrSlotArrayDropEmpty'
 	if op == ast.Intrinsic.intrFixedArrayCreate then return lowerFixedArrayCreate(l, p: p, ms: ms, c: c, args: args)
 	if op == ast.Intrinsic.intrFixedArrayFilled then return lowerFixedArrayFilled(l, p: p, ms: ms, c: c, args: args)
-	if op == ast.Intrinsic.intrFixedArrayCreateCounted 'intrFixedArrayCreateCounted'
-		return lowerFixedArrayCreateCounted(l, p: p, ms: ms, c: c, args: args)
-	end 'intrFixedArrayCreateCounted'
+	if op == ast.Intrinsic.intrFixedArrayCreateCounted then return lowerArrayZeroed(l, p: p, ms: ms, c: c, args: args)
 	if op == ast.Intrinsic.intrFixedArrayCount 'intrFixedArrayCount'
 		return lowerFixedArrayCount(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrFixedArrayCount'
@@ -296,7 +294,7 @@ function intrinsicCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		return lowerCursorCurrent(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrCursorCurrent'
 	if op == ast.Intrinsic.intrCursorIndex 'intrCursorIndex'
-		return lowerCursorIndex(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerBoxPartRead(l, p: p, ms: ms, recv: recv.required(), part: BoxPart.cursorPosition)
 	end 'intrCursorIndex'
 	if op == ast.Intrinsic.intrCursorAdvance 'intrCursorAdvance'
 		return lowerCursorAdvance(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
@@ -328,10 +326,10 @@ function intrinsicCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		return lowerGroupsSetControl(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrGroupsSetControl'
 	if op == ast.Intrinsic.intrGroupsFirst 'intrGroupsFirst'
-		return lowerGroupsFirst(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerPairLend(l, p: p, ms: ms, c: c, recv: recv.required(), args: args, half: firstHalf)
 	end 'intrGroupsFirst'
 	if op == ast.Intrinsic.intrGroupsSecond 'intrGroupsSecond'
-		return lowerGroupsSecond(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerPairLend(l, p: p, ms: ms, c: c, recv: recv.required(), args: args, half: secondHalf)
 	end 'intrGroupsSecond'
 	if op == ast.Intrinsic.intrGroupsPut 'intrGroupsPut'
 		return lowerGroupsPut(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
@@ -340,10 +338,10 @@ function intrinsicCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		return lowerGroupsSetSecond(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrGroupsSetSecond'
 	if op == ast.Intrinsic.intrGroupsTakeFirst 'intrGroupsTakeFirst'
-		return lowerGroupsTakeFirst(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerPairTake(l, p: p, ms: ms, c: c, recv: recv.required(), args: args, half: firstHalf)
 	end 'intrGroupsTakeFirst'
 	if op == ast.Intrinsic.intrGroupsTakeSecond 'intrGroupsTakeSecond'
-		return lowerGroupsTakeSecond(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerPairTake(l, p: p, ms: ms, c: c, recv: recv.required(), args: args, half: secondHalf)
 	end 'intrGroupsTakeSecond'
 	if op == ast.Intrinsic.intrGroupsClear 'intrGroupsClear'
 		return lowerGroupsClear(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
@@ -401,49 +399,49 @@ function intrinsicCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		return rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rtStrFromCString, recv: recv, args: args, result: EntryResult.entryResultWord, spans: 0, fails: false)
 	end 'intrStringFromCString'
 	if op == ast.Intrinsic.intrStringBytes 'intrStringBytes'
-		return lowerStringBytes(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerViewCall(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrStringBytes'
 	if op == ast.Intrinsic.intrStringCodepoints 'intrStringCodepoints'
-		return lowerStringCodepoints(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerViewCall(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrStringCodepoints'
 	if op == ast.Intrinsic.intrStringUtf16 'intrStringUtf16'
-		return lowerStringUtf16(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerViewCall(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrStringUtf16'
 	if op == ast.Intrinsic.intrByteViewCreateIterator 'intrByteViewCreateIterator'
-		return lowerByteViewCreateIterator(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerViewCall(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrByteViewCreateIterator'
 	if op == ast.Intrinsic.intrByteViewCount 'intrByteViewCount'
-		return lowerByteViewCount(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerViewCall(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrByteViewCount'
 	if op == ast.Intrinsic.intrByteIteratorCurrent 'intrByteIteratorCurrent'
-		return lowerByteIteratorCurrent(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerViewCall(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrByteIteratorCurrent'
 	if op == ast.Intrinsic.intrByteIteratorAdvance 'intrByteIteratorAdvance'
-		return lowerByteIteratorAdvance(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerViewCall(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrByteIteratorAdvance'
 	if op == ast.Intrinsic.intrCodepointViewCreateIterator 'intrCodepointViewCreateIterator'
-		return lowerCodepointViewCreateIterator(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerViewCall(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrCodepointViewCreateIterator'
 	if op == ast.Intrinsic.intrCodepointViewCount 'intrCodepointViewCount'
-		return lowerCodepointViewCount(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerViewCall(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrCodepointViewCount'
 	if op == ast.Intrinsic.intrCodepointIteratorCurrent 'intrCodepointIteratorCurrent'
-		return lowerCodepointIteratorCurrent(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerViewCall(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrCodepointIteratorCurrent'
 	if op == ast.Intrinsic.intrCodepointIteratorAdvance 'intrCodepointIteratorAdvance'
-		return lowerCodepointIteratorAdvance(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerViewCall(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrCodepointIteratorAdvance'
 	if op == ast.Intrinsic.intrUtf16ViewCreateIterator 'intrUtf16ViewCreateIterator'
-		return lowerUtf16ViewCreateIterator(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerViewCall(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrUtf16ViewCreateIterator'
 	if op == ast.Intrinsic.intrUtf16ViewCount 'intrUtf16ViewCount'
-		return lowerUtf16ViewCount(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerViewCall(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrUtf16ViewCount'
 	if op == ast.Intrinsic.intrUtf16IteratorCurrent 'intrUtf16IteratorCurrent'
-		return lowerUtf16IteratorCurrent(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerViewCall(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrUtf16IteratorCurrent'
 	if op == ast.Intrinsic.intrUtf16IteratorAdvance 'intrUtf16IteratorAdvance'
-		return lowerUtf16IteratorAdvance(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerViewCall(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrUtf16IteratorAdvance'
 	if op == ast.Intrinsic.intrStringIsEmpty 'intrStringIsEmpty'
 		return lowerStringIsEmpty(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
@@ -506,10 +504,10 @@ function intrinsicCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		return rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rtCharLength, recv: recv, args: args, result: EntryResult.entryResultWord, spans: 0, fails: false)
 	end 'intrCharacterByteLength'
 	if op == ast.Intrinsic.intrCharacterBytes 'intrCharacterBytes'
-		return lowerCharacterBytes(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerCharacterView(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrCharacterBytes'
 	if op == ast.Intrinsic.intrCharacterCodepoints 'intrCharacterCodepoints'
-		return lowerCharacterCodepoints(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerCharacterView(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrCharacterCodepoints'
 	if op == ast.Intrinsic.intrCharacterCodepoint 'intrCharacterCodepoint'
 		return rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rtCharCodepoint, recv: recv, args: args, result: EntryResult.entryResultWord, spans: 0, fails: false)
@@ -533,10 +531,10 @@ function intrinsicCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		return lowerStringContainsCharacter(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrStringContainsCharacter'
 	if op == ast.Intrinsic.intrStringIndexCharIndex 'intrStringIndexCharIndex'
-		return lowerStringIndexCharIndex(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerStringIndexField(l, p: p, ms: ms, recv: recv.required(), indexField: ast.stringIndexCharIdxField)
 	end 'intrStringIndexCharIndex'
 	if op == ast.Intrinsic.intrStringIndexBytePos 'intrStringIndexBytePos'
-		return lowerStringIndexBytePos(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerStringIndexField(l, p: p, ms: ms, recv: recv.required(), indexField: ast.stringIndexBytePositionField)
 	end 'intrStringIndexBytePos'
 	if op == ast.Intrinsic.intrFreeze 'intrFreeze'
 		return rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rtFrozenFreeze, recv: recv, args: args, result: EntryResult.entryResultWord, spans: 0, fails: false)
@@ -546,10 +544,18 @@ function intrinsicCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	end 'intrShare'
 	if op == ast.Intrinsic.intrThaw then return lowerThaw(l, p: p, ms: ms, c: c, args: args)
 	if op == ast.Intrinsic.intrFloatTrunc then return lowerFloatTrunc(l, p: p, ms: ms, c: c, args: args)
-	if op == ast.Intrinsic.intrFloatRound then return lowerFloatRound(l, p: p, ms: ms, c: c, args: args)
-	if op == ast.Intrinsic.intrFloatFloor then return lowerFloatFloor(l, p: p, ms: ms, c: c, args: args)
-	if op == ast.Intrinsic.intrFloatCeil then return lowerFloatCeil(l, p: p, ms: ms, c: c, args: args)
-	if op == ast.Intrinsic.intrFloatSqrt then return lowerFloatSqrt(l, p: p, ms: ms, c: c, args: args)
+	if op == ast.Intrinsic.intrFloatRound 'intrFloatRound'
+		return lowerFloatUnary(l, p: p, ms: ms, c: c, args: args, op: FUnaryOp.fUnaryRound)
+	end 'intrFloatRound'
+	if op == ast.Intrinsic.intrFloatFloor 'intrFloatFloor'
+		return lowerFloatUnary(l, p: p, ms: ms, c: c, args: args, op: FUnaryOp.fUnaryFloor)
+	end 'intrFloatFloor'
+	if op == ast.Intrinsic.intrFloatCeil 'intrFloatCeil'
+		return lowerFloatUnary(l, p: p, ms: ms, c: c, args: args, op: FUnaryOp.fUnaryCeil)
+	end 'intrFloatCeil'
+	if op == ast.Intrinsic.intrFloatSqrt 'intrFloatSqrt'
+		return lowerFloatUnary(l, p: p, ms: ms, c: c, args: args, op: FUnaryOp.fUnarySqrt)
+	end 'intrFloatSqrt'
 	if op == ast.Intrinsic.intrFloatAbs then return lowerFloatAbs(l, p: p, ms: ms, c: c, args: args)
 	if op == ast.Intrinsic.intrFloatMin then return lowerFloatPick(l, p: p, ms: ms, c: c, args: args, op: CmpOp.cmpLt)
 	if op == ast.Intrinsic.intrFloatMax then return lowerFloatPick(l, p: p, ms: ms, c: c, args: args, op: CmpOp.cmpGt)
@@ -599,7 +605,7 @@ function intrinsicCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		return lowerServiceRequestStop(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrServiceRequestStop'
 	if op == ast.Intrinsic.intrServiceStopped 'intrServiceStopped'
-		return lowerServiceStopped(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerHandleEntry(l, p: p, ms: ms, c: c, recv: recv.required(), args: args, symbol: Rt.rtServiceStopped, kind: IrKind.kindManaged)
 	end 'intrServiceStopped'
 	if op == ast.Intrinsic.intrServicePost 'intrServicePost'
 		return lowerServicePost(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
@@ -608,10 +614,10 @@ function intrinsicCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		return lowerServiceNotifyStopped(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
 	end 'intrServiceNotifyStopped'
 	if op == ast.Intrinsic.intrServiceIsStopRequested 'intrServiceIsStopRequested'
-		return lowerServiceIsStopRequested(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerHandleEntry(l, p: p, ms: ms, c: c, recv: recv.required(), args: args, symbol: Rt.rtServiceIsStopRequested, kind: IrKind.kindScalar)
 	end 'intrServiceIsStopRequested'
 	if op == ast.Intrinsic.intrServiceMostQueued 'intrServiceMostQueued'
-		return lowerServiceMostQueued(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
+		return lowerHandleEntry(l, p: p, ms: ms, c: c, recv: recv.required(), args: args, symbol: Rt.rtServiceMostQueued, kind: IrKind.kindScalar)
 	end 'intrServiceMostQueued'
 	if op == ast.Intrinsic.intrServiceOwnerStop 'intrServiceOwnerStop'
 		return lowerServiceOwnerStop(l, p: p, ms: ms, c: c, recv: recv.required(), args: args)
@@ -669,13 +675,13 @@ function intrinsicCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		return rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rtAsyncAwaitAny, recv: recv, args: args, result: EntryResult.entryResultWord, spans: 0, fails: false)
 	end 'intrBuiltinsAwaitAny'
 	if op == ast.Intrinsic.intrSchedulerMaxActiveWorkers 'intrSchedulerMaxActiveWorkers'
-		return lowerSchedulerMaxActiveWorkers(l, p: p, ms: ms, c: c, args: args)
+		return lowerSchedCount(l, p: p, ms: ms, c: c, args: args, code: schedCounterMaxActiveWorkers)
 	end 'intrSchedulerMaxActiveWorkers'
 	if op == ast.Intrinsic.intrSchedulerIdleProcessorCount 'intrSchedulerIdleProcessorCount'
-		return lowerSchedulerIdleProcessorCount(l, p: p, ms: ms, c: c, args: args)
+		return lowerSchedCount(l, p: p, ms: ms, c: c, args: args, code: schedCounterIdleProcessors)
 	end 'intrSchedulerIdleProcessorCount'
 	if op == ast.Intrinsic.intrSchedulerGtRecordsCarved 'intrSchedulerGtRecordsCarved'
-		return lowerSchedulerGtRecordsCarved(l, p: p, ms: ms, c: c, args: args)
+		return lowerSchedCount(l, p: p, ms: ms, c: c, args: args, code: schedCounterThreadRecordsCarved)
 	end 'intrSchedulerGtRecordsCarved'
 	if op == ast.Intrinsic.intrSchedulerRunLogStart 'intrSchedulerRunLogStart'
 		return rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rtSchedRunLogStart, recv: recv, args: args, result: EntryResult.entryResultNone, spans: 0, fails: false)
@@ -1184,8 +1190,12 @@ function intrinsicCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	if op == ast.Intrinsic.intrDebugStreamText 'intrDebugStreamText'
 		return lowerDebugStream(l, p: p, ms: ms, c: c, args: args, member: DebugStreamMember.debugStreamText)
 	end 'intrDebugStreamText'
-	if op == ast.Intrinsic.intrUcdByteAt then return lowerUcdByteAt(l, p: p, ms: ms, c: c, args: args)
-	if op == ast.Intrinsic.intrUcdI64At then return lowerUcdI64At(l, p: p, ms: ms, c: c, args: args)
+	if op == ast.Intrinsic.intrUcdByteAt 'intrUcdByteAt'
+		return lowerUcdRead(l, p: p, ms: ms, c: c, args: args, symbol: Rt.rtUcdByteAt)
+	end 'intrUcdByteAt'
+	if op == ast.Intrinsic.intrUcdI64At 'intrUcdI64At'
+		return lowerUcdRead(l, p: p, ms: ms, c: c, args: args, symbol: Rt.rtUcdI64At)
+	end 'intrUcdI64At'
 	if op == ast.Intrinsic.intrTrailingZeros then return lowerTrailingZeros(l, p: p, ms: ms, c: c, args: args)
 	if op == ast.Intrinsic.intrLeadingZeros then return lowerLeadingZeros(l, p: p, ms: ms, c: c, args: args)
 	if op == ast.Intrinsic.intrMulHigh 'intrMulHigh'
@@ -1940,7 +1950,7 @@ function intrinsicCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		return lowerVectorBin(l, p: p, ms: ms, c: c, args: args, kind: IrKind.kindVector256, op: VecBinOp.vecCompareBytesEqual)
 	end 'intrRawVector256CompareBytesEqual'
 	if op == ast.Intrinsic.intrRawVector256MatchMask 'intrRawVector256MatchMask'
-		return lowerRawVector256MatchMask(l, p: p, ms: ms, c: c, args: args)
+		return lowerRawVectorMatchMask(l, p: p, ms: ms, c: c, args: args)
 	end 'intrRawVector256MatchMask'
 	if op == ast.Intrinsic.intrRawVector256AddLanes32 'intrRawVector256AddLanes32'
 		return lowerVectorBin(l, p: p, ms: ms, c: c, args: args, kind: IrKind.kindVector256, op: VecBinOp.vecAddLanes32)

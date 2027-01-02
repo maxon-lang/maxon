@@ -100,8 +100,8 @@ export type LoweredEffects
 
 	static function of(p ast.Project, mutates ms ast.ModuleState, call ir.LoweredOps, mutates refs EffectRefs) returns LoweredEffects
 		let effect = call.effect or copiesThroughTable(p, ms: ms, types: call.copies, refs: refs)
-		let releasing = releasingOf(p, ms: ms, types: call.drops, refs: refs)
-		return LoweredEffects{node: call.node, effect: effect, fails: call.fails, callees: refs.funcRefs(call.callees), drops: refs.typeRefs(releasing)}
+		let drops = releasingRefs(p, ms: ms, types: call.drops, refs: refs)
+		return LoweredEffects{node: call.node, effect: effect, fails: call.fails, callees: refs.funcRefs(call.callees), drops: drops}
 	end 'of'
 
 	function copy() returns LoweredEffects
@@ -174,13 +174,17 @@ export type DiscardFact
 		if let slot = try places.called.find(site.call as Count) 'called'
 			if named 'named'
 				for at in places.called.valueAt(slot) 'calls'
-					let ref = refs.funcRef(table.itemAt(calls.called, at: at).callee)
+					let fid = table.itemAt(calls.called, at: at).callee
+					let ref = placedRef(refs.funcAt, ids: refs.funcs, key: fid as Count, id: fid)
 					if not callees.contains(ref) then callees.push(ref)
 				end 'calls'
 			end 'named'
 		end 'called'
 		let witnessed = named and places.witnessed.has(site.call as Count)
-		if named and callees.isEmpty() and not witnessed then callees.push(refs.funcRef(site.calledFunction()))
+		if named and callees.isEmpty() and not witnessed 'direct'
+			let fid = site.calledFunction()
+			callees.push(placedRef(refs.funcAt, ids: refs.funcs, key: fid as Count, id: fid))
+		end 'direct'
 		return DiscardFact{statement: site.statement, call: site.call, callees: callees, witnessed: witnessed, door: site.door, offset: site.offset as ast.TextOffset, subject: site.subject.clone(), start: site.start as ast.TextOffset, linesBegin: site.linesBegin as ast.TextOffset, linesUntil: site.linesUntil as ast.TextOffset, alone: site.alone, ops: ops, acts: acts, stays: stays, callParams: callParams, statementParams: statementParams}
 	end 'of'
 end 'DiscardFact'
@@ -247,43 +251,24 @@ type EffectRefs
 		return answer
 	end 'copiesThroughTable'
 
-	function funcRef(mutates self, fid ast.FuncID) returns Count
-		let ref = placeOf(funcAt, key: fid as Count, next: funcs.count())
-		if ref == funcs.count() then funcs.push(fid)
-		return ref
-	end 'funcRef'
-
-	function typeRef(mutates self, t ast.TypeID) returns Count
-		let ref = placeOf(typeAt, key: t as Count, next: types.count())
-		if ref == types.count() then types.push(t)
-		return ref
-	end 'typeRef'
-
 	function funcRefs(mutates self, fids ast.FuncIDList) returns FuncRefs
 		var refs = FuncRefs.create(0)
 		for fid in fids 'funcs'
-			refs.push(self.funcRef(fid))
+			refs.push(placedRef(funcAt, ids: funcs, key: fid as Count, id: fid))
 		end 'funcs'
 		return refs
 	end 'funcRefs'
-
-	function typeRefs(mutates self, ts ast.TypeIDList) returns TypeRefs
-		var refs = TypeRefs.create(0)
-		for t in ts 'types'
-			refs.push(self.typeRef(t))
-		end 'types'
-		return refs
-	end 'typeRefs'
 end 'EffectRefs'
 
-// placeOf is the place that at gives key, or next, which it then gives key, where it gives none yet.
-function placeOf(mutates at table.IntMap with Count, key Count, next Count) returns Count
+function placedRef(mutates at table.IntMap with Count, mutates ids Array with T, key Count, consumes id T) uses T returns Count where T implements Droppable
 	if let slot = try at.find(key) 'held'
 		return at.valueAt(slot)
 	end 'held'
+	let next = ids.count()
 	at.insert(key, value: next)
+	ids.push(id)
 	return next
-end 'placeOf'
+end 'placedRef'
 
 // moduleEffects are the facts of the functions fns of the module that ms holds, as its lower made them, with what calls and
 // the module's typing record of it. A discard on a line where an error of the module's check stands (errorSites) is left
@@ -320,7 +305,8 @@ export function moduleEffects(p ast.Project, mutates ms ast.ModuleState, fns ir.
 	end 'discards'
 	var inert = InertFacts.create(0)
 	for generic in p.typingAt(mi).inertGenerics 'inert'
-		inert.push(InertFact.make(refs.funcRef(generic.fn), needs: refs.funcRefs(generic.needs)))
+		let ref = placedRef(refs.funcAt, ids: refs.funcs, key: generic.fn as Count, id: generic.fn)
+		inert.push(InertFact.make(ref, needs: refs.funcRefs(generic.needs)))
 	end 'inert'
 	let funcNames = funcNamesOf(p, ms: ms, fids: refs.funcs)
 	var typeNames = ast.StringList.create(0)
@@ -362,14 +348,15 @@ type RecordPlaces
 	end 'of'
 end 'RecordPlaces'
 
-// releasingOf are those of types whose drop may do more than give memory back (EffectRefs.releases).
-function releasingOf(p ast.Project, mutates ms ast.ModuleState, types ast.TypeIDList, mutates refs EffectRefs) returns ast.TypeIDList
-	var releasing = ast.TypeIDList.create(0)
+function releasingRefs(p ast.Project, mutates ms ast.ModuleState, types ast.TypeIDList, mutates refs EffectRefs) returns TypeRefs
+	var releasing = TypeRefs.create(0)
 	for t in types 'types'
-		if refs.releases(p, ms: ms, t: t) then releasing.push(t)
+		if refs.releases(p, ms: ms, t: t) 'release'
+			releasing.push(placedRef(refs.typeAt, ids: refs.types, key: t as Count, id: t))
+		end 'release'
 	end 'types'
 	return releasing
-end 'releasingOf'
+end 'releasingRefs'
 
 // copiesThroughTable is whether the copy of one of types runs code that only a table names (EffectRefs.copiesThroughTable).
 function copiesThroughTable(p ast.Project, mutates ms ast.ModuleState, types ast.TypeIDList, mutates refs EffectRefs) returns bool
@@ -1267,7 +1254,7 @@ end 'rootOf'
 
 // functionEffects are the facts of f and of the bodies of the closures it holds, which name what they call and drop in refs.
 function functionEffects(p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, calls ir.CallRecord, mutates refs EffectRefs) returns FunctionEffects
-	var facts = FunctionEffects.of(refs.funcRef(f.decl), params: f.paramCount)
+	var facts = FunctionEffects.of(placedRef(refs.funcAt, ids: refs.funcs, key: f.decl as Count, id: f.decl), params: f.paramCount)
 	let defs = definitions(f)
 	let resultArea = try ResultArea.parameter(f.resultArea()) otherwise ResultArea.direct
 	var reaches = Reaches.of(f, defs: defs, areas: areaArgs(p, ms: ms, f: f), resultArea: resultArea, numbers: calls.numbersOf(f))
@@ -1353,7 +1340,8 @@ function noteInstr(p ast.Project, mutates ms ast.ModuleState, mutates facts Func
 		for place in 0 upto ir.callArgsCount(x) 'args'
 			args.push(bindingOf(f, r: placeOfArg(f, k: k, place: place), reaches: reaches, defs: defs, refs: refs))
 		end 'args'
-		facts.calls.push(EffectCall.make(refs.funcRef(ir.callCallee(f, x: x)), args: args))
+		let fid = ir.callCallee(f, x: x)
+		facts.calls.push(EffectCall.make(placedRef(refs.funcAt, ids: refs.funcs, key: fid as Count, id: fid), args: args))
 	end 'call'
 	if effect == ir.OpEffect.callValue 'callValue'
 		let closure = bindingOf(f, r: f.argAt(ir.callValueArgsStart(x)), reaches: reaches, defs: defs, refs: refs)
@@ -1364,8 +1352,10 @@ function noteInstr(p ast.Project, mutates ms ast.ModuleState, mutates facts Func
 		end 'unknown'
 	end 'callValue'
 	if effect == ir.OpEffect.copy and refs.copiesThroughTable(p, ms: ms, t: ir.copyTy(f, x: x)) then facts.effect = true
-	if effect == ir.OpEffect.drop and refs.releases(p, ms: ms, t: ir.droppedType(f, x: x)) 'drop'
-		let t = refs.typeRef(ir.droppedType(f, x: x))
+	if effect == ir.OpEffect.drop 'drop'
+		let ty = ir.droppedType(f, x: x)
+		if not refs.releases(p, ms: ms, t: ty) then return
+		let t = placedRef(refs.typeAt, ids: refs.types, key: ty as Count, id: ty)
 		if not facts.drops.contains(t) then facts.drops.push(t)
 	end 'drop'
 end 'noteInstr'
@@ -1389,7 +1379,10 @@ function bindingOf(f ir.IrFunction, r ir.Reg, mutates reaches Reaches, defs Defi
 	if let def = try table.itemAt(defs, at: ir.regIndex(r)).index() 'given'
 		let x = f.instrAt(def as Count)
 		if x.op == ir.Opcode.opClosure or x.op == ir.Opcode.opFrameClosure or x.op == ir.Opcode.opBodyValue then return ArgBinding.of(ArgKind.closure, at: ir.madeBody(f, x: x))
-		if x.op == ir.Opcode.opFuncValue then return ArgBinding.of(ArgKind.function, at: refs.funcRef(ir.funcValueCallee(f, x: x)))
+		if x.op == ir.Opcode.opFuncValue 'functionValue'
+			let fid = ir.funcValueCallee(f, x: x)
+			return ArgBinding.of(ArgKind.function, at: placedRef(refs.funcAt, ids: refs.funcs, key: fid as Count, id: fid))
+		end 'functionValue'
 		if x.op == ir.Opcode.opLoadSlot or x.op == ir.Opcode.opMoveSlot 'slot'
 			let slot = ir.loadSlotSlot(x) if x.op == ir.Opcode.opLoadSlot else ir.moveSlotSlot(x)
 			if let stored = try table.itemAt(reaches.stores, at: slot).source() 'unique'

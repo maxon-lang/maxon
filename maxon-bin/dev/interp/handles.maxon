@@ -237,11 +237,6 @@ function entryFileOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	giveCount(vm, x: x, n: word)
 end 'entryFileOpen'
 
-// handleArg is the row of the open file whose word is the call's first argument.
-function handleArg(vm Vm, f ir.IrFunction, x ir.Instr) returns Count
-	return descriptorOf(vm, word: countArg(vm, f: f, x: x, i: 0), kind: DescriptorKind.file)
-end 'handleArg'
-
 // The places of the arguments of the reads: the most bytes, and readAt's offset.
 let readMostArg = 2 as Count
 
@@ -250,7 +245,7 @@ let readOffsetArg = 3 as Count
 // entryFileReadAppending reads from the handle's position, which moves past what it read (runtime/file.maxon's
 // fileReadAppending).
 function entryFileReadAppending(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let row = handleArg(vm, f: f, x: x)
+	let row = descriptorArg(vm, f: f, x: x, i: 0, kind: DescriptorKind.file)
 	let position = vm.files.rowAt(row).position
 	let got = try readOpened(vm, f: f, x: x, row: row, at: position, most: countArg(vm, f: f, x: x, i: readMostArg))
 	vm.files.rowAt(row).position = try position + got otherwise panic("interp: a position past memory")
@@ -258,7 +253,7 @@ end 'entryFileReadAppending'
 
 // entryFileReadAt reads from an offset, the handle's position as it was (runtime/file.maxon's fileReadAt).
 function entryFileReadAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let row = handleArg(vm, f: f, x: x)
+	let row = descriptorArg(vm, f: f, x: x, i: 0, kind: DescriptorKind.file)
 	_ = try readOpened(vm, f: f, x: x, row: row, at: countArg(vm, f: f, x: x, i: readOffsetArg), most: countArg(vm, f: f, x: x, i: readMostArg))
 end 'entryFileReadAt'
 
@@ -291,7 +286,7 @@ end 'readOpened'
 // entryFileWrite writes the whole of the buffer at the handle's position, the end of the file for an append handle, moves the
 // position past it, and gives its length (runtime/file.maxon's fileWrite); a handle not open to write fails writeFailed (EBADF).
 function entryFileWrite(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let row = handleArg(vm, f: f, x: x)
+	let row = descriptorArg(vm, f: f, x: x, i: 0, kind: DescriptorKind.file)
 	if not vm.files.rowAt(row).way.mayWrite() 'refused'
 		try giveFailed(vm, f: f, x: x, errorCase: ast.errorFileWriteFailed)
 		return
@@ -309,12 +304,12 @@ end 'entryFileWrite'
 // entryFileSync forces nothing, the machine's files being their device (runtime/file.maxon's fileSync): it succeeds, but on Windows,
 // whose FlushFileBuffers refuses a handle without the right to write, for a handle open only to read.
 function entryFileSync(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let row = handleArg(vm, f: f, x: x)
+	let row = descriptorArg(vm, f: f, x: x, i: 0, kind: DescriptorKind.file)
 	try failedUnless(vm, f: f, x: x, done: vm.files.rowAt(row).way.mayWrite() or not vm.machine.files.windowsMachine())
 end 'entryFileSync'
 
 function entryFileSetPermissions(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let node = vm.files.rowAt(handleArg(vm, f: f, x: x)).node
+	let node = vm.files.rowAt(descriptorArg(vm, f: f, x: x, i: 0, kind: DescriptorKind.file)).node
 	let bits = countArg(vm, f: f, x: x, i: 1) and fileAccessBits
 	let supported = not vm.machine.files.windowsMachine()
 	if supported then vm.machine.files.nodeAt(node).permissions = bits
@@ -356,23 +351,23 @@ end 'failedUnless'
 // entryFileSize is the size of the handle's file (runtime/file.maxon's fileSize). A directory's size is its file system's own,
 // which the machine does not model.
 function entryFileSize(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let node = vm.files.rowAt(handleArg(vm, f: f, x: x)).node
+	let node = vm.files.rowAt(descriptorArg(vm, f: f, x: x, i: 0, kind: DescriptorKind.file)).node
 	if vm.machine.files.isDirectory(node) then throw unmodelled(vm, why: casewords.HaltReason.directorySize, row: "rt.file.size", reached: Reaching.rowAlone)
 	try giveDone(vm, f: f, x: x, n: vm.machine.files.nodeAt(node).bytes.count())
 end 'entryFileSize'
 
 function entryFileOpenedSize(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	giveCount(vm, x: x, n: vm.files.rowAt(handleArg(vm, f: f, x: x)).openedSize)
+	giveCount(vm, x: x, n: vm.files.rowAt(descriptorArg(vm, f: f, x: x, i: 0, kind: DescriptorKind.file)).openedSize)
 end 'entryFileOpenedSize'
 
 // entryFileIdentity is the identity of the handle's file (runtime/file.maxon's fileIdentity).
 function entryFileIdentity(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	try giveIdentity(vm, f: f, x: x, n: vm.files.rowAt(handleArg(vm, f: f, x: x)).node)
+	try giveIdentity(vm, f: f, x: x, n: vm.files.rowAt(descriptorArg(vm, f: f, x: x, i: 0, kind: DescriptorKind.file)).node)
 end 'entryFileIdentity'
 
 // entryFilePosition is the handle's position, where its next read starts (runtime/file.maxon's filePosition).
 function entryFilePosition(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let position = vm.files.rowAt(handleArg(vm, f: f, x: x)).position
+	let position = vm.files.rowAt(descriptorArg(vm, f: f, x: x, i: 0, kind: DescriptorKind.file)).position
 	try giveDone(vm, f: f, x: x, n: position)
 end 'entryFilePosition'
 
@@ -387,7 +382,7 @@ let lockWaitArg = 2 as Count
 // invariant, whose answer flock and LockFileEx would give apart. The handle keeps what its thread asks for while it waits, and the
 // park's subject is the handle, which the report of a deadlock and lockWaitOutside read.
 function entryFileLock(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let row = handleArg(vm, f: f, x: x)
+	let row = descriptorArg(vm, f: f, x: x, i: 0, kind: DescriptorKind.file)
 	if vm.machine.locks.heldBy(vm.pid, handle: row) != LockHold.none then panic("interp: a handle that holds a lock of its file takes another")
 	let exclusive = argNum(vm, f: f, x: x, i: lockExclusiveArg) != 0
 	let node = vm.machine.files.nameAt(vm.files.rowAt(row).node).identity
@@ -409,7 +404,7 @@ end 'entryFileLock'
 // entryFileUnlock gives the handle's lock up (runtime/file.maxon's fileUnlock): a handle that holds none succeeds as flock's
 // LOCK_UN does, and on Windows fails writeFailed, as UnlockFileEx refuses it (ERROR_NOT_LOCKED).
 function entryFileUnlock(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let row = handleArg(vm, f: f, x: x)
+	let row = descriptorArg(vm, f: f, x: x, i: 0, kind: DescriptorKind.file)
 	let held = vm.machine.locks.heldBy(vm.pid, handle: row) != LockHold.none
 	releaseLock(vm, row: row)
 	try failedUnless(vm, f: f, x: x, done: held or not vm.machine.files.windowsMachine())

@@ -114,21 +114,20 @@ end 'stringView'
 // stringSliceOutside is maxon's message of a slice whose positions are not inside the string.
 let stringSliceOutside = "string slice out of bounds"
 
-// stringIndexField is the word that the StringIndex index holds as its field.
-function stringIndexField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Reg, field Count) returns Reg
-	let offset = recordFieldOffset(p, tt: ms.types, owner: p.builtins.stringIndexTy, index: field)
-	let place = fieldOf(l, p: p, ms: ms, owner: p.builtins.stringIndexTy, index: field)
-	return readField(l, obj: index, offset: offset, kind: IrKind.kindScalar, place: place)
-end 'stringIndexField'
+function lowerStringIndexField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, recv Reg, indexField Count) returns Reg
+	let offset = recordFieldOffset(p, tt: ms.types, owner: p.builtins.stringIndexTy, index: indexField)
+	let place = fieldOf(l, p: p, ms: ms, owner: p.builtins.stringIndexTy, index: indexField)
+	return readField(l, obj: recv, offset: offset, kind: IrKind.kindScalar, place: place)
+end 'lowerStringIndexField'
 
 function lowerStringSlice(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let start = stringIndexField(l, p: p, ms: ms, index: argAt(args, index: 0), field: ast.stringIndexBytePositionField)
-	let stop = stringIndexField(l, p: p, ms: ms, index: argAt(args, index: 1), field: ast.stringIndexBytePositionField)
+	let start = lowerStringIndexField(l, p: p, ms: ms, recv: argAt(args, index: 0), indexField: ast.stringIndexBytePositionField)
+	let stop = lowerStringIndexField(l, p: p, ms: ms, recv: argAt(args, index: 1), indexField: ast.stringIndexBytePositionField)
 	return stringView(l, text: recv, from: start, until: stop, checked: true)
 end 'lowerStringSlice'
 
 function lowerStringSliceLength(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let start = stringIndexField(l, p: p, ms: ms, index: argAt(args, index: 0), field: ast.stringIndexBytePositionField)
+	let start = lowerStringIndexField(l, p: p, ms: ms, recv: argAt(args, index: 0), indexField: ast.stringIndexBytePositionField)
 	let stop = runtime(l, symbol: Rt.rtStrGraphemeBytePos, kind: IrKind.kindScalar, args: argsOf3(recv, b: start, c: argAt(args, index: 1)))
 	return stringView(l, text: recv, from: start, until: stop, checked: true)
 end 'lowerStringSliceLength'
@@ -160,34 +159,19 @@ function lowerStringToUpper(mutates l Lowerer, p ast.Project, ms ast.ModuleState
 	return mapCase(l, text: recv, upper: true)
 end 'lowerStringToUpper'
 
-function lowerStringIndexCharIndex(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return stringIndexField(l, p: p, ms: ms, index: recv, field: ast.stringIndexCharIdxField)
-end 'lowerStringIndexCharIndex'
-
-function lowerStringIndexBytePos(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return stringIndexField(l, p: p, ms: ms, index: recv, field: ast.stringIndexBytePositionField)
-end 'lowerStringIndexBytePos'
-
 // lowerStringIndexAfter is the index of the grapheme cluster after the one at the index, one cluster on and at the byte
 // where the runtime finds the cluster ends; an index at the end or past it fails with invalidIndex.
 function lowerStringIndexAfter(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let start = stringIndexField(l, p: p, ms: ms, index: argAt(args, index: 0), field: ast.stringIndexBytePositionField)
+	let start = lowerStringIndexField(l, p: p, ms: ms, recv: argAt(args, index: 0), indexField: ast.stringIndexBytePositionField)
 	let inside = byteBelowLength(l, text: recv, at: start)
 	failCallUnless(l, p: p, ms: ms, c: c, cond: inside, errorCase: ast.errorStringInvalidIndex)
 	let stop = clusterEnd(l, text: recv, from: start)
-	let clusters = stringIndexField(l, p: p, ms: ms, index: argAt(args, index: 0), field: ast.stringIndexCharIdxField)
+	let clusters = lowerStringIndexField(l, p: p, ms: ms, recv: argAt(args, index: 0), indexField: ast.stringIndexCharIdxField)
 	let next = binConst(l, op: BinOp.binAdd, a: clusters, value: 1 as Word, unsigned: true)
 	return pairOfCall(l, p: p, ms: ms, c: c, first: next, second: stop)
 end 'lowerStringIndexAfter'
 
-// lowerUcdByteAt is __Builtins.ucdByteAt: the runtime's read of the BMP table at the offset. The label, which the checker
-// holds to the table's name, is no value of the program, so it is not lowered.
-function lowerUcdByteAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList) returns Reg
-	return runtime(l, symbol: Rt.rtUcdByteAt, kind: IrKind.kindScalar, args: argsOf1(argAt(args, index: 0)))
-end 'lowerUcdByteAt'
-
-// lowerUcdI64At is __Builtins.ucdI64At: the runtime's read of the supplementary entry at the index, its label not lowered as
-// ucdByteAt's is not.
-function lowerUcdI64At(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList) returns Reg
-	return runtime(l, symbol: Rt.rtUcdI64At, kind: IrKind.kindScalar, args: argsOf1(argAt(args, index: 0)))
-end 'lowerUcdI64At'
+// The checker verifies the table label. Only the offset or index is a runtime value.
+function lowerUcdRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList, symbol Rt) returns Reg
+	return runtime(l, symbol: symbol, kind: IrKind.kindScalar, args: argsOf1(argAt(args, index: 0)))
+end 'lowerUcdRead'

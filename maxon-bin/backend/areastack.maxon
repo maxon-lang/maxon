@@ -103,7 +103,7 @@ end 'areaImm'
 // emitX64TakeArea writes the take of a function that has an area.
 function emitX64TakeArea(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout)
 	let edge = newAreaEdge(u, lay: lay, takes: true)
-	emitX64LoadStackWord(u, system: lay.system, dst: takeRecord)
+	emitX64LoadContextWord(u, system: lay.system, dst: takeRecord, disp: stackWordDisp, offset: ir.Rt.rtTlsStackOffset)
 	u.asm.load(takeRoom, base: takeRecord, disp: imm32Of(stackRecordAreaTopOffset))
 	if fn.asksForCallees 'callees'
 		emitX64CalleesArea(u, fn: fn, dst: takeTop)
@@ -135,7 +135,7 @@ end 'emitX64CalleesArea'
 function emitX64GiveArea(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout)
 	let edge = newAreaEdge(u, lay: lay, takes: false)
 	u.asm.load(giveRoom, base: rbp, disp: spillSlotOffset(areaBaseSlot(fn)))
-	emitX64LoadStackWord(u, system: lay.system, dst: giveRecord)
+	emitX64LoadContextWord(u, system: lay.system, dst: giveRecord, disp: stackWordDisp, offset: ir.Rt.rtTlsStackOffset)
 	encodeCmpRegBaseDisp(u.asm.code, left: giveRoom, base: giveRecord, disp: imm32Of(stackRecordAreaBlockOffset))
 	u.asm.jcc(MCond.equal, label: edge.away)
 	u.asm.store(giveRecord, disp: imm32Of(stackRecordAreaTopOffset), src: giveRoom)
@@ -221,7 +221,7 @@ function emitX64AreaEdge(mutates u CodeUnit, fn MirFunction, lay BlockLayout, ed
 		u.asm.movImm(takeRoom, imm: areaImm(fn) as FullRangeInt)
 	end 'own'
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtAreaMore if edge.takes else ir.Rt.rtAreaLess))
-	if edge.takes and fn.asksForCallees then emitX64LoadStackWord(u, system: lay.system, dst: takeRecord)
+	if edge.takes and fn.asksForCallees then emitX64LoadContextWord(u, system: lay.system, dst: takeRecord, disp: stackWordDisp, offset: ir.Rt.rtTlsStackOffset)
 	u.asm.jmp(edge.back)
 end 'emitX64AreaEdge'
 
@@ -257,7 +257,7 @@ function emitX64AreaCrossings(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.jcc(MCond.above, label: tooSmall)
 	u.asm.load(takeRecord, base: takeRecord, disp: imm32Of(stackRecordAreaTopOffset))
 	u.asm.store(block, disp: x64BlockWord(areaBelowTopOffset), src: takeRecord)
-	emitX64LoadStackWord(u, system: system, dst: takeRecord)
+	emitX64LoadContextWord(u, system: system, dst: takeRecord, disp: stackWordDisp, offset: ir.Rt.rtTlsStackOffset)
 	u.asm.store(takeRecord, disp: imm32Of(stackRecordAreaTopOffset), src: takeRoom)
 	u.asm.load(takeRoom, base: block, disp: x64BlockWord(areaReachOffset))
 	u.asm.store(takeRecord, disp: imm32Of(stackRecordAreaEndOffset), src: takeRoom)
@@ -408,7 +408,7 @@ function emitX64AreaSlowPath(mutates u CodeUnit, system ast.TargetSystem, entry 
 	x64EnterFrame(u, start: u.asm.pos(), below: below)
 	emitX64KeptGenerals(u, generals: keptGenerals(x64Arch), base: rsp, at: areaCallBytes, saves: true)
 	u.asm.store(rsp, disp: imm32Of(areaCallWordOffset), src: word)
-	emitX64LoadStackWord(u, system: system, dst: word)
+	emitX64LoadContextWord(u, system: system, dst: word, disp: stackWordDisp, offset: ir.Rt.rtTlsStackOffset)
 	u.asm.store(rsp, disp: imm32Of(areaCallRecordOffset), src: word)
 	u.asm.leaSymbol(argWord(), symbol: ir.rtSymbol(onWorker))
 	u.asm.mov(x64InternalArg(1), src: rsp)

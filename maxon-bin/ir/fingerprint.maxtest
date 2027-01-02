@@ -51,14 +51,8 @@ test 'scalar fingerprints frame full words between single byte operands'
 	if not actual.digest().equals(expected.digest()) then panic("scalar operands have the wrong framing")
 end 'scalar fingerprints frame full words between single byte operands'
 
-function digestOfIr(p ast.Project, ms ast.ModuleState, f IrFunction) returns table.Digest
-	var h = table.Hasher.new()
-	addFunction(h, p: p, ms: ms, f: f)
-	return h.digest()
-end 'digestOfIr'
-
 function expectDigestChange(mutates previous table.Digest, p ast.Project, ms ast.ModuleState, f IrFunction, field String)
-	let current = digestOfIr(p, ms: ms, f: f)
+	let current = loweredDigest(p, ms: ms, f: f)
 	if previous.equals(current) then panic("changing {field} left the function digest unchanged")
 	previous = current
 end 'expectDigestChange'
@@ -70,7 +64,7 @@ test 'the digest distinguishes function headers and instructions in nested bodie
 	var ms = ast.lendProject(p)
 	var f = IrFunction.new(outer, name: "outer", paramCount: 0)
 	f.slots.push(RegForm.number)
-	var previous = digestOfIr(p, ms: ms, f: f)
+	var previous = loweredDigest(p, ms: ms, f: f)
 	f.name = "another"
 	expectDigestChange(previous, p: p, ms: ms, f: f, field: "the function name")
 	f.paramCount = 1
@@ -78,7 +72,7 @@ test 'the digest distinguishes function headers and instructions in nested bodie
 	f.slots = [RegForm.string] as RegFormList
 	expectDigestChange(previous, p: p, ms: ms, f: f, field: "a slot kind")
 	f.slots = [RegForm.number] as RegFormList
-	previous = digestOfIr(p, ms: ms, f: f)
+	previous = loweredDigest(p, ms: ms, f: f)
 	for (said, signed) in [("the bytes", false), ("the sign", true)] 'slotBits'
 		f.setSlotBits(0, bits: scalarAccess(1, signed: signed))
 		expectDigestChange(previous, p: p, ms: ms, f: f, field: "{said} of a slot")
@@ -92,11 +86,11 @@ test 'the digest distinguishes function headers and instructions in nested bodie
 	b.finish(newRet(result))
 	b.finish(newThrow(left))
 	f.bodies = oneFunction(b.f.clone())
-	previous = digestOfIr(p, ms: ms, f: f)
+	previous = loweredDigest(p, ms: ms, f: f)
 	b.f.instrAt(0).imm = minWord
 	f.bodies = oneFunction(b.f.clone())
 	expectDigestChange(previous, p: p, ms: ms, f: f, field: "the high bit of a nested constant")
-	previous = digestOfIr(p, ms: ms, f: b.f)
+	previous = loweredDigest(p, ms: ms, f: b.f)
 	b.f.instrAt(2).flags = flagChecked or flagUnsigned
 	expectDigestChange(previous, p: p, ms: ms, f: b.f, field: "instruction flags")
 	b.f.instrAt(2).c = 0
@@ -129,12 +123,12 @@ test 'the digest distinguishes blocks and their edges independently of source sp
 	b.finish(newSwitchWith(false, value: first, casesFirst: 0, casesCount: 1, fallback: 2, fallbackArgsStart: 1, fallbackArgsCount: 1))
 	b.f.blocks.push(Block.make(2, endAt: 2, params: 0, paramCount: 1, term: newRet(param), origin: originUnmarked))
 	b.f.blocks.push(Block.make(2, endAt: 2, params: 1, paramCount: 1, term: newRet(other), origin: originUnmarked))
-	var previous = digestOfIr(p, ms: ms, f: b.f)
+	var previous = loweredDigest(p, ms: ms, f: b.f)
 	spanEach(b.f, span: 7)
 	b.f.blockAt(0).term.span = 7
-	if not previous.equals(digestOfIr(p, ms: ms, f: b.f)) then panic("the digest depends on source spans")
+	if not previous.equals(loweredDigest(p, ms: ms, f: b.f)) then panic("the digest depends on source spans")
 	markOrigins(b.f)
-	if not previous.equals(digestOfIr(p, ms: ms, f: b.f)) then panic("the digest depends on the origins of the code")
+	if not previous.equals(loweredDigest(p, ms: ms, f: b.f)) then panic("the digest depends on the origins of the code")
 	considerRepetition(b.f.blockAt(1).term)
 	expectDigestChange(previous, p: p, ms: ms, f: b.f, field: "permission to repeat a block")
 	b.f.args = regs2(second, b: first)

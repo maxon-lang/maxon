@@ -44,13 +44,12 @@ function requireStackRecordLayout()
 	if stackUnderLimitBytes != uncheckedChainBytes + handWrittenChainBytes then panic("backend: the room under a stack's limit is not what the link lets code take of it")
 end 'requireStackRecordLayout'
 
-// emitX64LoadStackWord reads the word into a register.
-function emitX64LoadStackWord(mutates u CodeUnit, system ast.TargetSystem, dst target.X64Register)
+function emitX64LoadContextWord(mutates u CodeUnit, system ast.TargetSystem, dst target.X64Register, disp Imm32, offset ir.Rt)
 	match x64ThreadContext(system) 'context'
-		fsWord then u.asm.loadFsAt(dst, disp: stackWordDisp)
-		tlsSlot then emitLoadSlot(u, offset: ir.Rt.rtTlsStackOffset, disp: 0, dst: dst)
+		fsWord then u.asm.loadFsAt(dst, disp: disp)
+		tlsSlot then emitLoadSlot(u, offset: offset, disp: 0, dst: dst)
 	end 'context'
-end 'emitX64LoadStackWord'
+end 'emitX64LoadContextWord'
 
 // emitLoadSlot reads the word of the running thread's TEB at disp past the offset that a word of the runtime holds.
 function emitLoadSlot(mutates u CodeUnit, offset ir.Rt, disp Imm32, dst target.X64Register)
@@ -58,37 +57,20 @@ function emitLoadSlot(mutates u CodeUnit, offset ir.Rt, disp Imm32, dst target.X
 	u.asm.loadGs(dst, base: dst, disp: disp)
 end 'emitLoadSlot'
 
-// emitX64LoadLimitWord reads the word of the limit into a register, for code that gives it back as it found it.
-function emitX64LoadLimitWord(mutates u CodeUnit, system ast.TargetSystem, dst target.X64Register)
-	match x64ThreadContext(system) 'context'
-		fsWord then u.asm.loadFsAt(dst, disp: stackLimitDisp)
-		tlsSlot then emitLoadSlot(u, offset: ir.Rt.rtTlsLimitOffset, disp: 0, dst: dst)
-	end 'context'
-end 'emitX64LoadLimitWord'
-
 // emitX64SetStackWord makes the record at the address in a register the one in use, with its limit. It changes no flag, limit, which may be
 // the record's register, and scratch on Windows alone.
 function emitX64SetStackWord(mutates u CodeUnit, system ast.TargetSystem, record target.X64Register, limit target.X64Register, scratch target.X64Register)
-	emitX64StoreStackWord(u, system: system, record: record, scratch: scratch)
+	emitX64StoreContextWord(u, system: system, disp: stackWordDisp, offset: ir.Rt.rtTlsStackOffset, src: record, scratch: scratch)
 	u.asm.load(limit, base: record, disp: imm32Of(stackRecordLimitOffset))
-	emitX64StoreLimitWord(u, system: system, limit: limit, scratch: scratch)
+	emitX64StoreContextWord(u, system: system, disp: stackLimitDisp, offset: ir.Rt.rtTlsLimitOffset, src: limit, scratch: scratch)
 end 'emitX64SetStackWord'
 
-// emitX64StoreStackWord and emitX64StoreLimitWord write one word each, for emitX64SetStackWord and for a handler that gives back what it
-// found.
-function emitX64StoreStackWord(mutates u CodeUnit, system ast.TargetSystem, record target.X64Register, scratch target.X64Register)
+function emitX64StoreContextWord(mutates u CodeUnit, system ast.TargetSystem, disp Imm32, offset ir.Rt, src target.X64Register, scratch target.X64Register)
 	match x64ThreadContext(system) 'context'
-		fsWord then u.asm.storeFsAt(stackWordDisp, src: record)
-		tlsSlot then emitStoreSlot(u, offset: ir.Rt.rtTlsStackOffset, src: record, scratch: scratch)
+		fsWord then u.asm.storeFsAt(disp, src: src)
+		tlsSlot then emitStoreSlot(u, offset: offset, src: src, scratch: scratch)
 	end 'context'
-end 'emitX64StoreStackWord'
-
-function emitX64StoreLimitWord(mutates u CodeUnit, system ast.TargetSystem, limit target.X64Register, scratch target.X64Register)
-	match x64ThreadContext(system) 'context'
-		fsWord then u.asm.storeFsAt(stackLimitDisp, src: limit)
-		tlsSlot then emitStoreSlot(u, offset: ir.Rt.rtTlsLimitOffset, src: limit, scratch: scratch)
-	end 'context'
-end 'emitX64StoreLimitWord'
+end 'emitX64StoreContextWord'
 
 function emitStoreSlot(mutates u CodeUnit, offset ir.Rt, src target.X64Register, scratch target.X64Register)
 	u.asm.loadSymbol(scratch, symbol: ir.rtSymbol(offset))
@@ -124,7 +106,7 @@ function emitRunningStackRecord(mutates u CodeUnit, system ast.TargetSystem)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtRunningStackRecord))
 	u.setSectionTells(codeTellsReturn)
-	emitX64LoadStackWord(u, system: system, dst: resultWord())
+	emitX64LoadContextWord(u, system: system, dst: resultWord(), disp: stackWordDisp, offset: ir.Rt.rtTlsStackOffset)
 	u.asm.ret()
 	u.setSectionStack(wordBytes)
 end 'emitRunningStackRecord'
@@ -146,10 +128,10 @@ function emitSetStackLimit(mutates u CodeUnit, system ast.TargetSystem)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtSetStackLimit))
 	u.setSectionTells(codeTellsReturn)
-	emitX64LoadStackWord(u, system: system, dst: record)
+	emitX64LoadContextWord(u, system: system, dst: record, disp: stackWordDisp, offset: ir.Rt.rtTlsStackOffset)
 	u.asm.load(before, base: record, disp: imm32Of(stackRecordLimitOffset))
 	u.asm.store(record, disp: imm32Of(stackRecordLimitOffset), src: argWord())
-	emitX64StoreLimitWord(u, system: system, limit: argWord(), scratch: record)
+	emitX64StoreContextWord(u, system: system, disp: stackLimitDisp, offset: ir.Rt.rtTlsLimitOffset, src: argWord(), scratch: record)
 	u.asm.mov(resultWord(), src: before)
 	u.asm.ret()
 	u.setSectionStack(wordBytes)

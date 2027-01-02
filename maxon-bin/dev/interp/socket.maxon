@@ -5,7 +5,7 @@
 // other address or name halts the run at its row, since the program reaches outside the machine the interpreter models.
 //
 // A socket is a row of one table (Loopback); the word a program holds is its descriptor's (descriptors.maxon), shared with the
-// program's open files, and every entry takes the row that word names (socketArg). Its state is its kind, its addresses, what is queued to
+// program's open files, and every entry takes the row that word names (descriptorArg). Its state is its kind, its addresses, what is queued to
 // it and the connections a listener holds, and what each mode is ready for follows from that state alone (isReady). Each mode
 // has the runtime's edge-triggered event entry (Readiness), which holds a kept edge, an armed record or a parked thread. Bytes
 // are queued at the send; a change that may make a mode ready is an edge of it (edge), which readies the parked thread, else
@@ -479,15 +479,9 @@ function peerArg(mutates vm Vm, f ir.IrFunction, x ir.Instr, at Count, refused b
 	return PeerArgument.named(Peer.make(address, port: port))
 end 'peerArg'
 
-// socketArg is the row of the open socket an entry is given the descriptor of as argument i: the library's socket is linear, so
-// a word it passes names one.
-function socketArg(vm Vm, f ir.IrFunction, x ir.Instr, i Count) returns Count
-	return descriptorOf(vm, word: countArg(vm, f: f, x: x, i: i), kind: DescriptorKind.socket)
-end 'socketArg'
-
 // waitingSocketArg is the socket of an entry that reads, sends or accepts, whose timedOut answer starts again from false.
 function waitingSocketArg(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Count
-	let s = socketArg(vm, f: f, x: x, i: 0)
+	let s = descriptorArg(vm, f: f, x: x, i: 0, kind: DescriptorKind.socket)
 	vm.machine.loopback.socketAt(s).timedOut = false
 	return s
 end 'waitingSocketArg'
@@ -1009,7 +1003,7 @@ function entrySocketListen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Ha
 end 'entrySocketListen'
 
 function entrySocketBoundPort(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let s = socketArg(vm, f: f, x: x, i: 0)
+	let s = descriptorArg(vm, f: f, x: x, i: 0, kind: DescriptorKind.socket)
 	try giveDone(vm, f: f, x: x, n: vm.machine.loopback.socketAt(s).localPort)
 end 'entrySocketBoundPort'
 
@@ -1242,7 +1236,7 @@ function entrySocketSendFile(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws 
 		try giveDone(vm, f: f, x: x, n: 0)
 		return
 	end 'nothing'
-	let row = descriptorOf(vm, word: countArg(vm, f: f, x: x, i: sendFileFileArg), kind: DescriptorKind.file)
+	let row = descriptorArg(vm, f: f, x: x, i: sendFileFileArg, kind: DescriptorKind.file)
 	let position = vm.files.rowAt(row).position
 	let held = try readableBytes(vm, row: row, at: position, most: most) otherwise 'unreadable'
 		try giveFailed(vm, f: f, x: x, errorCase: ast.errorSocketSendFailed)
@@ -1318,7 +1312,7 @@ function addressEntry(address ByteArray) returns ByteArray
 end 'addressEntry'
 
 function entrySocketLocalAddress(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let s = socketArg(vm, f: f, x: x, i: 0)
+	let s = descriptorArg(vm, f: f, x: x, i: 0, kind: DescriptorKind.socket)
 	if not (try roomOrFail(vm, f: f, x: x, i: 1, bytes: addressEntryMostBytes, errorCase: ast.errorSocketBufferOutOfBounds)) then return
 	let entry = addressEntry(vm.machine.loopback.socketAt(s).local)
 	try appendToBuffer(vm, f: f, x: x, i: 1, bytes: entry)
@@ -1327,7 +1321,7 @@ end 'entrySocketLocalAddress'
 
 // setDeadline sets the deadline of a mode of the socket of argument 0 to argument 1 milliseconds from now, or to none for 0.
 function setDeadline(mutates vm Vm, f ir.IrFunction, x ir.Instr, mode Count)
-	let s = socketArg(vm, f: f, x: x, i: 0)
+	let s = descriptorArg(vm, f: f, x: x, i: 0, kind: DescriptorKind.socket)
 	let due = deadlineAfter(vm, ms: countArg(vm, f: f, x: x, i: 1))
 	vm.machine.loopback.socketAt(s).setDeadlineIn(mode, due: due)
 end 'setDeadline'
@@ -1341,29 +1335,29 @@ function entrySocketSetWriteDeadline(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 end 'entrySocketSetWriteDeadline'
 
 function entrySocketWriteDeadline(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	giveNum(vm, x: x, n: ir.wordOfBits(vm.machine.loopback.socketAt(socketArg(vm, f: f, x: x, i: 0)).writeDeadline))
+	giveNum(vm, x: x, n: ir.wordOfBits(vm.machine.loopback.socketAt(descriptorArg(vm, f: f, x: x, i: 0, kind: DescriptorKind.socket)).writeDeadline))
 end 'entrySocketWriteDeadline'
 
 function entrySocketRestoreWriteDeadline(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	let s = socketArg(vm, f: f, x: x, i: 0)
+	let s = descriptorArg(vm, f: f, x: x, i: 0, kind: DescriptorKind.socket)
 	vm.machine.loopback.socketAt(s).writeDeadline = countArg(vm, f: f, x: x, i: 1)
 end 'entrySocketRestoreWriteDeadline'
 
 // entrySocketSetKeepAlive records the idle time before a probe, which nothing on the loopback ever needs.
 function entrySocketSetKeepAlive(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let s = socketArg(vm, f: f, x: x, i: 0)
+	let s = descriptorArg(vm, f: f, x: x, i: 0, kind: DescriptorKind.socket)
 	vm.machine.loopback.socketAt(s).keepAliveMs = countArg(vm, f: f, x: x, i: 1)
 	try succeed(vm, f: f, x: x)
 end 'entrySocketSetKeepAlive'
 
 function entrySocketTimedOut(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	giveFlag(vm, x: x, b: vm.machine.loopback.socketAt(socketArg(vm, f: f, x: x, i: 0)).timedOut)
+	giveFlag(vm, x: x, b: vm.machine.loopback.socketAt(descriptorArg(vm, f: f, x: x, i: 0, kind: DescriptorKind.socket)).timedOut)
 end 'entrySocketTimedOut'
 
 // entrySocketShutdownWrite ends a connection's sending, which its peer reads as the end, while it can still read; sendFailed
 // for a socket that is no connection, as the system's ENOTCONN.
 function entrySocketShutdownWrite(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let s = socketArg(vm, f: f, x: x, i: 0)
+	let s = descriptorArg(vm, f: f, x: x, i: 0, kind: DescriptorKind.socket)
 	if vm.machine.loopback.socketAt(s).kind != SocketKind.connected 'unconnected'
 		try failWith(vm, f: f, x: x, errorCase: ast.errorSocketSendFailed)
 		return
@@ -1388,7 +1382,7 @@ end 'entrySocketClose'
 // next edge queues on its service: one armed there before is taken back, an edge kept already queues it at once, and a service
 // that has ended has it queued cancelled (runtime/socket.maxon's socketNotify).
 function entrySocketNotify(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	let s = socketArg(vm, f: f, x: x, i: 0)
+	let s = descriptorArg(vm, f: f, x: x, i: 0, kind: DescriptorKind.socket)
 	let mode = readingMode if argNum(vm, f: f, x: x, i: 1) == 0 else sendingMode
 	let record = recordArg(vm, f: f, x: x, i: 2)
 	takeBack(vm, s: s, mode: mode)

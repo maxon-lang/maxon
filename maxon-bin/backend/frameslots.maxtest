@@ -71,12 +71,6 @@ type SlotTrial
 		return SlotTrial{p: p, fns: ir.IrFunctionList.create(0), b: b, wrong: wrong}
 	end 'make'
 
-	function holds(mutates self, r ir.Reg, value ir.Word)
-		let expected = b.constant(value)
-		let differs = b.cmp(ir.CmpOp.cmpNe, left: r, right: expected, unsigned: false)
-		wrong = b.add(wrong, right: differs)
-	end 'holds'
-
 	// lends stores before in a slot of the kind between two of a byte, has value stored there through its address, and holds the three slots
 	// to what they are to hold then.
 	function lends(mutates self, kind NarrowKind, lend SlotLend, before ir.Word, value ir.Word)
@@ -87,7 +81,7 @@ type SlotTrial
 		storeIn(b, slot: high, value: canary)
 		storeIn(b, slot: slot, value: before)
 		let first = readOf(b, slot: slot)
-		self.holds(first, value: before)
+		wrong = countedUnless(b, wrong: wrong, r: first, value: before)
 		let place = placeOfSlot(b, slot: slot)
 		let given = b.constant(value)
 		if lend == SlotLend.none 'here'
@@ -98,14 +92,14 @@ type SlotTrial
 			let lowPlace = placeOfSlot(b, slot: low) if lend == SlotLend.all else b.constant(0)
 			let highPlace = placeOfSlot(b, slot: high) if lend == SlotLend.all else b.constant(0)
 			let read = b.call(id, args: [lowPlace, place, highPlace, given], errReg: ir.noReg)
-			self.holds(read, value: value)
+			wrong = countedUnless(b, wrong: wrong, r: read, value: value)
 		end 'called'
 		let after = readOf(b, slot: slot)
-		self.holds(after, value: value)
+		wrong = countedUnless(b, wrong: wrong, r: after, value: value)
 		let lowNow = readOf(b, slot: low)
-		self.holds(lowNow, value: canary)
+		wrong = countedUnless(b, wrong: wrong, r: lowNow, value: canary)
 		let highNow = readOf(b, slot: high)
-		self.holds(highNow, value: canary)
+		wrong = countedUnless(b, wrong: wrong, r: highNow, value: canary)
 	end 'lends'
 
 	function run(mutates self, name String)
@@ -200,16 +194,16 @@ test 'an area of twelve bytes beside a reference keeps its parts over the call t
 		for (i, part) in parts.enumerated() 'reads'
 			let read = trial.b.reg()
 			trial.b.emit(ir.newLoadField(read, obj: again, offset: part.offset, place: ir.placedAt(ir.rawPlace, access: part.access)))
-			trial.holds(read, value: try raggedValues.get(i) otherwise panic("a part given no value"))
+			trial.wrong = countedUnless(trial.b, wrong: trial.wrong, r: read, value: try raggedValues.get(i) otherwise panic("a part given no value"))
 		end 'reads'
 		let last = trial.b.loadWord(whole, offset: 16)
-		trial.holds(last, value: ir.wordOfBits(untouched))
+		trial.wrong = countedUnless(trial.b, wrong: trial.wrong, r: last, value: ir.wordOfBits(untouched))
 		let back = trial.b.regOf(ir.IrKind.kindManaged)
 		trial.b.emit(ir.newLoadSlot(back, slot: reference))
 		let word = trial.b.loadWord(back, offset: 0)
-		trial.holds(word, value: 7)
+		trial.wrong = countedUnless(trial.b, wrong: trial.wrong, r: word, value: 7)
 		let flagNow = readOf(trial.b, slot: flag)
-		trial.holds(flagNow, value: 1)
+		trial.wrong = countedUnless(trial.b, wrong: trial.wrong, r: flagNow, value: 1)
 		trial.run("maxon_ragged_area.exe")
 	end 'lends'
 end 'an area of twelve bytes beside a reference keeps its parts over the call that fills them, and what lies past it stays'
@@ -232,7 +226,7 @@ test 'a wipe writes zeros over the bytes of its area and over none past them'
 		trial.b.emit(ir.newFrameWipe(bytes, box: box))
 		for word in 0 upto 3 'words'
 			let held = trial.b.loadWord(whole, offset: word * ir.wordBytes)
-			trial.holds(held, value: wiped(word * ir.wordBytes, bytes: bytes))
+			trial.wrong = countedUnless(trial.b, wrong: trial.wrong, r: held, value: wiped(word * ir.wordBytes, bytes: bytes))
 		end 'words'
 	end 'sizes'
 	trial.run("maxon_wipe.exe")

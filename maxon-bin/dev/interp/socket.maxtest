@@ -198,16 +198,6 @@ type Net
 	function close(mutates self, socket ir.Reg)
 		_ = self.entry(ir.Rt.rtSocketClose, args: ir.regs1(socket), kind: ir.IrKind.kindScalar)
 	end 'close'
-
-	function setWriteDeadline(mutates self, socket ir.Reg, ms ir.Word)
-		let deadline = b.konst(ms)
-		_ = b.runtime(ir.Rt.rtSocketSetWriteDeadline, kind: ir.IrKind.kindScalar, args: ir.regs2(socket, b: deadline))
-	end 'setWriteDeadline'
-
-	function setReadDeadline(mutates self, socket ir.Reg, ms ir.Word)
-		let deadline = b.konst(ms)
-		_ = b.runtime(ir.Rt.rtSocketSetReadDeadline, kind: ir.IrKind.kindScalar, args: ir.regs2(socket, b: deadline))
-	end 'setReadDeadline'
 end 'Net'
 
 function setByte(mutates b Fn, bytes ir.Reg, at ir.Word, value ir.Word)
@@ -434,11 +424,11 @@ test 'a read waits until its deadline, reads the end after its peer ends its sen
 		let link = net.connected()
 		let received = receivingBytes(net.b)
 		let one = zeroedBytes(net.b, count: 1)
-		net.setReadDeadline(link.server, ms: waitMs)
+		callWithWord(net.b, entry: ir.Rt.rtSocketSetReadDeadline, handle: link.server, word: waitMs)
 		net.readReported(link.server, buffer: received, most: payloadBytes)
 		let expired = net.b.runtime(ir.Rt.rtSocketTimedOut, kind: ir.IrKind.kindScalar, args: ir.regs1(link.server))
 		net.b.writeAnswer(expired)
-		net.setReadDeadline(link.server, ms: 0)
+		callWithWord(net.b, entry: ir.Rt.rtSocketSetReadDeadline, handle: link.server, word: 0)
 		net.sendReported(link.client, buffer: one, count: 1)
 		_ = net.entry(ir.Rt.rtSocketShutdownWrite, args: ir.regs1(link.client), kind: ir.IrKind.kindScalar)
 		net.reportError()
@@ -468,9 +458,9 @@ test 'a call made past its deadline is refused before it takes or sends anything
 	let received = receivingBytes(net.b)
 	net.sendReported(link.client, buffer: one, count: 1)
 	let waiting = net.connect(link.site.address, port: link.site.port, ms: 0, datagram: false)
-	net.setReadDeadline(link.server, ms: waitMs)
-	net.setReadDeadline(link.site.listener, ms: waitMs)
-	net.setWriteDeadline(link.client, ms: waitMs)
+	callWithWord(net.b, entry: ir.Rt.rtSocketSetReadDeadline, handle: link.server, word: waitMs)
+	callWithWord(net.b, entry: ir.Rt.rtSocketSetReadDeadline, handle: link.site.listener, word: waitMs)
+	callWithWord(net.b, entry: ir.Rt.rtSocketSetWriteDeadline, handle: link.client, word: waitMs)
 	let delay = net.b.konst(longerThanWaitMs)
 	_ = net.b.runtime(ir.Rt.rtSleep, kind: ir.IrKind.kindScalar, args: ir.regs1(delay))
 	net.readReported(link.server, buffer: received, most: payloadBytes)
@@ -484,8 +474,8 @@ test 'a call made past its deadline is refused before it takes or sends anything
 	net.report(accepted)
 	let polled = net.entry(ir.Rt.rtSocketTryAccept, args: ir.regs1(link.site.listener), kind: ir.IrKind.kindScalar)
 	net.report(polled)
-	net.setReadDeadline(link.server, ms: 0)
-	net.setReadDeadline(link.site.listener, ms: 0)
+	callWithWord(net.b, entry: ir.Rt.rtSocketSetReadDeadline, handle: link.server, word: 0)
+	callWithWord(net.b, entry: ir.Rt.rtSocketSetReadDeadline, handle: link.site.listener, word: 0)
 	net.readReported(link.server, buffer: received, most: payloadBytes)
 	let later = net.accept(link.site.listener)
 	net.reportError()
@@ -781,7 +771,7 @@ test 'a file sent to a peer that never reads ends at the write deadline'
 		doneOn(net, symbol: ir.Rt.rtFileClose, handle: writer)
 		let file = opened(net, path: "large", how: ir.fileOpenToRead)
 		let link = net.connected()
-		net.setWriteDeadline(link.client, ms: waitMs)
+		callWithWord(net.b, entry: ir.Rt.rtSocketSetWriteDeadline, handle: link.client, word: waitMs)
 		for _ in 0 upto largeFileSends 'sends'
 			net.sendFileReported(link.client, file: file, count: largeFileBytes)
 		end 'sends'

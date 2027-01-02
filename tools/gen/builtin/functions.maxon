@@ -16,6 +16,10 @@ end 'FunctionRowKind'
 
 let hiddenWord = "hidden"
 
+let receiverFamilyWord = "receiver"
+
+let receiverFamilyColumns = 3 as Count
+
 let messageFact = "message"
 
 let paramSeparator = ", "
@@ -508,7 +512,8 @@ end 'readFunctions'
 function parseFunctions(mutates fs Functions, mutates unprovided Unprovideds, mutates families Families, src String, path String) throws FunctionError
 	for row in tsv.rows(src) 'rows'
 		let kind = try FunctionRowKind.fromName(row.column(0)) otherwise throw FunctionError.cell(path.clone(), error: row.notWord(0, words: FunctionRowKind.allCaseNames))
-		let shape = tsv.Shape.of(11) if kind == FunctionRowKind.function and row.count() == 11 else kind.rawValue
+		var shape = tsv.Shape.of(11) if kind == FunctionRowKind.function and row.count() == 11 else kind.rawValue
+		if kind == FunctionRowKind.family and row.count() == receiverFamilyColumns then shape = tsv.Shape.of(receiverFamilyColumns)
 		try row.shaped(shape) otherwise (error) 'shape'
 			throw FunctionError.cell(path.clone(), error: error)
 		end 'shape'
@@ -527,7 +532,11 @@ end 'parseFunctions'
 function addFamilyRow(mutates families Families, row tsv.Row, path String, isFamily bool) throws FunctionError
 	var rowFacts = flagFacts.clone()
 	rowFacts.append(valueFacts)
-	try readFamilyRow(families, row: row, path: path, isFamily: isFamily, rowFacts: rowFacts) otherwise (error) 'refused'
+	let receiverOnly = isFamily and row.count() == receiverFamilyColumns
+	if receiverOnly and row.column(2) != receiverFamilyWord 'invalid'
+		throw FunctionError.cell(path.clone(), error: row.notWord(2, words: [receiverFamilyWord]))
+	end 'invalid'
+	try readFamilyRow(families, row: row, path: path, isFamily: isFamily, rowFacts: rowFacts, receiverOnly: receiverOnly) otherwise (error) 'refused'
 		throw FunctionError.family(error)
 	end 'refused'
 end 'addFamilyRow'

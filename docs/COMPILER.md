@@ -2767,7 +2767,9 @@ typed arguments (a word's read, write, append and byte swap, a raw load and stor
 lane operation, shift, load, store, shuffle, align, AES and SHA steps at 128 or 256 bits, the debug stream's members, min and
 max, and the element an array or a view lends, sets, removes or pops, checked or proven). The generator refuses an unknown
 family, a parameter left out, said twice or unknown, a word the parameter does not list, and `access=` that disagrees with
-the twins of the Proven column. The runtime entries' table has families of the interpreter's own, read and checked by the same
+the twins of the Proven column. A `family` row with `receiver` in its third column takes methods without arguments. Its handler
+gets the receiver and the family parameters, so the same handler can read a field outside a call.
+The runtime entries' table has families of the interpreter's own, read and checked by the same
 code: an entry that the interpreter runs by one call of a shared handler, with arguments the table fixes, has an `interp` row
 and no `entry<Entry>`. It names its family (`run=`) and a word of each parameter, and `runtimeEntry` calls the family's
 handler, a function of `maxon-bin/dev/interp` whose header the generator reads, passing `vm`, `f` and `x` as the dispatch has them,

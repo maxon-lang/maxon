@@ -41,10 +41,6 @@ let spawnEnvironmentBlock = 0 as Count
 
 let spawnEnvironmentParent = 1 as Count
 
-// The most that a stream that a start reads the kind of may be: an output is no more than a file, and only the error may be onto
-// the output.
-let spawnOutputFile = 3 as Count
-
 let spawnFlagsDetached = spawnFlagDetach or spawnFlagDetachInTree
 
 // The words rt.subprocess.waitCollect and the figures rt.subprocess.resultUsage answer.
@@ -137,10 +133,10 @@ end 'SpawnRefusal'
 // spawnRefusal refuses a spawn that the system does not serve or whose words are malformed, in the runtime's order.
 function spawnRefusal(words SpawnWords, system ast.TargetSystem) throws SpawnRefusal
 	if words.environmentSource > spawnEnvironmentParent or (words.environmentSource == spawnEnvironmentBlock and not blockIsWhole(words.environment)) then throw SpawnRefusal.invalidParameter
-	let input = try InputKind.ofWord(words.inputKind) otherwise throw SpawnRefusal.invalidParameter
-	let output = try StreamKind.ofWord(words.outputKind) otherwise throw SpawnRefusal.invalidParameter
-	let errors = try StreamKind.ofWord(words.errorKind) otherwise throw SpawnRefusal.invalidParameter
-	if words.outputKind > spawnOutputFile then throw SpawnRefusal.invalidParameter
+	let input = try InputKind.fromRawValue(words.inputKind) otherwise throw SpawnRefusal.invalidParameter
+	let output = try StreamKind.fromRawValue(words.outputKind) otherwise throw SpawnRefusal.invalidParameter
+	let errors = try StreamKind.fromRawValue(words.errorKind) otherwise throw SpawnRefusal.invalidParameter
+	if output == StreamKind.ontoOutput then throw SpawnRefusal.invalidParameter
 	if (words.flags and spawnFlagsKnown) != words.flags then throw SpawnRefusal.invalidParameter
 	if (words.flags and unservedFlags(system)) != 0 then throw SpawnRefusal.notSupported
 	let detached = (words.flags and spawnFlagsDetached) != 0
@@ -157,9 +153,9 @@ end 'spawnRefusal'
 
 // spawnOf is the request that the words of a spawn that is not refused make.
 function spawnOf(words SpawnWords, row String) returns Spawn
-	let input = try InputKind.ofWord(words.inputKind) otherwise panic("interp: a spawn that was not refused has no kind of input")
-	let outputKind = try StreamKind.ofWord(words.outputKind) otherwise panic("interp: a spawn that was not refused has no kind of output")
-	let errorKind = try StreamKind.ofWord(words.errorKind) otherwise panic("interp: a spawn that was not refused has no kind of error output")
+	let input = try InputKind.fromRawValue(words.inputKind) otherwise panic("interp: a spawn that was not refused has no kind of input")
+	let outputKind = try StreamKind.fromRawValue(words.outputKind) otherwise panic("interp: a spawn that was not refused has no kind of output")
+	let errorKind = try StreamKind.fromRawValue(words.errorKind) otherwise panic("interp: a spawn that was not refused has no kind of error output")
 	let output = StreamAsk.make(outputKind, data: words.outputData.clone(), limit: words.outputLimit, stream: ir.standardOutputStream)
 	let errors = StreamAsk.make(errorKind, data: words.errorData.clone(), limit: words.errorLimit, stream: ir.standardErrorStream)
 	return Spawn.spawned(row.clone(), program: words.program.clone(), argv: textsOfBlock(words.blob), directory: words.directory.clone(), inherits: words.environmentSource == spawnEnvironmentParent, block: textsOfBlock(words.environment), input: input, inputData: words.inputData.clone(), inputLength: words.inputLength, output: output, errors: errors, flags: words.flags)

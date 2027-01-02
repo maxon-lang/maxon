@@ -1874,7 +1874,7 @@ function emitCallWitness(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	if let err = try ir.callWitnessErrReg(ins) 'error'
 		sel.takeError(err)
 	end 'error'
-	if call.frees then sel.callLowered(freeBoxCall(), f: fn, inputs: CallInputs.subject(iface))
+	if call.frees then sel.callLowered(rtCallOfOne(ir.Rt.rtFree), f: fn, inputs: CallInputs.subject(iface))
 end 'emitCallWitness'
 
 // emitIsType calls the entry of the table that names the type of the value the box holds, and compares what it gives
@@ -1945,7 +1945,7 @@ end 'emitBoxWord'
 // emitFreeze passes the entry the first word of the value, and stores a String's second word in the frozen value's box.
 function emitFreeze(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let value = fn.argAt(ir.callRuntimeArgsStart(ins))
-	sel.callLowered(freezeCall(), f: fn, inputs: CallInputs.value(PassedValue.reg(value)))
+	sel.callLowered(rtCallOfOne(ir.Rt.rtFrozenFreeze), f: fn, inputs: CallInputs.value(PassedValue.reg(value)))
 	sel.takeResult(ins, float: false)
 	sel.storeSecondWord(fn, value: value, holder: ins.dst, offset: frozenSecondWordAt())
 end 'emitFreeze'
@@ -1965,7 +1965,7 @@ function emitBoxedString(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, c
 	sel.callLowered(call, f: fn, inputs: CallInputs.operands(operands))
 	let box = sel.returned()
 	sel.loadString(ins.dst, base: box, disp: imm32Of(stringBytesOffset))
-	sel.callLowered(freeBoxCall(), f: fn, inputs: CallInputs.subject(box))
+	sel.callLowered(rtCallOfOne(ir.Rt.rtFree), f: fn, inputs: CallInputs.subject(box))
 end 'emitBoxedString'
 
 // emitFailingCall is the panic of a checked entry that is not written in place.
@@ -2642,14 +2642,14 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 			sel.addParamOf(f.blockParam(i, i: k))
 		end 'params'
 		let first = f.blocks.get(i).first
-		if anchored then sel.anchors.note(sel.mir, at: first)
+		if anchored and first < f.instrs.count() then MirPlaces.noteWriting(sel.anchors.startBlock, offsets: sel.anchors.startOffset, fn: sel.mir, at: first)
 		sel.zeroPlacedSlots(f, b: i)
 		sel.irBlock = i
 		sel.mir.origin = f.blockAt(i).origin
 		for k in first upto f.blocks.get(i).endAt 'instrs'
 			sel.irAt = k
 			sel.takeNotes.boundary(sel.mir, block: i, at: k)
-			if anchored and k > first then sel.anchors.note(sel.mir, at: k)
+			if anchored and k > first then MirPlaces.noteWriting(sel.anchors.startBlock, offsets: sel.anchors.startOffset, fn: sel.mir, at: k)
 			sel.mir.pos = originSpan(f.instrAt(k).origin()) if rule.traces() else ir.spanAt(f, k: k)
 			let written = sel.mir.instrs.count()
 			sel.makeDueWords(i, at: k)
@@ -2658,7 +2658,7 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 		end 'instrs'
 		sel.irAt = f.blocks.get(i).endAt
 		sel.takeNotes.boundary(sel.mir, block: i, at: sel.irAt)
-		if anchored then sel.anchors.noteEnd(sel.mir, block: i)
+		if anchored then MirPlaces.noteWriting(sel.anchors.endBlock, offsets: sel.anchors.endOffset, fn: sel.mir, at: i)
 		sel.mir.pos = originSpan(f.blockAt(i).origin) if rule.traces() else ir.termSpanAt(f, b: i)
 		let ended = sel.mir.instrs.count()
 		sel.makeDueWords(i, at: f.blocks.get(i).endAt)
@@ -2667,7 +2667,7 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 		sel.withdrawMoved(f, b: i, at: f.blocks.get(i).endAt, from: ended)
 		if anchored 'placed'
 			sel.anchors.closeTerm()
-			sel.anchors.noteTerm(sel.mir, block: i)
+			MirPlaces.noteWriting(sel.anchors.afterBlock, offsets: sel.anchors.afterOffset, fn: sel.mir, at: i)
 		end 'placed'
 		if isColdBlock(f, b: i) then sel.mir.blockAt(i).likelihood = Likelihood.cold
 	end 'blocks'

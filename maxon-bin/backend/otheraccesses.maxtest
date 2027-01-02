@@ -283,13 +283,6 @@ type NarrowTrial
 		return NarrowTrial{p: p, fns: ir.IrFunctionList.create(0), b: b, main: main, box: box, base: base, wrong: wrong}
 	end 'make'
 
-	// holds has the program count one more wrong where r is not value.
-	function holds(mutates self, r ir.Reg, value ir.Word)
-		let expected = b.constant(value)
-		let differs = b.cmp(ir.CmpOp.cmpNe, left: r, right: expected, unsigned: false)
-		wrong = b.add(wrong, right: differs)
-	end 'holds'
-
 	function tries(mutates self, kind NarrowKind, reach NarrowReach, value ir.Word)
 		let id = addFunction(p, name: "probe{fns.count()}", errTy: ast.noType)
 		fns.push(probe(id, kind: kind, reach: reach, constant: value))
@@ -306,16 +299,16 @@ type NarrowTrial
 		// The bits past those of the kind are no part of what a store writes.
 		let given = b.constant(value)
 		let loaded = b.call(id, args: [base, index, given, box], errReg: ir.noReg)
-		self.holds(loaded, value: value)
+		wrong = countedUnless(b, wrong: wrong, r: loaded, value: value)
 		if reach == NarrowReach.pushedElement 'counted'
 			let length = b.loadWord(box, offset: arrayLengthOffset)
-			self.holds(length, value: indexGiven + 1)
+			wrong = countedUnless(b, wrong: wrong, r: length, value: indexGiven + 1)
 		end 'counted'
 		let left = 0 as ir.Word if reach == NarrowReach.emptied else value
 		for word in 0 upto 3 'after'
 			let offset = target.sum(first, b: word * ir.wordBytes)
 			let held = b.loadWord(box, offset: offset)
-			self.holds(held, value: wordAfter(offset, stored: at, kind: kind, value: left))
+			wrong = countedUnless(b, wrong: wrong, r: held, value: wordAfter(offset, stored: at, kind: kind, value: left))
 		end 'after'
 	end 'tries'
 
@@ -326,7 +319,7 @@ type NarrowTrial
 		_ = b.call(id, args: ir.regs1(base), errReg: ir.noReg)
 		for i in 0 upto values.count() 'fields'
 			let held = b.loadWord(base, offset: target.sum(readBackOffset, b: target.product(i, b: ir.wordBytes)))
-			self.holds(held, value: values.get(i))
+			wrong = countedUnless(b, wrong: wrong, r: held, value: values.get(i))
 		end 'fields'
 	end 'triesRecord'
 
@@ -334,6 +327,12 @@ type NarrowTrial
 		runTrial(p, fns: fns, b: b, wrong: wrong, name: name)
 	end 'run'
 end 'NarrowTrial'
+
+function countedUnless(mutates b ir.FnBuilder, wrong ir.Reg, r ir.Reg, value ir.Word) returns ir.Reg
+	let expected = b.constant(value)
+	let differs = b.cmp(ir.CmpOp.cmpNe, left: r, right: expected, unsigned: false)
+	return b.add(wrong, right: differs)
+end 'countedUnless'
 
 // runTrial runs fns and the main that b builds, which counts in wrong what it finds, and holds the program to have found nothing.
 function runTrial(mutates p ast.Project, mutates fns ir.IrFunctionList, mutates b ir.FnBuilder, wrong ir.Reg, name String)

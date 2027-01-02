@@ -7,9 +7,10 @@
 type Family
 	export var name as String
 	export var params as FamilyParams
+	export var receiverOnly as bool
 
-	static function fromRow(row tsv.Row) returns Family
-		return Family{name: row.column(1), params: FamilyParams.create(0)}
+	static function fromRow(row tsv.Row, receiverOnly bool) returns Family
+		return Family{name: row.column(1), params: FamilyParams.create(0), receiverOnly: receiverOnly}
 	end 'fromRow'
 end 'Family'
 
@@ -44,9 +45,10 @@ typealias FamilyParams = Array with FamilyParam
 type FamilyArgs
 	export var params as StringArray
 	export var expressions as StringArray
+	export var receiverOnly as bool
 
-	static function empty() returns FamilyArgs
-		return FamilyArgs{params: StringArray.create(0), expressions: StringArray.create(0)}
+	static function empty(receiverOnly bool = false) returns FamilyArgs
+		return FamilyArgs{params: StringArray.create(0), expressions: StringArray.create(0), receiverOnly: receiverOnly}
 	end 'empty'
 
 	// labelled is the arguments after a call's own, `, name: expression` for each parameter.
@@ -98,20 +100,20 @@ export union FamilyError implements Error
 end 'FamilyError'
 
 // readFamilyRow adds a family row, or a parameter row where it is none, of a table whose rows say the facts rowFacts.
-function readFamilyRow(mutates families Families, row tsv.Row, path String, isFamily bool, rowFacts StringArray) throws FamilyError
+function readFamilyRow(mutates families Families, row tsv.Row, path String, isFamily bool, rowFacts StringArray, receiverOnly bool = false) throws FamilyError
 	if isFamily 'family'
-		try addFamily(families, row: row, path: path)
+		try addFamily(families, row: row, path: path, receiverOnly: receiverOnly)
 	end 'family' else 'parameter'
 		try addParameter(families, row: row, path: path, rowFacts: rowFacts)
 	end 'parameter'
 end 'readFamilyRow'
 
 // addFamily adds a family row, whose name no family row above it has.
-function addFamily(mutates families Families, row tsv.Row, path String) throws FamilyError
+function addFamily(mutates families Families, row tsv.Row, path String, receiverOnly bool) throws FamilyError
 	for each in families 'families'
 		if each.name == row.column(1) then throw FamilyError.familyTwice(path.clone(), line: row.line, name: row.column(1))
 	end 'families'
-	families.push(Family.fromRow(row))
+	families.push(Family.fromRow(row, receiverOnly: receiverOnly))
 end 'addFamily'
 
 // addParameter adds a parameter row to the family above it, which has no parameter of its name.
@@ -150,7 +152,7 @@ function argsOf(family Family, key String, facts StringArray) returns FamilyArgs
 		let name = Cut.of(fact, separator: factSeparator).before.clone()
 		if not names.contains(name) then throw FamilyError.parameter(key.clone(), fact: fact.clone(), family: family.name.clone(), params: names.joined(separator: ", "))
 	end 'facts'
-	var args = FamilyArgs.empty()
+	var args = FamilyArgs.empty(family.receiverOnly)
 	for param in family.params 'params'
 		args.params.push(param.name.clone())
 		args.expressions.push(try expressionOf(param, key: key, facts: facts, family: family.name))

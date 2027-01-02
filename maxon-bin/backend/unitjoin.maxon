@@ -304,11 +304,11 @@ function appendPiece(mutates data DataSection, next DataSection, piece Count) re
 	let finish = pieceEnd(next, piece: piece)
 	let at = data.startPiece(next.readOnlyAt(piece))
 	appendRange(data.bytes, src: next.bytes, begin: start, finish: finish)
-	for i in firstPointer(next, offset: start) upto firstPointer(next, offset: finish) 'pointers'
+	for i in table.firstPlace(next.pointers, key: start) upto table.firstPlace(next.pointers, key: finish) 'pointers'
 		let pointer = try next.pointers.get(i) otherwise panic("DataSection.pointers: an index past the end")
 		data.pointers.push(DataPointer.make(target.sum(at, b: after(start, at: pointer.pos)), target: target.sum(at, b: after(start, at: pointer.target)), addend: pointer.addend))
 	end 'pointers'
-	for i in firstSymbolWord(next.codePointers, offset: start) upto firstSymbolWord(next.codePointers, offset: finish) 'code'
+	for i in table.firstPlace(next.codePointers, key: start) upto table.firstPlace(next.codePointers, key: finish) 'code'
 		let word = next.codePointerAt(i)
 		data.codePointers.push(SymbolWord.make(target.sum(at, b: after(start, at: word.pos)), symbol: word.symbol.clone()))
 	end 'code'
@@ -411,14 +411,40 @@ function appendSteps(mutates steps RoutineSteps, mutates next RoutineSteps, muta
 	end 'steps'
 end 'appendSteps'
 
-function appendCodeSymbols(mutates defs SymbolDefList, mutates next SymbolDefList, mutates code PlaceMoves)
-	for def in next.drain() 'code'
-		if code.leaves(def.offset) then continue 'code'
-		var moved = def
-		moved.offset = code.moved(moved.offset)
-		defs.push(moved)
+interface LocatedInCode
+	function codePlace() returns Count
+	function setCodePlace(mutates self, place Count)
+end 'LocatedInCode'
+
+extension SymbolDef implements LocatedInCode
+	function codePlace() returns Count
+		return offset
+	end 'codePlace'
+
+	function setCodePlace(mutates self, place Count)
+		offset = place
+	end 'setCodePlace'
+end 'SymbolDef'
+
+extension DebugFrame implements LocatedInCode
+	function codePlace() returns Count
+		return start
+	end 'codePlace'
+
+	function setCodePlace(mutates self, place Count)
+		start = place
+	end 'setCodePlace'
+end 'DebugFrame'
+
+function appendKept(mutates items Array with T, mutates next Array with T, mutates code PlaceMoves) uses T where T implements LocatedInCode and Droppable
+	for item in next.drain() 'code'
+		let place = item.codePlace()
+		if code.leaves(place) then continue 'code'
+		var moved = item
+		moved.setCodePlace(code.moved(place))
+		items.push(moved)
 	end 'code'
-end 'appendCodeSymbols'
+end 'appendKept'
 
 // appendDataSymbols adds the definitions of next but those of the pieces of dropped, whose starts are starts.
 function appendDataSymbols(mutates defs SymbolDefList, mutates next SymbolDefList, dropped HeldPieces, starts project.CountList, mutates data PlaceMoves)
@@ -429,16 +455,6 @@ function appendDataSymbols(mutates defs SymbolDefList, mutates next SymbolDefLis
 		defs.push(moved)
 	end 'data'
 end 'appendDataSymbols'
-
-// appendFrames adds the frames of next's functions and of the routines that code keeps.
-function appendFrames(mutates frames DebugFrameList, mutates next DebugFrameList, mutates code PlaceMoves)
-	for frame in next.drain() 'frames'
-		if code.leaves(frame.start) then continue 'frames'
-		var moved = frame
-		moved.start = code.moved(moved.start)
-		frames.push(moved)
-	end 'frames'
-end 'appendFrames'
 
 function appendSpans(mutates spans ir.SpanList, next ir.SpanList, originBase Count)
 	for span in next 'spans'

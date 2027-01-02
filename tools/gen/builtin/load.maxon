@@ -172,10 +172,10 @@ end 'EntryCall'
 union Lowering
 	handler
 	entry(name String, call EntryCall)
-	family(name String, args String)
+	family(name String, args FamilyArgs)
 
 	// of is the lowering of the intrinsic of row r, whose family's arguments are args.
-	static function of(r Fn, consumes args String) returns Lowering
+	static function of(r Fn, consumes args FamilyArgs) returns Lowering
 		if r.row.entry.isWritten() then return Lowering.entry(r.row.entry.held("an entry"), call: EntryCall.ofRow(r))
 		return match r.row.lower 'lower'
 			written(name) gives Lowering.family(name.clone(), args: args)
@@ -227,7 +227,7 @@ type Intrinsic
 	export var familyFacts as StringArray
 
 	// ofRows is the intrinsic of its first row, with what all its rows say.
-	static function ofRows(first Fn, said Said, consumes lowerArgs String) returns Intrinsic throws FnError
+	static function ofRows(first Fn, said Said, consumes lowerArgs FamilyArgs) returns Intrinsic throws FnError
 		let f = first.row.clone()
 		let count = try said.countEffect(f.intrinsic)
 		var width = defaultWidth
@@ -394,6 +394,7 @@ export union FnError implements Error
 	lowerEntry(key String, lower String)
 	family(error FamilyError)
 	familyAccess(intrinsic String, twin bool)
+	receiverFamily(key String)
 	disagree(intrinsic String)
 	disagreeColumn(intrinsic String, column String, have String, row String)
 	disagreeWidth(intrinsic String, have FullRangeInt, row FullRangeInt)
@@ -466,6 +467,7 @@ export union FnError implements Error
 			reachesNoEntry(key, reaches) gives "{key}: Reaches names {reaches}, which is no entry the IR calls"
 			lowerEntry(key, lower) gives "{key}: Lower names the family {lower} whose handler lowers the row, and Entry the entry that is its whole lowering; a row has one"
 			family(error) gives error.text()
+			receiverFamily(key) gives "{key}: a receiver family requires a method without arguments"
 			familyAccess(intrinsic, twin) gives "{intrinsic}: {familyAccessText(twin)}; the twin of a row that can fail (its Proven) is access=proven, and every other row access=checked"
 			disagree(intrinsic) gives "the rows of intrinsic {intrinsic} disagree on how it is checked or lowered, or where it may be called"
 			disagreeColumn(intrinsic, column, have, row) gives "the rows of intrinsic {intrinsic} disagree on {column}: {have} and {row}"
@@ -618,13 +620,15 @@ function checkUnprovided(types Types, rows Unprovideds) throws FnError
 	end 'rows'
 end 'checkUnprovided'
 
+typealias LoweringArguments = Array with FamilyArgs
+
 // loadFunctions parses the rows and makes the intrinsics of them, holding the rows to each other where they share an
 // intrinsic or are each other's twins.
 function loadFunctions(types Types, rows Functions, families Families, runtime RuntimeTable, systems StringArray, arches StringArray) returns Built throws FnError
 	var fns = Fns.create(0)
 	var firsts = Fns.create(0)
 	var saids = Saids.create(0)
-	var lowerArgs = StringArray.create(0)
+	var lowerArgs = LoweringArguments.create(0)
 	var seen = IndexOfName.create()
 	var names = NameSet.create()
 	for f in rows 'rows'
@@ -638,10 +642,13 @@ function loadFunctions(types Types, rows Functions, families Families, runtime R
 			let args = try familyArgs(families, key: f.key(), naming: lowerNaming, named: f.lower, facts: f.familyFacts) otherwise (error) 'family'
 				throw FnError.family(error)
 			end 'family'
-			lowerArgs.push(args.labelled())
+			if args.receiverOnly and (not f.hasReceiver() or f.params.count() != 0) then throw FnError.receiverFamily(f.key())
+			lowerArgs.push(args)
 			continue 'rows'
 		end 'first'
 		let at = try seen.get(f.intrinsic) otherwise panic("builtin: an intrinsic the map holds has no place")
+		let args = try lowerArgs.get(at) otherwise panic("builtin: an intrinsic has no arguments of its family")
+		if args.receiverOnly and f.params.count() != 0 then throw FnError.receiverFamily(f.key())
 		let first = try firsts.get(at) otherwise panic("builtin: an intrinsic's place is past the intrinsics")
 		if not sameLowering(first, b: r) then throw FnError.disagree(f.intrinsic.clone())
 		var said = (try saids.get(at) otherwise panic("builtin: an intrinsic's place is past the intrinsics")).clone()

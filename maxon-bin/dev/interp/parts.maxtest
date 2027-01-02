@@ -138,12 +138,6 @@ type Laid
 		end 'spans'
 	end 'copyRaw'
 
-	function address(mutates self, obj ir.Reg, offset Count) returns ir.Reg
-		let at = b.reg(ir.IrKind.kindScalar)
-		b.emit(ir.newFieldAddr(at, obj: obj, offset: offset, place: ir.rawArea()))
-		return at
-	end 'address'
-
 	function area(mutates self, bytes Count) returns ir.Reg
 		let d = b.reg(ir.IrKind.kindManaged)
 		let made = b.b.frameArea(d, bytes: bytes)
@@ -260,7 +254,7 @@ test 'a narrow part beside a String and a reference leaves both what they are'
 	let held = t.take(box, offset: 8, place: ir.rawWordAccessOf(ir.IrKind.kindString), kind: ir.IrKind.kindString)
 	t.b.writeTo(ir.standardOutputStream as ir.Word, text: held)
 	let elements = t.take(box, offset: 32, place: ir.rawWordAccessOf(ir.IrKind.kindManaged), kind: ir.IrKind.kindManaged)
-	writeArrayLength(t.b, a: elements)
+	t.b.writesEntry(ir.Rt.rtArrayLen, args: ir.regs1(elements))
 	t.expect("u8, String, i16, array", obj: box, wanted: "200 -300 ab1 ")
 end 'a narrow part beside a String and a reference leaves both what they are'
 
@@ -1126,7 +1120,7 @@ function expectNeighbours(offset Count, races bool)
 	var t = Laid.start()
 	let writer = partWriter(t)
 	let trio = t.trio()
-	let at = t.address(trio, offset: 0)
+	let at = t.b.rawField(trio, offset: 0)
 	let promise = startAsync(t.b, target: writer.decl, args: ir.regs1(at))
 	t.store(trio, offset: offset, n: 2, bytes: 1)
 	awaitPromise(t.b, promise: promise)
@@ -1159,8 +1153,8 @@ test 'two parts of one word are lent to be changed at once, and one part is not 
 		var body = Fn.of(t.p, decl: callee)
 		t.others.push(body.idle())
 		let trio = t.trio()
-		let one = t.address(trio, offset: 0)
-		let two = t.address(trio, offset: second as Count)
+		let one = t.b.rawField(trio, offset: 0)
+		let two = t.b.rawField(trio, offset: second as Count)
 		t.b.call(callee, args: ir.regs2(one, b: two))
 		if meets 'meets'
 			t.expectRefused("arguments 0 and 1 of the call to callee reach one place", holds: "", kind: "exclusivity")
@@ -1258,12 +1252,6 @@ type LentBox
 		body.emit(ir.newStoreField(at, offset: offset, src: v, borrow: false, place: place))
 	end 'store'
 
-	function address(mutates self, offset Count) returns ir.Reg
-		let address = body.reg(ir.IrKind.kindScalar)
-		body.emit(ir.newFieldAddr(address, obj: at, offset: offset, place: ir.rawArea()))
-		return address
-	end 'address'
-
 	// expect has main pass box and then write its scalar parts, and holds the program to wanted, and what the optimizer leaves of the
 	// function to count operations op.
 	function expect(mutates self, label String, box ir.Reg, parts ScalarParts, op ir.Opcode, count Count, wanted String)
@@ -1315,7 +1303,7 @@ test 'reads that the optimizer merges, and the store it drops, leave a narrow pa
 	var back = Laid.start()
 	let (ty, box) = mixedBox(back)
 	var given = LentBox.box(back, ty: ty)
-	let at = given.address(0)
+	let at = given.body.rawField(given.at, offset: 0)
 	let read = given.body.reg(ir.IrKind.kindScalar)
 	given.body.emit(ir.newLoadAt(read, addr: at, filled: false, place: half))
 	given.body.emit(ir.newStoreAt(at, src: read, place: half))
@@ -1340,7 +1328,7 @@ test 'a copy of a String that becomes a move out of its field leaves the narrow 
 	given.body.emit(copied)
 	let seven = given.body.konst(-7)
 	given.store(24, v: seven, place: ir.scalarPlaced(2, signed: true))
-	let at = given.address(8)
+	let at = given.body.rawField(given.at, offset: 8)
 	let index = given.body.b.typed(given.t.text)
 	given.body.emit(ir.newDropAt(at, ty: index))
 	given.store(8, v: copy, place: string)

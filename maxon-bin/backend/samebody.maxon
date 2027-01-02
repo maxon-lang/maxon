@@ -171,8 +171,10 @@ end 'importDifference'
 function wasmDifference(u CodeUnit, begin CodeSection, finish CodeSection, ou CodeUnit, otherBegin CodeSection, otherFinish CodeSection) throws DefinitionFault
 	if u.wasmFunctions.count() == 0 and ou.wasmFunctions.count() == 0 then return
 	if stepBytes(u, begin: begin, finish: finish) != stepBytes(ou, begin: otherBegin, finish: otherFinish) then throw DefinitionFault.different("their steps differ")
-	var i = firstWasmFunction(u, offset: begin.code)
-	var j = firstWasmFunction(ou, offset: otherBegin.code)
+	let first = table.firstPlace(u.wasmFunctions, key: begin.code)
+	let otherFirst = table.firstPlace(ou.wasmFunctions, key: otherBegin.code)
+	var i = first
+	var j = otherFirst
 	while i < u.wasmFunctions.count() and j < ou.wasmFunctions.count() 'functions'
 		let f = u.wasmFunctions.get(i)
 		let g = ou.wasmFunctions.get(j)
@@ -187,16 +189,16 @@ function wasmDifference(u CodeUnit, begin CodeSection, finish CodeSection, ou Co
 		i = table.successor(i)
 		j = table.successor(j)
 	end 'functions'
-	if after(firstWasmFunction(u, offset: begin.code), at: firstWasmFunction(u, offset: finish.code)) != after(firstWasmFunction(ou, offset: otherBegin.code), at: firstWasmFunction(ou, offset: otherFinish.code)) 'count'
+	if after(first, at: table.firstPlace(u.wasmFunctions, key: finish.code)) != after(otherFirst, at: table.firstPlace(ou.wasmFunctions, key: otherFinish.code)) 'count'
 		throw DefinitionFault.different("one holds more functions than the other")
 	end 'count'
 end 'wasmDifference'
 
-// firstWasmFunction is the first function of the unit u that starts at offset of its code or after.
-function firstWasmFunction(u CodeUnit, offset Count) returns Count
-	let (first, _) = u.wasmFunctions.binarySearchBy(function(f WasmFunction) gives Ordering.lessThan if f.at < offset else Ordering.greaterThan)
-	return first as Count
-end 'firstWasmFunction'
+extension WasmFunction implements table.Keyed
+	function sortKey() returns Count
+		return at
+	end 'sortKey'
+end 'WasmFunction'
 
 // stepBytes are the ops of the steps of a section, laid out as a kept unit lays them out.
 function stepBytes(u CodeUnit, begin CodeSection, finish CodeSection) returns ByteArray
@@ -220,10 +222,10 @@ function dataDifference(data DataSection, at Count, od DataSection, otherAt Coun
 	let sized = holdsPadding(data.bytes, begin: target.sum(begin, b: shared), finish: finish) and holdsPadding(od.bytes, begin: target.sum(otherBegin, b: shared), finish: otherFinish)
 	if not sized then throw DefinitionFault.different("one is {size} bytes of data and the other {otherSize}")
 	if not sameRun(data.bytes, at: begin, other: od.bytes, otherAt: otherBegin, count: shared) then throw DefinitionFault.different("their data differs")
-	var i = firstPointer(data, offset: begin)
-	var j = firstPointer(od, offset: otherBegin)
-	let last = firstPointer(data, offset: finish)
-	if after(i, at: last) != after(j, at: firstPointer(od, offset: otherFinish)) then throw DefinitionFault.different("one holds more addresses than the other")
+	var i = table.firstPlace(data.pointers, key: begin)
+	var j = table.firstPlace(od.pointers, key: otherBegin)
+	let last = table.firstPlace(data.pointers, key: finish)
+	if after(i, at: last) != after(j, at: table.firstPlace(od.pointers, key: otherFinish)) then throw DefinitionFault.different("one holds more addresses than the other")
 	while i < last 'pointers'
 		let pointer = try data.pointers.get(i) otherwise panic("DataSection.pointers: an index past the end")
 		let otherPointer = try od.pointers.get(j) otherwise panic("DataSection.pointers: an index past the end")
@@ -237,23 +239,23 @@ function dataDifference(data DataSection, at Count, od DataSection, otherAt Coun
 	if symbolWordsOf(data.depths, begin: begin, finish: finish) != symbolWordsOf(od.depths, begin: otherBegin, finish: otherFinish) then throw DefinitionFault.different("they hold the stack depths of different functions")
 end 'dataDifference'
 
-// firstPointer is the first pointer of the data at offset or after.
-function firstPointer(data DataSection, offset Count) returns Count
-	let (first, _) = data.pointers.binarySearchBy(function(pointer DataPointer) gives Ordering.lessThan if pointer.pos < offset else Ordering.greaterThan)
-	return first as Count
-end 'firstPointer'
+extension DataPointer implements table.Keyed
+	function sortKey() returns Count
+		return pos
+	end 'sortKey'
+end 'DataPointer'
 
-// firstSymbolWord is the first word of the list, which is in the order of its offsets, at offset or after.
-function firstSymbolWord(words SymbolWordList, offset Count) returns Count
-	let (first, _) = words.binarySearchBy(function(word SymbolWord) gives Ordering.lessThan if word.pos < offset else Ordering.greaterThan)
-	return first as Count
-end 'firstSymbolWord'
+extension SymbolWord implements table.Keyed
+	function sortKey() returns Count
+		return pos
+	end 'sortKey'
+end 'SymbolWord'
 
 // symbolWordsOf names the functions that the words of the list from begin up to finish are filled in from, each after its place
 // there.
 function symbolWordsOf(words SymbolWordList, begin Count, finish Count) returns String
 	var text = ""
-	for i in firstSymbolWord(words, offset: begin) upto firstSymbolWord(words, offset: finish) 'words'
+	for i in table.firstPlace(words, key: begin) upto table.firstPlace(words, key: finish) 'words'
 		let word = try words.get(i) otherwise panic("link: a word of a symbol past the end")
 		text = "{text}{after(begin, at: word.pos)} {word.symbol}\n"
 	end 'words'

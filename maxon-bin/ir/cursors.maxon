@@ -38,7 +38,7 @@ end 'newCursor'
 
 // cursorLength is the number of elements of the buffer that a cursor walks.
 function cursorLength(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, cursor Reg) returns Reg
-	let buffer = readBoxPart(l, p: p, ms: ms, obj: cursor, part: BoxPart.cursorSource)
+	let buffer = lowerBoxPartRead(l, p: p, ms: ms, recv: cursor, part: BoxPart.cursorSource)
 	return arrayLength(l, p: p, ms: ms, box: box, arr: buffer)
 end 'cursorLength'
 
@@ -56,20 +56,16 @@ end 'lowerCursorCreate'
 // lowerCursorCurrent lends the element the cursor is at, which is always one of the buffer's.
 function lowerCursorCurrent(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let box = cursorOfCall(l, p: p, ms: ms, c: c)
-	let buffer = readBoxPart(l, p: p, ms: ms, obj: recv, part: BoxPart.cursorSource)
-	let at = readBoxPart(l, p: p, ms: ms, obj: recv, part: BoxPart.cursorPosition)
+	let buffer = lowerBoxPartRead(l, p: p, ms: ms, recv: recv, part: BoxPart.cursorSource)
+	let at = lowerBoxPartRead(l, p: p, ms: ms, recv: recv, part: BoxPart.cursorPosition)
 	return arrayRead(l, p: p, ms: ms, box: box, arr: buffer, index: at, checked: false, read: SlotRead.slotLent)
 end 'lowerCursorCurrent'
-
-function lowerCursorIndex(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return readBoxPart(l, p: p, ms: ms, obj: recv, part: BoxPart.cursorPosition)
-end 'lowerCursorIndex'
 
 // lowerCursorAdvance moves the cursor to the next element, and fails where it is at the last.
 function lowerCursorAdvance(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let box = cursorOfCall(l, p: p, ms: ms, c: c)
 	let n = cursorLength(l, p: p, ms: ms, box: box, cursor: recv)
-	let at = readBoxPart(l, p: p, ms: ms, obj: recv, part: BoxPart.cursorPosition)
+	let at = lowerBoxPartRead(l, p: p, ms: ms, recv: recv, part: BoxPart.cursorPosition)
 	let next = binConst(l, op: BinOp.binAdd, a: at, value: 1 as Word, unsigned: true)
 	let inside = compare(l, op: CmpOp.cmpLt, a: next, b: n, unsigned: true)
 	failCallUnless(l, p: p, ms: ms, c: c, cond: inside, errorCase: ast.errorBufferIndexOutOfBounds)
@@ -79,7 +75,7 @@ end 'lowerCursorAdvance'
 
 // lowerCursorRetreat moves the cursor to the element before, and fails where it is at the first.
 function lowerCursorRetreat(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let at = readBoxPart(l, p: p, ms: ms, obj: recv, part: BoxPart.cursorPosition)
+	let at = lowerBoxPartRead(l, p: p, ms: ms, recv: recv, part: BoxPart.cursorPosition)
 	let past = compareWith(l, op: CmpOp.cmpNe, a: at, value: 0 as Word, unsigned: false)
 	failCallUnless(l, p: p, ms: ms, c: c, cond: past, errorCase: ast.errorBufferIndexOutOfBounds)
 	let before = binConst(l, op: BinOp.binSub, a: at, value: 1 as Word, unsigned: true)
@@ -106,11 +102,11 @@ function lowerCursorPeek(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let near = compare(l, op: CmpOp.cmpLt, a: ahead, b: n, unsigned: true)
 	failCallUnless(l, p: p, ms: ms, c: c, cond: near, errorCase: ast.errorBufferIndexOutOfBounds)
 	let room = wrappingBin(l, op: BinOp.binSub, a: n, b: ahead, unsigned: true)
-	let at = readBoxPart(l, p: p, ms: ms, obj: recv, part: BoxPart.cursorPosition)
+	let at = lowerBoxPartRead(l, p: p, ms: ms, recv: recv, part: BoxPart.cursorPosition)
 	let fits = compare(l, op: CmpOp.cmpLt, a: at, b: room, unsigned: true)
 	failCallUnless(l, p: p, ms: ms, c: c, cond: fits, errorCase: ast.errorBufferIndexOutOfBounds)
 	let target = wrappingBin(l, op: BinOp.binAdd, a: at, b: ahead, unsigned: true)
-	let buffer = readBoxPart(l, p: p, ms: ms, obj: recv, part: BoxPart.cursorSource)
+	let buffer = lowerBoxPartRead(l, p: p, ms: ms, recv: recv, part: BoxPart.cursorSource)
 	return arrayRead(l, p: p, ms: ms, box: box, arr: buffer, index: target, checked: false, read: SlotRead.slotFailing(callRaises(p, ms: ms, c: c)))
 end 'lowerCursorPeek'
 
@@ -135,16 +131,16 @@ end 'placeAtCluster'
 
 // lowerStringCursorCurrent lends the cluster the cursor is at as a view of the String's bytes, as a for over it does.
 function lowerStringCursorCurrent(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let text = readBoxPart(l, p: p, ms: ms, obj: recv, part: BoxPart.textCursorText)
-	let start = readBoxPart(l, p: p, ms: ms, obj: recv, part: BoxPart.textCursorStart)
-	let stop = readBoxPart(l, p: p, ms: ms, obj: recv, part: BoxPart.textCursorEnd)
+	let text = lowerBoxPartRead(l, p: p, ms: ms, recv: recv, part: BoxPart.textCursorText)
+	let start = lowerBoxPartRead(l, p: p, ms: ms, recv: recv, part: BoxPart.textCursorStart)
+	let stop = lowerBoxPartRead(l, p: p, ms: ms, recv: recv, part: BoxPart.textCursorEnd)
 	return stringView(l, text: text, from: start, until: stop, checked: false)
 end 'lowerStringCursorCurrent'
 
 // lowerStringCursorAdvance moves the cursor to the next cluster, and fails where it is at the last.
 function lowerStringCursorAdvance(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let text = readBoxPart(l, p: p, ms: ms, obj: recv, part: BoxPart.textCursorText)
-	let stop = readBoxPart(l, p: p, ms: ms, obj: recv, part: BoxPart.textCursorEnd)
+	let text = lowerBoxPartRead(l, p: p, ms: ms, recv: recv, part: BoxPart.textCursorText)
+	let stop = lowerBoxPartRead(l, p: p, ms: ms, recv: recv, part: BoxPart.textCursorEnd)
 	let inside = byteBelowLength(l, text: text, at: stop)
 	failCallUnless(l, p: p, ms: ms, c: c, cond: inside, errorCase: ast.errorBufferIndexOutOfBounds)
 	placeAtCluster(l, p: p, ms: ms, cursor: recv, text: text, start: stop)

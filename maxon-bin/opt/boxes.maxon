@@ -66,7 +66,7 @@ type BoxSlots
 	function sharers() returns Array with Count
 		var out = boxOfReg.clone()
 		for r in 0 upto out.count() 'regs'
-			if not self.promoted(ir.regOf(r)) then table.setItemAt(out, at: r, value: noBox)
+			if not self.madeSlots(table.itemAt(boxOfReg, at: r)) then table.setItemAt(out, at: r, value: noBox)
 		end 'regs'
 		return out
 	end 'sharers'
@@ -81,24 +81,27 @@ type BoxSlots
 		for k in 0 upto f.instrs.count() 'rewrite'
 			let x = f.instrAt(k).clone()
 			if x.op == ir.Opcode.opAlloc 'alloc'
-				if self.promoted(x.dst) 'promoted'
+				if self.madeSlots(table.itemAt(boxOfReg, at: ir.regIndex(x.dst))) 'promoted'
 					// What the box was passed to, a block's parameter of its class, now passes 0 and is read by nothing.
 					ir.putInstr(f, k: k, x: ir.newConst(x.dst, value: 0))
 				end 'promoted'
 			end 'alloc' else if isFieldAccess(x) 'field'
-				let (box, offset, _) = fieldAccess(x)
-				if self.promoted(box) then ir.putInstr(f, k: k, x: inSlot(x, slot: self.slotFor(box, offset: offset)))
+				let (obj, offset, _) = fieldAccess(x)
+				let box = table.itemAt(boxOfReg, at: ir.regIndex(obj))
+				if self.madeSlots(box) then ir.putInstr(f, k: k, x: inSlot(x, slot: parts.slotFor(table.predecessor(box), at: offset)))
 			end 'field' else if x.op == ir.Opcode.opDrop 'drop'
-				if self.promoted(ir.dropSrc(x)) 'promoted'
-					self.dropFields(f, k: k, box: ir.dropSrc(x), ty: ir.dropTy(f, x: x), p: p, tt: tt)
+				let box = table.itemAt(boxOfReg, at: ir.regIndex(ir.dropSrc(x)))
+				if self.madeSlots(box) 'promoted'
+					self.dropFields(f, k: k, holder: table.predecessor(box), ty: ir.dropTy(f, x: x), p: p, tt: tt)
 				end 'promoted'
 			end 'drop' else if x.op == ir.Opcode.opFieldAddr 'address'
-				if self.addressPromoted(x.dst) then ir.putInstr(f, k: k, x: ir.newConst(x.dst, value: 0))
+				if self.madeSlots(table.itemAt(addrBox, at: ir.regIndex(x.dst))) then ir.putInstr(f, k: k, x: ir.newConst(x.dst, value: 0))
 			end 'address' else 'other'
 				let moved = try ir.movedOutOf(x) otherwise continue 'rewrite'
-				if not self.addressPromoted(moved) then continue 'rewrite'
 				let r = ir.regIndex(moved)
-				let slot = parts.slotFor(table.predecessor(table.itemAt(addrBox, at: r)), at: table.itemAt(addrOffset, at: r))
+				let box = table.itemAt(addrBox, at: r)
+				if not self.madeSlots(box) then continue 'rewrite'
+				let slot = parts.slotFor(table.predecessor(box), at: table.itemAt(addrOffset, at: r))
 				ir.putInstr(f, k: k, x: ir.newMoveSlot(x.dst, slot: slot, vacant: false))
 			end 'other'
 		end 'rewrite'
@@ -253,36 +256,23 @@ type BoxSlots
 		keepNumbered(kept, number: table.itemAt(addrBox, at: ir.regIndex(r)), none: noBox)
 	end 'keepAddress'
 
-	// promoted is whether r is the address of a box that is made slots.
-	function promoted(r ir.Reg) returns bool
-		let box = try boxOfReg.get(ir.regIndex(r)) otherwise panic("boxOfReg: index out of range")
-		return box != noBox and not (try kept.get(box - 1) otherwise panic("kept: index out of range"))
-	end 'promoted'
-
-	// addressPromoted is whether r is the address of a field of a box that is made slots.
-	function addressPromoted(r ir.Reg) returns bool
-		let box = try addrBox.get(ir.regIndex(r)) otherwise panic("addrBox: index out of range")
-		return box != noBox and not (try kept.get(box - 1) otherwise panic("kept: index out of range"))
-	end 'addressPromoted'
+	function madeSlots(box Count) returns bool
+		return box != noBox and not table.itemAt(kept, at: table.predecessor(box))
+	end 'madeSlots'
 
 	// debugSlot is the slot of the promoted field that is offset past r, the address of a field or of its box, as ir.nameSlots
 	// takes it: no slot is a field that nothing reads or writes.
 	function debugSlot(r ir.Reg, offset Count) returns Count
-		let field = self.addressPromoted(r)
-		if not field and not self.promoted(r) then return ir.notInSlot
 		let at = ir.regIndex(r)
-		let box = table.predecessor(table.itemAt(addrBox, at: at) if field else table.itemAt(boxOfReg, at: at))
+		let address = table.itemAt(addrBox, at: at)
+		let field = self.madeSlots(address)
+		let number = address if field else table.itemAt(boxOfReg, at: at)
+		if not field and not self.madeSlots(number) then return ir.notInSlot
+		let box = table.predecessor(number)
 		return parts.debugSlot(box, at: sum(offset, b: table.itemAt(addrOffset, at: at) if field else 0))
 	end 'debugSlot'
 
-	// slotFor is the slot of the field at offset bytes into the box whose address obj is, one made slots.
-	function slotFor(obj ir.Reg, offset Count) returns Count
-		return parts.slotFor(table.predecessor(table.itemAt(boxOfReg, at: ir.regIndex(obj))), at: offset)
-	end 'slotFor'
-
-	// dropFields puts in place of the drop k of the box obj, of the type ty, the drop of each of its fields that holds
-	// something to drop.
-	function dropFields(mutates self, mutates f ir.IrFunction, k Count, box ir.Reg, ty ast.TypeID, p ast.Project, tt ast.TypeSlot)
+	function dropFields(mutates self, mutates f ir.IrFunction, k Count, holder Count, ty ast.TypeID, p ast.Project, tt ast.TypeSlot)
 		dropOffsets.clear()
 		dropTypes.clear()
 		if not ir.recordDrops(p, tt: tt, t: ty, offsets: dropOffsets, types: dropTypes) 'more'
@@ -292,7 +282,7 @@ type BoxSlots
 		for i in 0 upto dropOffsets.count() 'fields'
 			let n = f.types.count()
 			f.types.push(try dropTypes.get(i) otherwise panic("dropTypes: index out of range"))
-			editor.replace(k, x: ir.newDropSlot(self.slotFor(box, offset: dropOffsets.get(i)), ty: ir.indexOf(n)))
+			editor.replace(k, x: ir.newDropSlot(parts.slotFor(holder, at: dropOffsets.get(i)), ty: ir.indexOf(n)))
 		end 'fields'
 	end 'dropFields'
 

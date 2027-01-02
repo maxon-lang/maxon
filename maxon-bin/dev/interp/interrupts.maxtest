@@ -32,31 +32,11 @@ function openSelf(mutates b Fn) returns ir.Reg
 	return b.runtime(ir.Rt.rtOsProcessOpen, kind: ir.IrKind.kindScalar, args: regs3(pid, b: none, c: none))
 end 'openSelf'
 
-// sendsSelf sends the signal to the process of the handle and writes its answer and a space.
-function sendsSelf(mutates b Fn, handle ir.Reg, number ir.Word)
-	let n = b.konst(number)
-	let answer = b.runtime(ir.Rt.rtOsProcessSignalOpen, kind: ir.IrKind.kindScalar, args: ir.regs2(handle, b: n))
-	b.writeAnswer(answer)
-end 'sendsSelf'
-
 // watchOf makes a watch of the set of signals (bit n for the number n), armed with the posted record or none, and gives its word.
 function watchOf(mutates b Fn, mask ir.Word, record ir.Reg) returns ir.Reg
 	let signals = b.konst(mask)
 	return b.runtime(ir.Rt.rtOsInterruptWatch, kind: ir.IrKind.kindScalar, args: ir.regs2(signals, b: record))
 end 'watchOf'
-
-// waitsNext calls next on the watch, for the milliseconds (0 for none), and writes its answer and a space.
-function waitsNext(mutates b Fn, watch ir.Reg, ms ir.Word)
-	let wait = b.konst(ms)
-	let answer = b.runtime(ir.Rt.rtOsInterruptNext, kind: ir.IrKind.kindScalar, args: ir.regs2(watch, b: wait))
-	b.writeAnswer(answer)
-end 'waitsNext'
-
-// takesAll calls take on the watch and writes the set it gives and a space.
-function takesAll(mutates b Fn, watch ir.Reg)
-	let set = b.runtime(ir.Rt.rtOsInterruptTake, kind: ir.IrKind.kindScalar, args: ir.regs1(watch))
-	b.writeAnswer(set)
-end 'takesAll'
 
 // endsWatch cancels the watch and gives the register of the set that the cancel gives.
 function endsWatch(mutates b Fn, watch ir.Reg) returns ir.Reg
@@ -112,10 +92,10 @@ end 'SignalWatchReg'
 function perform(mutates b Fn, handle ir.Reg, watch SignalWatchReg, steps SignalSteps)
 	for step in steps 'steps'
 		match step 'step'
-			send(number) then sendsSelf(b, handle: handle, number: number)
+			send(number) then b.writesWithWord(ir.Rt.rtOsProcessSignalOpen, handle: handle, word: number)
 			say(text) then b.write(text)
-			next(ms) then waitsNext(b, watch: watch.required(), ms: ms)
-			take then takesAll(b, watch: watch.required())
+			next(ms) then b.writesWithWord(ir.Rt.rtOsInterruptNext, handle: watch.required(), word: ms)
+			take then b.writesEntry(ir.Rt.rtOsInterruptTake, args: ir.regs1(watch.required()))
 			ignored(number) then asksIgnored(b, number: number)
 			die(number) then _ = ofSignal(b, row: ir.Rt.rtOsDieOfSignal, number: number)
 		end 'step'
@@ -154,14 +134,8 @@ function signalOf(out Outcome) returns Count
 	end 'signalled'
 end 'signalOf'
 
-function runLinux(p ast.Project, main ir.IrFunction, seed Count) returns Outcome
-	let out = runSeed(p, main: main, seed: seedOfTest(seed))
-	if out.violations.count() != 0 then panic("seed {seed}: {out.violations.get(0).text}")
-	return out
-end 'runLinux'
-
 function expectLinux(p ast.Project, main ir.IrFunction, seed Count, wanted String)
-	expectOutput("seed {seed}", out: runLinux(p, main: main, seed: seed), wanted: wanted)
+	expectOutput("seed {seed}", out: runCleanAt(p, main: main, seed: seed), wanted: wanted)
 end 'expectLinux'
 
 // expectWatched runs the steps on a watch of the set of signals under each seed, and expects what they write.
@@ -233,12 +207,12 @@ test 'a signal queues the record its watch is armed with, and a rearm drops the 
 		let handle = openSelf(b)
 		let first = postedBox(b, body: body, handle: svc)
 		let watch = watchOf(b, mask: userOneBit, record: first)
-		sendsSelf(b, handle: handle, number: userOne)
-		waitsNext(b, watch: watch, ms: 0)
+		b.writesWithWord(ir.Rt.rtOsProcessSignalOpen, handle: handle, word: userOne)
+		b.writesWithWord(ir.Rt.rtOsInterruptNext, handle: watch, word: 0)
 		let second = postedBox(b, body: body, handle: svc)
 		rearmsWatch(b, watch: watch, record: second)
-		sendsSelf(b, handle: handle, number: userOne)
-		waitsNext(b, watch: watch, ms: 0)
+		b.writesWithWord(ir.Rt.rtOsProcessSignalOpen, handle: handle, word: userOne)
+		b.writesWithWord(ir.Rt.rtOsInterruptNext, handle: watch, word: 0)
 		shutDown(p, b: b, handle: svc)
 		cancelsWatch(b, watch: watch)
 		expectLinux(p, main: b.idle(), seed: seed, wanted: "0 10 0 10 busy;told 1;told 0;")
@@ -261,13 +235,13 @@ test 'a cancel drops the armed or queued record, and a rearm with a signal pendi
 		let armed = postedBox(b, body: body, handle: svc)
 		let doomed = watchOf(b, mask: userOneBit, record: armed)
 		cancelsWatch(b, watch: doomed)
-		sendsSelf(b, handle: handle, number: userOne)
-		waitsNext(b, watch: kept, ms: 0)
+		b.writesWithWord(ir.Rt.rtOsProcessSignalOpen, handle: handle, word: userOne)
+		b.writesWithWord(ir.Rt.rtOsInterruptNext, handle: kept, word: 0)
 		let late = postedBox(b, body: body, handle: svc)
 		let pending = watchOf(b, mask: userTwoBit, record: none)
 		let taker = watchOf(b, mask: userTwoBit, record: none)
-		sendsSelf(b, handle: handle, number: userTwo)
-		waitsNext(b, watch: taker, ms: 0)
+		b.writesWithWord(ir.Rt.rtOsProcessSignalOpen, handle: handle, word: userTwo)
+		b.writesWithWord(ir.Rt.rtOsInterruptNext, handle: taker, word: 0)
 		rearmsWatch(b, watch: pending, record: late)
 		shutDown(p, b: b, handle: svc)
 		cancelsWatch(b, watch: pending)
@@ -287,11 +261,11 @@ test 'a cancel gives the signals never taken, and another watch keeps its copy'
 		let handle = openSelf(b)
 		let ended = watchOf(b, mask: bothUsers, record: none)
 		let kept = watchOf(b, mask: userOneBit, record: none)
-		sendsSelf(b, handle: handle, number: userTwo)
-		sendsSelf(b, handle: handle, number: userOne)
+		b.writesWithWord(ir.Rt.rtOsProcessSignalOpen, handle: handle, word: userTwo)
+		b.writesWithWord(ir.Rt.rtOsProcessSignalOpen, handle: handle, word: userOne)
 		let left = endsWatch(b, watch: ended)
 		b.writeAnswer(left)
-		waitsNext(b, watch: kept, ms: 0)
+		b.writesWithWord(ir.Rt.rtOsInterruptNext, handle: kept, word: 0)
 		let nothing = endsWatch(b, watch: kept)
 		b.writeAnswer(nothing)
 		expectLinux(p, main: b.idle(), seed: seed, wanted: "0 0 5120 10 0 ")
@@ -336,7 +310,7 @@ test 'an open of another process halts, and one with a wrong start finds none'
 	let found = b.runtime(ir.Rt.rtOsProcessIdentityPid, kind: ir.IrKind.kindScalar, args: ir.regs1(handle))
 	b.writeAnswer(found)
 	_ = b.runtime(ir.Rt.rtOsProcessClose, kind: ir.IrKind.kindScalar, args: ir.regs1(handle))
-	sendsSelf(b, handle: handle, number: 0)
+	b.writesWithWord(ir.Rt.rtOsProcessSignalOpen, handle: handle, word: 0)
 	let other = b.konst(4242)
 	let none = b.konst(0)
 	_ = b.runtime(ir.Rt.rtOsProcessOpen, kind: ir.IrKind.kindScalar, args: regs3(other, b: none, c: none))
