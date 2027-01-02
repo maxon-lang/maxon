@@ -1,0 +1,56 @@
+// Exercises debug info for locals of whose words some are read by nothing, where the value lies in the frame: a word that nothing reads is
+// not stored there, nor copied with an arm that was there before, so the local has no value, and it has one where a call wrote every word.
+// Each function stops behind the local: tests/servers/cli/debug-unread-words.maxtest stops there and reads it. The functions call themselves
+// or one that does, so that none has a copy of another that reads the locals by itself.
+typealias Word = bits(64)
+
+type Quad
+	export var a as Word
+	export var b as Word
+	export var c as Word
+
+	static function made(n Word) returns Self
+		if n == 999 then return Self.made(n + 1)
+		return Self{a: n, b: n + 1, c: n + 2}
+	end 'made'
+
+	// The arms clone one value, call for another and write a third word by word.
+	static function chosen(n Word, q Quad) returns Word
+		if n == 999 then return Self.chosen(n + 1, q: q)
+		let value = match n 'm'
+			1 gives q.clone()
+			2 gives Quad.made(n + 50)
+			default gives Self{a: n, b: n + 1, c: n + 2}
+		end 'm'
+		print("chosen {value.b}\n")
+		return value.a
+	end 'chosen'
+
+	static function called(n Word) returns Word
+		if n == 999 then return Self.called(n + 1)
+		let value = Quad.made(n + 50)
+		print("called {value.b}\n")
+		return value.a
+	end 'called'
+
+	static function kept(n Word) returns Word
+		let before = Quad.made(n)
+		show(before)
+		let value = before if n > 1 else Quad.made(n + 50)
+		print("kept {value.b}\n")
+		return value.a
+	end 'kept'
+end 'Quad'
+
+function show(quad Quad)
+	if quad.a == 999 then show(quad)
+	print("made {quad.a},{quad.b},{quad.c}\n")
+end 'show'
+
+function main() returns ExitCode
+	let q = Quad.made(20)
+	for n in 1 upto 4 'each'
+		print("{Quad.chosen(n, q: q)} {Quad.called(n)} {Quad.kept(n)}\n")
+	end 'each'
+	return 0
+end 'main'

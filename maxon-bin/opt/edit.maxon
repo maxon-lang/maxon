@@ -522,11 +522,48 @@ export type Editor
 		changed = true
 	end 'storeEdges'
 
-	// retargetEdges sends each edge of the terminator of block b that goes to from to to instead.
-	export function retargetEdges(mutates self, mutates f ir.IrFunction, b Count, from ir.BlockID, to ir.BlockID)
+	// enterThrough adds a block that the edges into block b from the blocks of from enter in its place, each block once, and that
+	// goes on to b: it has a parameter of its own for each of b's, which names is told of, or none where one edge enters it.
+	function enterThrough(mutates self, mutates f ir.IrFunction, b Count, from Array with Count, mutates names ir.JoinNames) returns Count
+		let to = ir.blockOf(b)
+		let made = f.blocks.count()
+		var entering = 0 as Count
+		var argsAt = 0 as Count
+		var argsCount = 0 as Count
+		for before in from 'count'
+			ir.visitBlock(edges, f: f, b: before)
+			for i in 0 upto edges.out.count() 'edges'
+				if edges.outAt(i) != to then continue 'edges'
+				entering = table.successor(entering)
+				argsAt = edges.argsStartAt(i)
+				argsCount = edges.argsCountAt(i)
+			end 'edges'
+		end 'count'
+		var params = ir.RegList.create(0)
+		if entering != 1 'joined'
+			for i in 0 upto f.blockAt(b).paramCount 'params'
+				let p = f.blockParam(b, i: i)
+				let r = f.newRegLike(p)
+				params.push(r)
+				names.add(p, join: b, param: r, block: made)
+			end 'params'
+			argsAt = f.args.count()
+			argsCount = params.count()
+			f.args.append(params.clone())
+		end 'joined'
+		for before in from 'enter'
+			self.retargetEdges(f, b: before, from: to, to: ir.blockOf(made), passes: entering != 1)
+		end 'enter'
+		return self.addBlock(f, before: b, params: params, start: 0, count: params.count(), t: ir.newJumpWith(to, argsStart: ir.indexOf(argsAt), argsCount: ir.indexOf(argsCount)), origin: f.blockAt(b).origin)
+	end 'enterThrough'
+
+	// retargetEdges sends each edge of the terminator of block b that goes to from to to instead, which passes what it did, or nothing.
+	export function retargetEdges(mutates self, mutates f ir.IrFunction, b Count, from ir.BlockID, to ir.BlockID, passes bool = true)
 		ir.visitBlock(edges, f: f, b: b)
 		for i in 0 upto edges.out.count() 'edges'
-			if edges.outAt(i) == from then edges.out.set(i, value: to)
+			if edges.outAt(i) != from then continue 'edges'
+			table.setItemAt(edges.out, at: i, value: to)
+			if not passes then table.setItemAt(edges.argsCount, at: i, value: 0)
 		end 'edges'
 		self.storeEdges(f, b: b)
 	end 'retargetEdges'
@@ -548,7 +585,7 @@ export type Editor
 
 	export function dropArgs(mutates self, mutates f ir.IrFunction)
 		if not dropsParams then return
-		for b in 0 upto original 'blocks'
+		for b in 0 upto f.blocks.count() 'blocks'
 			ir.visitBlock(edges, f: f, b: b)
 			var isShorter = false
 			for i in 0 upto edges.out.count() 'edges'

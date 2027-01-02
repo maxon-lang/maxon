@@ -5500,11 +5500,15 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   unrolled loop (`opt/rotate`, `opt/unroll`), and ends a local's value where it has no register to name, as select conversion
   (`opt/select`) does for what a side it removes defined. Where a value is made in the place it is kept in (`opt/handed`,
   "Values made where they are kept"), a local that held the value's area, as `p` of `let p = f()` that the function returns, holds
-  the place from the first write there up to where something else may change what lies there, in code that one way leads to from the
+  the place from the first write there up to where something else may change what lies there, as the copy of an arm that is kept does, in code that one way leads to from the
   first write, and one that held what the arms of a value made from where they meet. Past that the local has no value, and one that held a word of the copy has none, but where the word is read once more: that
   load, of the place now, keeps its statement and what it defines. A local has no value either where nothing reads its area and the value
-  is kept nowhere. The address of a part of the place is read by the call alone, or by nothing where stores write the value, in which case no
-  code is selected for it, so its register ends there: a local that lies in such places and nowhere
+  is kept nowhere, or where nothing reads one of the words that were stored there, or in what is copied or passed there: the store of that
+  is left out, and the debugger shows no word that the program did not store. A definition names an area whole, as the part of one is a
+  value that a register, a slot or a constant holds (`mxdbgPieceLocalRefusal`), so the words that are there have no entry of their own. What a
+  call wrote is there whole (`HandOver.endLacking`, `tests/check/debug-info-unread-words.maxon`). The address of a part of the place is read by the call alone, or by nothing where stores write the value, in which case no
+  code is selected for it, so its register ends there. It is made whether a local lies there or not, as the pass makes the same instructions and
+  registers with debug info and without, and a local that is given the value before the place is given its address has it from there on: a local that lies in such places and nowhere
   else says that its place is its own for its scope (`DebugEntry.lentForScope`), and the debugger makes the address again from that of
   the whole, which the function goes on using. One that shares its name with a local of a scope around or inside it does not, since
   one would be shown for the other. No debug entry keeps a copy or a register, so the code is the same with debug info and without. When `BoxSlots`
@@ -6797,9 +6801,17 @@ what a later pass such as reference counting or an optimization changes.
   that of the join's words, so that `return f() if c else g()` has both calls given the function's own area:
   - **The join** is a parameter that words are only loaded from, or that one edge passes to another join, where an arm is a choice itself. Each
     edge into its block leaves a block of its own that runs before it, so none goes round a loop.
-  - **Each arm is made there, or none is.** An arm is a source as above, of as many bytes as the others, that is passed to this one join by one
-    edge, has every word of the copy written when that edge leaves, and is not used behind it. Where one is not, as an address that was there
-    before, the whole is copied from the join.
+  - **Each arm that is a source is made there, or none is.** An arm is a source as above, of as many bytes as the others, that is passed to this
+    one join by one edge, has every word of the copy written when that edge leaves, and is not used behind it.
+  - **An arm that is none is kept** (`HandOver.findKept`): a local that is moved in after a call was lent it, an address that was there before or a
+    value that is read behind the join stays where it is, and its words are copied to the place ahead of the join (`HandOver.copyArms`), over what
+    an arm that was made before the ways part, or a call that failed half way, left there. The copy behind the join goes, so there is one all
+    the same: at the end of the block that a lone such arm jumps from, or else in one block that the edges of them all enter
+    (`Editor.enterThrough`). A join all of whose arms are kept is such an arm itself, and is copied in its own block. The whole is copied from the join instead where such arms are passed to several joins of one value, where no arm is
+    made in the place, where such an arm may lie in the place itself, as anything on its way has named that or an edge has passed it on
+    (`HandOver.mayLieIn`), and where more is done from the join on to the last store of the copy than to store to the place and what neither
+    fails, calls, branches nor writes memory (`HandOver.isStraight`). A choice between two addresses that were both there when the ways
+    part is no join by then but a `select`, whose words are copied.
   - **One way leads** from each arm's first write to its edge, and from the join to the last store of the copy, with nothing on either that
     touches the place. What lies in one arm is so asked of that arm alone.
   - **One arm lies in the place at a time.** An arm is there from its first write, or that of what is made in it, to its edge, and an arm
@@ -6809,9 +6821,12 @@ what a later pass such as reference counting or an optimization changes.
     ahead of an edge, the last to begin has to be the one that the edge passes (`HandOver.holdArm`). An arm that begins on a way
     beside that of another and comes back to it cuts the join there, as it touches the outermost place that any arm of its join is made in
     (`HandOver.findHomes`).
+  - **Each arm names the place itself** in front of its first write, where that is an area of the frame, or the function's own, whose
+    address is made behind the branch (`HandOver.placeAt`), as do the copy of a kept arm and what reads the value behind the join before that
+    address is made. So none of them stands between a comparison and its branch, which would no longer be one instruction, or lives across it.
   - **What the arms of a join write for it does not cut that join** for a source that is made before it and copied behind it (`Ways.passArms`),
     since the two are held against each other as two sources are, and two arms as above. Against another source the join counts from where its
-    first arm begins, or its ways part, and that is where a place made behind it has its address made ahead.
+    first arm begins, or its ways part.
 
   The join's parameter goes with the copy, and what the edges passed it (`Editor.dropParam`).
 
@@ -6826,7 +6841,7 @@ what a later pass such as reference counting or an optimization changes.
   `framearea`, `field` or `setfield` of a copy
   (`tests/ir/a-call-writes-its-result-where-it-is-returned-or-kept.maxon`,
   `tests/ir/a-value-made-in-the-frame-is-written-where-it-is-kept.maxon`,
-  `tests/ir/each-arm-writes-the-place-that-the-whole-is-for.maxon`).
+  `tests/ir/each-arm-writes-the-place-that-the-whole-is-for.maxon`, where a kept arm leaves one copy's).
 - **Slot addresses made slots** (`maxon-bin/opt/slotaddrs.maxon`): after the copies into a function, each scalar slot whose
   address (`addr`) only reads and writes of the slot's own kind name, each of the same bits, and each managed slot (a local array that
   a helper reads or writes the elements of) whose address only `loadat`s name (`loadat`, `storeat`, `loadbyteat`,

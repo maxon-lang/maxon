@@ -1,0 +1,38 @@
+let UnreadWordsCase = "cli-debug-unread-words"
+
+test 'a local has no value where a word that nothing reads was not stored, and has one where a call wrote it'
+	if not (try harness.sessionsRun()) then return
+	let source = harness.checkoutDocumentText("tests/check/debug-info-unread-words.maxon")
+	let executable = harness.debuggeeIn(UnreadWordsCase, source: source, extraArguments: ["--verify-ir"])
+	let caseDir = harness.testScratchDir().join(UnreadWordsCase)
+	// Each stop in the order that the program comes to it in a turn of its loop, and whether the local has a value there.
+	let stops = [("chosen", false), ("called", true), ("kept", false)]
+	let turns = 3 as KeptWord
+	var commands = StringArray.create(0)
+	for (said, _) in stops 'breaks'
+		commands.push("break main.maxon:{sourceLineStarting(source, text: "print(\"{said} ")}")
+	end 'breaks'
+	commands.push("run")
+	for _ in 0 upto 3 * turns 'reads'
+		commands.push("print value")
+		commands.push("continue")
+	end 'reads'
+	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands={commands.joined(separator: ";")}", executable.path.clone()], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
+	try Expect.isTrue(session.succeeded(), message: "the session {session.status.description()}. {said}")
+	let shown = eventLines(session.stdout, start: ThreadedJoinEventStart)
+	try Expect.equal(shown.count(), expected: 3 * turns as Count, message: "the session did not answer at each stop. {said}")
+	var at = 0 as Count
+	for turn in 1 to turns 'turns'
+		for (_, isShown) in stops 'shown'
+			if isShown 'whole'
+				try Expect.contains(shown.get(at), needle: "\"name\":\"a\",\"type\":\"Word\",\"kind\":\"IntRanged\",\"display\":\"{turn + 50}\"")
+				try Expect.contains(shown.get(at), needle: "\"name\":\"c\",\"type\":\"Word\",\"kind\":\"IntRanged\",\"display\":\"{turn + 52}\"")
+			end 'whole' else 'none'
+				try Expect.contains(shown.get(at), needle: "\"unavailable\":\"optimized-out\"")
+			end 'none'
+			at = at + 1
+		end 'shown'
+	end 'turns'
+end 'a local has no value where a word that nothing reads was not stored, and has one where a call wrote it'

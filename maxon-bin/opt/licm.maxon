@@ -998,54 +998,14 @@ export type Licm
 			enterFrom(f, preheader: ph, header: hb)
 			return ph
 		end 'found'
-		let header = ir.blockOf(hb)
 		stack.clear()
-		var edges = 0 as Count
 		for e in analysis.flow.graph.pred.rowStart(head) upto analysis.flow.graph.pred.rowEnd(head) 'preds'
 			let p = analysis.flow.graph.pred.entryAt(e)
-			if analysis.flow.graph.reachedAt(p) and not facts.loops.holds(l, node: p) 'entering'
-				let pb = analysis.flow.segBlockAt(p)
-				if not stack.contains(pb) 'new'
-					stack.push(pb)
-					ir.visitBlock(editor.edges, f: f, b: pb)
-					for edge in editor.edges.out 'count'
-						if edge == header then edges = table.successor(edges)
-					end 'count'
-				end 'new'
-			end 'entering'
+			if not analysis.flow.graph.reachedAt(p) or facts.loops.holds(l, node: p) then continue 'preds'
+			let pb = analysis.flow.segBlockAt(p)
+			if not stack.contains(pb) then stack.push(pb)
 		end 'preds'
-		let made = ir.blockOf(f.blocks.count())
-		if edges == 1 'oneEdge'
-			let pb = try stack.get(0) otherwise panic("stack: index out of range")
-			ir.visitBlock(editor.edges, f: f, b: pb)
-			var start = 0 as Count
-			var count = 0 as Count
-			for i in 0 upto editor.edges.out.count() 'find'
-				if editor.edges.outAt(i) == header 'in'
-					start = editor.edges.argsStartAt(i)
-					count = editor.edges.argsCountAt(i)
-					try editor.edges.out.set(i, value: made) otherwise panic("SuccessorVisitor.out: an index past the end")
-					try editor.edges.argsCount.set(i, value: 0) otherwise panic("SuccessorVisitor.argsCount: an index past the end")
-				end 'in'
-			end 'find'
-			editor.storeEdges(f, b: pb)
-			params.clear()
-			return editor.addBlock(f, before: hb, params: params, start: 0, count: 0, t: ir.newJumpWith(header, argsStart: ir.indexOf(start), argsCount: ir.indexOf(count)), origin: f.blockAt(hb).origin)
-		end 'oneEdge'
-		params.clear()
-		for i in 0 upto f.blockAt(hb).paramCount 'params'
-			let p = f.blockParam(hb, i: i)
-			let r = f.newRegLike(p)
-			params.push(r)
-			joinNames.add(p, join: hb, param: r, block: ir.blockIndex(made))
-		end 'params'
-		let argsAt = f.args.count()
-		f.args.append(params.clone())
-		for j in 0 upto stack.count() 'enter'
-			let pb = stack.get(j)
-			editor.retargetEdges(f, b: pb, from: header, to: made)
-		end 'enter'
-		return editor.addBlock(f, before: hb, params: params, start: 0, count: params.count(), t: ir.newJumpWith(header, argsStart: ir.indexOf(argsAt), argsCount: ir.indexOf(params.count())), origin: f.blockAt(hb).origin)
+		return editor.enterThrough(f, b: hb, from: stack, names: joinNames)
 	end 'preheaderOf'
 end 'Licm'
 
