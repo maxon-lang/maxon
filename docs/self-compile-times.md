@@ -2600,6 +2600,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-02 00:13:04 | 49eb0d0c | maxon-dev compare draws programs of generic types, their bounds and instances | 526839 | 9043 | 10137 | 7274 | 22884480 | 1501.8 | 1522.9 | eric-pc x64-windows | C2 +6.4% since 8cd3f218, Cached +4.5% since 0a53bf7c, Lint +2.7% since 3f425811, Instructions +2.53% since 0a53bf7c | 4623 | 128758 | 5.2 | 4.0 | 1.2 | 27240 | — | 253467499086 (index 89.670458, e9dc14e9) |
 | 2027-01-02 00:20:06 | 6183e8d7 | The test of a cut beside a waiting step waits until the step before it has started | 526839 | 9437 | 9542 | 7232 | 22884480 | 1505.6 | 1522.3 | eric-pc x64-windows | busy machine | 4873 | 128758 | 11.1 | 118.3 | 0.8 | 28152 | — | 251339127238 (index 89.219363, e9dc14e9) |
 | 2027-01-02 00:41:44 | cc3afb64 | Name the missing operands of calls and their lowering | 526954 | 8919 | 8633 | 7076 | 22896000 | 1523.4 | 1541.6 | eric-pc x64-windows | Lint +2.0% since 3f425811, Instructions +2.22% since 0a53bf7c | 4606 | 128758 | 3.9 | 5.5 | 2.1 | 27063 | — | 249901338960 (index 89.405491, e9dc14e9) |
+| 2027-01-02 01:21:12 | 36fbbb99 | Name absent types in checker requests and declaration contexts | 527044 | 9020 | 8652 | 6726 | 22898752 | 1518.9 | 1538.1 | eric-pc x64-windows | Lint +2.0% since 3f425811, Instructions +2.31% since 0a53bf7c | 4580 | 128758 | 5.4 | 0.3 | 2.7 | 27050 | — | 253016421387 (index 89.478409, e9dc14e9) |
 
 ## Accepted rises
 
@@ -4402,6 +4403,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-02 00:13:04 | 49eb0d0c | eric-pc x64-windows | 6 | 51619852 | 10948.8 | 18109 | 1321.2 | 1.995 | 2.11 | 1.80 | NONDETERMINISTIC: rung 0 is nondeterministic: its two builds made 8940466 and 8940478 allocations of 1202008292 and 1202008964 bytes; allocations differ in emit 1458848 and 1458859, inline 862706 and 862707 | 36086460 | 1.999 |
 | 2027-01-02 00:20:06 | 6183e8d7 | eric-pc x64-windows | 6 | 51619861 | 10948.8 | 18968 | 1312.8 | 1.995 | 2.57 | 1.87 | NONDETERMINISTIC: rung 0 is nondeterministic: its two builds made 8940487 and 8940475 allocations of 1202009468 and 1202008796 bytes; allocations differ in emit 1458863 and 1458856, inline 862712 and 862707 | 36086460 | 1.999 |
 | 2027-01-02 00:41:44 | cc3afb64 | eric-pc x64-windows | 6 | 51622703 | 10950.9 | 18312 | 1306.9 | 1.995 | 2.54 | 1.88 | — | 36094176 | 1.999 |
+| 2027-01-02 01:21:12 | 36fbbb99 | eric-pc x64-windows | 6 | 51618228 | 10950.6 | 17921 | 1302.0 | 1.995 | 2.29 | 1.83 | — | 36089717 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
