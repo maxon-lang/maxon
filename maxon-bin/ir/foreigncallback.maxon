@@ -58,7 +58,7 @@ function callbackTypeRecord(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 	storeRecordWord(l, record: record, offset: foreignCallbackTypeResultOffset, v: result)
 	storeRecordWord(l, record: record, offset: foreignCallbackTypeStubsOffset, v: stubs)
 	storeRecordWord(l, record: record, offset: foreignCallbackTypeStubBytesOffset, v: stubBytes)
-	emitCallRuntime(l, dst: noReg, symbol: Rt.rtForeignCallbackNamed, args: argsOf3(record, b: nameAt, c: nameBytes), routine: ast.noFunc)
+	emitCallRuntime(l, dst: LoweredValue.nothing, symbol: Rt.rtForeignCallbackNamed, args: argsOf3(record, b: nameAt, c: nameBytes), routine: ast.noFunc)
 	storeRecordWord(l, record: record, offset: foreignCallbackTypeWritesOffset, v: writes)
 	storeRecordWord(l, record: record, offset: foreignCallbackTypeDropOffset, v: drop)
 end 'callbackTypeRecord'
@@ -77,10 +77,10 @@ function lendCallback(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let box = lentWordAt(l, addr: argument.given, kind: kindOf(l, p: p, ms: ms, t: argument.ty), place: place) if ast.isByAddress(argument.conv) else argument.given
 	let library = selfOf(l, p: p, ms: ms, entry: entry)
 	let callbackType = newCallbackType(l, p: p, ms: ms, t: argument.ty)
-	var args = argsOf4(call.worker, b: argument.at, c: box, d: library)
+	var args = argsOf4(call.route.worker(), b: argument.at, c: box, d: library)
 	args.push(callbackType)
 	let status = runtime(l, symbol: Rt.rtForeignCallbackLent, kind: IrKind.kindScalar, args: args)
-	_ = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.bound, args: argsOf3(call.worker, b: status, c: call.cName))
+	_ = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.bound, args: argsOf3(call.route.worker(), b: status, c: call.route.cName()))
 end 'lendCallback'
 
 // lowerForeignKeep binds the function that the member is given to a slot until its release, and gives the Kept that names the binding. The
@@ -106,7 +106,7 @@ function leaveHolding(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let made = NewRecord.begin(l, p: p, ms: ms, t: t)
 	made.place(l, p: p, ms: ms, index: ast.holdAddressField, v: pointer)
 	made.place(l, p: p, ms: ms, index: ast.holdWordField, v: word)
-	leaveGiving(l, p: p, ms: ms, v: made.value, t: t)
+	leaveGiving(l, p: p, ms: ms, v: LoweredValue.value(made.value), t: t)
 end 'leaveHolding'
 
 // checkedHold is C's address of held, a hold of the type t, which the call fails for where another worker's.
@@ -119,8 +119,8 @@ end 'checkedHold'
 // where another's.
 function callOfHolds(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, entry ast.FuncEntry, worker Reg) returns ForeignCall
 	let cName = strReg(l, value: entry.name)
-	var call = ForeignCall.make(worker, cName: cName, from: ast.ForeignScope.of(p, module: entry.module, reads: l.targetReads()))
-	call.number = runtime(l, symbol: Rt.rtForeignNumberOf, kind: IrKind.kindScalar, args: argsOf1(worker))
+	var call = ForeignCall.make(ForeignRoute.request(worker, name: cName), from: ast.ForeignScope.of(p, module: entry.module, reads: l.targetReads()))
+	call.pointers = ForeignPointers.of(l, worker: worker)
 	return call
 end 'callOfHolds'
 
@@ -135,8 +135,8 @@ function lowerForeignRelease(mutates l Lowerer, p ast.Project, mutates ms ast.Mo
 	let kept = load(l, slot: slot)
 	_ = checkedHold(l, p: p, ms: ms, call: call, t: t, held: kept)
 	let binding = lentPart(l, p: p, ms: ms, record: kept, t: t, index: ast.holdWordField)
-	emitCallRuntime(l, dst: noReg, symbol: Rt.rtForeignCallbackReleased, args: argsOf2(worker, b: binding), routine: ast.noFunc)
-	leaveGiving(l, p: p, ms: ms, v: noReg, t: p.builtins.voidTy)
+	emitCallRuntime(l, dst: LoweredValue.nothing, symbol: Rt.rtForeignCallbackReleased, args: argsOf2(worker, b: binding), routine: ast.noFunc)
+	leaveGiving(l, p: p, ms: ms, v: LoweredValue.nothing, t: p.builtins.voidTy)
 	failForeign(l, p: p, ms: ms, call: call, thrown: entry.errTy)
 end 'lowerForeignRelease'
 
@@ -231,12 +231,13 @@ function runCallback(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	let done = l.b.newBlock()
 	let value = lentWordAt(l, addr: library, kind: IrKind.kindManaged, place: rawForm(formOfKind(IrKind.kindManaged), addressBytes: l.b.f.addressBytes))
 	let worker = readField(l, obj: value, offset: foreignWordsOffset, kind: IrKind.kindScalar, place: rawAccess())
-	var call = ForeignCall.make(worker, cName: noReg, from: layout.from.clone())
-	call.area = area
-	if callbackCrossesPointer(layout) then call.number = runtime(l, symbol: Rt.rtForeignNumberOf, kind: IrKind.kindScalar, args: argsOf1(worker))
+	let pointers = ForeignPointers.of(l, worker: worker) if callbackCrossesPointer(layout) else ForeignPointers.none
 	let fixed = countReg(l, value: layout.fixedBytes)
-	call.given = workerAddress(l, symbol: Rt.rtForeignGiven, args: argsOf3(worker, b: area, c: fixed))
-	let whole = compareWith(l, op: CmpOp.cmpNe, a: call.given, value: 0 as Word, unsigned: true)
+	let given = workerAddress(l, symbol: Rt.rtForeignGiven, args: argsOf3(worker, b: area, c: fixed))
+	var call = ForeignCall.make(ForeignRoute.callback(given), from: layout.from.clone())
+	call.area = ForeignArea.at(area)
+	call.pointers = pointers
+	let whole = compareWith(l, op: CmpOp.cmpNe, a: given, value: 0 as Word, unsigned: true)
 	call.require(whole, failure: ForeignFailure.malformed, l: l)
 	for argument in layout.arguments 'checked'
 		requireCallbackArgument(l, p: p, ms: ms, call: call, argument: argument)
@@ -247,7 +248,7 @@ function runCallback(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	end 'values'
 	let result = callFunctionValue(l, p: p, ms: ms, target: box, t: t, args: args)
 	match layout.result.clone() 'result'
-		value(crossing) then answerCallback(l, p: p, ms: ms, call: call, crossing: crossing, t: layout.resultTy, v: result)
+		value(crossing) then answerCallback(l, p: p, ms: ms, call: call, crossing: crossing, t: layout.resultTy, v: result.required())
 		voidResult then break
 	end 'result'
 	goTo(l, target: done)
@@ -292,13 +293,11 @@ function callbackStatus(failure ForeignFailure) returns Count
 	end 'failure'
 end 'callbackStatus'
 
-// callFunctionValue calls the function value target of the type t, which has no type parameter, with args, the closure's own left out, and gives its result,
-// noReg for nothing.
-function callFunctionValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, target Reg, t ast.TypeID, consumes args RegList) returns Reg
+function callFunctionValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, target Reg, t ast.TypeID, consumes args RegList) returns LoweredValue
 	var all = args
 	let resultTy = ast.funcResult(ms.types, reads: p.types, t: t)
-	let result = noReg if resultTy == p.builtins.voidTy else newFormReg(l, form: formOf(l, p: p, ms: ms, t: resultTy))
-	if result != noReg then _ = pushResultArea(l, p: p, ms: ms, args: all, t: resultTy)
+	let result = newCallResult(l, p: p, ms: ms, t: resultTy)
+	if result.hasValue() then _ = pushResultArea(l, p: p, ms: ms, args: all, t: resultTy)
 	emitValueCall(l, p: p, ms: ms, dst: result, target: target, t: t, args: all)
 	return result
 end 'callFunctionValue'
@@ -306,7 +305,7 @@ end 'callFunctionValue'
 // answerCallback writes v, the result of the type t that the function gave and the thunk owns, to the start of the area for C.
 function answerCallback(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, crossing ast.ForeignCrossing, t ast.TypeID, v Reg)
 	let held = heldForCallback(l, p: p, ms: ms, v: v, t: t)
-	let place = ForeignPlace.at(call.area)
+	let place = ForeignPlace.at(call.area.base())
 	match crossing 'crossing'
 		byValue(value) then answerByValue(l, p: p, ms: ms, call: call, place: place, t: t, v: held, value: value)
 		pointer(nullable) then answerPointer(l, p: p, ms: ms, call: call, place: place, t: t, v: held, nullable: nullable)
@@ -352,11 +351,11 @@ end 'heldForCallback'
 
 // givenPlace is where the word of an argument lies in the program's copy of the area, and givenRecord where its record does.
 function givenPlace(call ForeignCall, argument ast.CallbackArgument) returns ForeignPlace
-	return ForeignPlace.at(call.given, offset: argument.word)
+	return ForeignPlace.at(call.route.given(), offset: argument.word)
 end 'givenPlace'
 
 function givenRecord(call ForeignCall, argument ast.CallbackArgument) returns ForeignPlace
-	return ForeignPlace.at(call.given, offset: argument.record)
+	return ForeignPlace.at(call.route.given(), offset: argument.record)
 end 'givenRecord'
 
 // requireCallbackArgument has the callback fail where what C gave for the argument is no value of its type.

@@ -2688,10 +2688,15 @@ column), `builtins_library.tsv` (including the library's `__Builtins` calls and 
 hand-written body: `checkIntrinsicArgs` in `maxon-bin/check` calls `check<Intrinsic>Args` for an intrinsic the table marks `checked`,
 or the function that its row names (`checked=`), `ir.intrinsicCall` calls `lower<Intrinsic>`, and `dev.interp`'s
 `runtimeEntry` calls `entry<Entry>`. A dispatch names a function for every row, so a row added to the table fails the build wherever its body is missing. A row whose call is one call of a
-runtime entry names it (`entry=`) and has no `lower<Intrinsic>`. The generator passes `EntryReceiver.supplied`
-for a method and `EntryReceiver.absent` for a function. `ir.intrinsicCall` calls `ir.rowEntry`, which passes
-the receiver's word first for a method, a `spans=` row's arrays as spans and the error word last for a row
-that throws. It takes the entry's result word in the kind of the call's type, or wraps the returned String in a `FilePath`.
+runtime entry names it (`entry=`) and has no `lower<Intrinsic>`.
+
+The generator reads from the declaration whether the intrinsic takes a receiver and refuses rows of one intrinsic
+that disagree. `ir.intrinsicCall` takes `EntryReceiver.supplied` for an instance method and `EntryReceiver.absent`
+for a static method or free function. Only an instance method's handler takes a receiver register. For an `entry=`
+row, `ir.intrinsicCall` gives `ir.rowEntry` the `EntryReceiver`. `ir.rowEntry` passes the receiver's word first
+where supplied, a `spans=` row's arrays as spans and the address of the error word last for a row that throws.
+Where the entry returns a word, `ir.resultForm` chooses the register form from the entry's representation and the call's type.
+For example, `__Builtins.pathFrom` returns a `String` that the library's `FilePath.from` wraps in a `FilePath`.
 
 The checker takes the result of a call of a built-in for a value of its declared type and drops the checks that the type proves
 (a bounds test, a divisor's), so **a result that not every word is a value of (a range, a `Bool`, an enum) is proved in the runtime**: its function
@@ -7442,7 +7447,9 @@ what a later pass such as reference counting or an optimization changes.
   It also holds each `takeat` to its rule (`TakenPlaces`, `maxon-bin/opt/takenplaces.maxon`).
 - The functions generated from the IR table list the registers an operation reads (`instrReads`, `termReads`, including
   edge arguments) and writes (`instrWrites`, including a call's error register). `ir.hasResult` asks only whether
-  the instruction writes its primary result. A call can still write an error when its caller discards the result.
+  the instruction writes its primary result. Lowering chooses the call's primary destination
+  (`LoweredValue.value` or `LoweredValue.nothing`) independently of its error destination (`CallError.raised` or
+  `CallError.none`). A throwing call still writes its error register when the caller discards the result.
   `SuccessorVisitor` gives a terminator's edges with their arguments.
 - What an instruction does to one of its operands is `ir.operandUse` (`maxon-bin/ir/uses.maxon`), the one answer that the passes
   which remove, merge or move a value ask (copy elision, SSA construction, the slot addresses made slots, the slots a copy may

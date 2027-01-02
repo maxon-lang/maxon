@@ -1,6 +1,6 @@
 // entryWithError calls an OS entry that can fail, giving it the address of its error word last, and gives that word, 0 where
-// the entry did not fail; dst is noReg for an entry that returns nothing.
-function entryWithError(mutates l Lowerer, p ast.Project, site diag.Site, dst Reg, symbol Rt, args RegList) returns Reg
+// the entry did not fail.
+function entryWithError(mutates l Lowerer, p ast.Project, site diag.Site, dst LoweredValue, symbol Rt, args RegList) returns Reg
 	if not leavesError(symbol) then panic("lower: {rtText(symbol)} is called as an entry that can fail")
 	let errSlot = l.b.f.newSlot(IrKind.kindScalar)
 	var all = args.clone()
@@ -17,13 +17,12 @@ end 'errorAddress'
 
 // failing is entryWithError that goes on only where the entry did not fail, giving its result, or 0 for an entry that
 // returns nothing.
-function failing(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, site diag.Site, dst Reg, symbol Rt, args RegList) returns Reg
-	let err = entryWithError(l, p: p, site: site, dst: dst, symbol: symbol, args: args)
+function failing(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, dst LoweredValue, symbol Rt, args RegList) returns Reg
+	let err = entryWithError(l, p: p, site: siteOf(l, p: p, node: c.node), dst: dst, symbol: symbol, args: args)
 	let ok = l.b.newBlock()
-	let stub = failure(l, p: p, ms: ms, errorCase: 0 as Count, err: err, errDrop: ast.noType, raised: callRaises(p, ms: ms, c: c))
+	let stub = failure(l, p: p, ms: ms, source: FailureSource.raised(err), errDrop: ast.noType, raised: callRaises(p, ms: ms, c: c))
 	continueUnlessFailed(l, err: err, failed: stub, ok: ok)
-	if dst == noReg then return konst(l, value: 0 as Word)
-	return dst
+	return dst.expression(l)
 end 'failing'
 
 function slotAddr(mutates l Lowerer, slot Count) returns Reg
@@ -87,14 +86,14 @@ end 'recordBox'
 
 // lowerProcessExitAtOnce is Process.exit: it ends the process with the code at once (rt.os.exitAtOnce). Its row diverges,
 // so the call's lowering ends the block after it.
-function lowerProcessExitAtOnce(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+function lowerProcessExitAtOnce(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, args RegList) returns Reg
 	entryVoid(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtOsExitAtOnce, args: argsOf1(argAt(args, index: 0)))
 	return konst(l, value: 0 as Word)
 end 'lowerProcessExitAtOnce'
 
 // lowerManagedIsNull is maxon's __Builtins.managedIsNull of a buffer: 0, since a buffer here is always one, where maxon's
 // producer may answer none.
-function lowerManagedIsNull(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+function lowerManagedIsNull(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, args RegList) returns Reg
 	return konst(l, value: 0 as Word)
 end 'lowerManagedIsNull'
 
@@ -120,7 +119,7 @@ export let fileOpenToReadPlain = 8 as Word
 
 // lowerFileOpen is the family of the rows lower=FileOpen: the call of the one entry of every open, given the way its row
 // opens the file after the path.
-function lowerFileOpen(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList, how Word) returns Reg
+function lowerFileOpen(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList, how Word) returns Reg
 	var words = args.clone()
 	words.push(konst(l, value: how))
 	return rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rtFileOpen, recv: EntryReceiver.absent, args: words, result: EntryResult.entryResultWord, spans: 0, fails: true)
@@ -131,19 +130,19 @@ function isExecutable(mutates l Lowerer, mode Reg) returns Reg
 	return compareWith(l, op: CmpOp.cmpEq, a: mode, value: ast.filePermissionExecutable as Word, unsigned: false)
 end 'isExecutable'
 
-function lowerFileWriteText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+function lowerFileWriteText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList) returns Reg
 	let path = argAt(args, index: 0)
 	let executable = isExecutable(l, mode: argAt(args, index: 2))
-	return failing(l, p: p, ms: ms, c: c, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsWriteTextMode, args: argsOf3(path, b: argAt(args, index: 1), c: executable))
+	return failing(l, p: p, ms: ms, c: c, dst: LoweredValue.nothing, symbol: Rt.rtOsWriteTextMode, args: argsOf3(path, b: argAt(args, index: 1), c: executable))
 end 'lowerFileWriteText'
 
-function lowerFileWriteBinary(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+function lowerFileWriteBinary(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList) returns Reg
 	let path = argAt(args, index: 0)
 	let executable = isExecutable(l, mode: argAt(args, index: 2))
 	// The content (argument 1) is given to the span entry as a span: a view's array, start and count, or an array's box, 0 and its count.
 	var spanned = spannedArgs(l, p: p, ms: ms, c: c, args: argsOf2(path, b: argAt(args, index: 1)), reads: spanReads(Rt.rtOsWriteBinaryModeSpan))
 	spanned.push(executable)
-	return failing(l, p: p, ms: ms, c: c, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsWriteBinaryModeSpan, args: spanned)
+	return failing(l, p: p, ms: ms, c: c, dst: LoweredValue.nothing, symbol: Rt.rtOsWriteBinaryModeSpan, args: spanned)
 end 'lowerFileWriteBinary'
 
 // timestampField is the word of a Timestamp at index among its fields (ast.timestampSecondsField, ast.timestampNanosField), read
@@ -172,10 +171,10 @@ end 'requireUnixNanos'
 // lowerFileSetTimes sets the times a file was last read and written by the runtime's entry, each as the seconds and the
 // nanoseconds of its Timestamp. A time that is not a count of nanoseconds in a signed word is refused as failed before the
 // system is asked, so that every system answers alike, whatever it does with a time it is given that it cannot hold.
-function lowerFileSetTimes(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+function lowerFileSetTimes(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList) returns Reg
 	let accessed = argAt(args, index: 1)
 	let modified = argAt(args, index: 2)
-	let refused = failure(l, p: p, ms: ms, errorCase: ast.errorAccessFailed, err: noReg, errDrop: ast.noType, raised: callRaises(p, ms: ms, c: c))
+	let refused = failure(l, p: p, ms: ms, source: FailureSource.literal(ast.errorAccessFailed), errDrop: ast.noType, raised: callRaises(p, ms: ms, c: c))
 	requireUnixNanos(l, p: p, ms: ms, stamp: accessed, fails: refused)
 	requireUnixNanos(l, p: p, ms: ms, stamp: modified, fails: refused)
 	var all = RegList.create(0)
@@ -184,7 +183,7 @@ function lowerFileSetTimes(mutates l Lowerer, p ast.Project, mutates ms ast.Modu
 	all.push(timestampField(l, p: p, ms: ms, stamp: accessed, index: ast.timestampNanosField))
 	all.push(timestampField(l, p: p, ms: ms, stamp: modified, index: ast.timestampSecondsField))
 	all.push(timestampField(l, p: p, ms: ms, stamp: modified, index: ast.timestampNanosField))
-	return failing(l, p: p, ms: ms, c: c, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsSetTimes, args: all)
+	return failing(l, p: p, ms: ms, c: c, dst: LoweredValue.nothing, symbol: Rt.rtOsSetTimes, args: all)
 end 'lowerFileSetTimes'
 
 // fileInfoDirectoryShift, fileInfoReadOnlyShift and fileInfoNotReportedShift are where rt.os.fileStat's attributes word holds
@@ -201,15 +200,17 @@ function attributeFlag(mutates l Lowerer, flags Reg, shift Word) returns Reg
 	return binConst(l, op: BinOp.binAnd, a: shifted, value: 1 as Word, unsigned: true)
 end 'attributeFlag'
 
+function pushField(mutates fields RegList, index Count, value Reg)
+	if fields.count() != index then panic("lower: the fields of a built-in record are out of order")
+	fields.push(value)
+end 'pushField'
+
 // timestampOf is the Timestamp of the words of a time that rt.os.fileStat gave: the whole Unix seconds and the nanoseconds past
 // them, a record held in place, so its value is the address of its two words.
 function timestampOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, seconds Reg, nanos Reg) returns Reg
 	var fields = RegList.create(0)
-	for i in 0 upto table.successor(ast.timestampNanosField) 'fields'
-		fields.push(noReg)
-	end 'fields'
-	try fields.set(ast.timestampSecondsField, value: seconds) otherwise panic("fields: index out of range")
-	try fields.set(ast.timestampNanosField, value: nanos) otherwise panic("fields: index out of range")
+	pushField(fields, index: ast.timestampSecondsField, value: seconds)
+	pushField(fields, index: ast.timestampNanosField, value: nanos)
 	return builtinRecord(l, p: p, ms: ms, t: p.builtins.timestampTy, values: fields)
 end 'timestampOf'
 
@@ -251,8 +252,7 @@ end 'storeBoxed'
 
 // lowerFileInfo makes the FileInfo of what the entry stored and returned: each time as a Timestamp of its seconds and
 // nanoseconds, the size as it is, and each flag as its bit of the attributes word.
-function lowerFileInfo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let site = siteOf(l, p: p, node: c.node)
+function lowerFileInfo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList) returns Reg
 	let size = l.b.f.newSlot(IrKind.kindScalar)
 	let createdSeconds = l.b.f.newSlot(IrKind.kindScalar)
 	let createdNanos = l.b.f.newSlot(IrKind.kindScalar)
@@ -270,7 +270,7 @@ function lowerFileInfo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	all.push(slotAddr(l, slot: accessedNanos))
 	all.push(slotAddr(l, slot: modifiedNanos))
 	all.push(slotAddr(l, slot: attributes))
-	let modifiedSeconds = failing(l, p: p, ms: ms, c: c, site: site, dst: dst, symbol: Rt.rtOsFileStat, args: all)
+	let modifiedSeconds = failing(l, p: p, ms: ms, c: c, dst: LoweredValue.value(dst), symbol: Rt.rtOsFileStat, args: all)
 	let flags = load(l, slot: attributes)
 	let isDirectory = attributeFlag(l, flags: flags, shift: fileInfoDirectoryShift)
 	let isReadOnly = attributeFlag(l, flags: flags, shift: fileInfoReadOnlyShift)
@@ -284,20 +284,17 @@ function lowerFileInfo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let modified = timestampOf(l, p: p, ms: ms, seconds: modifiedSeconds, nanos: modifiedPast)
 	let accessed = timestampOf(l, p: p, ms: ms, seconds: accessedWhole, nanos: accessedPast)
 	var fields = RegList.create(0)
-	for i in 0 upto table.successor(ast.fileInfoIsReadOnlyField) 'fields'
-		fields.push(noReg)
-	end 'fields'
-	try fields.set(ast.fileInfoSizeField, value: sizeWord) otherwise panic("fields: index out of range")
-	try fields.set(ast.fileInfoModifiedTimeField, value: modified) otherwise panic("fields: index out of range")
-	try fields.set(ast.fileInfoCreatedTimeField, value: created) otherwise panic("fields: index out of range")
-	try fields.set(ast.fileInfoAccessedTimeField, value: accessed) otherwise panic("fields: index out of range")
-	try fields.set(ast.fileInfoIsDirectoryField, value: isDirectory) otherwise panic("fields: index out of range")
-	try fields.set(ast.fileInfoIsReadOnlyField, value: isReadOnly) otherwise panic("fields: index out of range")
+	pushField(fields, index: ast.fileInfoSizeField, value: sizeWord)
+	pushField(fields, index: ast.fileInfoModifiedTimeField, value: modified)
+	pushField(fields, index: ast.fileInfoCreatedTimeField, value: created)
+	pushField(fields, index: ast.fileInfoAccessedTimeField, value: accessed)
+	pushField(fields, index: ast.fileInfoIsDirectoryField, value: isDirectory)
+	pushField(fields, index: ast.fileInfoIsReadOnlyField, value: isReadOnly)
 	return builtinRecord(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node), values: fields)
 end 'lowerFileInfo'
 
 // lowerSchedulerMaxActiveWorkers is the count of the threads that run green threads, which Scheduler.counters() reads too.
-function lowerSchedulerMaxActiveWorkers(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+function lowerSchedulerMaxActiveWorkers(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, args RegList) returns Reg
 	return schedCount(l, p: p, site: siteOf(l, p: p, node: c.node), code: schedCounterMaxActiveWorkers)
 end 'lowerSchedulerMaxActiveWorkers'
 
@@ -308,19 +305,19 @@ function schedCount(mutates l Lowerer, p ast.Project, site diag.Site, code Count
 end 'schedCount'
 
 // lowerSchedulerIdleProcessorCount is the count of the processors on the idle list, which Scheduler.counters() reads too.
-function lowerSchedulerIdleProcessorCount(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+function lowerSchedulerIdleProcessorCount(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, args RegList) returns Reg
 	return schedCount(l, p: p, site: siteOf(l, p: p, node: c.node), code: schedCounterIdleProcessors)
 end 'lowerSchedulerIdleProcessorCount'
 
 // lowerSchedulerGtRecordsCarved is the count of the green-thread records the scheduler has carved, which Scheduler.counters()
 // reads too.
-function lowerSchedulerGtRecordsCarved(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+function lowerSchedulerGtRecordsCarved(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, args RegList) returns Reg
 	return schedCount(l, p: p, site: siteOf(l, p: p, node: c.node), code: schedCounterThreadRecordsCarved)
 end 'lowerSchedulerGtRecordsCarved'
 
 // lowerSchedulerCounters makes the SchedulerCounters of a read of each count, field by field, as maxon's counters() makes
 // it of its fourteen reads.
-function lowerSchedulerCounters(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+function lowerSchedulerCounters(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList) returns Reg
 	let site = siteOf(l, p: p, node: c.node)
 	var fields = RegList.create(0)
 	for field in 0 upto table.successor(ast.schedulerCountersGlobalPushesField) 'fields'

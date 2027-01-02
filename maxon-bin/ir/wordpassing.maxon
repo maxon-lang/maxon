@@ -265,29 +265,30 @@ function elementForm(p ast.Project, ms ast.ModuleState, tuple ast.TypeID, index 
 	return formOfKind(IrKind.kindScalar, what: elementHolds(p.builtins, tt: ms.types, reads: p.types, tuple: tuple, index: index))
 end 'elementForm'
 
-// takeElements takes, right behind the call just emitted, whose result is first, the count elements of the type tuple it returns in
-// registers, and gives them all; none where count is 0.
-function takeElements(mutates l Lowerer, p ast.Project, ms ast.ModuleState, tuple ast.TypeID, first Reg, count Count) returns RegList
+// The call's remaining results must be taken immediately after it, even when the caller discards the tuple.
+function takeElements(mutates l Lowerer, p ast.Project, ms ast.ModuleState, tuple ast.TypeID, first LoweredValue, count Count) returns RegList
 	var elements = RegList.create(0)
 	if count == 0 then return elements
-	elements.push(first)
+	let kept = first.hasValue()
+	if kept then elements.push(first.required())
 	for i in 1 upto count 'elements'
 		let element = newFormReg(l, form: elementForm(p, ms: ms, tuple: tuple, index: i))
 		emit(l, i: newTakeElement(element, element: i))
-		elements.push(element)
+		if kept then elements.push(element)
 	end 'elements'
 	return elements
 end 'takeElements'
 
 // placeElements makes area the address of a new frame area that holds elements, those of the type tuple, where there are any and area
 // is a register.
-function placeElements(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, area Reg, tuple ast.TypeID, elements RegList)
-	if area == noReg or elements.count() == 0 then return
+function placeElements(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, area LoweredValue, tuple ast.TypeID, elements RegList)
+	if elements.count() == 0 then return
+	let dst = area.required()
 	let layout = ast.emittedContents(p, tt: ms.types, t: tuple)
-	makeArea(l, area: area, bytes: layout.bytes)
+	makeArea(l, area: dst, bytes: layout.bytes)
 	for i in 0 upto elements.count() 'stores'
 		let place = fieldOf(l, p: p, ms: ms, owner: tuple, index: i)
-		emit(l, i: newStoreField(area, offset: ast.partOffset(ms.types, reads: p.types, layout: layout, index: i), src: argAt(elements, index: i), borrow: false, place: place))
+		emit(l, i: newStoreField(dst, offset: ast.partOffset(ms.types, reads: p.types, layout: layout, index: i), src: argAt(elements, index: i), borrow: false, place: place))
 	end 'stores'
 	l.b.f.passesTupleWords = true
 end 'placeElements'
@@ -544,17 +545,15 @@ end 'holdPlace'
 
 // storedOnce is what the slot holds where one store alone writes it.
 function storedOnce(l Lowerer, slot Count) returns Reg throws Miss
-	var src = noReg
-	var stores = 0 as Count
+	var src = LoweredValue.nothing
 	for k in 0 upto l.b.f.instrs.count() 'stores'
 		let x = l.b.f.instrAt(k)
 		if x.op != Opcode.opStoreSlot or storeSlotSlot(x) != slot then continue 'stores'
-		if stores > 0 then throw Miss.notFound
-		stores = stores + 1
-		src = storeSlotSrc(x)
+		if src.hasValue() then throw Miss.notFound
+		src = LoweredValue.value(storeSlotSrc(x))
 	end 'stores'
-	if stores == 0 then throw Miss.notFound
-	return src
+	if not src.hasValue() then throw Miss.notFound
+	return src.required()
 end 'storedOnce'
 
 function isHeldWord(l Lowerer, binding Count) returns bool

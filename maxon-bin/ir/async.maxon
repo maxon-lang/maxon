@@ -126,8 +126,8 @@ end 'viewBox'
 // goes to the try around the await.
 function visitAwaitExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
 	let outcome = awaitSettled(l, p: p, ms: ms, e: e)
-	if awaitsAddress(l, p: p, ms: ms, at: e) then return lentValueAt(l, p: p, ms: ms, addr: outcome.dst, t: outcome.result)
-	if outcome.lends then return outcome.dst
+	if awaitsAddress(l, p: p, ms: ms, at: e) then return lentValueAt(l, p: p, ms: ms, addr: outcome.dst.required(), t: outcome.result)
+	if outcome.lends then return outcome.dst.required()
 	return awaited(l, p: p, ms: ms, dst: outcome.dst, t: outcome.result)
 end 'visitAwaitExpr'
 
@@ -148,21 +148,19 @@ function awaitSettled(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	popPending(l, n: mark)
 	let outcome = awaitOutcome(l, p: p, ms: ms, at: e, promise: promise, node: operand)
 	settleStart(l, p: p, ms: ms, at: e, promise: operand)
-	if outcome.err != noReg and not p.typingAt(l.mi).sureAwaits.has(e as Count) then continueUnlessThrown(l, p: p, ms: ms, err: outcome.err, t: outcome.errTy, at: e)
+	if outcome.err.canThrow() and not p.typingAt(l.mi).sureAwaits.has(e as Count) then continueUnlessThrown(l, p: p, ms: ms, err: outcome.err.required(), t: outcome.errTy, at: e)
 	return outcome
 end 'awaitSettled'
 
-// AwaitOutcome is what the coroutine of a promise gave once it finished: its value in dst, noReg for a function that
-// returns nothing, and its error in err, noReg for a function that cannot throw. lends is whether the value is a borrowed place
-// (ast.awaitedLend), which nobody who takes it owns.
+// A place borrowed from the coroutine (ast.awaitedLend) has no drop in the caller.
 type AwaitOutcome
-	export var dst as Reg
-	export var err as Reg
+	export var dst as LoweredValue
+	export var err as CallError
 	export var result as ast.TypeID
 	export var errTy as ast.TypeID
 	export var lends as bool
 
-	export static function make(dst Reg, err Reg, result ast.TypeID, errTy ast.TypeID, lends bool) returns AwaitOutcome
+	static function make(consumes dst LoweredValue, consumes err CallError, result ast.TypeID, errTy ast.TypeID, lends bool) returns AwaitOutcome
 		return AwaitOutcome{dst: dst, err: err, result: result, errTy: errTy, lends: lends}
 	end 'make'
 end 'AwaitOutcome'
@@ -175,18 +173,18 @@ function awaitOutcome(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let t = appliedTypeOf(l, p: p, ms: ms, node: node)
 	let result = ast.promiseResult(ms.types, reads: p.types, t: t)
 	let errTy = ast.promiseError(ms.types, reads: p.types, t: t)
-	var dst = noReg
+	var dst = LoweredValue.nothing
 	if result != p.builtins.voidTy 'value'
 		var form = formOf(l, p: p, ms: ms, t: result) if lends else holderForm(l, p: p, ms: ms, t: result)
 		if awaitsAddress(l, p: p, ms: ms, at: at) then form = RegForm.address
-		dst = newFormReg(l, form: form)
+		dst = LoweredValue.value(newFormReg(l, form: form))
 	end 'value'
-	var err = noReg
+	var err = CallError.none
 	var take = Rt.rtAsyncAwait
 	if errTy != ast.noType 'throws'
 		entryVoid(l, p: p, site: site, symbol: Rt.rtAsyncWait, args: argsOf1(promise))
 		let errKind = errorWordKind(l, p: p, ms: ms, t: errTy)
-		err = entry(l, p: p, site: site, symbol: Rt.rtAsyncError, kind: errKind, args: argsOf1(promise))
+		err = CallError.raised(entry(l, p: p, site: site, symbol: Rt.rtAsyncError, kind: errKind, args: argsOf1(promise)))
 		take = Rt.rtAsyncTake
 	end 'throws'
 	emitEntry(l, p: p, site: site, dst: dst, symbol: take, args: argsOf1(promise), routine: ast.noFunc, lends: lends)
@@ -195,9 +193,11 @@ end 'awaitOutcome'
 
 // awaited is the value of an await of a result of the type t: what dst holds, taken out of its box for a value held in
 // place, or nothing for a function that returns nothing.
-function awaited(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, dst Reg, t ast.TypeID) returns Reg
-	if dst == noReg then return konst(l, value: 0 as Word)
-	return unboxed(l, p: p, ms: ms, v: dst, t: t)
+function awaited(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, dst LoweredValue, t ast.TypeID) returns Reg
+	return match dst 'result'
+		nothing gives konst(l, value: 0 as Word)
+		value(v) gives unboxed(l, p: p, ms: ms, v: v, t: t)
+	end 'result'
 end 'awaited'
 
 // lowerPromiseCancel cancels the coroutine of a promise and waits for it, as maxon's cancel of a tied promise does: one that
@@ -208,7 +208,7 @@ function lowerPromiseCancel(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 	entryVoid(l, p: p, site: site, symbol: Rt.rtAsyncCancel, args: argsOf1(recv))
 	let outcome = awaitOutcome(l, p: p, ms: ms, at: c.node, promise: recv, node: c.receiver)
 	settleStart(l, p: p, ms: ms, at: c.node, promise: c.receiver)
-	let owned = not outcome.lends and outcome.dst != noReg and holderOwns(l, p: p, ms: ms, t: outcome.result)
+	let owned = not outcome.lends and outcome.dst.hasValue() and holderOwns(l, p: p, ms: ms, t: outcome.result)
 	let drops = outcomeDrops(l, p: p, ms: ms, owned: owned, resultTy: outcome.result, err: outcome.err, errTy: outcome.errTy)
 	dropOutcome(l, p: p, ms: ms, dst: outcome.dst, err: outcome.err, drops: drops)
 	return konst(l, value: 0 as Word)

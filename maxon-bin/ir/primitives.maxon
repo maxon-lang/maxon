@@ -4,13 +4,13 @@ let dropEmptyMessage = "dropEmpty of a collection that still holds an element"
 // backend has no code for the entry.
 function entry(mutates l Lowerer, p ast.Project, site diag.Site, symbol Rt, kind IrKind, args RegList) returns Reg
 	let d = newFormReg(l, form: resultForm(symbol, kind: kind))
-	emitEntry(l, p: p, site: site, dst: d, symbol: symbol, args: args, routine: ast.noFunc)
+	emitEntry(l, p: p, site: site, dst: LoweredValue.value(d), symbol: symbol, args: args, routine: ast.noFunc)
 	return d
 end 'entry'
 
 // entryVoid calls a runtime entry that returns nothing.
 function entryVoid(mutates l Lowerer, p ast.Project, site diag.Site, symbol Rt, args RegList)
-	emitEntry(l, p: p, site: site, dst: noReg, symbol: symbol, args: args, routine: ast.noFunc)
+	emitEntry(l, p: p, site: site, dst: LoweredValue.nothing, symbol: symbol, args: args, routine: ast.noFunc)
 end 'entryVoid'
 
 // EntryResult is what the call of an intrinsic whose row names its entry gives: 0 or the entry's word.
@@ -22,11 +22,18 @@ end 'EntryResult'
 union EntryReceiver
 	absent
 	supplied(reg Reg)
+
+	function required() returns Reg
+		return match self 'receiver'
+			absent panic("lower: an intrinsic needs a receiver")
+			supplied(reg) gives reg
+		end 'receiver'
+	end 'required'
 end 'EntryReceiver'
 
 // rowEntry is the whole lowering of an intrinsic whose table row names its entry: one call of it with the receiver first
-// where recv is one, then the arguments, those of spans as spans; a row that throws (fails) gives the entry the error word
-// last and fails with its case. The entry's word is held in the kind of the call's type.
+// where recv is one, then the arguments, those of spans as spans. A row that throws gives the entry the address of
+// the error word last and fails with its case. The entry's word is held in the kind of the call's type.
 function rowEntry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, symbol Rt, recv EntryReceiver, args RegList, result EntryResult, spans Count, fails bool) returns Reg
 	var words = RegList.create(0)
 	match recv 'receiver'
@@ -40,20 +47,13 @@ function rowEntry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	if spans != 0 then given = spannedArgs(l, p: p, ms: ms, c: c, args: given, reads: spans)
 	words.append(given)
 	words = recordWords(l, p: p, symbol: symbol, args: words)
-	let site = siteOf(l, p: p, node: c.node)
 	let d = match result 'result'
-		entryResultNone gives noReg
-		entryResultWord gives newFormReg(l, form: resultForm(symbol, kind: kindOf(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node))))
+		entryResultNone gives LoweredValue.nothing
+		entryResultWord gives LoweredValue.value(newFormReg(l, form: resultForm(symbol, kind: kindOf(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node)))))
 	end 'result'
-	if fails 'fails'
-		return failing(l, p: p, ms: ms, c: c, site: site, dst: d, symbol: symbol, args: words)
-	end 'fails' else if d == noReg 'void'
-		entryVoid(l, p: p, site: site, symbol: symbol, args: words)
-		return konst(l, value: 0 as Word)
-	end 'void' else 'plain'
-		emitEntry(l, p: p, site: site, dst: d, symbol: symbol, args: words, routine: ast.noFunc)
-	end 'plain'
-	return d
+	if fails then return failing(l, p: p, ms: ms, c: c, dst: d, symbol: symbol, args: words)
+	emitEntry(l, p: p, site: siteOf(l, p: p, node: c.node), dst: d, symbol: symbol, args: words, routine: ast.noFunc)
+	return d.expression(l)
 end 'rowEntry'
 
 // recordWords are the arguments args of a built-in's call of an entry, with the address that each is where the library keeps that of a record of
@@ -85,7 +85,7 @@ end 'elementEntry'
 // is wrong. A checked entry tests the index itself, so a build that counts bounds tests counts it here.
 function accessEntry(mutates l Lowerer, p ast.Project, site diag.Site, symbol Rt, kind IrKind, args RegList, checked bool) returns Reg
 	let d = newFormReg(l, form: resultForm(symbol, kind: kind))
-	emitAccess(l, p: p, site: site, dst: d, symbol: symbol, args: args, checked: checked)
+	emitAccess(l, p: p, site: site, dst: LoweredValue.value(d), symbol: symbol, args: args, checked: checked)
 	return d
 end 'accessEntry'
 
@@ -182,16 +182,15 @@ export function provenAccessOf(x Instr) returns ProvenAccess
 	return try provenAccess(symbol) otherwise panic("ir: a proven call of {rtText(symbol)}, an entry with no proven requirement")
 end 'provenAccessOf'
 
-// emitAccess is accessEntry's call, with its result in dst, or noReg for an entry that writes and gives nothing.
-function emitAccess(mutates l Lowerer, p ast.Project, site diag.Site, dst Reg, symbol Rt, args RegList, checked bool)
+function emitAccess(mutates l Lowerer, p ast.Project, site diag.Site, dst LoweredValue, symbol Rt, args RegList, checked bool)
 	if checked then countBoundsTest(l, p: p)
 	noteEntry(l, site: site, symbol: symbol)
-	let instr = runtimeCall(l, dst: dst, symbol: symbol, args: args, routine: ast.noFunc, proven: not checked)
+	let instr = runtimeCall(l, dst: dst.operand(), symbol: symbol, args: args, routine: ast.noFunc, proven: not checked)
 	if checked then takeFailure(l, call: instr)
 	emit(l, i: instr)
 end 'emitAccess'
 
-function emitEntry(mutates l Lowerer, p ast.Project, site diag.Site, dst Reg, symbol Rt, args RegList, routine ast.FuncID, lends bool = false)
+function emitEntry(mutates l Lowerer, p ast.Project, site diag.Site, dst LoweredValue, symbol Rt, args RegList, routine ast.FuncID, lends bool = false)
 	noteEntry(l, site: site, symbol: symbol)
 	emitCallRuntime(l, dst: dst, symbol: symbol, args: args, routine: routine, lends: lends)
 end 'emitEntry'
@@ -229,7 +228,7 @@ end 'requireOrTrap'
 // panicWith ends the block being lowered with a panic that says message.
 function panicWith(mutates l Lowerer, message String)
 	let text = strReg(l, value: message)
-	emitCallRuntime(l, dst: noReg, symbol: Rt.rtPanic, args: argsOf1(text), routine: ast.noFunc)
+	emitCallRuntime(l, dst: LoweredValue.nothing, symbol: Rt.rtPanic, args: argsOf1(text), routine: ast.noFunc)
 	seal(l, t: newTrap())
 end 'panicWith'
 
@@ -261,7 +260,7 @@ end 'tally'
 
 // failUnlessEnd fails with the case errorCase of the error the operation throws, and goes on in the block ok.
 function failUnlessEnd(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, errorCase Count, ok BlockID, raised Raised)
-	let stub = failure(l, p: p, ms: ms, errorCase: errorCase, err: noReg, errDrop: ast.noType, raised: raised)
+	let stub = failure(l, p: p, ms: ms, source: FailureSource.literal(errorCase), errDrop: ast.noType, raised: raised)
 	seal(l, t: newJump(stub))
 	l.cur = ok
 end 'failUnlessEnd'
@@ -387,7 +386,7 @@ function lowerMapLiteralAs(mutates l Lowerer, p ast.Project, mutates ms ast.Modu
 		end 'value'
 	end 'parts'
 	let made = newFormReg(l, form: formOfType(p, ms: ms, t: applied))
-	emitCall(l, p: p, ms: ms, dst: made, target: target, args: argsOf2(keys.into.arr, b: values.into.arr), err: noReg)
+	emitCall(l, p: p, ms: ms, dst: LoweredValue.value(made), target: target, args: argsOf2(keys.into.arr, b: values.into.arr), err: CallError.none)
 	popPending(l, n: mark)
 	return made
 end 'lowerMapLiteralAs'
@@ -400,7 +399,7 @@ function visitRangeExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let low = lowerConverted(l, p: p, ms: ms, e: info.orderedAt(0), target: info.paramSpecAt(0).ty)
 	let high = lowerConverted(l, p: p, ms: ms, e: info.orderedAt(1), target: info.paramSpecAt(1).ty)
 	let made = newFormReg(l, form: formOf(l, p: p, ms: ms, t: exprType(p, module: l.module, node: e)))
-	emitCall(l, p: p, ms: ms, dst: made, target: target, args: argsOf2(low, b: high), err: noReg)
+	emitCall(l, p: p, ms: ms, dst: LoweredValue.value(made), target: target, args: argsOf2(low, b: high), err: CallError.none)
 	return made
 end 'visitRangeExpr'
 
@@ -493,19 +492,10 @@ function visitFromExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	return lowerCall(l, p: p, ms: ms, c: c)
 end 'visitFromExpr'
 
-// HeldReceiver is the receiver of a call while its arguments are computed: what the call passes, computed already, or the
-// node of a 'self' that a built-in changes, read after them.
 union HeldReceiver
+	absent
 	read(v Reg)
 	later(node ast.NodeID)
-
-	// computed is what was computed before the arguments, noReg where the receiver is read after them.
-	function computed() returns Reg
-		return match self 'held'
-			read(v) gives v
-			later(_) gives noReg
-		end 'held'
-	end 'computed'
 end 'HeldReceiver'
 
 // holdReceiver holds the receiver of the call c, and is the one place that decides when it is read. A built-in takes the
@@ -513,7 +503,7 @@ end 'HeldReceiver'
 // another box in the place of an empty one. No argument changes the place of any other receiver that is changed (E3186), and
 // a function of the program takes the place itself.
 function holdReceiver(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns HeldReceiver
-	if c.receiver == 0 then return HeldReceiver.read(noReg)
+	if c.receiver == 0 then return HeldReceiver.absent
 	if c.info(p).selfConv == ast.Convention.convMutates and not l.given.isOf(c.node) and runsBuiltin(l, p: p, ms: ms, c: c) and namesSelfByAddress(l, p: p, e: c.receiver) then return HeldReceiver.later(c.receiver)
 	return HeldReceiver.read(receiverOf(l, p: p, ms: ms, c: c))
 end 'holdReceiver'
@@ -530,10 +520,11 @@ function runsBuiltin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 end 'runsBuiltin'
 
 // receiverValue is what the call passes of the receiver held, once its arguments are computed.
-function receiverValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, held HeldReceiver) returns Reg
+function receiverValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, held HeldReceiver) returns EntryReceiver
 	return match held 'held'
-		read(v) gives v
-		later(node) gives lowerRead(l, p: p, ms: ms, e: node)
+		absent gives EntryReceiver.absent
+		read(v) gives EntryReceiver.supplied(v)
+		later(node) gives EntryReceiver.supplied(lowerRead(l, p: p, ms: ms, e: node))
 	end 'held'
 end 'receiverValue'
 
@@ -618,12 +609,12 @@ end 'arrayOfCall'
 
 // lowerArrayCreate is an array of count zero elements. An element with no zero value is refused unless count is 0, so
 // only an array of one with a zero value has slots to fill.
-function lowerArrayCreate(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+function lowerArrayCreate(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList) returns Reg
 	return arrayZeroed(l, p: p, ms: ms, c: c, count: argAt(args, index: 0))
 end 'lowerArrayCreate'
 
 // lowerArrayEmptySlots is a slot array's create(n): n empty slots, all 0, as resize grows an array of a type parameter.
-function lowerArrayEmptySlots(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+function lowerArrayEmptySlots(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList) returns Reg
 	let a = arrayOfCall(l, p: p, ms: ms, c: c)
 	let out = arrayNewWith(l, p: p, ms: ms, box: a, count: argAt(args, index: 0))
 	arrayGrowZero(l, p: p, ms: ms, box: a, arr: out, newLength: argAt(args, index: 0))
@@ -632,7 +623,7 @@ end 'lowerArrayEmptySlots'
 
 // lowerArrayCreateZeroed is create(n, zeroed:) with the literal flag read off the call: n zero elements, or an empty array
 // with room for n.
-function lowerArrayCreateZeroed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+function lowerArrayCreateZeroed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList) returns Reg
 	if ast.boolLitValue(p.moduleAt(l.mi).tree, id: c.info(p).orderedAt(1)) 'zeroed'
 		return arrayZeroed(l, p: p, ms: ms, c: c, count: argAt(args, index: 0))
 	end 'zeroed'
@@ -642,7 +633,7 @@ end 'lowerArrayCreateZeroed'
 
 // lowerManagedMemoryCreate is maxon's buffer of a stated capacity: an empty buffer with room for it, as create(n, zeroed: false)
 // is, once the stated element size is the one the instance's buffer lays an element out in; any other fails invalidAllocation.
-function lowerManagedMemoryCreate(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+function lowerManagedMemoryCreate(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList) returns Reg
 	let a = arrayOfCall(l, p: p, ms: ms, c: c)
 	let stride = bufferStride(p, ms: ms, box: a, targetReads: l.targetReads())
 	let laid = compareWith(l, op: CmpOp.cmpEq, a: argAt(args, index: 1), value: stride, unsigned: true)
@@ -678,18 +669,18 @@ function statedCountOfCall(mutates l Lowerer, p ast.Project, mutates ms ast.Modu
 end 'statedCountOfCall'
 
 // lowerFixedArrayCreate is a fixed array of the count its type states, of zero elements.
-function lowerFixedArrayCreate(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+function lowerFixedArrayCreate(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList) returns Reg
 	let n = statedCountOfCall(l, p: p, ms: ms, c: c)
 	return arrayZeroed(l, p: p, ms: ms, c: c, count: n)
 end 'lowerFixedArrayCreate'
 
 // lowerFixedArrayFilled is a fixed array of the count its type states, of copies of the value.
-function lowerFixedArrayFilled(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+function lowerFixedArrayFilled(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList) returns Reg
 	let n = statedCountOfCall(l, p: p, ms: ms, c: c)
 	return arrayFilled(l, p: p, ms: ms, c: c, count: n, value: argAt(args, index: 0))
 end 'lowerFixedArrayFilled'
 
-function lowerFixedArrayCreateCounted(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+function lowerFixedArrayCreateCounted(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList) returns Reg
 	return arrayZeroed(l, p: p, ms: ms, c: c, count: argAt(args, index: 0))
 end 'lowerFixedArrayCreateCounted'
 
@@ -717,14 +708,14 @@ enum ElementAt
 	elementAtLast
 end 'ElementAt'
 
-// elementIndex is the index of the element at names: argument 0, 0, or one below count, which the caller computes for last
-// alone.
-function elementIndex(mutates l Lowerer, at ElementAt, args RegList, count Reg) returns Reg
-	return match at 'at'
-		elementAtArgument gives argAt(args, index: 0)
-		elementAtFirst gives konst(l, value: 0 as Word)
-		elementAtLast gives binConst(l, op: BinOp.binSub, a: count, value: 1 as Word, unsigned: true)
+function elementIndex(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, at ElementAt, args RegList, box ArrayBox, recv Reg, view bool) returns Reg
+	match at 'at'
+		elementAtArgument then return argAt(args, index: 0)
+		elementAtFirst then return konst(l, value: 0 as Word)
+		elementAtLast then break
 	end 'at'
+	let count = readBoxPart(l, p: p, ms: ms, obj: recv, part: BoxPart.viewCount) if view else arrayLength(l, p: p, ms: ms, box: box, arr: recv)
+	return binConst(l, op: BinOp.binSub, a: count, value: 1 as Word, unsigned: true)
 end 'elementIndex'
 
 // lowerArrayLend is the family of the rows lower=ArrayLend: the element of an array, a fixed array, a slot array or a buffer
@@ -732,10 +723,9 @@ end 'elementIndex'
 // (access proven). The index of last of an empty array wraps above its length, so it fails as well.
 function lowerArrayLend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList, at ElementAt, access Access) returns Reg
 	let a = arrayOfCall(l, p: p, ms: ms, c: c)
-	let count = arrayLength(l, p: p, ms: ms, box: a, arr: recv) if at == ElementAt.elementAtLast else noReg
-	let index = elementIndex(l, at: at, args: args, count: count)
+	let index = elementIndex(l, p: p, ms: ms, at: at, args: args, box: a, recv: recv, view: false)
 	let lent = provenLendAt(l, p: p, ms: ms, c: c, box: a, arr: recv, index: index) if access == Access.accessProven else elementLendAt(l, p: p, ms: ms, c: c, box: a, arr: recv, index: index)
-	l.elementLend = lent
+	l.elementLend = LentValue.held(lent)
 	return lent
 end 'lowerArrayLend'
 
@@ -832,12 +822,12 @@ function lowerFixedArrayRefill(mutates l Lowerer, p ast.Project, mutates ms ast.
 	return konst(l, value: 0 as Word)
 end 'lowerFixedArrayRefill'
 
-function lowerArrayFilled(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+function lowerArrayFilled(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList) returns Reg
 	return arrayFilled(l, p: p, ms: ms, c: c, count: argAt(args, index: 0), value: argAt(args, index: 1))
 end 'lowerArrayFilled'
 
 // lowerArrayFromMemory is the array whose box the buffer it consumes is: the same value under the array's type.
-function lowerArrayFromMemory(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+function lowerArrayFromMemory(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList) returns Reg
 	return argAt(args, index: 0)
 end 'lowerArrayFromMemory'
 
@@ -865,7 +855,7 @@ function lowerArrayPush(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 end 'lowerArrayPush'
 
 // lowerTableCreate is a new table, which holds no element.
-function lowerTableCreate(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+function lowerTableCreate(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList) returns Reg
 	let none = konst(l, value: 0 as Word)
 	return arrayZeroed(l, p: p, ms: ms, c: c, count: none)
 end 'lowerTableCreate'
@@ -1124,7 +1114,7 @@ function lowerArrayRefill(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 end 'lowerArrayRefill'
 
 // lowerSlotKeyFromWord is the slot key whose word is the argument, the same word.
-function lowerSlotKeyFromWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+function lowerSlotKeyFromWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList) returns Reg
 	return argAt(args, index: 0)
 end 'lowerSlotKeyFromWord'
 
@@ -1155,7 +1145,7 @@ end 'dropEmpty'
 // lowerExchange moves the new value into a place and gives the value that was there to the caller, so the place is never
 // dropped and a type without Droppable can be replaced. The place is addressed before the value is computed: what holds it is
 // lent until the swap, so a value that would change it, and so could leave the address stale, is refused (E3186).
-function lowerExchange(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+function lowerExchange(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, args RegList) returns Reg
 	let addr = argAt(args, index: 0)
 	let value = argAt(args, index: 1)
 	let t = exprType(p, module: l.module, node: c.node)

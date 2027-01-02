@@ -80,7 +80,7 @@ function storedCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let target = checkedCallee(l, p: p, ms: ms, target: stub)
 	let t = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).retTy
 	let v = newFormReg(l, form: formOfType(p, ms: ms, t: t))
-	emitCall(l, p: p, ms: ms, dst: v, target: target, args: RegList.create(0), err: noReg)
+	emitCall(l, p: p, ms: ms, dst: LoweredValue.value(v), target: target, args: RegList.create(0), err: CallError.none)
 	return v
 end 'storedCall'
 
@@ -148,7 +148,7 @@ function exprValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		if boxes then return lowerBoxed(l, p: p, ms: ms, e: e, v: c, ty: ty, iface: iface)
 		return c
 	end 'constant'
-	if isTransparentTry(l, p: p, e: e) then return lowerThrough(l, p: p, ms: ms, t: e, gives: Covered.coveredValue)
+	if isTransparentTry(l, p: p, e: e) then return lowerThrough(l, p: p, ms: ms, t: e, gives: Covered.coveredValue).required()
 	if isViewExpr(l, p: p, e: e) 'view'
 		return lowerExpr(l, p: p, ms: ms, e: ast.memberExprObj(p.moduleAt(l.mi).tree, id: e))
 	end 'view'
@@ -469,7 +469,7 @@ function fixedArrayLiteral(mutates l Lowerer, p ast.Project, mutates ms ast.Modu
 		refuse(l, site: siteOf(l, p: p, node: e), code: diag.errZeroOutsideElement, message: "'FixedArray.create' cannot publish slots of a type parameter: '{name}' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Instantiate it only with types that admit zero, or hold the elements in an 'Array' and append with 'push(value)'")
 		return arrayNew(l, p: p, ms: ms, box: box)
 	end 'noZero'
-	var count = noReg
+	var count as Reg
 	if ast.statesCount(ms.types, reads: p.types, t: box.ty) 'stated'
 		count = konst(l, value: try ast.statedCount(ms.types, reads: p.types, t: box.ty) as Word otherwise panic("lower: a fixed array's count is a word"))
 	end 'stated' else 'own'
@@ -790,7 +790,7 @@ function visitPanicExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	end 'byParts' else 'whole'
 		let msg = lowerExpr(l, p: p, ms: ms, e: message)
 		let place = strReg(l, value: location)
-		emitCallRuntime(l, dst: noReg, symbol: Rt.rtPanicAt, args: argsOf2(place, b: msg), routine: ast.noFunc)
+		emitCallRuntime(l, dst: LoweredValue.nothing, symbol: Rt.rtPanicAt, args: argsOf2(place, b: msg), routine: ast.noFunc)
 	end 'whole'
 	seal(l, t: newTrap())
 	return konst(l, value: 0 as Word)
@@ -802,28 +802,35 @@ end 'visitPanicExpr'
 function panicByParts(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, partsRef diag.U32, location String)
 	let parts = literalParts(l, p: p, ms: ms, partsRef: partsRef, from: 0 as Count)
 	let place = strReg(l, value: location)
-	emitCallRuntime(l, dst: noReg, symbol: Rt.rtPanicOpen, args: argsOf1(place), routine: ast.noFunc)
+	emitCallRuntime(l, dst: LoweredValue.nothing, symbol: Rt.rtPanicOpen, args: argsOf1(place), routine: ast.noFunc)
 	for i in 0 upto parts.count() 'parts'
 		let part = parts.get(i)
-		if part.known and part.length == 0 then continue 'parts'
-		match part.owner 'part'
-			textBorrowed or
-			textImmortal then panicWriteText(l, p: p, part: part)
-			textDecimal then panicWriteNumber(l, part: part)
-			textFresh panic("lower: part {i} of the runtime's panic at {location} makes a String, which a panic of the runtime's may not")
+		if part.isEmptyLiteral() then continue 'parts'
+		match part 'part'
+			literal(_, _, _) then panicWriteText(l, p: p, part: part)
+			text(_, owner) then panicWriteString(l, p: p, part: part, owner: owner, i: i, location: location)
+			decimal(value, unsigned) then panicWriteNumber(l, value: value, unsigned: unsigned)
 		end 'part'
 	end 'parts'
-	emitCallRuntime(l, dst: noReg, symbol: Rt.rtPanicClose, args: RegList.create(0), routine: ast.noFunc)
+	emitCallRuntime(l, dst: LoweredValue.nothing, symbol: Rt.rtPanicClose, args: RegList.create(0), routine: ast.noFunc)
 end 'panicByParts'
+
+function panicWriteString(mutates l Lowerer, p ast.Project, part TextPart, owner TextOwner, i Count, location String)
+	match owner 'owner'
+		textBorrowed or
+		textImmortal then panicWriteText(l, p: p, part: part)
+		textFresh panic("lower: part {i} of the runtime's panic at {location} makes a String, which a panic of the runtime's may not")
+	end 'owner'
+end 'panicWriteString'
 
 function panicWriteText(mutates l Lowerer, p ast.Project, part TextPart)
 	let text = textOf(l, p: p, part: part)
-	emitCallRuntime(l, dst: noReg, symbol: Rt.rtPanicText, args: argsOf1(text), routine: ast.noFunc)
+	emitCallRuntime(l, dst: LoweredValue.nothing, symbol: Rt.rtPanicText, args: argsOf1(text), routine: ast.noFunc)
 end 'panicWriteText'
 
-function panicWriteNumber(mutates l Lowerer, part TextPart)
-	let unsigned = flag(l, on: part.unsigned)
-	emitCallRuntime(l, dst: noReg, symbol: Rt.rtPanicNumber, args: argsOf2(part.value, b: unsigned), routine: ast.noFunc)
+function panicWriteNumber(mutates l Lowerer, value Reg, unsigned bool)
+	let sign = flag(l, on: unsigned)
+	emitCallRuntime(l, dst: LoweredValue.nothing, symbol: Rt.rtPanicNumber, args: argsOf2(value, b: sign), routine: ast.noFunc)
 end 'panicWriteNumber'
 
 function visitNameExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
@@ -985,12 +992,10 @@ function loadOwnField(mutates l Lowerer, d Reg, obj Reg, offset Count, moves boo
 	emit(l, i: newLoadField(d, obj: obj, offset: offset, place: place))
 end 'loadOwnField'
 
-// addressLent is the address that a call gives of the place it lends, and an await of what its call lends, or noReg where e is
-// neither.
-function addressLent(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
+function addressLent(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg throws Miss
 	let k = p.moduleAt(l.mi).tree.kindOf(e)
-	if k == ast.NodeKind.awaitExpr and awaitsAddress(l, p: p, ms: ms, at: e) then return awaitSettled(l, p: p, ms: ms, e: e).dst
-	if k != ast.NodeKind.callExpr or not lendsByAddressAt(l, p: p, ms: ms, node: e) then return noReg
+	if k == ast.NodeKind.awaitExpr and awaitsAddress(l, p: p, ms: ms, at: e) then return awaitSettled(l, p: p, ms: ms, e: e).dst.required()
+	if k != ast.NodeKind.callExpr or not lendsByAddressAt(l, p: p, ms: ms, node: e) then throw Miss.notFound
 	return lowerCall(l, p: p, ms: ms, c: callSite(l, p: p, node: e))
 end 'addressLent'
 
@@ -1035,10 +1040,9 @@ function address(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 		return address(l, p: p, ms: ms, e: ast.rebrandedOperand(p.moduleAt(l.mi).tree, e: e))
 	end 'rebrand'
 	if k == ast.NodeKind.tryExpr and ast.tryFailure(p.moduleAt(l.mi).tree, e: e).transparent(p.moduleAt(l.mi).tree) 'try'
-		return lowerThrough(l, p: p, ms: ms, t: e, gives: Covered.coveredPlace)
+		return lowerThrough(l, p: p, ms: ms, t: e, gives: Covered.coveredPlace).required()
 	end 'try'
-	let lent = addressLent(l, p: p, ms: ms, e: e)
-	if lent != noReg 'lent'
+	if let lent = try addressLent(l, p: p, ms: ms, e: e) 'lent'
 		let lentTy = exprType(p, module: l.module, node: e)
 		if lentInByte(l, p: p, ms: ms, t: lentTy) then return lentBytePlace(l, p: p, ms: ms, at: lent, t: lentTy)
 		return match held(l, p: p, ms: ms, t: lentTy) 'holding'
@@ -1156,7 +1160,7 @@ end 'lowerCall'
 // it by address (takesSelfByAddress). A call through a table is given the interface value, whose box is that place.
 function receiverOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns Reg
 	if not receiverByAddress(l, p: p, ms: ms, c: c) then return readSubject(l, p: p, ms: ms, c: c, e: c.receiver)
-	return l.given.subject if l.given.isOf(c.node) else address(l, p: p, ms: ms, e: c.receiver)
+	return l.given.subject.required() if l.given.isOf(c.node) else address(l, p: p, ms: ms, e: c.receiver)
 end 'receiverOf'
 
 // receiverByAddress is whether the method call c passes its receiver's place.
@@ -1172,7 +1176,7 @@ end 'receiverByAddress'
 // readSubject is lowerRead of e, the receiver of the call c or the function value it calls, which a start body holds already
 // (Lowerer.given).
 function readSubject(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, e ast.NodeID) returns Reg
-	return l.given.subject if l.given.isOf(c.node) else lowerRead(l, p: p, ms: ms, e: e)
+	return l.given.subject.required() if l.given.isOf(c.node) else lowerRead(l, p: p, ms: ms, e: e)
 end 'readSubject'
 
 // lowerOperatorCall lowers a comparison that the check made a call of 'equals' or 'compare' on the left operand, lowered to
@@ -1215,7 +1219,7 @@ end 'operatorCallResult'
 function lentRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, result Reg, t ast.TypeID) returns Reg
 	if not lendsByAddressAt(l, p: p, ms: ms, node: c.node) then return result
 	let value = lentValueAt(l, p: p, ms: ms, addr: result, t: t)
-	if result == l.elementLend then l.elementLend = value
+	if l.elementLend.holds(result) then l.elementLend = LentValue.held(value)
 	return value
 end 'lentRead'
 
@@ -1238,7 +1242,6 @@ end 'lowerBuiltinWitness'
 // callOn lowers the call c on the receiver held (holdReceiver). mark and places are the pending drops and the write-backs
 // from before the receiver was held.
 function callOn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, receiver HeldReceiver, mark Count, places Count) returns Reg
-	let recv = receiver.computed()
 	let node = c.node
 	let kind = c.info(p).kind
 	let iface = witnessInterface(p, ms: ms, module: l.module, receiver: c.receiver, info: c.info(p), bindParams: l.bindParams, bindArgs: l.bindArgs)
@@ -1248,7 +1251,11 @@ function callOn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c 
 		return lowerBuiltinWitness(l, p: p, ms: ms, c: c, target: target, receiver: receiver, mark: mark, places: places)
 	end 'builtin'
 	let base = l.args.count()
-	if recv != noReg then pushArg(l, v: recv)
+	match receiver 'receiver'
+		absent then break
+		read(v) then pushArg(l, v: v)
+		later(_) panic("lower: a compiled method has a deferred receiver")
+	end 'receiver'
 	pushCountAndArgs(l, p: p, ms: ms, c: c, target: target)
 	// The method a bound call runs may give the address of the place it lends where the requirement, and so the call, gives
 	// the value there.
@@ -1256,12 +1263,7 @@ function callOn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c 
 	if kind == ast.CallKind.callBound and target != ast.noFunc and not lendsByAddressAt(l, p: p, ms: ms, node: node) 'bound'
 		loads = lendsByAddressIn(p, ms: ms, f: target)
 	end 'bound'
-	var dst as Reg
-	if loads 'address'
-		dst = newAddress(l)
-	end 'address' else 'result'
-		dst = callResult(l, p: p, ms: ms, node: node)
-	end 'result'
+	let dst = LoweredValue.value(newAddress(l)) if loads else callResult(l, p: p, ms: ms, node: node)
 	if iface != ast.noType 'witness'
 		noteWitnessed(l, ms: ms, node: node)
 	end 'witness' else 'direct'
@@ -1279,21 +1281,19 @@ function callOn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c 
 	if iface != ast.noType then markAddressed(l, p: p, ms: ms, c: c)
 	// What the callee wrote to an element before it failed stays written, as it would through the element's own address.
 	writeBack(l, p: p, ms: ms, mark: places)
-	if err != noReg 'throwing'
+	if err.canThrow() 'throwing'
 		// The callee has the arguments now, and drops them itself when it fails.
 		popPending(l, n: mark)
-		continueUnlessThrown(l, p: p, ms: ms, err: err, t: errTy, at: c.node)
+		continueUnlessThrown(l, p: p, ms: ms, err: err.required(), t: errTy, at: c.node)
 	end 'throwing'
 	popArgs(l, n: base)
-	if loads then return lentValueAt(l, p: p, ms: ms, addr: dst, t: exprType(p, module: l.module, node: node))
-	if dst == noReg then return konst(l, value: 0 as Word)
-	return dst
+	if loads then return lentValueAt(l, p: p, ms: ms, addr: dst.required(), t: exprType(p, module: l.module, node: node))
+	return dst.expression(l)
 end 'callOn'
 
 // emitCallOf emits the call that a call site makes with args, the receiver first: of the function target, or through the
-// table of the interface value that is the receiver, when iface is its interface; err is noReg for a call that cannot
-// fail.
-function emitCallOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, iface ast.TypeID, dst Reg, target ast.FuncID, args RegList, err Reg)
+// table of the interface value that is the receiver, when iface is its interface.
+function emitCallOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, iface ast.TypeID, dst LoweredValue, target ast.FuncID, args RegList, err CallError)
 	if iface != ast.noType 'witness'
 		let slot = ast.requirementSlot(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, iface: iface, sig: c.info(p).method)
 		var rest = RegList.create(0)
@@ -1306,7 +1306,7 @@ function emitCallOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		let area = pushWitnessArea(l, p: p, ms: ms, args: rest, result: conv, t: result)
 		let sig = requirementSignature(l, p: p, ms: ms, params: c.info(p).paramSpecs, conv: conv, result: result, byAddress: lendsByAddressAt(l, p: p, ms: ms, node: c.node))
 		let owns = requirementOwnership(l, p: p, ms: ms, info: c.info(p))
-		let instr = l.b.callWitness(dst, conv: receiverConv(c.info(p).selfConv), slot: slot, recv: argAt(args, index: 0), args: rest, err: err, sig: sig, owns: owns, lends: lends)
+		let instr = l.b.callWitness(dst.operand(), conv: receiverConv(c.info(p).selfConv), slot: slot, recv: argAt(args, index: 0), args: rest, err: err.operand(), sig: sig, owns: owns, lends: lends)
 		emit(l, i: instr)
 		madeIn(l, v: dst, area: area)
 		return
@@ -1316,12 +1316,12 @@ end 'emitCallOf'
 
 // pushWitnessArea gives the arguments args of a call through a table the frame area that its result, of the type t that is
 // an instance's and given by the convention result, goes to, which the method that meets the requirement takes at the
-// instance the call sees. It is that area, or noReg for none.
-function pushWitnessArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates args RegList, result ast.ResultConv, t ast.TypeID) returns Reg
-	if not ast.takesResultArea(ms.types, reads: p.types, result: result, t: t) then return noReg
+// instance the call sees.
+function pushWitnessArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates args RegList, result ast.ResultConv, t ast.TypeID) returns LoweredValue
+	if not ast.takesResultArea(ms.types, reads: p.types, result: result, t: t) then return LoweredValue.nothing
 	let area = callArea(l, p: p, ms: ms, result: result, t: t, kind: kindOfType(p, ms: ms, t: t))
 	args.push(area)
-	return area
+	return LoweredValue.value(area)
 end 'pushWitnessArea'
 
 // requirementSignature is the signature of a call through the table of an interface value, by the requirement as the call sees it, which the
@@ -1386,8 +1386,7 @@ function visitCallExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let c = callSite(l, p: p, node: node)
 	let kind = c.info(p).kind
 	if kind == ast.CallKind.callPrint or kind == ast.CallKind.callPrintError 'print'
-		let given = givenArgument(l, p: p, ms: ms, c: c, index: 0)
-		let text = lowerExpr(l, p: p, ms: ms, e: c.info(p).orderedAt(0)) if given == noReg else given
+		let text = try givenArgument(l, p: p, ms: ms, c: c, index: 0) otherwise lowerExpr(l, p: p, ms: ms, e: c.info(p).orderedAt(0))
 		emitWrite(l, stream: standardOutputStream if kind == ast.CallKind.callPrint else standardErrorStream, text: text)
 		return konst(l, value: 0 as Word)
 	end 'print'
@@ -1418,11 +1417,10 @@ function visitCallExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		markAddressed(l, p: p, ms: ms, c: c)
 		popArgs(l, n: base)
 		writeBack(l, p: p, ms: ms, mark: places)
-		if dst == noReg then return konst(l, value: 0 as Word)
-		return dst
+		return dst.expression(l)
 	end 'value'
 	if kind == ast.CallKind.callCopy 'copy'
-		let v = l.given.subject if l.given.isOf(node) else lowerExpr(l, p: p, ms: ms, e: c.receiver)
+		let v = l.given.subject.required() if l.given.isOf(node) else lowerExpr(l, p: p, ms: ms, e: c.receiver)
 		return copyValue(l, p: p, ms: ms, site: siteOf(l, p: p, node: node), v: v, t: exprType(p, module: l.module, node: c.receiver))
 	end 'copy'
 	if kind == ast.CallKind.callUnionCtor 'ctor'
@@ -1436,10 +1434,10 @@ function visitCallExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 end 'visitCallExpr'
 
 // emitValueCall calls the function value target of the type t with args, the area of a result that has one among them.
-function emitValueCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, dst Reg, target Reg, t ast.TypeID, args RegList)
+function emitValueCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, dst LoweredValue, target Reg, t ast.TypeID, args RegList)
 	let sig = valueSignature(p, ms: ms, t: t, wide: l.b.f.wideArgs)
 	let owns = valueOwnership(p, ms: ms, t: t, wide: l.b.f.wideArgs)
-	let instr = l.b.callValueInstr(dst, target: target, args: args, sig: sig, owns: owns)
+	let instr = l.b.callValueInstr(dst.operand(), target: target, args: args, sig: sig, owns: owns)
 	emit(l, i: instr)
 end 'emitValueCall'
 
@@ -1576,7 +1574,7 @@ end 'callerLineReg'
 // Self's takes first (ast.FuncFacts.takesCount), then pushOrderedArgs.
 function pushCountAndArgs(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, target ast.FuncID)
 	if target != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).facts.takesCount 'count'
-		let count = l.given.count if l.given.isOf(c.node) else countAt(l, p: p, ms: ms, node: c.node)
+		let count = l.given.count.required() if l.given.isOf(c.node) else countAt(l, p: p, ms: ms, node: c.node)
 		pushArg(l, v: count)
 	end 'count'
 	pushOrderedArgs(l, p: p, ms: ms, c: c)
@@ -1641,12 +1639,14 @@ end 'pushOrderedArgs'
 // source writes them (ast.evaluationOrder), but for those that a start body holds already (Lowerer.given). No other code computes
 // the arguments of a call that may take several.
 function orderedArgs(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, taker ArgumentTaker) returns RegList
-	var computed = RegList.filled(c.info(p).ordered.count(), value: noReg)
+	// A static label stays in the source. Only the arguments after it have registers.
+	let label = taker.formAt(0) == OperandForm.text
+	let count = c.info(p).ordered.count()
+	var computed = RegList.create(table.predecessor(count) if label else count)
 	for i in ast.evaluationOrder(p.moduleAt(l.mi).tree, parts: c.info(p).ordered) 'each'
-		let given = givenArgument(l, p: p, ms: ms, c: c, index: i)
-		var v = given
-		if v == noReg then v = builtinArgument(l, p: p, ms: ms, c: c, index: i, form: taker.formAt(i), ownsWords: taker.keepsWords()) if taker.isBuiltIn() else functionArgument(l, p: p, ms: ms, c: c, index: i)
-		table.setItemAt(computed, at: i, value: v)
+		if label and i == 0 then continue 'each'
+		let v = try givenArgument(l, p: p, ms: ms, c: c, index: i) otherwise (builtinArgument(l, p: p, ms: ms, c: c, index: i, form: taker.formAt(i), ownsWords: taker.keepsWords()) if taker.isBuiltIn() else functionArgument(l, p: p, ms: ms, c: c, index: i))
+		table.setItemAt(computed, at: table.predecessor(i) if label else i, value: v)
 	end 'each'
 	return computed
 end 'orderedArgs'
@@ -1662,7 +1662,7 @@ end 'functionArgument'
 
 // builtinArgument is the argument at index of a call of a built-in, taken in the form form (ArgumentTaker).
 function builtinArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count, form OperandForm, ownsWords bool) returns Reg
-	if form == OperandForm.text then return noReg
+	if form == OperandForm.text then panic("lower: a static label has no argument register")
 	if form == OperandForm.place then return address(l, p: p, ms: ms, e: c.info(p).orderedAt(index))
 	if c.info(p).orderedAt(index) == 0 then return konst(l, value: try c.info(p).paramSpecAt(index).defaultCase as Word otherwise panic("ir: a case index is out of range"))
 	if ownsWords and c.info(p).paramSpecAt(index).conv == ast.Convention.convConsumes then return lowerConverted(l, p: p, ms: ms, e: c.info(p).orderedAt(index), target: c.info(p).paramSpecAt(index).ty)
@@ -1707,13 +1707,16 @@ function takesSelfThroughBound(p ast.Project, ms ast.ModuleState, c CallSite, in
 	return selfParam != ast.noType and entry.paramAt(index).ty == selfParam
 end 'takesSelfThroughBound'
 
-// callResult is the register a call gives its value in, or noReg for a call that returns nothing.
-function callResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID) returns Reg
+function callResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID) returns LoweredValue
 	let callTy = exprType(p, module: l.module, node: node)
-	if callTy == p.builtins.voidTy then return noReg
-	if lendsByAddressAt(l, p: p, ms: ms, node: node) then return newAddress(l)
-	return newFormReg(l, form: formOf(l, p: p, ms: ms, t: callTy))
+	if callTy != p.builtins.voidTy and lendsByAddressAt(l, p: p, ms: ms, node: node) then return LoweredValue.value(newAddress(l))
+	return newCallResult(l, p: p, ms: ms, t: callTy)
 end 'callResult'
+
+function newCallResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns LoweredValue
+	if t == p.builtins.voidTy then return LoweredValue.nothing
+	return LoweredValue.value(newFormReg(l, form: formOf(l, p: p, ms: ms, t: t)))
+end 'newCallResult'
 
 // lendsByAddressAt is whether the call at node is given the address of the place it lends (ast.lendsByAddress), the
 // place's word: a read of the value loads it, and a change writes through it. It is the form the call gives: through a
@@ -1748,7 +1751,7 @@ function record(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t 
 	let count = values.count()
 	let applied = applyType(l, p: p, ms: ms, t: t)
 	var caseIndex = 0 as Count
-	var box = noReg
+	var box as Reg
 	if tagged 'union'
 		caseIndex = try tag as Count otherwise panic("ir: a case index is out of range")
 		if not ast.heldAsBox(ms.types, reads: p.types, t: applied) 'word'
@@ -2343,7 +2346,7 @@ function lowerCaseList(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let room = konst(l, value: names.count() as Word)
 	let list = arrayNewWith(l, p: p, ms: ms, box: box, count: room)
 	for i in 0 upto names.count() 'each'
-		var v = noReg
+		var v as Reg
 		if member.kind == ast.MemberKind.memberAllCases 'cases'
 			v = konst(l, value: i as Word)
 		end 'cases' else 'caseNames'
@@ -2576,9 +2579,11 @@ function visitStrLit(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	let partsRef = ast.strLitPartsRef(p.moduleAt(l.mi).tree, id: e)
 	if p.moduleAt(l.mi).tree.strIsPlain(partsRef) then return strReg(l, value: plainText(l, p: p, e: e))
 	let parts = literalParts(l, p: p, ms: ms, partsRef: partsRef, from: 0 as Count)
-	if parts.count() == 1 and parts.get(0).owner == TextOwner.textBorrowed 'single'
-		let string = p.builtins.stringTy
-		return copyValue(l, p: p, ms: ms, site: siteOf(l, p: p, node: e), v: parts.get(0).value, t: string)
+	if parts.count() == 1 'single'
+		if let value = try parts.get(0).textOwnedBy(TextOwner.textBorrowed) 'borrowed'
+			let string = p.builtins.stringTy
+			return copyValue(l, p: p, ms: ms, site: siteOf(l, p: p, node: e), v: value, t: string)
+		end 'borrowed'
 	end 'single'
 	return joinParts(l, p: p, ms: ms, parts: parts)
 end 'visitStrLit'
@@ -2604,7 +2609,9 @@ function textParts(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 			continue 'parts'
 		end 'nested'
 		let part = strPart(l, p: p, ms: ms, partsRef: partsRef, index: i)
-		if part.owner == TextOwner.textFresh then l.pending.push(PendingDrop.ofReg(part.value, ty: p.builtins.stringTy))
+		if let fresh = try part.textOwnedBy(TextOwner.textFresh) 'fresh'
+			l.pending.push(PendingDrop.ofReg(fresh, ty: p.builtins.stringTy))
+		end 'fresh'
 		parts.push(part)
 	end 'parts'
 end 'textParts'
@@ -2628,8 +2635,8 @@ function strPart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, p
 	let spec = ast.partFormatSpec(p.moduleAt(l.mi).tree, partsRef: partsRef, index: index)
 	if hooked and not hookIsLibrarys(l, p: p, ms: ms, e: e, t: t) then return hookText(l, p: p, ms: ms, e: e, v: v, places: places, format: p.moduleAt(l.mi).tree.strPartFormat(partsRef, index: index).clone())
 	if ast.textPartBorrows(p.builtins, tt: ms.types, reads: p.types, t: t, spec: spec) 'borrowed'
-		if ast.isImmortal(p, ms: ms, typing: p.typingAt(l.mi), tree: p.moduleAt(l.mi).tree, e: e, inStored: l.inStored) then return TextPart.make(v, owner: TextOwner.textImmortal)
-		return TextPart.make(v, owner: TextOwner.textBorrowed)
+		if ast.isImmortal(p, ms: ms, typing: p.typingAt(l.mi), tree: p.moduleAt(l.mi).tree, e: e, inStored: l.inStored) then return TextPart.text(v, owner: TextOwner.textImmortal)
+		return TextPart.text(v, owner: TextOwner.textBorrowed)
 	end 'borrowed'
 	if t == p.builtins.stringTy then return quotedText(l, v: v, spec: spec, single: false)
 	if t == p.builtins.characterTy then return characterText(l, p: p, ms: ms, v: v, spec: spec)
@@ -2637,7 +2644,7 @@ function strPart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, p
 		var texts = ast.StringList.create(0)
 		texts.push("false")
 		texts.push("true")
-		return TextPart.make(names(l, index: v, names: texts), owner: TextOwner.textImmortal)
+		return TextPart.text(names(l, index: v, names: texts), owner: TextOwner.textImmortal)
 	end 'bool'
 	if ast.isIntType(ms.types, reads: p.types, t: t) 'int'
 		return integerText(l, p: p, v: v, unsigned: ast.isUnsignedInt(ms.types, reads: p.types, t: t), spec: spec)
@@ -2645,11 +2652,11 @@ function strPart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, p
 	if kind.isFloat() then return floatText(l, p: p, ms: ms, v: v, precision: floatPrecisionIn(p, ms: ms, t: t), spec: spec)
 	if p.typingAt(l.mi).rawReads.has(e as Count) then return rawText(l, p: p, ms: ms, t: t, raw: v, spec: spec)
 	if kind == ast.TypeKind.enumTy 'enum'
-		return TextPart.make(names(l, index: v, names: caseNames(p, ms: ms, t: t)), owner: TextOwner.textImmortal)
+		return TextPart.text(names(l, index: v, names: caseNames(p, ms: ms, t: t)), owner: TextOwner.textImmortal)
 	end 'enum'
 	if kind == ast.TypeKind.unionTy 'union'
 		let tag = tagReg(l, p: p, ms: ms, t: t, v: v)
-		return TextPart.make(names(l, index: tag, names: caseNames(p, ms: ms, t: t)), owner: TextOwner.textImmortal)
+		return TextPart.text(names(l, index: tag, names: caseNames(p, ms: ms, t: t)), owner: TextOwner.textImmortal)
 	end 'union'
 	panic("lower: cannot interpolate {ast.typeName(ms.types, reads: p.types, t: exprType(p, module: l.module, node: e))}")
 end 'strPart'
@@ -2671,12 +2678,11 @@ end 'hookIsLibrarys'
 function hookText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, v Reg, places Count, consumes format String) returns TextPart
 	let info = hookInfoAt(p, module: l.module, node: e)
 	let given = newReg(l, kind: IrKind.kindString)
-	var specifier = noReg
-	if hookTakesText(p, ms: ms, info: info) then specifier = strReg(l, value: format)
-	let text = protocolCall(l, p: p, ms: ms, s: e, info: info, recv: v, places: places, text: specifier, dst: given, resultTy: p.builtins.stringTy, exit: l.cur.clone())
+	let specifier = LoweredValue.value(strReg(l, value: format)) if hookTakesText(p, ms: ms, info: info) else LoweredValue.nothing
+	let text = protocolCall(l, p: p, ms: ms, s: e, info: info, recv: v, places: places, text: specifier, dst: LoweredValue.value(given), resultTy: p.builtins.stringTy, exit: l.cur.clone()).required()
 	// What toString() lends the text from outlives the join: the ownership pass holds a place (check.textPartOwn), and a value
 	// made in the part is dropped as the statement ends.
-	return TextPart.make(text, owner: TextOwner.textBorrowed if info.result == ast.ResultConv.resultBorrowed else TextOwner.textFresh)
+	return TextPart.text(text, owner: TextOwner.textBorrowed if info.result == ast.ResultConv.resultBorrowed else TextOwner.textFresh)
 end 'hookText'
 
 // hookTakesText is whether the call an interpolation makes is of a `toString(format)`, which takes the specifier.
@@ -2688,7 +2694,7 @@ end 'hookTakesText'
 // value writes it: the digits of an integer, the shortest spelling of a float, or the string itself.
 function rawText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, raw Reg, spec ast.FormatSpec) returns TextPart
 	let kind = ast.rawKindOf(p, ms: ms, t: t)
-	if kind == ast.RawKind.string then return TextPart.make(raw, owner: TextOwner.textImmortal)
+	if kind == ast.RawKind.string then return TextPart.text(raw, owner: TextOwner.textImmortal)
 	if kind == ast.RawKind.character then return characterText(l, p: p, ms: ms, v: raw, spec: spec)
 	if kind == ast.RawKind.float then return floatText(l, p: p, ms: ms, v: raw, precision: ast.FloatPrecision.double, spec: spec)
 	if kind == ast.RawKind.single then return floatText(l, p: p, ms: ms, v: raw, precision: ast.FloatPrecision.single, spec: spec)
@@ -2726,7 +2732,7 @@ end 'cmpOpOfText'
 // guardOperand goes to the failure errorCase where the operand c is not of the guard's kind, when fails has flag.
 function guardOperand(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c Reg, fails Byte, flag Byte, errorCase Count, kind GuardKind, at ast.NodeID)
 	if not hasFail(fails, flag: flag) then return
-	let fail = failure(l, p: p, ms: ms, errorCase: errorCase, err: noReg, errDrop: ast.noType, raised: Raised.errorOf(p.builtins.arithmeticErrorTy, at: at))
+	let fail = failure(l, p: p, ms: ms, source: FailureSource.literal(errorCase), errDrop: ast.noType, raised: Raised.errorOf(p.builtins.arithmeticErrorTy, at: at))
 	emit(l, i: newGuard(c, kind: kind, bound: 0 as Word, fail: fail))
 end 'guardOperand'
 
@@ -2925,7 +2931,7 @@ end 'neverNegative'
 // noBlock when it always fits.
 function overflowTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fails Byte, at ast.NodeID) returns BlockID
 	if (fails and (ast.failOverflow or ast.failBelow or ast.failAbove)) == 0 then return noBlock
-	return failure(l, p: p, ms: ms, errorCase: ast.errorOverflow, err: noReg, errDrop: ast.noType, raised: Raised.errorOf(p.builtins.arithmeticErrorTy, at: at))
+	return failure(l, p: p, ms: ms, source: FailureSource.literal(ast.errorOverflow), errDrop: ast.noType, raised: Raised.errorOf(p.builtins.arithmeticErrorTy, at: at))
 end 'overflowTo'
 
 function visitUnaryExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg

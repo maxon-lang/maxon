@@ -45,16 +45,18 @@ function callRaises(p ast.Project, ms ast.ModuleState, c CallSite) returns Raise
 	return Raised.errorOf(error, at: c.node)
 end 'callRaises'
 
-// failure is the block an operation goes to when it fails with the error errorCase, or with the error in the register err
-// when that is not noReg: a word plus its bias (errorBias), as a function that throws an enum or a union held as a word
-// gives it, or the box of an error union, whose drop type is then errDrop (noType for a word, see errorDropType). bias is
-// the bias of the error the handler binds. The box is the failure's own, which a handler that names no error drops.
-function failure(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, errorCase Count, err Reg, errDrop ast.TypeID, raised Raised) returns BlockID
-	return failureBiased(l, p: p, ms: ms, errorCase: errorCase, err: err, errDrop: errDrop, bias: 1 as Word, raised: raised)
+union FailureSource
+	literal(index Count)
+	raised(r Reg)
+end 'FailureSource'
+
+// The failure owns the box of a union error, which a handler that names no error drops.
+function failure(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, source FailureSource, errDrop ast.TypeID, raised Raised) returns BlockID
+	return failureBiased(l, p: p, ms: ms, source: source, errDrop: errDrop, bias: 1 as Word, raised: raised)
 end 'failure'
 
 // failureBiased is failure of an error whose word is counted from bias.
-function failureBiased(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, errorCase Count, err Reg, errDrop ast.TypeID, bias Word, raised Raised) returns BlockID
+function failureBiased(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, source FailureSource, errDrop ast.TypeID, bias Word, raised Raised) returns BlockID
 	if l.handlers.count() == 0 'unhandled'
 		panic("lower: an operation of {funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: l.fn)} that can fail is outside every try; the range analysis should have refused it")
 	end 'unhandled'
@@ -65,7 +67,7 @@ function failureBiased(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	l.cur = stub
 	if l.handlerAt(top).ofTest 'test'
 		match raised 'raised'
-			errorOf(thrown, at) then leaveTest(l, p: p, ms: ms, errorCase: errorCase, err: err, errDrop: errDrop, bias: bias, thrown: thrown, at: at)
+			errorOf(thrown, at) then leaveTest(l, p: p, ms: ms, source: source, errDrop: errDrop, bias: bias, thrown: thrown, at: at)
 			droppedByLoop or
 			mergedInHandler panic("lower: a failure that a handler of the body takes reaches the handler of a test")
 		end 'raised'
@@ -74,7 +76,7 @@ function failureBiased(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	end 'test'
 	if l.handlerAt(top).propagates 'propagates'
 		dropPending(l, p: p, ms: ms, first: 0 as Count, past: l.pending.count())
-		let error = errorWord(l, errorCase: errorCase, err: err)
+		let error = errorWord(l, source: source)
 		if target != noBlock 'chunk'
 			// The chunk of a parallel loop gives a word of its error back to the runtime, which keeps the lowest index's.
 			let word = chunkError(l, p: p, ms: ms, error: error, errDrop: errDrop, bias: bias, raised: raised)
@@ -89,6 +91,10 @@ function failureBiased(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		let binding = l.handlerAt(top).binding
 		dropPending(l, p: p, ms: ms, first: pending, past: l.pending.count())
 		if errDrop != ast.noType 'union'
+			let err = match source 'error'
+				literal(_) panic("lower: a literal error has no box to drop")
+				raised(r) gives r
+			end 'error'
 			if binding != noSlot 'unionBinding'
 				let bound = unwrappedError(l, p: p, ms: ms, err: err, errDrop: errDrop)
 				emit(l, i: newStoreSlot(slotIndex(binding), src: bound, borrow: false))
@@ -96,12 +102,10 @@ function failureBiased(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 				emitDrop(l, p: p, ms: ms, d: PendingDrop.ofReg(err, ty: errDrop))
 			end 'unionDropped'
 		end 'union' else if binding != noSlot 'binding'
-			var v = noReg
-			if err == noReg 'literal'
-				v = konst(l, value: try errorCase as Word otherwise panic("ir: an error case is out of range"))
-			end 'literal' else 'register'
-				v = binConst(l, op: BinOp.binSub, a: err, value: bias, unsigned: true)
-			end 'register'
+			let v = match source 'error'
+				literal(index) gives konst(l, value: try index as Word otherwise panic("ir: an error case is out of range"))
+				raised(r) gives binConst(l, op: BinOp.binSub, a: r, value: bias, unsigned: true)
+			end 'error'
 			emit(l, i: newStoreSlot(slotIndex(binding), src: v, borrow: false))
 		end 'binding'
 		leaveThrough(l, p: p, ms: ms, dest: ExitDest.tryJump(target, depth: depth, mark: mark))
@@ -110,18 +114,17 @@ function failureBiased(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	return stub
 end 'failureBiased'
 
-// errorWord is the register of the error of a failure with the case errorCase: err, or where that is noReg the case's word,
-// which is counted from 1.
-function errorWord(mutates l Lowerer, errorCase Count, err Reg) returns Reg
-	if err != noReg then return err
-	return konst(l, value: try table.successor(errorCase) as Word otherwise panic("ir: an error case is out of range"))
+// The error channel reserves zero for success. A literal case there counts from one.
+function errorWord(mutates l Lowerer, source FailureSource) returns Reg
+	return match source 'error'
+		literal(index) gives konst(l, value: try table.successor(index) as Word otherwise panic("ir: an error case is out of range"))
+		raised(r) gives r
+	end 'error'
 end 'errorWord'
 
-// leaveTest ends a test whose body failed at the node at with an error of the type thrown, its case errorCase or the word
-// err as failure takes them, which errDrop drops, as maxon's test does: with the report of its case (testReports).
-function leaveTest(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, errorCase Count, err Reg, errDrop ast.TypeID, bias Word, thrown ast.TypeID, at ast.NodeID)
+function leaveTest(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, source FailureSource, errDrop ast.TypeID, bias Word, thrown ast.TypeID, at ast.NodeID)
 	dropPending(l, p: p, ms: ms, first: 0 as Count, past: l.pending.count())
-	let word = errorWord(l, errorCase: errorCase, err: err)
+	let word = errorWord(l, source: source)
 	let (reports, report) = thrownReport(l, p: p, ms: ms, err: word, errDrop: errDrop, bias: bias, thrown: thrown, at: at)
 	failTest(l, p: p, ms: ms, reports: reports, report: report)
 end 'leaveTest'
@@ -413,7 +416,7 @@ end 'throwValue'
 function thrownFailure(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, err Reg, t ast.TypeID, at ast.NodeID) returns BlockID
 	let applied = applyType(l, p: p, ms: ms, t: t)
 	let errDrop = errorDropType(l, p: p, ms: ms, t: t)
-	return failureBiased(l, p: p, ms: ms, errorCase: 0 as Count, err: err, errDrop: errDrop, bias: errorBias(p, tt: ms.types, t: applied), raised: Raised.errorOf(applied, at: at))
+	return failureBiased(l, p: p, ms: ms, source: FailureSource.raised(err), errDrop: errDrop, bias: errorBias(p, tt: ms.types, t: applied), raised: Raised.errorOf(applied, at: at))
 end 'thrownFailure'
 
 // continueUnlessThrown goes on in a new block where the operation at the node at threw no error into err, and to its
@@ -438,11 +441,33 @@ function errorDropKind(p ast.Project, ms ast.ModuleState, errDrop ast.TypeID) re
 	return kindOfType(p, ms: ms, t: errDrop)
 end 'errorDropKind'
 
-// errorRegOf is the register a call receives the error of its callee in, which throws errTy, or noReg where errTy is noType.
-function errorRegOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, errTy ast.TypeID) returns Reg
-	if errTy == ast.noType then return noReg
+union CallError
+	none
+	raised(r Reg)
+
+	function canThrow() returns bool
+		return match self 'error'
+			none gives false
+			raised(_) gives true
+		end 'error'
+	end 'canThrow'
+
+	function required() returns Reg
+		return match self 'error'
+			none panic("lower: a call that cannot throw has no error register")
+			raised(r) gives r
+		end 'error'
+	end 'required'
+
+	function operand() returns Reg
+		return self.required() if self.canThrow() else noReg
+	end 'operand'
+end 'CallError'
+
+function errorRegOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, errTy ast.TypeID) returns CallError
+	if errTy == ast.noType then return CallError.none
 	let kind = errorWordKind(l, p: p, ms: ms, t: errTy)
-	return newReg(l, kind: kind)
+	return CallError.raised(newReg(l, kind: kind))
 end 'errorRegOf'
 
 // errorDropType is the type that drops the error of the type t, which is noType for an enum: its errors are numbers.
@@ -845,7 +870,7 @@ end 'Covered'
 // return, a break, a continue, a throw, a panic or a handler block that leaves, giving what gives says of the expression
 // the try covers: a place that a throwing method lends to be changed is the try's place, which no failure reaches, since
 // a failure leaves.
-function lowerThrough(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.NodeID, gives Covered) returns Reg
+function lowerThrough(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.NodeID, gives Covered) returns LoweredValue
 	let failure = ast.tryFailure(p.moduleAt(l.mi).tree, e: t)
 	if not failure.handles() 'propagates'
 		let added = enterPropagating(l)
@@ -971,7 +996,7 @@ function appendSliceOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 end 'appendSliceOf'
 
 function appendRun(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, run ElementRun, box ArrayBox, target HeldReceiver)
-	let arr = receiverValue(l, p: p, ms: ms, held: target)
+	let arr = receiverValue(l, p: p, ms: ms, held: target).required()
 	appendSpan(l, p: p, ms: ms, box: box, arr: arr, other: run.source, start: run.start, span: run.count)
 end 'appendRun'
 
@@ -979,12 +1004,12 @@ end 'appendRun'
 function appendTextOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, text ast.NodeID, box ArrayBox, target HeldReceiver)
 	if let literal = try literalOf(l, p: p, e: text) 'parts'
 		let parts = literalParts(l, p: p, ms: ms, partsRef: literal, from: 0 as Count)
-		let into = receiverValue(l, p: p, ms: ms, held: target)
+		let into = receiverValue(l, p: p, ms: ms, held: target).required()
 		appendPartsTo(l, p: p, ms: ms, box: box, arr: into, parts: parts)
 		return
 	end 'parts'
 	let value = readForCall(l, p: p, ms: ms, e: text)
-	let arr = receiverValue(l, p: p, ms: ms, held: target)
+	let arr = receiverValue(l, p: p, ms: ms, held: target).required()
 	arrayAppendText(l, p: p, ms: ms, box: box, arr: arr, text: value)
 end 'appendTextOf'
 
@@ -1031,15 +1056,15 @@ function lowerLeavingHandler(mutates l Lowerer, p ast.Project, mutates ms ast.Mo
 end 'lowerLeavingHandler'
 
 // coveredBy is what gives says of the expression the try t covers.
-function coveredBy(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.NodeID, gives Covered) returns Reg
+function coveredBy(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.NodeID, gives Covered) returns LoweredValue
 	let covered = ast.tryExprE(p.moduleAt(l.mi).tree, id: t)
 	match gives 'gives'
-		coveredValue then return lowerExpr(l, p: p, ms: ms, e: covered)
-		coveredPlace then return address(l, p: p, ms: ms, e: covered)
-		coveredLent then return wordPlace(l, p: p, ms: ms, e: covered)
+		coveredValue then return LoweredValue.value(lowerExpr(l, p: p, ms: ms, e: covered))
+		coveredPlace then return LoweredValue.value(address(l, p: p, ms: ms, e: covered))
+		coveredLent then return LoweredValue.value(wordPlace(l, p: p, ms: ms, e: covered))
 		coveredReturn(s) then lowerLentReturn(l, p: p, ms: ms, s: s, e: covered)
 	end 'gives'
-	return noReg
+	return LoweredValue.nothing
 end 'coveredBy'
 
 // TrySaved is what code that runs after a failure sets aside: the values in flight where the failure happened, how many of

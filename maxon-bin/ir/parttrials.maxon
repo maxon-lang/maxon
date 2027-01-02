@@ -75,25 +75,17 @@ export type PartsTrial
 	static function make(consumes p ast.Project, owner ast.TypeID, consumes parts NarrowParts, boxBytes Count) returns PartsTrial
 		var held = p
 		var fn = BpFn.new(held)
-		_ = fn.block()
-		var trial = PartsTrial{p: held, fn: fn, owner: owner, parts: parts, boxBytes: boxBytes, holder: noReg, copied: noReg, lendee: ast.noFunc, dropped: false, reads: RegList.create(0)}
-		let first = trial.made()
-		let second = trial.made()
-		trial.holder = first
-		trial.copied = second
-		return trial
+		let start = fn.block()
+		let first = Self.made(fn, start: start, owner: owner, boxBytes: boxBytes)
+		let second = Self.made(fn, start: start, owner: owner, boxBytes: boxBytes)
+		return PartsTrial{p: held, fn: fn, owner: owner, parts: parts, boxBytes: boxBytes, holder: first, copied: second, lendee: ast.noFunc, dropped: false, reads: RegList.create(0)}
 	end 'make'
 
-	// made is a new holder.
-	function made(mutates self) returns Reg
-		let r = fn.b.f.newReg(IrKind.kindManaged if boxBytes != 0 else IrKind.kindScalar)
-		if boxBytes != 0 'box'
-			let ty = fn.b.typed(owner)
-			self.emit(newAlloc(r, bytes: boxBytes, ty: ty, drop: 0))
-		end 'box' else 'area'
-			let box = fn.b.f.newFrameBoxes(frameBoxesOf(areaRoom))
-			self.emit(newFrameArea(r, bytes: areaRoom, box: box))
-		end 'area'
+	static function made(mutates fn BpFn, start BlockID, owner ast.TypeID, boxBytes Count) returns Reg
+		if boxBytes != 0 then return fn.allocated(start, bytes: boxBytes, ty: owner)
+		let r = fn.b.f.newReg(IrKind.kindScalar)
+		let made = fn.b.frameArea(r, bytes: areaRoom)
+		fn.b.emit(start, i: made)
 		return r
 	end 'made'
 

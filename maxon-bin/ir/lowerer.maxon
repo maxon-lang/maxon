@@ -98,13 +98,63 @@ end 'OwnerSlot'
 
 typealias OwnerSlotList = Array with OwnerSlot
 
+union LoweredValue
+	nothing
+	value(r Reg)
+
+	function hasValue() returns bool
+		return match self 'result'
+			nothing gives false
+			value(_) gives true
+		end 'result'
+	end 'hasValue'
+
+	function required() returns Reg
+		return match self 'result'
+			nothing panic("lower: a register is required where there is no result")
+			value(r) gives r
+		end 'result'
+	end 'required'
+
+	function holds(v Reg) returns bool
+		return self.hasValue() and self.required() == v
+	end 'holds'
+
+	function operand() returns Reg
+		return self.required() if self.hasValue() else noReg
+	end 'operand'
+
+	function expression(mutates l Lowerer) returns Reg
+		return self.required() if self.hasValue() else konst(l, value: 0 as Word)
+	end 'expression'
+end 'LoweredValue'
+
+union LentValue
+	unsettled
+	held(r Reg)
+
+	function holds(v Reg) returns bool
+		return match self 'lent'
+			unsettled gives false
+			held(r) gives r == v
+		end 'lent'
+	end 'holds'
+end 'LentValue'
+
+union EnteredWord
+	ordinary
+	consumed(address Reg)
+end 'EnteredWord'
+
+typealias EnteredWords = Array with EnteredWord
+
 // PendingDrop is a value to drop when its scope ends: what a slot holds, or a register; or, for a read of a lazy parameter
 // (lazy), the release of what the read made, whatever the caller's argument made there; or (keeps) all that the KeptGroup
 // at slot holds; or (ends) the end of a closure in the frame, whose body slot names.
 type PendingDrop
 	var inSlot as bool
 	var slot as Count
-	var reg as Reg
+	var reg as LoweredValue
 	var ty as ast.TypeID
 	var lazy as bool
 	var shell as bool
@@ -116,38 +166,38 @@ type PendingDrop
 	var emptyRun = 0 as Count
 
 	static function ofSlot(slot Count, ty ast.TypeID) returns PendingDrop
-		return PendingDrop{inSlot: true, slot: slot, reg: noReg, ty: ty, lazy: false, shell: false, keeps: false, leavesCall: false, ends: false}
+		return PendingDrop{inSlot: true, slot: slot, reg: LoweredValue.nothing, ty: ty, lazy: false, shell: false, keeps: false, leavesCall: false, ends: false}
 	end 'ofSlot'
 
 	static function ofReg(reg Reg, ty ast.TypeID) returns PendingDrop
-		return PendingDrop{inSlot: false, slot: 0 as Count, reg: reg, ty: ty, lazy: false, shell: false, keeps: false, leavesCall: false, ends: false}
+		return PendingDrop{inSlot: false, slot: 0 as Count, reg: LoweredValue.value(reg), ty: ty, lazy: false, shell: false, keeps: false, leavesCall: false, ends: false}
 	end 'ofReg'
 
 	// ofShell is the drop of a literal's box while its fields are computed.
 	static function ofShell(reg Reg, ty ast.TypeID) returns PendingDrop
-		return PendingDrop{inSlot: false, slot: 0 as Count, reg: reg, ty: ty, lazy: false, shell: true, keeps: false, leavesCall: false, ends: false}
+		return PendingDrop{inSlot: false, slot: 0 as Count, reg: LoweredValue.value(reg), ty: ty, lazy: false, shell: true, keeps: false, leavesCall: false, ends: false}
 	end 'ofShell'
 
 	// ofLazyRead is the release of the read of the lazy parameter at param.
 	static function ofLazyRead(param Count) returns PendingDrop
-		return PendingDrop{inSlot: false, slot: param, reg: noReg, ty: ast.noType, lazy: true, shell: false, keeps: false, leavesCall: false, ends: false}
+		return PendingDrop{inSlot: false, slot: param, reg: LoweredValue.nothing, ty: ast.noType, lazy: true, shell: false, keeps: false, leavesCall: false, ends: false}
 	end 'ofLazyRead'
 
 	// ofGroup is the drop of what the KeptGroup at group holds.
 	static function ofGroup(group Count) returns PendingDrop
-		return PendingDrop{inSlot: false, slot: group, reg: noReg, ty: ast.noType, lazy: false, shell: false, keeps: true, leavesCall: false, ends: false}
+		return PendingDrop{inSlot: false, slot: group, reg: LoweredValue.nothing, ty: ast.noType, lazy: false, shell: false, keeps: true, leavesCall: false, ends: false}
 	end 'ofGroup'
 
 	// ofForeignCall is the end of a call of C, whose worker's word the slot holds.
 	static function ofForeignCall(slot Count) returns PendingDrop
-		return PendingDrop{inSlot: false, slot: slot, reg: noReg, ty: ast.noType, lazy: false, shell: false, keeps: false, leavesCall: true, ends: false}
+		return PendingDrop{inSlot: false, slot: slot, reg: LoweredValue.nothing, ty: ast.noType, lazy: false, shell: false, keeps: false, leavesCall: true, ends: false}
 	end 'ofForeignCall'
 
 	// ofFramedClosure is the end of the closure in reg, of the type ty, whose box lies in the frame and whose body is the one at body.
 	// Only the scope that lowering the closure pushes it in may make it: the frame box is filled anew by the next run of the
 	// closure's code, so nothing moves it to another scope, a slot or another function (requireOwnScope).
 	static function ofFramedClosure(reg Reg, body Count, ty ast.TypeID) returns PendingDrop
-		return PendingDrop{inSlot: false, slot: body, reg: reg, ty: ty, lazy: false, shell: false, keeps: false, leavesCall: false, ends: true}
+		return PendingDrop{inSlot: false, slot: body, reg: LoweredValue.value(reg), ty: ty, lazy: false, shell: false, keeps: false, leavesCall: false, ends: true}
 	end 'ofFramedClosure'
 
 	// requireOwnScope stops the compile where the drop of a closure in the frame is given to another owner, which what names:
@@ -810,8 +860,7 @@ type Lowerer
 	var scopes as OpenScopes
 	// ownerSlots are the slots that hold the consumes parameters the body names.
 	var ownerSlots as OwnerSlotList
-	// By parameter word, the address that one held in place and consumed came in with, or noReg (enterConsumed).
-	var entered as RegList
+	var entered as EnteredWords
 	// selfOwner is the slot that owns a consumes self, or noSlot.
 	var selfOwner as Index
 	// lentElements is how many elements the tuple has that the function lends, whose frame area is its last parameter, or
@@ -857,10 +906,10 @@ type Lowerer
 	// areaRegs are the registers that are frame areas' addresses, whether or not a local may take the area.
 	var areaRegs as table.IntMap with bool
 	// settledLent is the latest lent value that a local may be bound to where it lies (settleLent).
-	var settledLent as Reg
+	var settledLent as LentValue
 	// elementLend is the latest element that a built-in get, first or last lends, its place or its value, and elementSlots the
 	// slots of the locals that are bound to an element or a payload and given no other value.
-	var elementLend as Reg
+	var elementLend as LentValue
 	var elementSlots as table.IntMap with bool
 	// slotScopes are the block scopes that declare the slots of the locals bound to a borrowed result, by slot, where a
 	// rebinding keeps the values its statement keeps (keepScope) rather than in an inner block.
@@ -932,7 +981,7 @@ type Lowerer
 	// their bounds: the function's own when it is an instance of a generic function, and those of the function around it for
 	// a body inside that one.
 	static function new(consumes instances LoweringSet, consumes bindParams ast.TypeIDList, consumes bindArgs ast.TypeIDList, consumes bindWitnesses ast.WitnessList) returns Lowerer
-		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotLocals: ast.LocalIDList.create(0), slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: OpenScopes.none(), ownerSlots: OwnerSlotList.create(0), entered: RegList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), heldCopies: HeldCopies.create(0), startsOwed: table.IntMap.new(), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, placed: PlacedRuns.none(), slotSizes: PlacedSizes.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), madeAreas: table.IntMap.new(), areaRegs: table.IntMap.new(), slotScopes: table.IntMap.new(), keepScope: KeepScope.outsideBinding, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), lentNames: SlotNames.create(0), resultSize: PlacedSize.none(), lentBytes: 0, captured: ast.GivenBox.none, chunk: ChunkState.none(), given: GivenCall.none(), wipes: WipeList.create(0), words: WordPlan.new(), firstWordSlot: 0 as Count, callWords: WordPlan.new(), elementBox: 0 as Count, retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), errorTables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: TakenExpr.untaken, crossingBoxes: CrossingBoxes.of(ExprRefList.create(0))}
+		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotLocals: ast.LocalIDList.create(0), slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: OpenScopes.none(), ownerSlots: OwnerSlotList.create(0), entered: EnteredWords.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), heldCopies: HeldCopies.create(0), startsOwed: table.IntMap.new(), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, placed: PlacedRuns.none(), slotSizes: PlacedSizes.create(0), slotLent: Array.create(0), settledLent: LentValue.unsettled, elementLend: LentValue.unsettled, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), madeAreas: table.IntMap.new(), areaRegs: table.IntMap.new(), slotScopes: table.IntMap.new(), keepScope: KeepScope.outsideBinding, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), lentNames: SlotNames.create(0), resultSize: PlacedSize.none(), lentBytes: 0, captured: ast.GivenBox.none, chunk: ChunkState.none(), given: GivenCall.none(), wipes: WipeList.create(0), words: WordPlan.new(), firstWordSlot: 0 as Count, callWords: WordPlan.new(), elementBox: 0 as Count, retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), errorTables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: TakenExpr.untaken, crossingBoxes: CrossingBoxes.of(ExprRefList.create(0))}
 	end 'new'
 
 	// targetReads and callRecord are the parts of the module's set that lowering writes.
@@ -1220,7 +1269,7 @@ end 'emit'
 // namesArea is whether v is the address of a frame area that a slot would only name: a scalar, as a FrameArea or a call
 // that was given one gives it. The borrow of a managed register says who drops it, which this is not to decide.
 function namesArea(l Lowerer, v Reg) returns bool
-	if v == noReg or regKind(l, v: v) != IrKind.kindScalar then return false
+	if regKind(l, v: v) != IrKind.kindScalar then return false
 	return l.areaRegs.has(regIndex(v)) or l.madeAreas.has(regIndex(v))
 end 'namesArea'
 
@@ -1306,7 +1355,7 @@ end 'pickWhen'
 // emitWrite writes the String text to the standard stream of the number stream, standardOutputStream or standardErrorStream.
 function emitWrite(mutates l Lowerer, stream Count, text Reg)
 	let number = konst(l, value: try stream as Word otherwise panic("ir: a standard stream's number is out of range"))
-	emitCallRuntime(l, dst: noReg, symbol: Rt.rtWrite, args: argsOf2(number, b: text), routine: ast.noFunc)
+	emitCallRuntime(l, dst: LoweredValue.nothing, symbol: Rt.rtWrite, args: argsOf2(number, b: text), routine: ast.noFunc)
 end 'emitWrite'
 
 // slotHolding is a new scalar slot that holds value.
@@ -1465,7 +1514,7 @@ end 'resultForm'
 // runtime calls a runtime entry of the runtime unit and gives its value.
 function runtime(mutates l Lowerer, symbol Rt, kind IrKind, args RegList) returns Reg
 	let d = newFormReg(l, form: resultForm(symbol, kind: kind))
-	emitCallRuntime(l, dst: d, symbol: symbol, args: args, routine: ast.noFunc)
+	emitCallRuntime(l, dst: LoweredValue.value(d), symbol: symbol, args: args, routine: ast.noFunc)
 	return d
 end 'runtime'
 
@@ -1511,27 +1560,28 @@ function emitStr(mutates l Lowerer, d Reg, consumes text String)
 	emit(l, i: instr)
 end 'emitStr'
 
-// emitCall calls the function target, by the signature of its declaration, which the function's own is; it throws
-// into err unless that is noReg. A function that takes the area of its result (ast.takesResultArea) is given a frame area of
+// A function that takes the area of its result (ast.takesResultArea) is given a frame area of
 // the call's own after the arguments, but one that returns its tuple's elements in registers (WordPlan) is given none: they are
 // taken into an area of the call's own, whose address dst then has. args have the address of the place of each word of a
 // parameter that comes back in a register.
-function emitCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, dst Reg, target ast.FuncID, args RegList, err Reg)
+function emitCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, dst LoweredValue, target ast.FuncID, args RegList, err CallError)
 	let callee = settledTarget(p, ms: ms, target: target)
 	l.callWords.findIn(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee), p: p, tt: ms.types, reads: p.types)
 	let elements = l.callWords.elementCount()
 	let result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).result
 	let retTy = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).retTy
-	var area = noReg
+	var area = LoweredValue.nothing
 	if elements == 0 and ast.takesResultArea(ms.types, reads: p.types, result: result, t: retTy) 'area'
-		area = callArea(l, p: p, ms: ms, result: result, t: retTy, kind: kindOfType(p, ms: ms, t: retTy))
+		area = LoweredValue.value(callArea(l, p: p, ms: ms, result: result, t: retTy, kind: kindOfType(p, ms: ms, t: retTy)))
 	end 'area'
-	if lendsInArea(l, p: p, ms: ms, callee: callee) then settleLent(l, v: dst)
+	if lendsInArea(l, p: p, ms: ms, callee: callee) 'lent'
+		l.settledLent = LentValue.held(dst.required()) if dst.hasValue() else LentValue.unsettled
+	end 'lent'
 	let sig = funcFloats(p, ms: ms, fid: callee, wide: l.b.f.wideArgs)
-	let first = newFormReg(l, form: elementForm(p, ms: ms, tuple: retTy, index: 0)) if elements > 0 and dst != noReg else dst
+	let first = LoweredValue.value(newFormReg(l, form: elementForm(p, ms: ms, tuple: retTy, index: 0))) if elements > 0 and dst.hasValue() else dst.clone()
 	let passed = wordArgs(l, p: p, ms: ms, callee: callee, args: args)
 	let held = holdLent(l, p: p, ms: ms, callee: callee, args: args, passed: passed)
-	let instr = l.b.call(first, target: callee, args: passed, area: area, err: err, sig: sig)
+	let instr = l.b.call(first.operand(), target: callee, args: passed, area: area.operand(), err: err.operand(), sig: sig)
 	emit(l, i: instr)
 	madeIn(l, v: first, area: area)
 	let taken = takeElements(l, p: p, ms: ms, tuple: retTy, first: first, count: elements)
@@ -1548,8 +1598,8 @@ function lendsInArea(l Lowerer, p ast.Project, ms ast.ModuleState, callee ast.Fu
 	return not ast.lendsByAddress(p, typing: p.typingAt(l.mi), module: l.module, ft: ms.funcs, funcReads: p.funcs, f: callee)
 end 'lendsInArea'
 
-function emitCallRuntime(mutates l Lowerer, dst Reg, symbol Rt, args RegList, routine ast.FuncID, lends bool = false)
-	let instr = runtimeCall(l, dst: dst, symbol: symbol, args: args, routine: routine, proven: false, lends: lends)
+function emitCallRuntime(mutates l Lowerer, dst LoweredValue, symbol Rt, args RegList, routine ast.FuncID, lends bool = false)
+	let instr = runtimeCall(l, dst: dst.operand(), symbol: symbol, args: args, routine: routine, proven: false, lends: lends)
 	emit(l, i: instr)
 end 'emitCallRuntime'
 
@@ -1607,7 +1657,7 @@ function emitSettleDrops(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	if not queues then return
 	var unrecorded = ast.TargetReads.none()
 	if entryMissingOn(Rt.rtAsyncDrop, system: p.targetReadBy(unrecorded).system) then return
-	emitCallRuntime(l, dst: noReg, symbol: Rt.rtAsyncSettleDrops, args: RegList.create(0), routine: ast.noFunc)
+	emitCallRuntime(l, dst: LoweredValue.nothing, symbol: Rt.rtAsyncSettleDrops, args: RegList.create(0), routine: ast.noFunc)
 end 'emitSettleDrops'
 
 function emitCopy(mutates l Lowerer, dst Reg, src Reg, ty ast.TypeID)

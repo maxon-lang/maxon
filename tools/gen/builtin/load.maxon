@@ -75,7 +75,7 @@ let primOwners = ["String", "Character", "Word64", "Word32", "Word16"]
 // fromRawValue(raw) of an enum whose cases write raw values or none, and the static fromName(name) of an enum or a union
 // (check/enumlookup.maxon). Having no row to say it, each is given here what its calls wait for.
 function synthesizedIntrinsics() returns Intrinsics
-	return [Intrinsic.synthesized("EnumHash", waits: WaitWord.never), Intrinsic.synthesized("EnumEquals", waits: WaitWord.never), Intrinsic.synthesized("EnumFromRawValue", waits: WaitWord.never), Intrinsic.synthesized("EnumFromName", waits: WaitWord.never)]
+	return [Intrinsic.synthesized("EnumHash", receives: true, waits: WaitWord.never), Intrinsic.synthesized("EnumEquals", receives: true, waits: WaitWord.never), Intrinsic.synthesized("EnumFromRawValue", receives: false, waits: WaitWord.never), Intrinsic.synthesized("EnumFromName", receives: false, waits: WaitWord.never)]
 end 'synthesizedIntrinsics'
 
 typealias IndexOfName = Map with String, Count
@@ -154,20 +154,16 @@ end 'Fn'
 
 typealias Fns = Array with Fn
 
-// EntryCall is how the lowering calls the entry of a row whose call is one call of its entry: whether the call gives a
-// value; whether the receiver goes first; and whether the row throws, which calls the entry with the error word after the
-// others.
 type EntryCall
 	export var hasResult as bool
-	export var receives as bool
 	export var fails as bool
 
 	static function ofRow(r Fn) returns EntryCall
-		return EntryCall{hasResult: r.row.result.isWritten(), receives: r.row.owner.isWritten() and not r.row.isStatic, fails: r.row.thrown.isWritten()}
+		return EntryCall{hasResult: r.row.result.isWritten(), fails: r.row.thrown.isWritten()}
 	end 'ofRow'
 
 	function same(other EntryCall) returns bool
-		return hasResult == other.hasResult and receives == other.receives and fails == other.fails
+		return hasResult == other.hasResult and fails == other.fails
 	end 'same'
 end 'EntryCall'
 
@@ -207,6 +203,7 @@ end 'SharedCheck'
 // consumes its receiver; spans is the span entry its rows name, unwritten where none does; lowering is how a call of
 // it lowers.
 type Intrinsic
+	export var receives as bool
 	export var name as String
 	export var checked as bool
 	export var sharedCheck as SharedCheck
@@ -238,11 +235,11 @@ type Intrinsic
 		// Only a runtimeOnly row says nothing of waiting (checkWaits).
 		var waits = WaitWord.never
 		if said.waits.isWritten() then waits = try WaitWord.fromName(said.waits.held("a waits")) otherwise panic("builtin: a row's waits is no word, which loading refuses")
-		return Intrinsic{name: f.intrinsic.clone(), checked: f.checked, sharedCheck: SharedCheck.of(f), first: f.first.textOr(firstByValue), runtimeOnly: f.runtimeOnly, mayOverlap: f.mayOverlap, needsAvx2: f.needsAvx2, atCall: f.atCall, requirement: said.requirement.textOr(requiresNone), count: count, measure: said.measure.textOr(measureNone), width: width, changesSelf: said.changesSelf, spans: said.spans.clone(), lowering: Lowering.of(first, args: lowerArgs), reaches: f.reaches.clone(), constant: f.constant.clone(), on: f.on.clone(), arch: f.arch.clone(), waits: waits, familyFacts: sortedFacts(f)}
+		return Intrinsic{receives: f.hasReceiver(), name: f.intrinsic.clone(), checked: f.checked, sharedCheck: SharedCheck.of(f), first: f.first.textOr(firstByValue), runtimeOnly: f.runtimeOnly, mayOverlap: f.mayOverlap, needsAvx2: f.needsAvx2, atCall: f.atCall, requirement: said.requirement.textOr(requiresNone), count: count, measure: said.measure.textOr(measureNone), width: width, changesSelf: said.changesSelf, spans: said.spans.clone(), lowering: Lowering.of(first, args: lowerArgs), reaches: f.reaches.clone(), constant: f.constant.clone(), on: f.on.clone(), arch: f.arch.clone(), waits: waits, familyFacts: sortedFacts(f)}
 	end 'ofRows'
 
-	static function synthesized(consumes name String, waits WaitWord) returns Intrinsic
-		return Intrinsic{name: name, checked: false, sharedCheck: SharedCheck.unwritten, first: firstByValue.clone(), runtimeOnly: false, mayOverlap: false, needsAvx2: false, atCall: false, requirement: requiresNone.clone(), count: countKeep.clone(), measure: measureNone.clone(), width: defaultWidth, changesSelf: false, spans: tsv.CellText.unwritten, lowering: Lowering.handler, reaches: tsv.CellText.unwritten, constant: ConstantSaid.unwritten, on: TargetList.unwritten, arch: TargetList.unwritten, waits: waits, familyFacts: StringArray.create(0)}
+	static function synthesized(consumes name String, receives bool, waits WaitWord) returns Intrinsic
+		return Intrinsic{receives: receives, name: name, checked: false, sharedCheck: SharedCheck.unwritten, first: firstByValue.clone(), runtimeOnly: false, mayOverlap: false, needsAvx2: false, atCall: false, requirement: requiresNone.clone(), count: countKeep.clone(), measure: measureNone.clone(), width: defaultWidth, changesSelf: false, spans: tsv.CellText.unwritten, lowering: Lowering.handler, reaches: tsv.CellText.unwritten, constant: ConstantSaid.unwritten, on: TargetList.unwritten, arch: TargetList.unwritten, waits: waits, familyFacts: StringArray.create(0)}
 	end 'synthesized'
 end 'Intrinsic'
 
@@ -256,7 +253,7 @@ function sameLowering(a Fn, b Fn) returns bool
 	let sameEntry = f.entry.sameAs(g.entry) and (not f.entry.isWritten() or EntryCall.ofRow(a).same(EntryCall.ofRow(b)))
 	// A shared check is told the row's type and method, so the rows of its intrinsic are of one method.
 	let sameCheck = f.checked == g.checked and f.checkedBy.sameAs(g.checkedBy) and (not f.checkedBy.isWritten() or (f.owner.sameAs(g.owner) and f.name == g.name))
-	return sameEntry and sameCheck and f.reaches.sameAs(g.reaches) and f.lower.sameAs(g.lower) and sortedFacts(f).joined(separator: wordSeparator) == sortedFacts(g).joined(separator: wordSeparator) and f.first.sameAs(g.first) and f.runtimeOnly == g.runtimeOnly and f.mayOverlap == g.mayOverlap and f.needsAvx2 == g.needsAvx2 and f.atCall == g.atCall and f.on.sameAs(g.on) and f.arch.sameAs(g.arch)
+	return f.hasReceiver() == g.hasReceiver() and sameEntry and sameCheck and f.reaches.sameAs(g.reaches) and f.lower.sameAs(g.lower) and sortedFacts(f).joined(separator: wordSeparator) == sortedFacts(g).joined(separator: wordSeparator) and f.first.sameAs(g.first) and f.runtimeOnly == g.runtimeOnly and f.mayOverlap == g.mayOverlap and f.needsAvx2 == g.needsAvx2 and f.atCall == g.atCall and f.on.sameAs(g.on) and f.arch.sameAs(g.arch)
 end 'sameLowering'
 
 // Said is what the rows of an intrinsic read so far say of its columns, a column unwritten where none of them says it,
@@ -752,9 +749,8 @@ function checkColumns(types Types, f Fn, runtime RuntimeTable) throws FnError
 	try checkColumnValue(key, column: "Requires", value: row.requirement, values: requirements)
 	try checkColumnValue(key, column: "Count", value: row.count, values: countEffects)
 	try checkColumnValue(key, column: "Measure", value: row.measure, values: measures)
-	let hasReceiver = row.owner.isWritten() and not row.isStatic
 	let describesReceiver = row.requirement.isWritten() or row.count.isWritten() or row.measure.isWritten() or row.proven.isWritten() or row.width.isWritten()
-	if describesReceiver and not hasReceiver then throw FnError.receiverColumns(key)
+	if describesReceiver and not row.hasReceiver() then throw FnError.receiverColumns(key)
 	let requirement = row.requirement.textOr(requiresNone)
 	let measure = row.measure.textOr(measureNone)
 	if row.width.isWritten() and (row.width.held("a width") < defaultWidth or requirement != requiresRoom) then throw FnError.width(key)
@@ -809,7 +805,7 @@ function checkFirst(f Fn, key String) throws FnError
 	try checkColumnValue(key, column: firstFact, value: row.first, values: [firstPlace, firstText])
 	let param = try f.params.first() otherwise throw FnError.firstParameter(key.clone(), first: first)
 	let fits = param.conv == mutatesConvention if first == firstPlace else param.conv == letConvention and param.ty.name == stringName
-	if not fits or (row.owner.isWritten() and not row.isStatic) then throw FnError.firstParameter(key.clone(), first: first)
+	if not fits or row.hasReceiver() then throw FnError.firstParameter(key.clone(), first: first)
 end 'checkFirst'
 
 // checkTargetFacts holds the systems and the architectures a row says lower it to those of the target table.
@@ -943,7 +939,7 @@ end 'entryViews'
 function checkEntryCall(f Fn, called RtFunc, views ParamIndices) throws FnError
 	let call = EntryCall.ofRow(f)
 	var given = f.params.count()
-	if call.receives then given = given + 1
+	if f.row.hasReceiver() then given = given + 1
 	if call.fails then given = given + 1
 	for _ in views 'views'
 		given = try given + viewWords - 1 otherwise panic("builtin: a call of more words than a Count")

@@ -10,16 +10,19 @@
 // the call is given lies in or borrows, which crosses after everything else (takeTemporaries). The body never runs for a coroutine that is cancelled
 // before it starts, whose thunk then drops each parameter that the body owns (IrFunction.startBody).
 
-// GivenCall is the call that a start body makes, as the body's parameters hold what it is given: node is the call, 0 in any other
-// function; subject its receiver or its function value and count the count its static takes, each noReg where it has none; and args
-// its arguments in the order of the parameters, noReg for one that the call's lowering makes itself.
+union StartArgument
+	made
+	word(v Reg)
+	byteAt(address Reg)
+end 'StartArgument'
+
+typealias StartArguments = Array with StartArgument
+
 type GivenCall
 	var node as ast.NodeID
-	var subject as Reg
-	var count as Reg
-	var args as RegList
-	// bytes are the places of the arguments that args holds the address of a byte for.
-	var bytes as ast.ParamIndexList
+	var subject as LoweredValue
+	var count as LoweredValue
+	var args as StartArguments
 	// givesAddress is whether the body gives the address of the place that the call lends (awaitsAddress).
 	var givesAddress as bool
 	// forms are what the registers of the body's parameters are made as, but for the area of its result, and result is what the body gives.
@@ -27,7 +30,7 @@ type GivenCall
 	var result as Representation
 
 	static function none() returns GivenCall
-		return GivenCall{node: 0 as ast.NodeID, subject: noReg, count: noReg, args: RegList.create(0), bytes: ast.ParamIndexList.create(0), givesAddress: false, forms: RegFormList.create(0), result: Representation.word}
+		return GivenCall{node: 0 as ast.NodeID, subject: LoweredValue.nothing, count: LoweredValue.nothing, args: StartArguments.create(0), givesAddress: false, forms: RegFormList.create(0), result: Representation.word}
 	end 'none'
 
 	function isOf(call ast.NodeID) returns bool
@@ -35,13 +38,16 @@ type GivenCall
 	end 'isOf'
 end 'GivenCall'
 
-// givenArgument is the argument at index of the call that a start body makes, or noReg for one that the body does not hold and for
-// any other call. A byte is held in a word of the body's from here on, which the call stores back (writeBack).
-function givenArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count) returns Reg
-	if not l.given.isOf(c.node) then return noReg
-	let held = table.itemAt(l.given.args, at: index)
-	if not l.given.bytes.contains(index) then return held
-	return lentBytePlace(l, p: p, ms: ms, at: held, t: c.info(p).paramSpecAt(index).ty)
+// A byte is held in a word of the body from here on, which the call stores back (writeBack).
+function givenArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count) returns Reg throws Miss
+	if not l.given.isOf(c.node) then throw Miss.notFound
+	var at as Reg
+	match table.itemAt(l.given.args, at: index) 'argument'
+		made then throw Miss.notFound
+		word(v) then return v
+		byteAt(address) then at = address
+	end 'argument'
+	return lentBytePlace(l, p: p, ms: ms, at: at, t: c.info(p).paramSpecAt(index).ty)
 end 'givenArgument'
 
 // Crossing is how what an async call gives its call crosses into the start body, in the body's parameter at param.
@@ -256,7 +262,7 @@ function startWithBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let count = crossCount(l, p: p, ms: ms, c: c, words: words)
 	let firstTemporary = words.regs.count()
 	for d in temporaries 'temporaries'
-		let v = takenBranch(l, slot: d.slot) if d.inSlot else d.reg
+		let v = takenBranch(l, slot: d.slot) if d.inSlot else d.reg.required()
 		_ = words.add(v, ty: d.ty, access: ParamAccess.holds)
 	end 'temporaries'
 	let result = ast.ResultConv.resultBorrowed if ast.lendingCall(p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), e: c.node) != 0 else ast.ResultConv.resultOwned
@@ -496,8 +502,7 @@ function crossArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	if form == OperandForm.place or ast.isByAddress(spec.conv) 'place'
 		let places = l.writeBacks.count()
 		let at = address(l, p: p, ms: ms, e: arg)
-		let byte = lentByteAddress(l, at: places) if l.writeBacks.count() > places else noReg
-		if byte == noReg then return Crossing.word(words.add(at, ty: ty, access: ParamAccess.changes))
+		let byte = try lentByteAddress(l, at: places) otherwise return Crossing.word(words.add(at, ty: ty, access: ParamAccess.changes))
 		l.writeBacks.truncate(places)
 		return Crossing.byteAt(words.add(byte, ty: ast.noType, access: ParamAccess.changes))
 	end 'place'
@@ -562,7 +567,6 @@ function crossBox(mutates l Lowerer, mutates words StartWords, box Reg, copies P
 	return Crossing.boxed(first)
 end 'crossBox'
 
-// crossCount gives the body the count that the static c calls takes, and is noReg's crossing for any other call.
 function crossCount(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, mutates words StartWords) returns Crossing
 	if not c.info(p).kind.runsItsFunction() or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info(p).fn).facts.takesCount then return Crossing.made
 	let count = countAt(l, p: p, ms: ms, node: c.node)
@@ -587,16 +591,15 @@ end 'crossVector'
 // laneWords are the lanes of the vector v of the kind kind. No operation gives those of a 256-bit one but a store.
 function laneWords(mutates l Lowerer, v Reg, kind IrKind) returns RegList
 	var lanes = RegList.create(0)
-	var area = noReg
 	if kind == IrKind.kindVector256 'stored'
-		area = newArea(l, bytes: kindBytes(kind))
+		let area = newArea(l, bytes: kindBytes(kind))
 		emit(l, i: newVecStore(area, src: v))
+		for lane in 0 upto vectorWords(kind) 'loaded'
+			lanes.push(readField(l, obj: area, offset: wordOffset(lane), kind: IrKind.kindScalar, place: rawAccess()))
+		end 'loaded'
+		return lanes
 	end 'stored'
 	for lane in 0 upto vectorWords(kind) 'lanes'
-		if area != noReg 'loaded'
-			lanes.push(readField(l, obj: area, offset: wordOffset(lane), kind: IrKind.kindScalar, place: rawAccess()))
-			continue 'lanes'
-		end 'loaded'
 		let word = newReg(l, kind: IrKind.kindScalar)
 		emit(l, i: newVecWord(word, src: v, lane: lane))
 		lanes.push(word)
@@ -652,44 +655,47 @@ function receiveCrossings(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let received = receiveSubject(l, p: p, ms: ms, c: c, subject: subject)
 	l.given.subject = received
 	for (i, crossing) in crossings.enumerated() 'args'
-		let received = receive(l, p: p, ms: ms, crossing: crossing)
+		let received = try receive(l, p: p, ms: ms, crossing: crossing) otherwise 'made'
+			l.given.args.push(StartArgument.made)
+			continue 'args'
+		end 'made'
 		let v = arrayAt(l, p: p, ms: ms, given: c.info(p).orderedAt(i as Count), place: received) if givesArgumentPlace(l, p: p, ms: ms, c: c, index: i as Count) else received
 		// A default crosses as what its parameter takes.
 		let given = convertedArgument(l, p: p, ms: ms, c: c, index: i as Count, v: v) if crossing.converts() and c.info(p).orderedAt(i as Count) != 0 else v
-		l.given.args.push(given)
-		if crossing.isByte() then l.given.bytes.push(i as Count)
+		l.given.args.push(StartArgument.byteAt(given) if crossing.isByte() else StartArgument.word(given))
 	end 'args'
-	let counted = receive(l, p: p, ms: ms, crossing: count)
-	l.given.count = counted
+	if let counted = try receive(l, p: p, ms: ms, crossing: count) 'counted'
+		l.given.count = LoweredValue.value(counted)
+	end 'counted'
 	l.given.node = c.node
 end 'receiveCrossings'
 
 // receiveSubject is the receiver or the function value of the call c, as its lowering takes it: for a method that takes its
 // receiver by address (takesSelfByAddress), the address of the slot that keeps it, and for a built-in that changes an array, the
 // array read from the place that crossed.
-function receiveSubject(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, subject Crossing) returns Reg
-	if givesPlaceOfArray(l, p: p, ms: ms, c: c, given: c.receiver, conv: c.info(p).selfConv) 'array'
-		let place = keptPlace(l, p: p, ms: ms, crossing: subject) if subject.isKept() else receive(l, p: p, ms: ms, crossing: subject)
-		return arrayAt(l, p: p, ms: ms, given: c.receiver, place: place)
-	end 'array'
-	if not subject.isKept() then return receive(l, p: p, ms: ms, crossing: subject)
-	if receiverByAddress(l, p: p, ms: ms, c: c) then return keptPlace(l, p: p, ms: ms, crossing: subject)
-	let v = receive(l, p: p, ms: ms, crossing: subject)
-	if c.info(p).kind == ast.CallKind.callCopy then return v
-	return readContents(l, p: p, ms: ms, e: ast.callSubject(p.moduleAt(l.mi).tree, e: c.node, kind: c.info(p).kind), v: v)
+function receiveSubject(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, subject Crossing) returns LoweredValue
+	let array = givesPlaceOfArray(l, p: p, ms: ms, c: c, given: c.receiver, conv: c.info(p).selfConv)
+	if subject.isKept() and (array or receiverByAddress(l, p: p, ms: ms, c: c)) 'place'
+		let place = keptPlace(l, p: p, ms: ms, crossing: subject)
+		return LoweredValue.value(arrayAt(l, p: p, ms: ms, given: c.receiver, place: place) if array else place)
+	end 'place'
+	let v = try receive(l, p: p, ms: ms, crossing: subject) otherwise return LoweredValue.nothing
+	if array then return LoweredValue.value(arrayAt(l, p: p, ms: ms, given: c.receiver, place: v))
+	if not subject.isKept() or c.info(p).kind == ast.CallKind.callCopy then return LoweredValue.value(v)
+	return LoweredValue.value(readContents(l, p: p, ms: ms, e: ast.callSubject(p.moduleAt(l.mi).tree, e: c.node, kind: c.info(p).kind), v: v))
 end 'receiveSubject'
 
 // receive is what crossed into the body l as crossing says, as the lowering of its call takes it.
-function receive(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, crossing Crossing) returns Reg
-	return match crossing 'crossing'
-		made gives noReg
-		word(param) gives crossed(l, param: param)
-		byteAt(param) gives crossed(l, param: param)
-		lent(param) gives crossed(l, param: param)
-		kept(param, ty) gives keptValue(l, p: p, ms: ms, param: param, ty: ty)
-		words(param, ty) gives crossedWords(l, p: p, ms: ms, param: param, ty: ty)
-		boxed(param) gives crossedBox(l, first: param)
-		vector(param, kind) gives crossedVector(l, first: param, kind: kind)
+function receive(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, crossing Crossing) returns Reg throws Miss
+	match crossing 'crossing'
+		made then throw Miss.notFound
+		word(param) then return crossed(l, param: param)
+		byteAt(param) then return crossed(l, param: param)
+		lent(param) then return crossed(l, param: param)
+		kept(param, ty) then return keptValue(l, p: p, ms: ms, param: param, ty: ty)
+		words(param, ty) then return crossedWords(l, p: p, ms: ms, param: param, ty: ty)
+		boxed(param) then return crossedBox(l, first: param)
+		vector(param, kind) then return crossedVector(l, first: param, kind: kind)
 	end 'crossing'
 end 'receive'
 
@@ -786,7 +792,7 @@ function makeStarted(mutates body Lowerer, p ast.Project, mutates ms ast.ModuleS
 	if given == p.builtins.voidTy 'nothing'
 		leaveReturn(body, p: p, ms: ms, returned: Returned.bare, storeSlot: false)
 	end 'nothing' else 'value'
-		leaveGiving(body, p: p, ms: ms, v: v, t: given)
+		leaveGiving(body, p: p, ms: ms, v: LoweredValue.value(v), t: given)
 	end 'value'
 end 'makeStarted'
 

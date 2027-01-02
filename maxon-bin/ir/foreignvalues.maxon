@@ -21,21 +21,81 @@ enum ForeignFailure
 	end 'member'
 end 'ForeignFailure'
 
-// ForeignCall is a call of C that is being lowered: the word of its worker, the name of the C function, the scope that declares it, the
-// address of its request's area, the number of its worker, which is noReg where no pointer crosses, and the block of each failure,
-// noBlock for one that nothing meets yet. The call of a function of the program by C is one too (runCallback), whose cName is noReg, since its failures
-// are statuses, and whose given is the program's copy of the callback's area, noReg for any other call.
+union ForeignRoute
+	request(worker Reg, name Reg)
+	taking(name Reg)
+	callback(given Reg)
+
+	function requestWords(first Reg, second Reg) returns RegList
+		return match self 'route'
+			request(id, name) gives argsOf4(id, b: first, c: second, d: name)
+			taking(_) gives panic("ir: an incoming foreign call has no outgoing request")
+			callback(_) gives panic("ir: a callback has no outgoing request")
+		end 'route'
+	end 'requestWords'
+
+	function worker() returns Reg
+		return match self 'route'
+			request(id, _) gives id
+			taking(_) gives panic("ir: an incoming foreign call has no worker to send to")
+			callback(_) gives panic("ir: a callback has no worker to send to")
+		end 'route'
+	end 'worker'
+
+	function cName() returns Reg
+		return match self 'route'
+			request(_, name) gives name
+			taking(name) gives name
+			callback(_) gives panic("ir: a callback reports a status without a C name")
+		end 'route'
+	end 'cName'
+
+	function given() returns Reg
+		return match self 'route'
+			callback(base) gives base
+			request(_, _) gives panic("ir: an outgoing request has no copy of arguments from C")
+			taking(_) gives panic("ir: an incoming request has no copy of arguments from C")
+		end 'route'
+	end 'given'
+end 'ForeignRoute'
+
+union ForeignArea
+	absent
+	at(address Reg)
+
+	function base() returns Reg
+		return match self 'area'
+			at(address) gives address
+			absent gives panic("ir: a block without its foreign area")
+		end 'area'
+	end 'base'
+end 'ForeignArea'
+
+union ForeignPointers
+	none
+	ofWorker(number Reg)
+
+	static function of(mutates l Lowerer, worker Reg) returns ForeignPointers
+		return ForeignPointers.ofWorker(runtime(l, symbol: Rt.rtForeignNumberOf, kind: IrKind.kindScalar, args: argsOf1(worker)))
+	end 'of'
+
+	function number() returns Reg
+		return match self 'pointers'
+			ofWorker(id) gives id
+			none gives panic("ir: a foreign pointer crossed without its worker number")
+		end 'pointers'
+	end 'number'
+end 'ForeignPointers'
+
 type ForeignCall
-	var worker as Reg
-	var cName as Reg
+	var route as ForeignRoute
 	var from as ast.ForeignScope
-	var area as Reg
-	var given as Reg
-	var number as Reg
+	var area as ForeignArea
+	var pointers as ForeignPointers
 	var failures as BlockIDList
 
-	static function make(worker Reg, cName Reg, consumes from ast.ForeignScope) returns ForeignCall
-		return ForeignCall{worker: worker, cName: cName, from: from, area: noReg, given: noReg, number: noReg, failures: BlockIDList.filled(ForeignFailure.allCases.count(), value: noBlock)}
+	static function make(consumes route ForeignRoute, consumes from ast.ForeignScope) returns ForeignCall
+		return ForeignCall{route: route, from: from, area: ForeignArea.absent, pointers: ForeignPointers.none, failures: BlockIDList.filled(ForeignFailure.allCases.count(), value: noBlock)}
 	end 'make'
 
 	// failing is the block that a failure of the call goes to.
@@ -208,7 +268,7 @@ end 'writeAddress'
 
 function writeText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, place ForeignPlace, t ast.TypeID, v Reg, wide bool, nullable bool)
 	let address = place.address(l)
-	let at = wrappingBin(l, op: BinOp.binSub, a: address, b: call.area, unsigned: true)
+	let at = wrappingBin(l, op: BinOp.binSub, a: address, b: call.area.base(), unsigned: true)
 	lendTextAt(l, p: p, ms: ms, call: call, at: at, t: t, v: v, wide: wide, nullable: nullable)
 end 'writeText'
 
@@ -240,7 +300,7 @@ function copiedWhole(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	if not copiesWhole(p, ms: ms, from: call.from, t: elements.element) then return false
 	let first = place.address(l)
 	let each = countReg(l, value: elements.step)
-	emitCallRuntime(l, dst: noReg, symbol: symbol, args: argsOf3(first, b: arr, c: each), routine: ast.noFunc)
+	emitCallRuntime(l, dst: LoweredValue.nothing, symbol: symbol, args: argsOf3(first, b: arr, c: each), routine: ast.noFunc)
 	return true
 end 'copiedWhole'
 
@@ -263,7 +323,7 @@ end 'ElementTurn'
 function lendTextAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, at Reg, t ast.TypeID, v Reg, wide bool, nullable bool)
 	let lend = ast.ForeignWorkerMember.lendWide if wide else ast.ForeignWorkerMember.lendText
 	let lent = GivenValue.begin(l, p: p, ms: ms, call: call, at: at, t: t, v: v, nullable: nullable)
-	_ = workerCall(l, p: p, ms: ms, member: lend, args: argsOf4(call.worker, b: at, c: lent.v, d: call.cName))
+	_ = workerCall(l, p: p, ms: ms, member: lend, args: call.route.requestWords(at, second: lent.v))
 	lent.finish(l)
 end 'lendTextAt'
 
@@ -290,7 +350,7 @@ type GivenValue
 end 'GivenValue'
 
 function giveWord(mutates l Lowerer, call ForeignCall, at Reg, v Reg)
-	emitCallRuntime(l, dst: noReg, symbol: Rt.rtForeignWord, args: argsOf3(call.worker, b: at, c: v), routine: ast.noFunc)
+	emitCallRuntime(l, dst: LoweredValue.nothing, symbol: Rt.rtForeignWord, args: argsOf3(call.route.worker(), b: at, c: v), routine: ast.noFunc)
 end 'giveWord'
 
 // checkedAddress is the address of v, a ForeignPointer of the type t, which the call fails for where another worker's.
@@ -298,7 +358,7 @@ function checkedAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let number = lentPart(l, p: p, ms: ms, record: v, t: t, index: ast.pointerWorkerField)
 	// The null pointer has the number 0 and is every worker's.
 	let isNull = compareWith(l, op: CmpOp.cmpEq, a: number, value: 0 as Word, unsigned: true)
-	let isOwn = compare(l, op: CmpOp.cmpEq, a: number, b: call.number, unsigned: true)
+	let isOwn = compare(l, op: CmpOp.cmpEq, a: number, b: call.pointers.number(), unsigned: true)
 	let fits = wrappingBin(l, op: BinOp.binOr, a: isNull, b: isOwn, unsigned: true)
 	call.require(fits, failure: ForeignFailure.pointerOfAnother, l: l)
 	return lentPart(l, p: p, ms: ms, record: v, t: t, index: ast.pointerAddressField)
@@ -319,7 +379,7 @@ end 'ForeignPointerWords'
 // checkedPointer is C's address of box, a foreign pointer of the type t, which the call fails for where another worker's.
 function checkedPointer(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, t ast.TypeID, box Reg) returns Reg
 	let words = ForeignPointerWords.of(l, p: p, ms: ms, box: box, t: t)
-	let isOwn = compare(l, op: CmpOp.cmpEq, a: words.number, b: call.number, unsigned: true)
+	let isOwn = compare(l, op: CmpOp.cmpEq, a: words.number, b: call.pointers.number(), unsigned: true)
 	call.require(isOwn, failure: ForeignFailure.pointerOfAnother, l: l)
 	return words.address
 end 'checkedPointer'
@@ -351,16 +411,15 @@ end 'requirePlaced'
 
 // givenOffset is how far into the program's copy of a callback's area place lies, whose word there is of a text: C gives texts to callbacks alone.
 function givenOffset(mutates l Lowerer, call ForeignCall, place ForeignPlace) returns Reg
-	if call.given == noReg then panic("ir: a text that C writes")
 	let address = place.address(l)
-	return wrappingBin(l, op: BinOp.binSub, a: address, b: call.given, unsigned: true)
+	return wrappingBin(l, op: BinOp.binSub, a: address, b: call.route.given(), unsigned: true)
 end 'givenOffset'
 
 // ofGivenText is what a function of the runtime says of the text that C gave a callback, whose word is at place, with the bytes of its units.
 function ofGivenText(mutates l Lowerer, symbol Rt, kind IrKind, call ForeignCall, place ForeignPlace, wide bool) returns Reg
 	let at = givenOffset(l, call: call, place: place)
 	let unit = countReg(l, value: call.from.textUnitBytes(wide))
-	return runtime(l, symbol: symbol, kind: kind, args: argsOf3(call.given, b: at, c: unit))
+	return runtime(l, symbol: symbol, kind: kind, args: argsOf3(call.route.given(), b: at, c: unit))
 end 'ofGivenText'
 
 // requireText has the callback fail where the word at place, of a text that C gave it, is null and that is not nullable, or names a text that does not
@@ -383,7 +442,7 @@ end 'textValue'
 function newText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, place ForeignPlace, t ast.TypeID, wide bool) returns Reg
 	if not wide 'narrow'
 		let at = givenOffset(l, call: call, place: place)
-		return runtime(l, symbol: Rt.rtForeignGivenText, kind: IrKind.kindString, args: argsOf2(call.given, b: at))
+		return runtime(l, symbol: Rt.rtForeignGivenText, kind: IrKind.kindString, args: argsOf2(call.route.given(), b: at))
 	end 'narrow'
 	let units = ofGivenText(l, symbol: Rt.rtForeignGivenUnits, kind: IrKind.kindManaged, call: call, place: place, wide: true)
 	let text = NewRecord.begin(l, p: p, ms: ms, t: t)
@@ -453,7 +512,7 @@ end 'NewRecord'
 
 function readAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, place ForeignPlace, t ast.TypeID) returns Reg
 	let address = loadPlaced(l, place: place, cType: ast.CType.pointer)
-	return addressValue(l, p: p, ms: ms, number: call.number, address: address, t: t)
+	return addressValue(l, p: p, ms: ms, number: call.pointers.number(), address: address, t: t)
 end 'readAddress'
 
 // readFixed is a new fixed array of the type t, of the count elements that C wrote, the first at place.
@@ -501,9 +560,9 @@ end 'addressValue'
 // pointerValue is a value of the type t, a foreign pointer or a ForeignMaybeNull with one, of an address that the call gave, null
 // only for the second.
 function pointerValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, address Reg, t ast.TypeID, nullable bool) returns Reg
-	if not nullable then return newPointer(l, p: p, ms: ms, number: call.number, address: address, t: t)
+	if not nullable then return newPointer(l, p: p, ms: ms, number: call.pointers.number(), address: address, t: t)
 	let given = NullableValue.begin(l, p: p, ms: ms, address: address, t: t)
-	let box = newPointer(l, p: p, ms: ms, number: call.number, address: address, t: given.held)
+	let box = newPointer(l, p: p, ms: ms, number: call.pointers.number(), address: address, t: given.held)
 	return given.finish(l, p: p, ms: ms, v: box)
 end 'pointerValue'
 

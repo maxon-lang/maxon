@@ -234,11 +234,11 @@ function lowerHeldValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let isDefault = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).holdsDefault
 	pushScope(l, block: true)
 	let v = heldDefault(l, p: p, ms: ms, node: node, t: t) if isDefault else storedIn(l, p: p, ms: ms, e: ExprRef.make(l.module, node: node))
-	leaveGiving(l, p: p, ms: ms, v: v, t: t)
+	leaveGiving(l, p: p, ms: ms, v: LoweredValue.value(v), t: t)
 end 'lowerHeldValue'
 
 // leaveGiving ends the function being lowered with its result v, of the type t.
-function leaveGiving(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID)
+function leaveGiving(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v LoweredValue, t ast.TypeID)
 	let result = placedResult(l, p: p, ms: ms, v: v, t: t)
 	leaveReturn(l, p: p, ms: ms, returned: Returned.result(result), storeSlot: l.resultSize.isNone())
 end 'leaveGiving'
@@ -296,15 +296,19 @@ function adoptParams(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	end 'each'
 end 'adoptParams'
 
-// enterConsumed is the address that each parameter word held in place and consumed came in with, and noReg for every other word. All are
+// Addresses of consumed parameters held in place are
 // read before any other code: the debug entry of what came in stands at the function's start (DebugEntry.entered), and the sanitizer's
 // check of a read ends the first block.
-function enterConsumed(mutates l Lowerer, p ast.Project, ms ast.ModuleState) returns RegList
+function enterConsumed(mutates l Lowerer, p ast.Project, ms ast.ModuleState) returns EnteredWords
 	var wide = l.b.f.wideArgs.clone()
 	let consumed = consumedWords(l.b.f, ft: ms.funcs, funcReads: p.funcs, wide: wide)
-	var entered = RegList.filled(l.b.f.paramCount, value: noReg)
+	var entered = EnteredWords.create(l.b.f.paramCount, zeroed: false)
 	for word in 0 upto l.b.f.paramCount 'words'
-		if table.hasArg(consumed, place: word, wide: wide) then table.setItemAt(entered, at: word, value: paramReg(l, index: word, form: RegForm.address))
+		if table.hasArg(consumed, place: word, wide: wide) 'consumed'
+			entered.push(EnteredWord.consumed(paramReg(l, index: word, form: RegForm.address)))
+		end 'consumed' else 'other'
+			entered.push(EnteredWord.ordinary)
+		end 'other'
 	end 'words'
 	return entered
 end 'enterConsumed'
@@ -347,8 +351,10 @@ end 'ownedSlot'
 // the call, to a frame area of the function's own, whose address a new slot holds: an area's address is made again before a use
 // where the register of an incoming word is held over a loop.
 function adoptPlaced(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Count, t ast.TypeID) returns Count
-	let words = table.itemAt(l.entered, at: index)
-	if words == noReg then panic("lower: a record held in place that is consumed, at a word that is not known to hold one")
+	let words = match table.itemAt(l.entered, at: index) 'word'
+		ordinary panic("lower: a record held in place that is consumed, at a word that is not known to hold one")
+		consumed(address) gives address
+	end 'word'
 	let applied = applyType(l, p: p, ms: ms, t: t)
 	let area = placedCopy(l, p: p, ms: ms, v: words, t: applied)
 	let slot = l.b.f.newFormSlot(RegForm.address)
@@ -708,7 +714,7 @@ function visitLetStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		let v = lowerBinding(l, p: p, ms: ms, slot: slotOf(l, e: sym), e: init)
 		if not readsBuiltConstant(l, p: p, ms: ms, e: init) 'borrowed'
 			// An element that is the whole of what is bound is read where it lies; what a try may take from a variable is not.
-			if v == l.elementLend or readsElement(l, p: p, e: init) then settleElement(l, local: sym, v: v)
+			if l.elementLend.holds(v) or readsElement(l, p: p, e: init) then settleElement(l, local: sym, v: v)
 			emit(l, i: newStoreSlot(slotOf(l, e: sym), src: v, borrow: owning(regKind(l, v: v))))
 			return
 		end 'borrowed'
@@ -795,13 +801,14 @@ function wordPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	end 'word'
 	let k = p.moduleAt(l.mi).tree.kindOf(e)
 	if k == ast.NodeKind.tryExpr and ast.tryFailure(p.moduleAt(l.mi).tree, e: e).transparent(p.moduleAt(l.mi).tree) 'try'
-		return lowerThrough(l, p: p, ms: ms, t: e, gives: Covered.coveredLent)
+		return lowerThrough(l, p: p, ms: ms, t: e, gives: Covered.coveredLent).required()
 	end 'try'
 	if ast.rebrandsPlace(p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), e: e) 'rebrand'
 		return wordPlace(l, p: p, ms: ms, e: ast.rebrandedOperand(p.moduleAt(l.mi).tree, e: e))
 	end 'rebrand'
-	let lent = addressLent(l, p: p, ms: ms, e: e)
-	if lent != noReg then return lent
+	if let lent = try addressLent(l, p: p, ms: ms, e: e) 'lent'
+		return lent
+	end 'lent'
 	let copies = l.writeBacks.count()
 	let place = address(l, p: p, ms: ms, e: e)
 	if l.writeBacks.count() != copies then panic("ir: a lent place of a byte that is a copy in the frame of the function that lends it")
@@ -871,7 +878,7 @@ end 'lowerReturned'
 
 // returnValue returns value, which the return s gives (lowerReturned), from the function.
 function returnValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, value ast.NodeID)
-	var v = noReg
+	var v as Reg
 	if ast.lendsByAddress(p, typing: p.typingAt(l.mi), module: l.module, ft: ms.funcs, funcReads: p.funcs, f: l.fn) 'changing'
 		// A place lent to be changed is the address of its word, in 'self' (check.requireLentToChange), or for a value held
 		// in place the address of its words, which is its value.
@@ -1026,7 +1033,7 @@ function assignTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 			if assignLent(l, p: p, ms: ms, local: name.local, v: v) then return
 			// A var bound to a borrowed result owns nothing: it is given another, which it borrows as its binding did.
 			if loc.isView() 'view'
-				settleLent(l, v: noReg)
+				l.settledLent = LentValue.unsettled
 				emit(l, i: newStoreSlot(slotOf(l, e: loc), src: v, borrow: owning(regKind(l, v: v))))
 				return
 			end 'view'
@@ -1296,7 +1303,7 @@ function visitIndexedFor(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	whileBelow(l, index: index, bound: n, body: body, exit: exit)
 	let walking = load(l, slot: held)
 	let i = load(l, slot: index)
-	var elem = noReg
+	var elem as Reg
 	if drains 'move'
 		elem = arrayMoveOut(l, p: p, ms: ms, box: box, arr: walking, index: i, slot: SlotMove.everyFilled)
 	end 'move' else if view 'view'
@@ -1516,7 +1523,7 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	lowerForBody(l, p: p, ms: ms, s: s, cont: cont, scoped: true)
 	countPass(l, p: p, s: s)
 	let moving = cursorReceiver(l, p: p, ms: ms, cursor: cursor, atPlace: atPlace, byAddress: advanceByAddress, t: info.cursorTy)
-	_ = protocolCall(l, p: p, ms: ms, s: s, info: info.advance, recv: moving, places: l.writeBacks.count(), text: noReg, dst: noReg, resultTy: ast.noType, exit: exit)
+	_ = protocolCall(l, p: p, ms: ms, s: s, info: info.advance, recv: moving, places: l.writeBacks.count(), text: LoweredValue.nothing, dst: LoweredValue.nothing, resultTy: ast.noType, exit: exit)
 	for w in walked 'owed'
 		settleWriteBack(l, p: p, ms: ms, w: w.clone())
 	end 'owed'
@@ -1533,11 +1540,8 @@ function lentCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let byAddress = protocolByAddress(l, p: p, ms: ms, s: s, info: info)
 	let places = l.writeBacks.count()
 	let recv = address(l, p: p, ms: ms, e: receiver) if byAddress else lowerRead(l, p: p, ms: ms, e: receiver)
-	if asPlace 'place'
-		let place = newAddress(l)
-		return protocolCall(l, p: p, ms: ms, s: s, info: info, recv: recv, places: places, text: noReg, dst: place, resultTy: ast.noType, exit: exit)
-	end 'place'
-	let lent = protocolValue(l, p: p, ms: ms, s: s, info: info, recv: recv, places: places, t: t, exit: exit)
+	let lent = protocolValue(l, p: p, ms: ms, s: s, info: info, recv: recv, places: places, t: t, exit: exit, asPlace: asPlace)
+	if asPlace then return lent
 	return readContents(l, p: p, ms: ms, e: call, v: lent)
 end 'lentCursor'
 
@@ -1562,14 +1566,15 @@ end 'cursorReceiver'
 
 // protocolValue is the register of the value of type t that a method of the iteration protocol gives when the for s calls it
 // on recv (protocolCall).
-function protocolValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, info ast.CallInfo, recv Reg, places Count, t ast.TypeID, exit BlockID) returns Reg
-	if applyType(l, p: p, ms: ms, t: t) == p.builtins.erasedTy 'unread'
+function protocolValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, info ast.CallInfo, recv Reg, places Count, t ast.TypeID, exit BlockID, asPlace bool = false) returns Reg
+	if not asPlace and applyType(l, p: p, ms: ms, t: t) == p.builtins.erasedTy 'unread'
 		// The code reads nothing of the value and does not know what it is, so no register has it.
-		_ = protocolCall(l, p: p, ms: ms, s: s, info: info, recv: recv, places: places, text: noReg, dst: noReg, resultTy: t, exit: exit)
+		_ = protocolCall(l, p: p, ms: ms, s: s, info: info, recv: recv, places: places, text: LoweredValue.nothing, dst: LoweredValue.nothing, resultTy: t, exit: exit)
 		return konst(l, value: 0 as Word)
 	end 'unread'
-	let dst = newFormReg(l, form: formOf(l, p: p, ms: ms, t: t))
-	return protocolCall(l, p: p, ms: ms, s: s, info: info, recv: recv, places: places, text: noReg, dst: dst, resultTy: t, exit: exit)
+	let dst = newAddress(l) if asPlace else newFormReg(l, form: formOf(l, p: p, ms: ms, t: t))
+	let resultTy = ast.noType if asPlace else t
+	return protocolCall(l, p: p, ms: ms, s: s, info: info, recv: recv, places: places, text: LoweredValue.nothing, dst: LoweredValue.value(dst), resultTy: resultTy, exit: exit).required()
 end 'protocolValue'
 
 // cursorType is the type of the cursor that the for statement s walks with, the one its collection's factory makes, or the
@@ -1579,61 +1584,53 @@ function cursorType(l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.
 	return ast.contentType(ms.types, reads: p.types, t: exprType(p, module: l.module, node: ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s)))
 end 'cursorType'
 
-// protocolCall calls a method of the iteration protocol on recv and gives the register that has its result: dst, the
-// register of an operation that a built-in iterator's method lowers to in place, or that of the value loaded from the place
-// that the method lends by address. One that throws goes to exit when it
+// A protocol method can lower in place or lend the address of its result. One that throws goes to exit when it
 // fails: the error is IterationError, which carries nothing to drop. resultTy is the type of the value the method gives.
 // text, where it is a register, is passed after the receiver: the specifier an interpolation hands to a type's own
 // `toString(format)`. places is how many write-backs there were before recv was lowered: the call settles those its place took.
-function protocolCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, info ast.CallInfo, recv Reg, places Count, text Reg, dst Reg, resultTy ast.TypeID, exit BlockID) returns Reg
+function protocolCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, info ast.CallInfo, recv Reg, places Count, text LoweredValue, dst LoweredValue, resultTy ast.TypeID, exit BlockID) returns LoweredValue
 	var op = ast.Intrinsic.intrNone
 	if info.kind != ast.CallKind.callBound then op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic
 	if op != ast.Intrinsic.intrNone 'intrinsic'
-		return lowerViewMethod(l, p: p, ms: ms, op: op, site: siteOf(l, p: p, node: s), t: resultTy, recv: recv, exhausted: Exhausted.endsLoop(exit))
+		return LoweredValue.value(lowerViewMethod(l, p: p, ms: ms, op: op, site: siteOf(l, p: p, node: s), t: resultTy, recv: recv, exhausted: Exhausted.endsLoop(exit)))
 	end 'intrinsic'
 	let iface = dispatchedInterface(p, ms: ms, info: info, bindParams: l.bindParams, bindArgs: l.bindArgs)
 	let dispatched = iface != ast.noType
 	var target = ast.noFunc
-	var fails = false
-	if dispatched 'witness'
-		fails = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.method).errTy != ast.noType
-	end 'witness' else 'direct'
-		target = callee(l, p: p, ms: ms, node: s, info: info, receiver: 0 as ast.NodeID)
-		fails = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).errTy != ast.noType
-	end 'direct'
-	var err = noReg
-	if fails then err = newReg(l, kind: IrKind.kindScalar)
+	if not dispatched then target = callee(l, p: p, ms: ms, node: s, info: info, receiver: 0 as ast.NodeID)
+	let method = info.method if dispatched else target
+	let fails = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).errTy != ast.noType
+	let err = CallError.raised(newReg(l, kind: IrKind.kindScalar)) if fails else CallError.none
 	let given = applyType(l, p: p, ms: ms, t: resultTy)
 	// A protocol call takes the value of what it is lent, which the call may give by address: the table gives it in the form of
 	// the requirement, whatever method it runs (witnessTable), and a direct call in the form of the method.
-	var place = noReg
-	if dst != noReg and resultTy != ast.noType and lendsByAddressIn(p, ms: ms, f: info.method if dispatched else target) then place = newAddress(l)
-	let result = dst if place == noReg else place
+	let loads = dst.hasValue() and resultTy != ast.noType and lendsByAddressIn(p, ms: ms, f: method)
+	let result = LoweredValue.value(newAddress(l)) if loads else dst.clone()
 	fillPlaces(l, p: p, ms: ms, mark: places)
 	if dispatched 'table'
 		// An interface value walks through the table it carries: each call is an indirect call of the slot of the requirement.
 		let lends = info.result == ast.ResultConv.resultBorrowed
-		let sig = requirementSignature(l, p: p, ms: ms, params: info.paramSpecs, conv: info.result, result: given, byAddress: place != noReg)
+		let sig = requirementSignature(l, p: p, ms: ms, params: info.paramSpecs, conv: info.result, result: given, byAddress: loads)
 		let slot = ast.requirementSlot(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, iface: iface, sig: info.method)
 		var rest = RegList.create(0)
-		if text != noReg then rest.push(text)
+		if text.hasValue() then rest.push(text.required())
 		let area = pushWitnessArea(l, p: p, ms: ms, args: rest, result: info.result, t: given)
 		let owns = requirementOwnership(l, p: p, ms: ms, info: info)
-		let call = l.b.callWitness(result, conv: receiverConv(info.selfConv), slot: slot, recv: recv, args: rest, err: err, sig: sig, owns: owns, lends: lends)
+		let call = l.b.callWitness(result.operand(), conv: receiverConv(info.selfConv), slot: slot, recv: recv, args: rest, err: err.operand(), sig: sig, owns: owns, lends: lends)
 		emit(l, i: call)
 		madeIn(l, v: result, area: area)
 	end 'table' else 'direct'
 		var args = argsOf1(recv)
-		if text != noReg then args.push(text)
+		if text.hasValue() then args.push(text.required())
 		emitCall(l, p: p, ms: ms, dst: result, target: target, args: args, err: err)
 	end 'direct'
 	writeBack(l, p: p, ms: ms, mark: places)
 	if fails 'throwing'
 		let ok = l.b.newBlock()
-		continueUnlessFailed(l, err: err, failed: exit, ok: ok)
+		continueUnlessFailed(l, err: err.required(), failed: exit, ok: ok)
 	end 'throwing'
-	if place != noReg then return lentValueAt(l, p: p, ms: ms, addr: place, t: resultTy)
-	return dst
+	if loads then return LoweredValue.value(lentValueAt(l, p: p, ms: ms, addr: result.required(), t: resultTy))
+	return result
 end 'protocolCall'
 
 // lowerFunction is the IR of a function, or of an instance of a generic one. instances are the ones the function's module
@@ -1723,7 +1720,7 @@ end 'callOwnEntries'
 
 // movesOwning is whether the runtime call x passes or gives a register of an owning kind.
 function movesOwning(f IrFunction, x Instr) returns bool
-	if x.dst != noReg and owning(f.kindAt(x.dst)) then return true
+	if hasResult(x) and owning(f.kindAt(x.dst)) then return true
 	for i in 0 upto callRuntimeArgsCount(x) 'args'
 		if owning(f.kindAt(callRuntimeArg(f, x: x, i: i))) then return true
 	end 'args'

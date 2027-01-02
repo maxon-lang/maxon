@@ -45,10 +45,13 @@ end 'makeArea'
 
 // madeIn says that v, the result of a call that was given area for it, is the value made in that area: the callee returns the
 // address it was given. An area that makeArea did not make, as that of a lent result, holds no value for a local to take.
-function madeIn(mutates l Lowerer, v Reg, area Reg)
-	if v == noReg or area == noReg or v == area then return
-	let made = (try l.madeAreas.get(regIndex(area)) otherwise return).clone()
-	l.madeAreas.insert(regIndex(v), value: made)
+function madeIn(mutates l Lowerer, v LoweredValue, area LoweredValue)
+	if not v.hasValue() or not area.hasValue() then return
+	let result = v.required()
+	let address = area.required()
+	if result == address then return
+	let made = (try l.madeAreas.get(regIndex(address)) otherwise return).clone()
+	l.madeAreas.insert(regIndex(result), value: made)
 end 'madeIn'
 
 // newMadeArea is makeArea in a register of its own.
@@ -110,21 +113,20 @@ function heldPlace(mutates l Lowerer, v Reg, kind IrKind) returns Reg
 	return slotAddr(l, slot: held)
 end 'heldPlace'
 
-// pushResultArea gives the arguments args of a call whose result, of the type t that is an instance's, is not lent, the
-// frame area the callee writes the result to where it is held in place, and is that area, or noReg for none.
-function pushResultArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates args RegList, t ast.TypeID) returns Reg
-	var area = noReg
+// The instance's result type t must already be applied, and the call must not lend its result.
+function pushResultArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates args RegList, t ast.TypeID) returns LoweredValue
 	match heldAs(p, ms: ms, t: t) 'holding'
-		address then area = placedArea(l, p: p, ms: ms, t: t)
+		address then break
 		word or
 		text or
 		box or
-		tagged then break
+		tagged then return LoweredValue.nothing
 		inPlace or
 		packed panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
-	if area != noReg then args.push(area)
-	return area
+	let area = placedArea(l, p: p, ms: ms, t: t)
+	args.push(area)
+	return LoweredValue.value(area)
 end 'pushResultArea'
 
 // copyOfWords is a copy of the value of the size size at v in a frame area of its own, and placedCopy one of a value of the type t, an
@@ -296,7 +298,7 @@ end 'slotBoxes'
 // just made in (madeAreas) as its own, and every later store copies into it; any other store is emit's. An assignment never
 // comes here: its value may be made from the slot's own words, as that of `p = f(p)` is.
 function bindFirst(mutates l Lowerer, slot Count, v Reg)
-	if slot < l.slotSizes.count() and not l.slotSizes.get(slot).isNone() and l.slotAreaAt(slot) == noArea and holdsNothingLent(l, slot: slot) and v != noReg 'held'
+	if slot < l.slotSizes.count() and not l.slotSizes.get(slot).isNone() and l.slotAreaAt(slot) == noArea and holdsNothingLent(l, slot: slot) 'held'
 		if l.madeAreas.has(regIndex(v)) 'made'
 			let made = (try l.madeAreas.get(regIndex(v)) otherwise panic("ir: a made area that is not there to take")).clone()
 			if made.bytes == l.slotSizes.get(slot).bytes 'fits'

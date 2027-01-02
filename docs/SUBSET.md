@@ -5414,8 +5414,9 @@ A call computes the arguments it writes in the order it writes them, and then th
 parameters, but a lazy parameter's argument or default runs where the callee reads it. The fields of a record literal, the
 payloads of a case and the arguments of a built-in likewise: `ast.evaluationOrder` gives their order, and `ast.collectionParts`
 that of a map literal's keys and values, to lowering and to each check that follows what a program does. `ir.orderedArgs`
-alone computes the arguments of a call; a built-in that takes its first argument by its place or as text (`first=` in
-`builtins_functions.tsv`) says so there. The target of an assignment is computed before its value.
+computes a call's arguments and lists their registers in parameter order. A built-in row with `first=place` takes
+the address of its first argument. With `first=text`, the handler reads the string literal from the call itself,
+so the register list starts with the next argument. The target of an assignment is computed before its value.
 
 A default that is the plain name `__line__` or `__file__` alone is the position of the call that leaves the argument out, as
 maxon's is (`specs/source-location-defaults.md`): the line of the name the call calls (`Tree.reportStartOf` of the call, so a
