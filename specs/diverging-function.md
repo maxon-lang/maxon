@@ -9,33 +9,22 @@ category: control-flow
 
 ## Documentation
 
-A function whose body can only ever end in `panic(…)` **never returns to its caller**. A CALL to
-such a function is therefore a terminator exactly as a `panic` statement written in its place would
-be: control does not continue past it, and whatever follows it in the same block is unreachable.
+A function whose every path ends in `panic(…)`, in `Process.exit(…)` or in a call of such a function **never returns to
+its caller**. A call of it is therefore a terminator exactly as a `panic` statement written in its place would be:
+control does not continue past it, and whatever follows it in the same block is unreachable.
 
-The compiler learns this from the DECLARATION SWEEP, so the fact is whole-program: a caller in
-another file is told as readily as one three lines below. A declaration diverges when **all** of the
-following hold, and the conditions are conservative by design — a shape not recognized here is
-simply not marked, and the compiler behaves exactly as it did before:
+The fact is of the function and not of the call: a caller in another module is told as readily as one three lines below,
+and so is a call of a method. A declaration diverges when **all** of the following hold:
 
 | Condition | Why |
 |---|---|
-| its body's LAST statement is `panic(…)` | this is what rules out falling off the end, which is a return |
+| every path of its body ends in a `panic(…)`, a `Process.exit(…)` or a call of a function that diverges | this is what rules out falling off the end, which is a return |
 | its body spells no `return` and no `throw` | either is an exit path that is not the panic |
 | it declares no `throws` clause | a `try f()` with no `otherwise` RETURNS the error to the caller, and it spells no `throw` of its own |
-| a call reaches it by its bare name | the fact is published under the declaration's name, and a call is asked under the name it binds: the declaration visible from the call's own file |
-
-⚠ **The CALL must be a bare-name call statement.** A method call (`h.abort()`) and a namespace-qualified
-one (`util.abort()`) are keyed differently and are not asked — they compile exactly as they did before.
-
-⚠ **The condition is on the LAST statement, not on every path.** A body whose `if`/`else` arms all
-panic is not recognized, and is not meant to be: the extra reach buys programs that can be written
-with the panic at the tail instead, and every widening of this rule is a widening of the set of
-call sites that stop emitting a fall-through edge.
 
 ### What a call to one does
 
-A bare-name call STATEMENT to a diverging function terminates its block. Three consequences, and
+A call STATEMENT of a diverging function terminates its block. Three consequences, and
 each has a case below:
 
 1. an `otherwise` handler whose last statement is such a call **terminates**, so a `try` used for
@@ -50,14 +39,13 @@ each has a case below:
 
 `panic` is not the only way a body can have no way back. A function whose body can only ever end in
 `throw` never returns to its caller either — it leaves by the ERROR edge every time. Such a
-declaration is marked too, under the same whole-program sweep and the same conservative discipline:
+declaration is marked too:
 
 | Condition | Why |
 |---|---|
 | its body's LAST statement is `throw` | this is what rules out falling off the end, which is a return |
 | its body spells no `return` | a `return` is an exit path that is not the throw |
 | it DECLARES a `throws` clause | the tail `throw` needs one, and its absence means the scan is not reading the body it thinks it is |
-| a call reaches it by its bare name | as above — a call is asked under the declaration visible from its own file |
 
 A bare `try g()` inside such a body needs no exclusion, unlike the `panic` rule's: propagating the
 callee's error is itself a THROW, so it is one more way of leaving that is not a return.
