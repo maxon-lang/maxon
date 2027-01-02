@@ -337,8 +337,8 @@ end 'callConvention'
 
 // newMachineCall is a call of a form whose last field refers to ref and aux (none for a call through a register, a),
 // passing arguments in the registers argRegs.
-function newMachineCall(form FormID, a MReg, ref MRef, aux Imm32, argRegs RegMask) returns MInstr
-	var x = newMachineReferring(form, a: a, ref: ref, aux: aux)
+function newMachineCall(form FormID, a MOperand, ref MRef, aux Imm32, argRegs RegMask) returns MInstr
+	var x = newMachineReferring(form, a: a, b: MOperand.absent, ref: ref, aux: aux)
 	x.imm = argRegs as FullRangeInt
 	return x
 end 'newMachineCall'
@@ -358,11 +358,22 @@ end 'isUnconditionalJump'
 // any; the one a two-address form reads and writes, which the definition reuses; and the others it reads. A physical
 // operand is a fixed register.
 
-// operandCount is how many register operands an instruction has.
 function operandCount(x MInstr) returns Count
-	return match x.kind 'kind'
+	return registerArity(x.kind, form: x.form)
+end 'operandCount'
+
+function hasOperand(x MInstr, index Count) returns bool
+	return index < operandCount(x)
+end 'hasOperand'
+
+function acceptsOperands(kind MKind, form FormID, supplied Count) returns bool
+	return supplied == registerArity(kind, form: form)
+end 'acceptsOperands'
+
+function registerArity(kind MKind, form FormID) returns Count
+	return match kind 'kind'
 		target or
-		reread gives machineOperandCount(x.form)
+		reread gives machineOperandCount(form)
 		copy gives 2
 		spill or
 		reload or
@@ -375,7 +386,7 @@ function operandCount(x MInstr) returns Count
 		areaGive or
 		counter gives 0
 	end 'kind'
-end 'operandCount'
+end 'registerArity'
 
 // defines is whether operand a is a definition, and the others uses. Most instructions are of a form of the program's, so the other kinds
 // are apart, where they do not keep this from being inlined.
@@ -404,7 +415,7 @@ end 'kindDefines'
 
 // requireEncodable refuses a target instruction that allocation or selection left in a shape no encoder writes.
 function requireEncodable(x MInstr)
-	if reuses(x) and x.a != x.b 'reuse'
+	if reuses(x) and x.a.required().number() != x.b.required().number() 'reuse'
 		panic("backend: a two-address definition in another register than the operand it reuses")
 	end 'reuse'
 	if hasPatchField(x.form) != (x.ref != MRef.none) 'reference'
@@ -453,9 +464,8 @@ end 'commutes'
 // swapUses trades the two uses of a two-address instruction that commutes; a conditional move then moves on the opposite
 // condition.
 function swapUses(mutates x MInstr)
-	let second = x.c
-	x.c = x.b
-	x.b = second
+	let form = x.form
+	changeForm(x, form: form, swap: true)
 	if isX64Form(x, form: X64Form.cmovccRegReg) then x.cond = negated(x.cond)
 end 'swapUses'
 
@@ -464,8 +474,8 @@ end 'swapUses'
 // two-address form's definition is a copy of b before it, so it may take only b's register, or c's where the form
 // commutes. Otherwise it needs a register beside every dying use's, which colouring gives it and pressure counts.
 function sharesDying(x MInstr, reusedDies bool, otherDies bool) returns bool
-	if not reuses(x) or not isVirtual(x.b) then return true
-	return reusedDies or (commutes(x) and isVirtual(x.c) and otherDies)
+	if not reuses(x) or not isVirtual(x.b.required()) then return true
+	return reusedDies or (commutes(x) and isVirtual(x.c.required()) and otherDies)
 end 'sharesDying'
 
 // implicitUses are the registers an instruction of fn reads that no operand names: a form's fixed uses, the argument
@@ -572,31 +582,40 @@ function physicalWrites(x MInstr, fn MirFunction, convs Conventions) returns Reg
 	if x.kind == MKind.parallelCopy then return copyRegisters(x, fn: fn, written: true)
 	if x.kind == MKind.frameTeardown then return fn.savedRegs
 	var written = implicitDefs(x, convs: convs)
-	if defines(x) or x.kind == MKind.restore then written = written or maskOfMReg(x.a)
-	if isExchange(x) then written = written or maskOfMReg(x.c)
+	if defines(x) or x.kind == MKind.restore then written = written or maskOfMReg(x.a.required())
+	if isExchange(x) then written = written or maskOfMReg(x.c.required())
 	return written
 end 'physicalWrites'
 
 function usesOperand(x MInstr, number target.RegNum) returns bool
-	var first = 0 as Count
-	if defines(x) then first = 1
-	for i in first upto operandCount(x) 'uses'
-		if isRegisterNumber(operandAt(x, index: i), number: number) then return true
-	end 'uses'
-	return false
+	return (not defines(x) and isRegisterNumber(x.a, number: number)) or isRegisterNumber(x.b, number: number) or isRegisterNumber(x.c, number: number)
 end 'usesOperand'
 
 function copyRegisters(x MInstr, fn MirFunction, written bool) returns RegMask
 	var registers = 0 as RegMask
 	for i in 0 upto copyCount(x) 'copies'
 		let copy = fn.copyAt(addCounts(refIndex(x), b: i))
-		registers = registers or maskOfMReg(copy.dst if written else copy.src)
+		registers = registers or maskOfMReg(copy.dst.clone() if written else copy.src.clone())
 	end 'copies'
 	return registers
 end 'copyRegisters'
 
-function isRegisterNumber(r MReg, number target.RegNum) returns bool
-	return isPhysical(r) and physicalNumber(r) == number
+function namesEither(x MInstr, fp MReg, other MReg) returns bool
+	return isEither(x.a, fp: fp, other: other) or isEither(x.b, fp: fp, other: other) or isEither(x.c, fp: fp, other: other)
+end 'namesEither'
+
+function isEither(field MOperand, fp MReg, other MReg) returns bool
+	return match field 'operand'
+		reg(i) gives i == fp.number() or i == other.number()
+		absent gives false
+	end 'operand'
+end 'isEither'
+
+function isRegisterNumber(field MOperand, number target.RegNum) returns bool
+	return match field 'operand'
+		reg(i) gives i == number as MRegIndex
+		absent gives false
+	end 'operand'
 end 'isRegisterNumber'
 
 // formWrites are the registers a form writes that no operand names, its fixed results and its clobbers, a call's
@@ -649,11 +668,16 @@ end 'isRematerializable'
 // body: a push moves x64's stack pointer.
 function isRereadable(x MInstr, arch ast.TargetArch) returns bool
 	if not holdsForm(x) or not rereadable(x.form) then return false
-	for i in 1 upto operandCount(x) 'operands'
-		if not isVirtual(operandAt(x, index: i)) and operandAt(x, index: i) != StackRegisters.of(arch).fp then return false
-	end 'operands'
-	return true
+	let fp = StackRegisters.of(arch).fp.clone()
+	return stableBase(x.b, fp: fp) and stableBase(x.c, fp: fp)
 end 'isRereadable'
+
+function stableBase(field MOperand, fp MReg) returns bool
+	return match field 'operand'
+		reg(i) gives i >= firstVirtual or i == fp.number()
+		absent gives true
+	end 'operand'
+end 'stableBase'
 
 function stackedArgumentOf(fn MirFunction, k Count) returns MReg throws Miss
 	return match fn.arch 'arch'
@@ -668,21 +692,21 @@ end 'stackedArgumentOf'
 function x64StackedArgument(fn MirFunction, k Count) returns MReg throws Miss
 	let x = fn.instrAt(k)
 	if isX64Form(x, form: X64Form.movqRegXmm) or isX64Form(x, form: X64Form.vmovqRegXmm) 'moved'
-		if (try (x64StackStore(fn.instrAt(table.successor(k))) == x.a) otherwise false) then return x.b
+		if (try (x64StackStore(fn.instrAt(table.successor(k))).number() == x.a.required().number()) otherwise false) then return x.b.required()
 	end 'moved'
 	return try x64StackStore(x)
 end 'x64StackedArgument'
 
 // x64StackStore is the virtual register that x pushes, or stores at the stack pointer as a host call's stack words are.
 function x64StackStore(x MInstr) returns MReg throws Miss
-	if isX64Form(x, form: X64Form.pushReg) and isVirtual(x.a) then return x.a
-	if isX64Form(x, form: X64Form.storeBaseDispReg) and x.a == x64PhysReg(rsp) and isVirtual(x.b) then return x.b
+	if isX64Form(x, form: X64Form.pushReg) and isVirtual(x.a.required()) then return x.a.required()
+	if isX64Form(x, form: X64Form.storeBaseDispReg) and x.a.required().number() == x64PhysReg(rsp).number() and isVirtual(x.b.required()) then return x.b.required()
 	throw Miss.notFound
 end 'x64StackStore'
 
 // The base is tested for the stack pointer and never the value stored, since the zero register has the same number.
 function arm64StackedArgument(x MInstr) returns MReg throws Miss
-	if arm64StoresWordAtOffset(x) and x.b == arm64PhysReg(target.Arm64Register.sp) and isVirtual(x.a) then return x.a
+	if arm64StoresWordAtOffset(x) and x.b.required().number() == arm64PhysReg(target.Arm64Register.sp).number() and isVirtual(x.a.required()) then return x.a.required()
 	throw Miss.notFound
 end 'arm64StackedArgument'
 
@@ -701,5 +725,5 @@ end 'exchangeForm'
 // isZeroIdiom is whether an instruction sets its register to zero whatever the register held, the exclusive or of a
 // register with itself, a general or a vector one: it reads nothing, so no value need be in the register before it.
 function isZeroIdiom(x MInstr) returns bool
-	return x.kind == MKind.target and isExclusiveOr(x.form) and isPhysical(x.b) and x.b == x.c and x.a == x.b
+	return x.kind == MKind.target and isExclusiveOr(x.form) and isPhysical(x.b.required()) and x.b.required().number() == x.c.required().number() and x.a.required().number() == x.b.required().number()
 end 'isZeroIdiom'

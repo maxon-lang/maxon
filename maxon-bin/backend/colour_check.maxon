@@ -45,7 +45,7 @@ type ColourCheck
 	end 'setContent'
 
 	function contentOf(mutates self, v Count, site String) returns Count
-		if not (try hasContent.get(v) otherwise panic("hasContent: index out of range")) then problems.push("{site}: virtual register {vregAt(v)} is read before it is defined")
+		if not (try hasContent.get(v) otherwise panic("hasContent: index out of range")) then problems.push("{site}: virtual register {vregAt(v).number()} is read before it is defined")
 		return try content.get(v) otherwise panic("content: index out of range")
 	end 'contentOf'
 
@@ -121,8 +121,8 @@ type ColourCheck
 	end 'elided'
 
 	function assignCopy(mutates self, x MInstr, site String)
-		let token = self.valueOf(x.b, site: site)
-		self.assign(x.a, token: token)
+		let token = self.valueOf(x.b.required(), site: site)
+		self.assign(x.a.required(), token: token)
 	end 'assignCopy'
 
 	function parallelCopy(mutates self, fn MirFunction, x MInstr, site String)
@@ -148,18 +148,18 @@ type ColourCheck
 	function operand(mutates self, xr MReg, yr MReg, site String)
 		if isVirtual(xr) 'virtual'
 			if not isPhysical(yr) 'unallocated'
-				problems.push("{site}: virtual register {xr} has no register")
+				problems.push("{site}: virtual register {xr.number()} has no register")
 				return
 			end 'unallocated'
 			let token = self.contentOf(vregIndex(xr), site: site)
-			self.expect(countOfMReg(yr), token: token, what: "virtual register {xr}", site: site)
+			self.expect(countOfMReg(yr), token: token, what: "virtual register {xr.number()}", site: site)
 			return
 		end 'virtual'
-		if yr != xr 'moved'
-			problems.push("{site}: a fixed operand {xr} became {yr}")
+		if yr.number() != xr.number() 'moved'
+			problems.push("{site}: a fixed operand {xr.number()} became {yr.number()}")
 			return
 		end 'moved'
-		if isPhysical(xr) and heldBit(xr, reserved: reserved) != 0 'fixed'
+		if heldBit(xr, reserved: reserved) != 0 'fixed'
 			let token = try phys.get(countOfMReg(xr)) otherwise panic("phys: index out of range")
 			self.expect(countOfMReg(yr), token: token, what: "the value fixed in it", site: site)
 		end 'fixed'
@@ -173,14 +173,14 @@ type ColourCheck
 		lv.enteringOf(target, out: entered)
 		for v in entered 'live'
 			let token = self.contentOf(v, site: site)
-			self.expect(c.regAt(v), token: token, what: "virtual register {vregAt(v)} live into block {target}", site: site)
+			self.expect(c.regAt(v), token: token, what: "virtual register {vregAt(v).number()} live into block {target}", site: site)
 		end 'live'
 		for i in 0 upto c.origEdgeAt(e).argCount 'args'
 			let param = vregIndex(fn.paramOf(c.origBlockAt(target), i: i))
 			if c.colouredAt(param) 'held'
 				let arg = fn.argOf(c.origEdgeAt(e), i: i)
 				let token = self.valueOf(arg, site: site)
-				self.expect(c.regAt(param), token: token, what: "the argument {arg} of parameter {vregAt(param)}", site: site)
+				self.expect(c.regAt(param), token: token, what: "the argument {arg.number()} of parameter {vregAt(param).number()}", site: site)
 			end 'held'
 		end 'args'
 	end 'edge'
@@ -191,8 +191,8 @@ type ColourCheck
 		if readsFlagsOf(x) then self.expectFlags(site)
 		if killsFlags(x) then self.writeFlags()
 		if x.kind == MKind.restore 'restore'
-			let token = self.contentOf(vregIndex(x.a), site: site)
-			try state.set(countOfMReg(y.a), value: token) otherwise panic("state: index out of range")
+			let token = self.contentOf(vregIndex(x.a.required()), site: site)
+			try state.set(countOfMReg(y.a.required()), value: token) otherwise panic("state: index out of range")
 			return
 		end 'restore'
 		var first = 0 as Count
@@ -222,13 +222,13 @@ type ColourCheck
 		if not defines(x) then return
 		var token = 0 as Count
 		if x.kind == MKind.copy 'copy'
-			token = self.valueOf(x.b, site: site)
+			token = self.valueOf(x.b.required(), site: site)
 		end 'copy' else 'made'
 			token = self.fresh()
 		end 'made'
-		if isVirtual(x.a) or (isPhysical(x.a) and heldBit(x.a, reserved: reserved) != 0) 'held'
-			self.assign(x.a, token: token)
-			try state.set(countOfMReg(y.a), value: token) otherwise panic("state: index out of range")
+		if isVirtual(x.a.required()) or heldBit(x.a.required(), reserved: reserved) != 0 'held'
+			self.assign(x.a.required(), token: token)
+			try state.set(countOfMReg(y.a.required()), value: token) otherwise panic("state: index out of range")
 		end 'held'
 	end 'instruction'
 end 'ColourCheck'

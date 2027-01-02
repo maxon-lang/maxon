@@ -71,12 +71,12 @@ function makesAddress(fn MirFunction) returns bool
 	let stack = StackRegisters.of(fn.arch)
 	for k in 0 upto fn.instrs.count() 'instrs'
 		let x = fn.instrAt(k)
-		if not stack.namedBy(x) then continue 'instrs'
+		if not namesEither(x, fp: stack.fp, other: stack.sp) then continue 'instrs'
 		let makes = match x.kind 'kind'
 			target or
 			reread gives stack.areReadBy(x) or stack.loadsRecord(x)
 			copy or
-			spill gives stack.hold(x.a if x.kind == MKind.spill else x.b, named: fn.arch == ast.TargetArch.x64)
+			spill gives stack.hold(x.a.required() if x.kind == MKind.spill else x.b.required(), named: fn.arch == ast.TargetArch.x64)
 			frameSetup or
 			reload or
 			restore or
@@ -122,7 +122,7 @@ type AddressPlaces
 	function touches(x MInstr) returns bool
 		let held = facts.physical.registers
 		if held == 0 then return false
-		if isHeldIn(held, r: x.a) or isHeldIn(held, r: x.b) or isHeldIn(held, r: x.c) then return true
+		if namesHeld(x, held: held) then return true
 		return isReturn(x.form) or ((fixedUses(x.form) or addressRegisters(x.form) or formWrites(x.form)) and held) != 0
 	end 'touches'
 
@@ -167,13 +167,9 @@ type AddressPlaces
 	function reachMemory(mutates self, x MInstr, k Count)
 		let operands = addressOperands(x.form)
 		let indexed = maskCount(operands as RegMask) > 1
-		for i in 0 upto operandCount(x) 'operands'
-			if not inMask(operands, i: i) then continue 'operands'
-			let address = try facts.held(operandAt(x, index: i), named: true, k: k) otherwise continue 'operands'
-			let bytes = 1 as ObjectBytes if indexed else (try addressUnit(x.form) as ObjectBytes otherwise panic("backend: a form that reaches past memory"))
-			let start = address.disp if x.ref != MRef.none else (try ((address.disp as FullRangeInt) + (x.aux as FullRangeInt)) as FrameOffset otherwise panic("backend: an address past any frame"))
-			if address.object.isNamed() or (address.kind == AddressKind.offset and self.inArea(start, bytes: bytes)) then self.fault(AddressRule.otherHome, k: k, madeAt: address.madeAt)
-		end 'operands'
+		if inMask(operands, i: 0) then self.reachOperand(x, k: k, r: x.a.required(), indexed: indexed)
+		if inMask(operands, i: 1) then self.reachOperand(x, k: k, r: x.b.required(), indexed: indexed)
+		if inMask(operands, i: 2) then self.reachOperand(x, k: k, r: x.c.required(), indexed: indexed)
 		let fixed = addressRegisters(x.form)
 		for i in 0 upto facts.physical.list.count() 'fixed'
 			let address = (try facts.physical.list.get(i) otherwise panic("backend: an address past the held")).clone()
@@ -181,10 +177,24 @@ type AddressPlaces
 			if address.object.isNamed() or (address.kind == AddressKind.offset and self.inAreaAbove(address.disp)) then self.fault(AddressRule.otherHome, k: k, madeAt: address.madeAt)
 		end 'fixed'
 	end 'reachMemory'
+
+	function reachOperand(mutates self, x MInstr, k Count, r MReg, indexed bool)
+		let address = try facts.held(r, named: true, k: k) otherwise return
+		let bytes = 1 as ObjectBytes if indexed else (try addressUnit(x.form) as ObjectBytes otherwise panic("backend: a form that reaches past memory"))
+		let start = address.disp if x.ref != MRef.none else (try ((address.disp as FullRangeInt) + (x.aux as FullRangeInt)) as FrameOffset otherwise panic("backend: an address past any frame"))
+		if address.object.isNamed() or (address.kind == AddressKind.offset and self.inArea(start, bytes: bytes)) then self.fault(AddressRule.otherHome, k: k, madeAt: address.madeAt)
+	end 'reachOperand'
 end 'AddressPlaces'
 
-function isHeldIn(held RegMask, r MReg) returns bool
-	return isPhysical(r) and maskHas(held, number: physicalNumber(r))
+function namesHeld(x MInstr, held RegMask) returns bool
+	return isHeldIn(held, operand: x.a) or isHeldIn(held, operand: x.b) or isHeldIn(held, operand: x.c)
+end 'namesHeld'
+
+function isHeldIn(held RegMask, operand MOperand) returns bool
+	return match operand 'operand'
+		reg(i) gives i < firstVirtual and maskHas(held, number: physicalNumber(MReg.reg(i)))
+		absent gives false
+	end 'operand'
 end 'isHeldIn'
 
 // AddressWalk is the walk: the addresses that the places hold where it stands, and those that each block is entered with. Its lists are
@@ -247,7 +257,7 @@ type AddressWalk
 			for k in fn.blockFirst(b) upto fn.blockEnd(b) 'instrs'
 				let x = fn.instrAt(k)
 				if x.ref == MRef.edge then ways.push(fn.edgeAt(refIndex(x)).target as Count)
-				if places.facts.stack.namedBy(x) or (not holdsForm(x) and x.kind != MKind.copy and self.isStarted(fn, x: x)) 'made'
+				if namesEither(x, fp: places.facts.stack.fp, other: places.facts.stack.sp) or (not holdsForm(x) and x.kind != MKind.copy and self.isStarted(fn, x: x)) 'made'
 					table.setItemAt(makes, at: b, value: true)
 				end 'made'
 			end 'instrs'
@@ -341,7 +351,7 @@ type AddressWalk
 		while k < stop 'instrs'
 			let last = addCounts(k, b: 2)
 			if last < stop and isExclusiveSwap(fn, k: k) 'swap'
-				places.exchangeHeld(fn.instrAt(k).a, other: fn.instrAt(k).c)
+				places.exchangeHeld(fn.instrAt(k).a.required(), other: fn.instrAt(k).c.required())
 				k = table.successor(last)
 				continue 'instrs'
 			end 'swap'
@@ -426,11 +436,11 @@ type AddressWalk
 		match x.kind 'kind'
 			target or
 			reread then self.stepTarget(fn, convs: convs, x: x, k: k)
-			copy then places.facts.give(x.a, address: try AddressValue.stack(places.facts.held(x.b, named: fn.arch == ast.TargetArch.x64, k: k)) otherwise AddressValue.plain)
+			copy then places.facts.give(x.a.required(), address: try AddressValue.stack(places.facts.held(x.b.required(), named: fn.arch == ast.TargetArch.x64, k: k)) otherwise AddressValue.plain)
 			spill then self.stepSpill(fn, x: x, k: k)
 			reload or
 			restore then self.stepReload(fn, x: x, k: k)
-			areaBase then places.facts.give(x.a, address: AddressValue.plain)
+			areaBase then places.facts.give(x.a.required(), address: AddressValue.plain)
 			areaTake or
 			areaGive then places.facts.forget(implicitDefs(x, convs: convs))
 			frameSetup then self.enterFrame(fn, k: k)
@@ -450,7 +460,7 @@ type AddressWalk
 		self.reachSlot(fn, x: x, k: k)
 		let slot = spillSlotOf(x) as Count
 		if isWordMove(x, arch: fn.arch) 'word'
-			places.facts.physical.put(slotPlace(slot), address: try AddressValue.stack(places.facts.held(x.a, named: fn.arch == ast.TargetArch.x64, k: k)) otherwise AddressValue.plain)
+			places.facts.physical.put(slotPlace(slot), address: try AddressValue.stack(places.facts.held(x.a.required(), named: fn.arch == ast.TargetArch.x64, k: k)) otherwise AddressValue.plain)
 			return
 		end 'word'
 		let words = slotWordsOf(movesWholeWide(x))
@@ -464,7 +474,7 @@ type AddressWalk
 		self.reachSlot(fn, x: x, k: k)
 		if isWordMove(x, arch: fn.arch) 'reload'
 			let held = try AddressValue.stack(places.facts.physical.at(slotPlace(spillSlotOf(x) as Count))) otherwise AddressValue.plain
-			places.facts.give(x.a, address: held)
+			places.facts.give(x.a.required(), address: held)
 		end 'reload'
 	end 'stepReload'
 
@@ -488,7 +498,7 @@ type AddressWalk
 	function stepTarget(mutates self, fn MirFunction, convs Conventions, x MInstr, k Count)
 		// No instruction that takes an edge writes a register, so what the places hold here goes along it.
 		if flows and x.ref == MRef.edge then self.flow(fn.edgeAt(refIndex(x)).target as Count)
-		let named = places.facts.stack.namedBy(x)
+		let named = namesEither(x, fp: places.facts.stack.fp, other: places.facts.stack.sp)
 		if places.facts.physical.list.isEmpty() and not named then return
 		if isCall(x.form) 'call'
 			self.stepCall(fn, convs: convs, x: x, k: k)
@@ -653,30 +663,28 @@ end 'entersWithAddress'
 
 // isWordMove is whether a spill, a reload or a restore moves a general register.
 function isWordMove(x MInstr, arch ast.TargetArch) returns bool
-	return classOfNumber(arch, number: physicalNumber(x.a)) == RegClass.gpr
+	return classOfNumber(arch, number: physicalNumber(x.a.required())) == RegClass.gpr
 end 'isWordMove'
 
 // isExclusiveSwap is whether the instruction k of fn and the two after it in its block are three exclusive ors that exchange two
 // general registers (pushExchange).
 function isExclusiveSwap(fn MirFunction, k Count) returns bool
 	let x = fn.instrAt(k)
-	if not isGeneralExclusive(x) or x.a == x.c then return false
+	if not isGeneralExclusive(x) or x.a.required().number() == x.c.required().number() then return false
 	let y = fn.instrAt(table.successor(k))
 	let z = fn.instrAt(addCounts(k, b: 2))
-	return isGeneralExclusive(y) and isGeneralExclusive(z) and y.a == x.c and y.c == x.a and z.a == x.a and z.c == x.c
+	return isGeneralExclusive(y) and isGeneralExclusive(z) and y.a.required().number() == x.c.required().number() and y.c.required().number() == x.a.required().number() and z.a.required().number() == x.a.required().number() and z.c.required().number() == x.c.required().number()
 end 'isExclusiveSwap'
 
 // isGeneralExclusive is whether x sets a general register to its exclusive or with another.
 function isGeneralExclusive(x MInstr) returns bool
-	return x.kind == MKind.target and isExclusiveOr(x.form) and vectorOperands(x.form) == 0 and x.a == x.b
+	return x.kind == MKind.target and isExclusiveOr(x.form) and vectorOperands(x.form) == 0 and x.a.required().number() == x.b.required().number()
 end 'isGeneralExclusive'
 
 // touchesAny is whether an instruction moves a spill slot, or may read or write a register of a mask.
 function touchesAny(x MInstr, fn MirFunction, convs Conventions, registers RegMask) returns bool
 	if not holdsForm(x) and x.kind != MKind.copy then return true
-	for i in 0 upto operandCount(x) 'operands'
-		if isPhysical(operandAt(x, index: i)) and maskHas(registers, number: physicalNumber(operandAt(x, index: i))) then return true
-	end 'operands'
+	if namesHeld(x, held: registers) then return true
 	return ((implicitUses(x, fn: fn) or implicitDefs(x, convs: convs)) and registers) != 0
 end 'touchesAny'
 

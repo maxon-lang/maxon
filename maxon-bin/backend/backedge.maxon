@@ -170,7 +170,7 @@ function indexSlots(fn MirFunction, mutates s Spiller)
 			spillSlots.push(spillSlotOf(fn.instrAt(k)) as Count)
 			spillAt.push(k)
 		end 'spill' else if fn.instrAt(k).kind == MKind.reload 'reload'
-			let r = fn.instrAt(k).a
+			let r = fn.instrAt(k).a.required()
 			if not s.isMade(r) and s.lv.usesOf.rowLength(vregIndex(r)) == 0 then continue 'instrs'
 			readSlots.push(spillSlotOf(fn.instrAt(k)) as Count)
 			readAt.push(k)
@@ -186,7 +186,7 @@ function takeStored(fn MirFunction, mutates s Spiller)
 	var found = project.CountList.create(0)
 	for k in 0 upto fn.instrs.count() 'instrs'
 		if fn.instrAt(k).kind != MKind.spill then continue 'instrs'
-		let a = fn.instrAt(k).a
+		let a = fn.instrAt(k).a.required()
 		if s.isMade(a) or table.itemAt(s.walks.takes, at: vregIndex(a)) then continue 'instrs'
 		let l = s.graph.loops.loopOfAt(s.graph.blockAtAt(k))
 		if l == ir.noLoop then continue 'instrs'
@@ -221,14 +221,14 @@ function takeLoaded(fn MirFunction, mutates s Spiller)
 	var storesReload = BoolList.create(s.slots, zeroed: true)
 	for k in 0 upto fn.instrs.count() 'stores'
 		if fn.instrAt(k).kind != MKind.spill then continue 'stores'
-		let a = fn.instrAt(k).a
+		let a = fn.instrAt(k).a.required()
 		if s.isMade(a) or not isReloaded(fn, s: s, r: a) then continue 'stores'
 		table.setItemAt(storesReload, at: spillSlotOf(fn.instrAt(k)) as Count, value: true)
 	end 'stores'
 	var given = project.CountList.create(0)
 	for k in 0 upto fn.instrs.count() 'reloads'
 		if fn.instrAt(k).kind != MKind.reload then continue 'reloads'
-		let r = fn.instrAt(k).a
+		let r = fn.instrAt(k).a.required()
 		if s.isMade(r) or s.lv.usesOf.rowLength(vregIndex(r)) == 0 then continue 'reloads'
 		if table.itemAt(storesReload, at: spillSlotOf(fn.instrAt(k)) as Count) then table.setItemAt(s.walks.takes, at: vregIndex(r), value: true)
 		given.push(vregIndex(r))
@@ -294,7 +294,7 @@ function successorsOf(fn MirFunction, mutates s Spiller, r MReg, x Count, loop C
 				let slot = s.lv.recordSlotAt(s.lv.usesOf.entryAt(e))
 				e = table.successor(e)
 				// An argument that a split of the round renamed is a piece's, whose way on is not known yet.
-				if useOperand(fn, k: last, slot: slot) != r then return false
+				if useOperand(fn, k: last, slot: slot).number() != r.number() then return false
 				let p = fn.paramOf(fn.blockAt(y), i: try slot - firstListUse otherwise panic("backend: a jump that reads a register operand"))
 				if s.lv.usesOf.rowLength(vregIndex(p)) == 0 then continue 'args'
 				goes = true
@@ -308,7 +308,7 @@ end 'successorsOf'
 
 // slotKey names a slot with the class of the register its stores write it from.
 function slotKey(fn MirFunction, u Count) returns Count
-	let c = classIndex(fn.classAt(vregIndex(fn.instrAt(u).a)))
+	let c = classIndex(fn.classAt(vregIndex(fn.instrAt(u).a.required())))
 	return addCounts(pointSlots(spillSlotOf(fn.instrAt(u)) as Count), b: c)
 end 'slotKey'
 
@@ -382,7 +382,7 @@ function expandFrom(fn MirFunction, mutates s Spiller, r MReg, x Count, from Cou
 	while e < s.lv.usesOf.rowEnd(v) and s.entryAt(e) < endAt 'uses'
 		s.result.roundSteps = table.successor(s.result.roundSteps)
 		let u = s.entryAt(e)
-		if s.deletedAt(u) or useOperand(fn, k: u, slot: s.lv.recordSlotAt(s.lv.usesOf.entryAt(e))) != r then return pathBad
+		if s.deletedAt(u) or useOperand(fn, k: u, slot: s.lv.recordSlotAt(s.lv.usesOf.entryAt(e))).number() != r.number() then return pathBad
 		if fn.instrAt(u).kind == MKind.spill 'store'
 			if not s.storesOwn(fn, k: u, r: r) then s.walks.follow(PathKind.stored, index: u, block: 0, loop: loop)
 			found = pathFound
@@ -435,7 +435,7 @@ function expandSlotLoaded(fn MirFunction, mutates s Spiller, slot Count, loop Co
 		let k = s.walks.spills.entryAt(e)
 		let b = s.graph.blockAtAt(k)
 		if not s.graph.graph.reachedAt(b) or s.graph.coldAt(b) or not s.graph.loops.holds(loop, node: b) then continue 'stores'
-		if s.deletedAt(k) or fromMemory(fn, s: s, a: fn.instrAt(k).a) != pathFound then return pathBad
+		if s.deletedAt(k) or fromMemory(fn, s: s, a: fn.instrAt(k).a.required()) != pathFound then return pathBad
 		found = pathFound
 	end 'stores'
 	return found

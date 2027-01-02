@@ -21,7 +21,7 @@ extension Selector
 	// runtime's is.
 	function x64ContextInto(mutates self, dst MReg)
 		match x64ThreadContext(system) 'context'
-			fsWord then self.target(X64Form.loadRegFsDisp, a: dst, b: noMReg, c: noMReg, aux: 0, imm: 0)
+			fsWord then self.target1(X64Form.loadRegFsDisp, a: dst, aux: 0, imm: 0)
 			tlsSlot then self.x64TebContextInto(dst)
 		end 'context'
 	end 'x64ContextInto'
@@ -29,41 +29,63 @@ extension Selector
 	function x64TebContextInto(mutates self, dst MReg)
 		let offset = self.newTemp()
 		self.referring(X64Form.loadRegRip, a: offset, refers: self.symbolRef(ir.rtSymbol(ir.Rt.rtTlsOffset)))
-		self.target(X64Form.loadRegGsBaseDisp, a: dst, b: offset, c: noMReg, aux: imm32Of(target.tebTlsSlotsOffset), imm: 0)
+		self.target2(X64Form.loadRegGsBaseDisp, a: dst, b: offset, aux: imm32Of(target.tebTlsSlotsOffset), imm: 0)
 	end 'x64TebContextInto'
 
+	function target0(mutates self, form X64Form, aux Imm32, imm FullRangeInt)
+		mir.emit(newX64Target(form, a: MOperand.absent, b: MOperand.absent, c: MOperand.absent, aux: aux, imm: imm))
+	end 'target0'
+
+	function target1(mutates self, form X64Form, a MReg, aux Imm32, imm FullRangeInt)
+		mir.emit(newX64Target(form, a: a.operand(), b: MOperand.absent, c: MOperand.absent, aux: aux, imm: imm))
+	end 'target1'
+
+	function target2(mutates self, form X64Form, a MReg, b MReg, aux Imm32, imm FullRangeInt)
+		mir.emit(newX64Target(form, a: a.operand(), b: b.operand(), c: MOperand.absent, aux: aux, imm: imm))
+	end 'target2'
+
 	function target(mutates self, form X64Form, a MReg, b MReg, c MReg, aux Imm32, imm FullRangeInt)
-		mir.emit(newX64Target(form, a: a, b: b, c: c, aux: aux, imm: imm))
+		mir.emit(newX64Target(form, a: a.operand(), b: b.operand(), c: c.operand(), aux: aux, imm: imm))
 	end 'target'
 
-	// define is a new register that a form defines from the uses b and c.
+	function define1(mutates self, form X64Form, b MReg, aux Imm32, imm FullRangeInt) returns MReg
+		return self.defineTemp(x64FormID(form), class: RegClass.gpr, b: b.operand(), c: MOperand.absent, aux: aux, imm: imm)
+	end 'define1'
+
 	function define(mutates self, form X64Form, b MReg, c MReg, aux Imm32, imm FullRangeInt) returns MReg
-		let d = self.newTemp()
-		self.target(form, a: d, b: b, c: c, aux: aux, imm: imm)
-		return d
+		return self.defineTemp(x64FormID(form), class: RegClass.gpr, b: b.operand(), c: c.operand(), aux: aux, imm: imm)
 	end 'define'
 
-	// defineXmm is a new xmm register that a form defines from the uses b and c.
+	function defineXmm0(mutates self, form X64Form) returns MReg
+		return self.defineTemp(x64FormID(form), class: RegClass.xmm, b: MOperand.absent, c: MOperand.absent)
+	end 'defineXmm0'
+
+	function defineXmm1(mutates self, form X64Form, b MReg) returns MReg
+		return self.defineTemp(x64FormID(form), class: RegClass.xmm, b: b.operand(), c: MOperand.absent)
+	end 'defineXmm1'
+
 	function defineXmm(mutates self, form X64Form, b MReg, c MReg) returns MReg
-		let d = self.newTempOf(RegClass.xmm)
-		self.target(form, a: d, b: b, c: c, aux: 0, imm: 0)
-		return d
+		return self.defineTemp(x64FormID(form), class: RegClass.xmm, b: b.operand(), c: c.operand())
 	end 'defineXmm'
 
+	function referring0(mutates self, form X64Form, refers Referent)
+		mir.emit(newReferring(form, a: MOperand.absent, ref: refers.ref, aux: refers.aux))
+	end 'referring0'
+
 	function referring(mutates self, form X64Form, a MReg, refers Referent)
-		mir.emit(newReferring(form, a: a, ref: refers.ref, aux: refers.aux))
+		mir.emit(newReferring(form, a: a.operand(), ref: refers.ref, aux: refers.aux))
 	end 'referring'
 
 	function x64ConstantInto(mutates self, dst MReg, value FullRangeInt)
-		self.target(chooseMovRegImm(value), a: dst, b: noMReg, c: noMReg, aux: 0, imm: value)
+		self.target1(chooseMovRegImm(value), a: dst, aux: 0, imm: value)
 	end 'x64ConstantInto'
 
 	function x64Store(mutates self, base MReg, disp Imm32, src MReg)
-		self.target(X64Form.storeBaseDispReg, a: base, b: src, c: noMReg, aux: disp, imm: 0)
+		self.target2(X64Form.storeBaseDispReg, a: base, b: src, aux: disp, imm: 0)
 	end 'x64Store'
 
 	function x64AddImm(mutates self, src MReg, imm Imm32) returns MReg
-		return self.define(chooseAddRegImm(imm), b: src, c: noMReg, aux: 0, imm: imm as FullRangeInt)
+		return self.define1(chooseAddRegImm(imm), b: src, aux: 0, imm: imm as FullRangeInt)
 	end 'x64AddImm'
 
 	function x64Address(mutates self, symbol String) returns MReg
@@ -74,11 +96,11 @@ extension Selector
 	end 'x64Address'
 
 	function x64StoreImm(mutates self, base MReg, disp Imm32, value Imm32)
-		self.target(X64Form.storeBaseDispImm32, a: base, b: noMReg, c: noMReg, aux: disp, imm: value as FullRangeInt)
+		self.target1(X64Form.storeBaseDispImm32, a: base, aux: disp, imm: value as FullRangeInt)
 	end 'x64StoreImm'
 
 	function push(mutates self, v MReg)
-		self.target(X64Form.pushReg, a: v, b: noMReg, c: noMReg, aux: 0, imm: 0)
+		self.target1(X64Form.pushReg, a: v, aux: 0, imm: 0)
 	end 'push'
 
 	// passArgs puts the arguments of the call being selected where the internal convention has the callee read them
@@ -90,7 +112,7 @@ extension Selector
 		while i > 0 'stack'
 			i = i - 1
 			if isStackPlace(arch, place: try places.get(i) otherwise panic("places: index out of range")) 'pushed'
-				let v = try callArgs.get(i) otherwise panic("callArgs: index out of range")
+				let v = table.itemAt(callArgs, at: i).clone()
 				self.push(v)
 			end 'pushed'
 		end 'stack'
@@ -99,7 +121,7 @@ extension Selector
 
 	// call emits a call of the internal convention with the arguments of the call being selected, and takes those on the
 	// stack off it.
-	function callForm(mutates self, form X64Form, code MReg, refers Referent)
+	function callForm(mutates self, form X64Form, code MOperand, refers Referent)
 		let (argRegs, stacked) = self.passArgs()
 		mir.noteBelowFrame(try stacked * wordBytes otherwise panic("backend: more arguments than memory"))
 		mir.emit(newCall(form, a: code, ref: refers.ref, aux: refers.aux, argRegs: argRegs))
@@ -110,11 +132,11 @@ extension Selector
 
 	function x64CallSymbol(mutates self, symbol String)
 		let callee = self.symbolRef(symbol)
-		self.callForm(X64Form.callRel32, code: noMReg, refers: callee)
+		self.callForm(X64Form.callRel32, code: MOperand.absent, refers: callee)
 	end 'x64CallSymbol'
 
 	function x64CallRegister(mutates self, code MReg)
-		self.callForm(X64Form.callReg, code: code, refers: Referent.make(MRef.none, aux: 0))
+		self.callForm(X64Form.callReg, code: code.operand(), refers: Referent.make(MRef.none, aux: 0))
 	end 'x64CallRegister'
 
 	// popWords takes the arguments of a call off the stack.
@@ -122,7 +144,7 @@ extension Selector
 		if count == 0 then return
 		let sp = x64PhysReg(rsp)
 		let bytes = imm32Of(try count * wordBytes otherwise panic("backend: more arguments than memory"))
-		self.target(chooseAddRegImm(bytes), a: sp, b: sp, c: noMReg, aux: 0, imm: bytes as FullRangeInt)
+		self.target2(chooseAddRegImm(bytes), a: sp, b: sp, aux: 0, imm: bytes as FullRangeInt)
 	end 'popWords'
 
 	function x64TakeParams(mutates self, f ir.IrFunction)
@@ -132,13 +154,13 @@ extension Selector
 
 	function x64JumpTo(mutates self, block MBlockID)
 		let edge = mir.addEdge(block, args: args)
-		mir.emit(newReferring(X64Form.jmpRel32, a: noMReg, ref: MRef.edge, aux: edge))
+		mir.emit(newReferring(X64Form.jmpRel32, a: MOperand.absent, ref: MRef.edge, aux: edge))
 	end 'x64JumpTo'
 
 	function x64BranchTo(mutates self, cond MCond, block MBlockID)
 		args.clear()
 		let edge = mir.addEdge(block, args: args)
-		mir.emit(newConditional(X64Form.jccRel32, cond: cond, a: noMReg, ref: MRef.edge, aux: edge))
+		mir.emit(newConditional(X64Form.jccRel32, cond: cond, a: MOperand.absent, ref: MRef.edge, aux: edge))
 		let next = mir.addBlock()
 		self.jumpTo(next)
 		mir.writeNext(next)
@@ -147,7 +169,7 @@ extension Selector
 	function x64FailTo(mutates self, cond MCond, block ir.BlockID)
 		args.clear()
 		let edge = mir.addEdge(blockOf(block), args: args)
-		mir.emit(newConditional(X64Form.jccRel32, cond: cond, a: noMReg, ref: MRef.edge, aux: edge))
+		mir.emit(newConditional(X64Form.jccRel32, cond: cond, a: MOperand.absent, ref: MRef.edge, aux: edge))
 	end 'x64FailTo'
 
 	function x64ZeroManagedSlots(mutates self, f ir.IrFunction)
@@ -157,9 +179,9 @@ extension Selector
 		self.target(X64Form.xorRegReg, a: zero, b: zero, c: zero, aux: 0, imm: 0)
 		let fp = x64PhysReg(rbp)
 		if managed > zeroInlineSlots 'string'
-			self.target(X64Form.leaRegBaseDisp, a: x64PhysReg(rdi), b: fp, c: noMReg, aux: negatedImm32(slotPlaces.bytes), imm: 0)
+			self.target2(X64Form.leaRegBaseDisp, a: x64PhysReg(rdi), b: fp, aux: negatedImm32(slotPlaces.bytes), imm: 0)
 			self.constantInto(x64PhysReg(rcx), value: fullOf(slotsOver(slotPlaces.bytes)))
-			self.target(X64Form.repStosq, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0)
+			self.target0(X64Form.repStosq, aux: 0, imm: 0)
 			// The string empties every slot, so no block need empty one again.
 			zeroing.placeAllInPrologue()
 			return
@@ -169,18 +191,18 @@ extension Selector
 
 	function x64Leave(mutates self)
 		self.emit(newFrameTeardown())
-		self.target(X64Form.ret, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0)
+		self.target0(X64Form.ret, aux: 0, imm: 0)
 	end 'x64Leave'
 
 	function x64ShiftInto(mutates self, form X64Form, dst MReg, src MReg, count Count)
 		let amount = try count as FullRangeInt otherwise panic("backend: a shift past the word")
-		self.target(form, a: dst, b: src, c: noMReg, aux: 0, imm: amount)
+		self.target2(form, a: dst, b: src, aux: 0, imm: amount)
 	end 'x64ShiftInto'
 
 	function x64OrMaskInto(mutates self, dst MReg, src MReg, mask FullRangeInt)
 		var form = X64Form.orRegImm32
 		if mask >= -128 and mask <= 127 then form = X64Form.orRegImm8
-		self.target(form, a: dst, b: src, c: noMReg, aux: 0, imm: mask)
+		self.target2(form, a: dst, b: src, aux: 0, imm: mask)
 	end 'x64OrMaskInto'
 
 	function x64ReferAddressInto(mutates self, dst MReg, refers Referent)
@@ -188,11 +210,11 @@ extension Selector
 	end 'x64ReferAddressInto'
 
 	function x64LoadInto(mutates self, dst MReg, base MReg, disp Imm32)
-		self.target(X64Form.loadRegBaseDisp, a: dst, b: base, c: noMReg, aux: disp, imm: 0)
+		self.target2(X64Form.loadRegBaseDisp, a: dst, b: base, aux: disp, imm: 0)
 	end 'x64LoadInto'
 
 	function x64Offset(mutates self, src MReg, disp Imm32) returns MReg
-		return self.define(X64Form.leaRegBaseDisp, b: src, c: noMReg, aux: disp, imm: 0)
+		return self.define1(X64Form.leaRegBaseDisp, b: src, aux: disp, imm: 0)
 	end 'x64Offset'
 
 	// x64ElementAddress scales the index by a word or not at all, so any other element's index is shifted up to words or to bytes first.
@@ -207,7 +229,7 @@ extension Selector
 	// x64ShiftedIndex is a register that index shifted left by count defines, or index for a count of 0. An index doubled is a lea of
 	// it with itself, which writes a register of its own where a shift needs the index copied first.
 	function x64ShiftedIndex(mutates self, index MReg, count Count) returns MReg
-		if count == 0 then return index
+		if count == 0 then return index.clone()
 		if count == 1 then return self.define(X64Form.leaRegBaseIndex1Disp, b: index, c: index, aux: 0, imm: 0)
 		let scaled = self.newTemp()
 		self.x64ShiftInto(X64Form.shlRegImm8, dst: scaled, src: index, count: count)
@@ -215,7 +237,7 @@ extension Selector
 	end 'x64ShiftedIndex'
 
 	function x64MulImm(mutates self, src MReg, value Count) returns MReg
-		return self.define(X64Form.imulRegRegImm32, b: src, c: noMReg, aux: 0, imm: try value as FullRangeInt otherwise panic("backend: a factor past the word"))
+		return self.define1(X64Form.imulRegRegImm32, b: src, aux: 0, imm: try value as FullRangeInt otherwise panic("backend: a factor past the word"))
 	end 'x64MulImm'
 
 	function x64LoadIndexedByte(mutates self, base MReg, index MReg, disp Imm32) returns MReg
@@ -231,7 +253,7 @@ extension Selector
 	end 'x64StoreIndexedWord'
 
 	function x64Compare(mutates self, a MReg, b MReg)
-		self.target(X64Form.cmpRegReg, a: a, b: b, c: noMReg, aux: 0, imm: 0)
+		self.target2(X64Form.cmpRegReg, a: a, b: b, aux: 0, imm: 0)
 	end 'x64Compare'
 
 	// x64CompareWith compares with an immediate where one holds the constant, and with a register that holds it otherwise.
@@ -239,7 +261,7 @@ extension Selector
 		let wanted = value as FullRangeInt
 		if fitsImm32(value) 'immediate'
 			let imm = try wanted as Imm32 otherwise panic("backend: a constant past 32 bits")
-			self.target(chooseCmpRegImm(imm), a: a, b: noMReg, c: noMReg, aux: 0, imm: wanted)
+			self.target1(chooseCmpRegImm(imm), a: a, aux: 0, imm: wanted)
 		end 'immediate' else 'register'
 			let bound = self.constant(wanted)
 			self.x64Compare(a, b: bound)
@@ -249,9 +271,9 @@ extension Selector
 	// x64FlagInto sets a byte register by the condition and zero-extends it into the result register.
 	function x64FlagInto(mutates self, ins ir.Instr, cond MCond)
 		let flag = self.newTemp()
-		self.emit(newConditional(X64Form.setccReg, cond: cond, a: flag, ref: MRef.none, aux: 0))
+		self.emit(newConditional(X64Form.setccReg, cond: cond, a: flag.operand(), ref: MRef.none, aux: 0))
 		let result = self.resultOf(ins)
-		self.target(X64Form.movzxRegReg8, a: result, b: flag, c: noMReg, aux: 0, imm: 0)
+		self.target2(X64Form.movzxRegReg8, a: result, b: flag, aux: 0, imm: 0)
 	end 'x64FlagInto'
 
 	// x64ZeroInto is the exclusive or of the register with itself, of its class.
@@ -261,11 +283,11 @@ extension Selector
 	end 'x64ZeroInto'
 
 	function x64JumpAlong(mutates self, refers Referent)
-		self.referring(X64Form.jmpRel32, a: noMReg, refers: refers)
+		self.referring0(X64Form.jmpRel32, refers: refers)
 	end 'x64JumpAlong'
 
 	function x64BranchAlong(mutates self, cond MCond, refers Referent)
-		self.emit(newConditional(X64Form.jccRel32, cond: cond, a: noMReg, ref: refers.ref, aux: refers.aux))
+		self.emit(newConditional(X64Form.jccRel32, cond: cond, a: MOperand.absent, ref: refers.ref, aux: refers.aux))
 	end 'x64BranchAlong'
 
 	// x64TableBase is the address of the table of the indexed jump that ends the block, which the encoder writes after it.
@@ -283,11 +305,11 @@ extension Selector
 
 	// x64TableEntry makes an edge a successor of the indexed jump that ends the block.
 	function x64TableEntry(mutates self, refers Referent)
-		self.referring(X64Form.tableEntry, a: noMReg, refers: refers)
+		self.referring0(X64Form.tableEntry, refers: refers)
 	end 'x64TableEntry'
 
 	function x64TableJump(mutates self, target MReg)
-		self.target(X64Form.jmpReg, a: target, b: noMReg, c: noMReg, aux: 0, imm: 0)
+		self.target1(X64Form.jmpReg, a: target, aux: 0, imm: 0)
 	end 'x64TableJump'
 end 'Selector'
 
@@ -328,7 +350,7 @@ function emitDivideByMinusOne(mutates sel Selector, fn ir.IrFunction, ins ir.Ins
 		let zero = sel.constant(0)
 		sel.jumpWith(done, value: zero)
 	end 'zero' else 'negate'
-		let negated = sel.define(X64Form.negReg, b: vregOf(ir.binLeft(ins)), c: noMReg, aux: 0, imm: 0)
+		let negated = sel.define1(X64Form.negReg, b: vregOf(ir.binLeft(ins)), aux: 0, imm: 0)
 		if ir.binHasFail(ins) then sel.failTo(MCond.overflow, block: try ir.binFail(ins) otherwise panic("backend: a checked operation has no failure block"))
 		sel.jumpWith(done, value: negated)
 	end 'negate'
@@ -344,7 +366,7 @@ function emitNarrowPath(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, do
 	let narrow = sel.mir.addBlock()
 	let wide = sel.mir.addBlock()
 	let choice = sel.mir.instrs.count()
-	var processor = newReferring(X64Form.testByteRipImm8, a: noMReg, ref: MRef.symbol, aux: sel.mir.addSymbol(ir.rtSymbol(ir.Rt.rtCpuFeatures), addend: 0))
+	var processor = newReferring(X64Form.testByteRipImm8, a: MOperand.absent, ref: MRef.symbol, aux: sel.mir.addSymbol(ir.rtSymbol(ir.Rt.rtCpuFeatures), addend: 0))
 	processor.imm = cpuDividesWideSlowly as FullRangeInt
 	sel.emit(processor)
 	sel.branchTo(MCond.notEqual, block: narrow)
@@ -370,7 +392,7 @@ extension Selector
 	end 'isWideConstant'
 
 	function compareWithMinusOne(mutates self, r MReg)
-		self.target(chooseCmpRegImm(-1), a: r, b: noMReg, c: noMReg, aux: 0, imm: -1)
+		self.target1(chooseCmpRegImm(-1), a: r, aux: 0, imm: -1)
 	end 'compareWithMinusOne'
 
 	// leaveUnlessUnsigned32 and leaveUnlessSigned32 go to wide unless both operands of a division that tests its widths are
@@ -388,7 +410,7 @@ extension Selector
 			end 'first'
 		end 'operands'
 		if not taken then return
-		self.target(X64Form.shrRegImm8, a: high, b: high, c: noMReg, aux: 0, imm: halfWordBits)
+		self.target2(X64Form.shrRegImm8, a: high, b: high, aux: 0, imm: halfWordBits)
 		self.branchTo(MCond.notEqual, block: wide)
 	end 'leaveUnlessUnsigned32'
 
@@ -404,7 +426,7 @@ extension Selector
 		let low = x64PhysReg(rdx)
 		for r in [ir.binLeft(ins), divisor] as ir.RegList 'operands'
 			if self.definedBy(f, r: r, op: ir.Opcode.opConst) then continue
-			self.target(X64Form.movsxdRegReg, a: low, b: vregOf(r), c: noMReg, aux: 0, imm: 0)
+			self.target2(X64Form.movsxdRegReg, a: low, b: vregOf(r), aux: 0, imm: 0)
 			self.x64Compare(low, b: vregOf(r))
 			self.branchTo(MCond.notEqual, block: wide)
 		end 'operands'
@@ -420,17 +442,17 @@ extension Selector
 			self.copy(dst, src: given)
 			return
 		end 'unsigned'
-		self.target(X64Form.cdq if narrow else X64Form.cqo, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0)
+		self.target0(X64Form.cdq if narrow else X64Form.cqo, aux: 0, imm: 0)
 		self.divideBy(X64Form.idiv32Reg if narrow else X64Form.idivReg, ins: ins)
 		if narrow 'extended'
-			self.target(X64Form.movsxdRegReg, a: dst, b: given, c: noMReg, aux: 0, imm: 0)
+			self.target2(X64Form.movsxdRegReg, a: dst, b: given, aux: 0, imm: 0)
 		end 'extended' else 'word'
 			self.copy(dst, src: given)
 		end 'word'
 	end 'divideInto'
 
 	function divideBy(mutates self, form X64Form, ins ir.Instr)
-		self.target(form, a: vregOf(ir.binRight(ins)), b: noMReg, c: noMReg, aux: 0, imm: 0)
+		self.target1(form, a: vregOf(ir.binRight(ins)), aux: 0, imm: 0)
 	end 'divideBy'
 end 'Selector'
 
@@ -440,7 +462,7 @@ end 'Selector'
 function emitMulPair(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let high = sel.pairedHigh(fn)
 	sel.copy(x64PhysReg(rax), src: vregOf(ir.binLeft(ins)))
-	sel.target(X64Form.mulReg, a: vregOf(ir.binRight(ins)), b: noMReg, c: noMReg, aux: 0, imm: 0)
+	sel.target1(X64Form.mulReg, a: vregOf(ir.binRight(ins)), aux: 0, imm: 0)
 	sel.copy(vregOf(ins.requiredResult()), src: x64PhysReg(rax))
 	sel.copy(vregOf(high), src: x64PhysReg(rdx))
 end 'emitMulPair'
@@ -456,7 +478,7 @@ function x64CarryFlag(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, chai
 		return sel.define(X64Form.addRegReg if adds else X64Form.subRegReg, b: left, c: right, aux: 0, imm: 0)
 	end 'zero'
 	if not chained 'set'
-		_ = sel.define(X64Form.negReg, b: vregOf(fn.argAt(carryArgAt(ins, index: carryInArg))), c: noMReg, aux: 0, imm: 0)
+		_ = sel.define1(X64Form.negReg, b: vregOf(fn.argAt(carryArgAt(ins, index: carryInArg))), aux: 0, imm: 0)
 	end 'set'
 	return sel.define(X64Form.adcRegReg if adds else X64Form.sbbRegReg, b: left, c: right, aux: 0, imm: 0)
 end 'x64CarryFlag'
@@ -487,13 +509,13 @@ function truncateChecked(mutates sel Selector, ins ir.Instr, x MReg, forms (X64F
 	let (convert, moveBits) = forms
 	let result = sel.resultOf(ins)
 	let done = sel.mir.addBlock()
-	sel.target(convert, a: result, b: x, c: noMReg, aux: 0, imm: 0)
+	sel.target2(convert, a: result, b: x, aux: 0, imm: 0)
 	let least = sel.constant(ir.wordOfBits(ast.floatSignBit) as FullRangeInt)
-	sel.target(X64Form.cmpRegReg, a: result, b: least, c: noMReg, aux: 0, imm: 0)
+	sel.target2(X64Form.cmpRegReg, a: result, b: least, aux: 0, imm: 0)
 	sel.branchTo(MCond.notEqual, block: done)
-	let bits = sel.define(moveBits, b: x, c: noMReg, aux: 0, imm: 0)
+	let bits = sel.define1(moveBits, b: x, aux: 0, imm: 0)
 	let exact = sel.constant(ir.wordOfBits(lowest) as FullRangeInt)
-	sel.target(X64Form.cmpRegReg, a: bits, b: exact, c: noMReg, aux: 0, imm: 0)
+	sel.target2(X64Form.cmpRegReg, a: bits, b: exact, aux: 0, imm: 0)
 	sel.failTo(MCond.notEqual, block: try ir.instrFail(ins) otherwise panic("backend: a checked operation has no failure block"))
 	sel.jumpBare(done)
 	sel.mir.writeBlock(done)
@@ -514,14 +536,14 @@ end 'emitUnsignedToSingle'
 function convertUnsigned(mutates sel Selector, dst ir.Reg, x MReg, precision ast.FloatPrecision)
 	let large = sel.mir.addBlock()
 	let done = sel.mir.addBlock()
-	sel.target(X64Form.testRegReg, a: x, b: x, c: noMReg, aux: 0, imm: 0)
+	sel.target2(X64Form.testRegReg, a: x, b: x, aux: 0, imm: 0)
 	sel.branchTo(MCond.sign, block: large)
 	let converted = signedToFloat(sel, x: x, precision: precision)
 	sel.jumpWith(done, value: converted)
 	sel.mir.writeBlock(large)
-	let low = sel.define(chooseAndRegImm(1), b: x, c: noMReg, aux: 0, imm: 1)
+	let low = sel.define1(chooseAndRegImm(1), b: x, aux: 0, imm: 1)
 	sel.constantInto(x64PhysReg(rcx), value: 1)
-	let half = sel.define(X64Form.shrRegCl, b: x, c: noMReg, aux: 0, imm: 0)
+	let half = sel.define1(X64Form.shrRegCl, b: x, aux: 0, imm: 0)
 	let rounded = sel.define(X64Form.orRegReg, b: half, c: low, aux: 0, imm: 0)
 	let halved = signedToFloat(sel, x: rounded, precision: precision)
 	let add = match precision 'precision'
@@ -536,10 +558,10 @@ end 'convertUnsigned'
 // signedToFloat is the float of a precision nearest a signed word. cvtsi2ss keeps the bits above the float32, which are to be 0.
 function signedToFloat(mutates sel Selector, x MReg, precision ast.FloatPrecision) returns MReg
 	match precision 'precision'
-		double then return sel.defineXmm(X64Form.cvtsi2sdRegReg, b: x, c: noMReg)
+		double then return sel.defineXmm1(X64Form.cvtsi2sdRegReg, b: x)
 		single then break
 	end 'precision'
-	let zero = sel.defineXmm(X64Form.xorpsReg, b: noMReg, c: noMReg)
+	let zero = sel.defineXmm0(X64Form.xorpsReg)
 	return sel.defineXmm(X64Form.cvtsi2ssRegReg, b: zero, c: x)
 end 'signedToFloat'
 
@@ -566,7 +588,7 @@ function emitCompareExchange(mutates sel Selector, fn ir.IrFunction, ins ir.Inst
 	end 'only'
 	sel.copy(x64PhysReg(rax), src: argAt(fn, start: start, index: 1))
 	let aux = try disp as Imm32 otherwise panic("backend: a displacement that fits 32 bits does not")
-	sel.target(X64Form.lockCmpxchgBaseDispReg, a: vregOf(base), b: argAt(fn, start: start, index: 2), c: noMReg, aux: aux, imm: 0)
+	sel.target2(X64Form.lockCmpxchgBaseDispReg, a: vregOf(base), b: argAt(fn, start: start, index: 2), aux: aux, imm: 0)
 	sel.takeFrom(ins, src: x64PhysReg(rax))
 end 'emitCompareExchange'
 
@@ -596,7 +618,7 @@ function emitHostCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, star
 	if stackWords > 0 'room'
 		let bytes = try stackWords * wordBytes otherwise panic("backend: more arguments than memory")
 		sel.mir.noteBelowFrame(bytes)
-		sel.target(chooseSubRegImm(imm32Of(bytes)), a: sp, b: sp, c: noMReg, aux: 0, imm: imm32Of(bytes) as FullRangeInt)
+		sel.target2(chooseSubRegImm(imm32Of(bytes)), a: sp, b: sp, aux: 0, imm: imm32Of(bytes) as FullRangeInt)
 	end 'room'
 	for i in inRegisters upto count 'stack'
 		let at = try (i - inRegisters) * wordBytes otherwise panic("backend: more arguments than memory")
@@ -609,7 +631,7 @@ function emitHostCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, star
 	sel.constantInto(x64PhysReg(x64HostCallStackWords), value: imm32Of(stackWords) as FullRangeInt)
 	let argRegs = wordArgRegs(sel.arch, kind: ConventionKind.host, system: sel.system, count: inRegisters) or regMaskOf(x64HostCallCode) or regMaskOf(x64HostCallStackWords)
 	let door = sel.symbolRef(ir.rtSymbol(ir.Rt.rtHostCall))
-	sel.emit(newCall(X64Form.callRel32, a: noMReg, ref: door.ref, aux: door.aux, argRegs: argRegs))
+	sel.emit(newCall(X64Form.callRel32, a: MOperand.absent, ref: door.ref, aux: door.aux, argRegs: argRegs))
 	sel.popWords(stackWords)
 	sel.takeFrom(ins, src: x64PhysReg(x64HostResult(sel.system)))
 end 'emitHostCall'
@@ -623,9 +645,9 @@ function emitBounds(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let length = ir.boundsLength(ins)
 	if sel.definedBy(fn, r: length, op: ir.Opcode.opLength) and sel.fuses(fn, r: length) and ir.lengthOf(fn.instrAt(sel.defOf(length))) == ir.Collection.collectionArray 'inBox'
 		let read = sel.defOf(length)
-		sel.target(X64Form.cmpRegBaseDisp, a: index, b: vregOf(ir.lengthSrc(fn.instrAt(read))), c: noMReg, aux: imm32Of(arrayLengthOffset), imm: 0)
+		sel.target2(X64Form.cmpRegBaseDisp, a: index, b: vregOf(ir.lengthSrc(fn.instrAt(read))), aux: imm32Of(arrayLengthOffset), imm: 0)
 	end 'inBox' else 'register'
-		sel.target(X64Form.cmpRegReg, a: index, b: vregOf(length), c: noMReg, aux: 0, imm: 0)
+		sel.target2(X64Form.cmpRegReg, a: index, b: vregOf(length), aux: 0, imm: 0)
 	end 'register'
 	sel.branchTo(MCond.aboveEqual, block: blockOf(ir.boundsFail(ins)))
 end 'emitBounds'
@@ -654,13 +676,12 @@ end 'emitLoadParam'
 
 // loadParamWord reads the word w of the parameters into a register.
 function loadParamWord(mutates sel Selector, w Count, into MReg, float bool)
-	let v = sel.paramAt(w)
-	if v != noMReg 'register'
-		sel.copy(into, src: v)
+	let v = try sel.paramAt(w) otherwise 'stack'
+		let load = X64Form.movsdRegBaseDisp if float else X64Form.loadRegBaseDisp
+		sel.target2(load, a: into, b: x64PhysReg(rbp), aux: paramDisp(sel.paramPlaceAt(w)), imm: 0)
 		return
-	end 'register'
-	let load = X64Form.movsdRegBaseDisp if float else X64Form.loadRegBaseDisp
-	sel.target(load, a: into, b: x64PhysReg(rbp), c: noMReg, aux: paramDisp(sel.paramPlaceAt(w)), imm: 0)
+	end 'stack'
+	sel.copy(into, src: v)
 end 'loadParamWord'
 
 // frameBoxDisp is where a frame box starts, after the IR's slots: its bytes lie upward from there, as a box's do.
@@ -717,14 +738,14 @@ end 'emitX64Sha'
 function emitCpuid(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.copy(x64PhysReg(rax), src: vregOf(ir.cpuidLeaf(ins)))
 	sel.copy(x64PhysReg(rcx), src: vregOf(ir.cpuidSubleaf(ins)))
-	sel.target(X64Form.cpuid, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0)
+	sel.target0(X64Form.cpuid, aux: 0, imm: 0)
 	sel.takeFrom(ins, src: x64PhysReg(cpuidAnswer(ir.cpuidRegister(ins))))
 end 'emitCpuid'
 
 // emitXgetbv is xgetbv of the register in ecx, whose low word is the answer in eax (edx, the high word, is clobbered).
 function emitXgetbv(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.copy(x64PhysReg(rcx), src: vregOf(ir.xgetbvIndex(ins)))
-	sel.target(X64Form.xgetbv, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0)
+	sel.target0(X64Form.xgetbv, aux: 0, imm: 0)
 	sel.takeFrom(ins, src: x64PhysReg(rax))
 end 'emitXgetbv'
 

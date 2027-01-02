@@ -60,14 +60,14 @@ function placeDisp(arch ast.TargetArch, words Count, index Count) returns Imm32
 end 'placeDisp'
 
 function mirFramePointer(fn MirFunction) returns MReg
-	return StackRegisters.of(fn.arch).fp
+	return StackRegisters.of(fn.arch).fp.clone()
 end 'mirFramePointer'
 
 function mirAddress(mutates fn MirFunction, disp Imm32) returns MReg
 	let d = mirGpr(fn)
 	match fn.arch 'arch'
-		x64 then fn.emit(newX64Target(X64Form.leaRegBaseDisp, a: d, b: mirFramePointer(fn), c: noMReg, aux: disp, imm: 0))
-		arm64 then fn.emit(newArm64Target(Arm64Form.addRegImm, a: d, b: mirFramePointer(fn), c: noMReg, aux: 0, imm: disp as FullRangeInt))
+		x64 then fn.emit(newX64Target(X64Form.leaRegBaseDisp, a: d.operand(), b: mirFramePointer(fn).operand(), c: MOperand.absent, aux: disp, imm: 0))
+		arm64 then fn.emit(newArm64Target(Arm64Form.addRegImm, a: d.operand(), b: mirFramePointer(fn).operand(), c: MOperand.absent, aux: 0, imm: disp as FullRangeInt))
 		wasm32 then panic("backend: wasm32 has no mirAddress")
 	end 'arch'
 	return d
@@ -75,7 +75,7 @@ end 'mirAddress'
 
 function mirStoreWord(mutates fn MirFunction, base MReg, disp Imm32, src MReg)
 	let addressed = fn.arch == ast.TargetArch.x64
-	fn.emit(newMachine(mirForm(fn.arch, x64: X64Form.storeBaseDispReg, arm64: Arm64Form.str64Off), a: base if addressed else src, b: src if addressed else base, c: noMReg, aux: disp, imm: 0))
+	fn.emit(newMachine(mirForm(fn.arch, x64: X64Form.storeBaseDispReg, arm64: Arm64Form.str64Off), a: base.operand() if addressed else src.operand(), b: src.operand() if addressed else base.operand(), c: MOperand.absent, aux: disp, imm: 0))
 end 'mirStoreWord'
 
 function mirMark(mutates fn MirFunction, r MReg)
@@ -86,7 +86,7 @@ function mirMark(mutates fn MirFunction, r MReg)
 end 'mirMark'
 
 function mirLoadWord(mutates fn MirFunction, base MReg, disp Imm32, marked bool) returns MReg
-	let d = mirFormDef(fn, x64: X64Form.loadRegBaseDisp, arm64: Arm64Form.ldr64Off, b: base, c: noMReg, aux: disp, imm: 0)
+	let d = mirFormDef(fn, x64: X64Form.loadRegBaseDisp, arm64: Arm64Form.ldr64Off, b: base.operand(), c: MOperand.absent, aux: disp, imm: 0)
 	if marked then mirMark(fn, r: d)
 	return d
 end 'mirLoadWord'
@@ -128,11 +128,11 @@ function mirPlaces(symbol String, shape PlaceShape, arch ast.TargetArch) returns
 		mirStoreWord(fn, base: fp, disp: placeDisp(arch, words: shape.words(), index: table.successor(i)), src: value)
 	end 'words'
 	var base = mirAddress(fn, disp: recordAt)
-	var word = noMReg
+	var word = MOperand.absent
 	if shape.through 'through'
 		mirStoreWord(fn, base: fp, disp: pointerAt, src: base)
-		if not shape.basePlaced then word = mirAddress(fn, disp: pointerAt)
-		base = mirLoadWord(fn, base: word if word != noMReg else fp, disp: 0 if word != noMReg else pointerAt, marked: shape.baseMarked)
+		if not shape.basePlaced then word = mirAddress(fn, disp: pointerAt).operand()
+		base = mirLoadWord(fn, base: try word.read() otherwise fp.clone(), disp: 0 if word.present() else pointerAt, marked: shape.baseMarked)
 	end 'through'
 	var xs = MRegList.create(0)
 	for i in 0 upto shape.reads 'reads'
@@ -141,8 +141,8 @@ function mirPlaces(symbol String, shape PlaceShape, arch ast.TargetArch) returns
 	end 'reads'
 	let one = mirValue(fn, n: 1)
 	var total = mirHump(fn, first: one, count: shape.stairs)
-	let readsWord = word != noMReg and shape.wordHeld
-	if readsWord then total = mirReadAddress(fn, total: total, address: word, disp: pointerAt)
+	let readsWord = word.present() and shape.wordHeld
+	if readsWord then total = mirReadAddress(fn, total: total, address: word.required(), disp: pointerAt)
 	if shape.baseHeld then total = mirReadAddress(fn, total: total, address: base, disp: recordAt)
 	if shape.written 'written'
 		let stale = mirConst(fn, value: staleWord)
@@ -157,7 +157,7 @@ function mirPlaces(symbol String, shape PlaceShape, arch ast.TargetArch) returns
 		if i == shape.callAfter then total = mirCallDouble(fn, value: total)
 		total = mirAdd(fn, left: total, right: table.itemAt(xs, at: i))
 	end 'sum'
-	if readsWord then total = mirReadAddress(fn, total: total, address: word, disp: pointerAt)
+	if readsWord then total = mirReadAddress(fn, total: total, address: word.required(), disp: pointerAt)
 	if shape.baseHeld then total = mirReadAddress(fn, total: total, address: base, disp: recordAt)
 	if arch == ast.TargetArch.x64 'masked'
 		mirReturnMasked(fn, value: total)
@@ -271,17 +271,17 @@ end 'a base whose own base is in no register is not read again'
 type Summed
 	var fn as MirFunction
 	var words as Count
-	var total as MReg
+	var total as MOperand
 	var expected as FullRangeInt
-	var base as MReg
-	var x as MReg
+	var base as MOperand
+	var x as MOperand
 
 	static function begin(words Count) returns Summed
 		var fn = newTestMir("summed", arch: ast.TargetArch.x64)
 		fn.fixedSlots = words
 		let held = mirConst(fn, value: wordValue)
 		mirStoreWord(fn, base: mirFramePointer(fn), disp: placeDisp(ast.TargetArch.x64, words: words, index: 0), src: held)
-		return Summed{fn: fn, words: words, total: noMReg, expected: 1, base: noMReg, x: noMReg}
+		return Summed{fn: fn, words: words, total: MOperand.absent, expected: 1, base: MOperand.absent, x: MOperand.absent}
 	end 'begin'
 
 	// inArea is reading with the word in an area of the function, whose address is a constant made again from the frame.
@@ -289,19 +289,19 @@ type Summed
 		var made = Summed.begin(1)
 		made.fn.fixedSlots = 2
 		made.fn.areaBytes = areaAlignment
-		made.base = made.fn.newAreaBase()
-		made.fn.emit(newAreaBaseRead(made.base))
+		made.base = made.fn.newAreaBase().operand()
+		made.fn.emit(newAreaBaseRead(made.base.required()))
 		let held = mirConst(made.fn, value: wordValue)
-		mirStoreWord(made.fn, base: made.base, disp: 0, src: held)
-		made.x = mirLoadWord(made.fn, base: made.base, disp: 0, marked: true)
+		mirStoreWord(made.fn, base: made.base.required(), disp: 0, src: held)
+		made.x = mirLoadWord(made.fn, base: made.base.required(), disp: 0, marked: true).operand()
 		return made
 	end 'inArea'
 
 	static function reading(words Count) returns Summed
 		var made = Summed.begin(words)
 		let base = made.address()
-		made.base = base
-		made.x = mirLoadWord(made.fn, base: base, disp: 0, marked: true)
+		made.base = base.operand()
+		made.x = mirLoadWord(made.fn, base: base, disp: 0, marked: true).operand()
 		return made
 	end 'reading'
 
@@ -317,42 +317,52 @@ type Summed
 
 	// hump holds count values at once.
 	function hump(mutates self, count Count)
-		if total == noMReg then total = mirValue(fn, n: 1)
-		total = mirHump(fn, first: total, count: count)
+		if not total.present() then total = mirValue(fn, n: 1).operand()
+		total = mirHump(fn, first: total.required(), count: count).operand()
 		expected = humpOf(expected, count: count)
 	end 'hump'
 
 	function add(mutates self, r MReg, value FullRangeInt)
-		total = mirAdd(fn, left: total, right: r)
+		total = mirAdd(fn, left: total.required(), right: r).operand()
 		expected = wrapAdd(expected, b: value)
 	end 'add'
+
+	function addWordAfterHump(mutates self, r MReg)
+		self.hump(x64Pool)
+		self.add(r, value: wordValue)
+	end 'addWordAfterHump'
 
 	// readBase reads base, which is live to here.
 	function readBase(mutates self)
 		let at = self.wordAt()
-		total = mirReadAddress(fn, total: total, address: base, disp: at)
+		total = mirReadAddress(fn, total: total.required(), address: base.required(), disp: at).operand()
 	end 'readBase'
 
 	// readAreaBase is readBase of a base that is the address of the area.
 	function readAreaBase(mutates self)
 		let same = fn.newAreaBase()
-		let added = mirAdd(fn, left: total, right: base)
+		let added = mirAdd(fn, left: total.required(), right: base.required())
 		fn.emit(newAreaBaseRead(same))
-		total = mirDifference(fn, left: added, right: same)
+		total = mirDifference(fn, left: added, right: same).operand()
 	end 'readAreaBase'
 
 	// bracketBase takes base out of its register, or puts it back.
 	function bracketBase(mutates self, kind MKind)
-		fn.emit(newSlotMove(kind, reg: base, slot: 0 as SpillSlot))
+		fn.emit(newSlotMove(kind, reg: base.required(), slot: 0 as SpillSlot))
 	end 'bracketBase'
 
 	// spill ends the function and holds it to its traffic.
 	function spill(mutates self, label String, stores Count, rereads Count, reloads Count)
-		mirReturnMasked(fn, value: total)
+		mirReturnMasked(fn, value: total.required())
 		fn.endBlock()
 		let result = spillUnder(label, fn: fn, convs: keepingNothing(), rule: HotLoops.refuse)
 		expectTraffic(label, fn: fn, result: result, stores: stores, reloads: reloads, rereads: rereads)
 	end 'spill'
+
+	function spillAndRun(mutates self, label String, stores Count = 1, rereads Count = 0, reloads Count = 1)
+		self.spill(label, stores: stores, rereads: rereads, reloads: reloads)
+		self.run(label)
+	end 'spillAndRun'
 
 	function run(mutates self, label String)
 		runAsMain(label, fn: fn, expected: exitOf(expected))
@@ -388,15 +398,13 @@ test 'a read whose base and index both left their registers stays on the frame'
 	var made = Summed.begin(4)
 	let base = mirPointer(made.fn, at: 0, to: 1)
 	// The index is the word below the one that the base points to, and that word is the lowest.
-	let below = mirDef(made.fn, form: X64Form.movRegImm32Signed, b: noMReg, c: noMReg, imm: -2)
+	let below = mirDef(made.fn, form: X64Form.movRegImm32Signed, b: MOperand.absent, c: MOperand.absent, imm: -2)
 	mirStoreWord(made.fn, base: mirFramePointer(made.fn), disp: spillSlotOffset(2), src: below)
 	let index = mirLoadWord(made.fn, base: mirFramePointer(made.fn), disp: spillSlotOffset(2), marked: true)
-	let x = mirDef(made.fn, form: X64Form.loadRegBaseIndex8Disp, b: base, c: index, imm: 0)
+	let x = mirDef(made.fn, form: X64Form.loadRegBaseIndex8Disp, b: base.operand(), c: index.operand(), imm: 0)
 	mirMark(made.fn, r: x)
-	made.hump(x64Pool)
-	made.add(x, value: wordValue)
-	made.spill("indexed", stores: 1, rereads: 0, reloads: 1)
-	made.run("indexed")
+	made.addWordAfterHump(x)
+	made.spillAndRun("indexed")
 end 'a read whose base and index both left their registers stays on the frame'
 
 test 'a value that takes over the reads of its copy loses its mark'
@@ -407,13 +415,11 @@ test 'a value that takes over the reads of its copy loses its mark'
 	made.fn.emit(newCopy(copied, src: x))
 	let stale = mirConst(made.fn, value: staleWord)
 	mirStoreWord(made.fn, base: fp, disp: made.wordAt(), src: stale)
-	made.hump(x64Pool)
-	made.add(copied, value: wordValue)
+	made.addWordAfterHump(copied)
 	made.fn.endBlock()
 	var dead = DeadCode.new()
 	dead.propagateCopies(made.fn)
-	made.spill("copied", stores: 1, rereads: 0, reloads: 1)
-	made.run("copied")
+	made.spillAndRun("copied")
 end 'a value that takes over the reads of its copy loses its mark'
 
 test 'a value whose mark selection withdrew has no base read again for it'
@@ -434,12 +440,10 @@ test 'a marked read whose base is in no register at one reload keeps all of its 
 	var made = Summed.reading(1)
 	made.hump(fullStairs)
 	made.readBase()
-	made.add(made.x, value: wordValue)
+	made.add(made.x.required(), value: wordValue)
 	mirContinue(made.fn, target: 1)
-	made.hump(x64Pool)
-	made.add(made.x, value: wordValue)
-	made.spill("twoblocks", stores: 1, rereads: 0, reloads: 2)
-	made.run("twoblocks")
+	made.addWordAfterHump(made.x.required())
+	made.spillAndRun("twoblocks", reloads: 2)
 end 'a marked read whose base is in no register at one reload keeps all of its traffic on the frame'
 
 // mirRounds enters a loop of spillIterations rounds, whose header is block 1 and body block 2, with a sum that starts at 0, and mirRound
@@ -465,20 +469,20 @@ function mirColdRead(beside bool) returns Summed
 	let cold = 5 as MBlockID
 	var made = Summed.reading(1)
 	let head = mirRounds(made.fn, exit: 4 as MBlockID)
-	let x = mirLoadWord(made.fn, base: made.base, disp: 0, marked: true)
+	let x = mirLoadWord(made.fn, base: made.base.required(), disp: 0, marked: true)
 	let bit = mirColdBit(made.fn, counter: head.counter)
 	mirBranchOnZero(made.fn, value: bit, cond: MCond.notEqual, target: cold)
 	mirContinue(made.fn, target: rejoin)
 	let sum = mirAdd(made.fn, left: table.itemAt(head.accs, at: 0), right: x)
 	mirRound(made.fn, head: head, sum: sum)
-	made.total = table.itemAt(head.accs, at: 0)
+	made.total = table.itemAt(head.accs, at: 0).operand()
 	made.expected = wordValue * spillIterations
-	var other = noMReg
-	if beside then other = mirLoadWord(made.fn, base: mirFramePointer(made.fn), disp: made.wordAt(), marked: true)
+	var other = MOperand.absent
+	if beside then other = mirLoadWord(made.fn, base: mirFramePointer(made.fn), disp: made.wordAt(), marked: true).operand()
 	made.hump(x64Pool)
 	made.readBase()
-	if beside then made.add(other, value: wordValue)
-	mirReturnMasked(made.fn, value: made.total)
+	if beside then made.add(other.required(), value: wordValue)
+	mirReturnMasked(made.fn, value: made.total.required())
 	_ = made.fn.startBlock()
 	made.fn.blockAt(cold as Count).likelihood = Likelihood.cold
 	_ = mirCallDouble(made.fn, value: head.counter)
@@ -508,12 +512,10 @@ end 'a marked read with a restore stays on the frame beside one that is read aga
 test 'a base that a bracket has out of its register is in none'
 	var made = Summed.reading(2)
 	made.bracketBase(MKind.spill)
-	made.hump(x64Pool)
-	made.add(made.x, value: wordValue)
+	made.addWordAfterHump(made.x.required())
 	made.bracketBase(MKind.restore)
 	made.readBase()
-	made.spill("bracket", stores: 1, rereads: 0, reloads: 1)
-	made.run("bracket")
+	made.spillAndRun("bracket")
 end 'a base that a bracket has out of its register is in none'
 
 // spillMarked spills a function that holds one marked value across a hump, and holds it to its traffic.
@@ -540,11 +542,9 @@ end 'a marked value that no single load of an address in registers makes stays o
 // Making the address again is a load of the frame, as a reload of the value is.
 test 'a marked read through an address of the area in no register stays on the frame'
 	var made = Summed.inArea()
-	made.hump(x64Pool)
-	made.add(made.x, value: wordValue)
+	made.addWordAfterHump(made.x.required())
 	made.readAreaBase()
-	made.spill("area", stores: 1, rereads: 0, reloads: 1)
-	made.run("area")
+	made.spillAndRun("area")
 end 'a marked read through an address of the area in no register stays on the frame'
 
 // What the second base read again would cost is one load more than the one store that goes.
@@ -554,11 +554,9 @@ test 'a value whose base is in no register at two reloads stays on the frame'
 		let base = mirPointer(made.fn, at: 0, to: 1)
 		let x = mirLoadWord(made.fn, base: base, disp: 0, marked: true)
 		for _ in 0 upto reads 'humps'
-			made.hump(x64Pool)
-			made.add(x, value: wordValue)
+			made.addWordAfterHump(x)
 		end 'humps'
-		made.spill("chained{reads}", stores: 0 if reads == 1 else 1, rereads: 2 if reads == 1 else 0, reloads: 0 if reads == 1 else reads)
-		made.run("chained{reads}")
+		made.spillAndRun("chained{reads}", stores: 0 if reads == 1 else 1, rereads: 2 if reads == 1 else 0, reloads: 0 if reads == 1 else reads)
 	end 'reads'
 end 'a value whose base is in no register at two reloads stays on the frame'
 
@@ -601,20 +599,20 @@ end 'a store that passes a marked read to a parameter in memory stays'
 // mirFloatRead is a marked read of a float through base, which mirTakeFloat stores to the lowest word of the frame of made.
 function mirFloatRead(mutates fn MirFunction, base MReg) returns MReg
 	let x = fn.newVReg(RegClass.xmm)
-	fn.emit(newX64Target(X64Form.movsdRegBaseDisp, a: x, b: base, c: noMReg, aux: 0, imm: 0))
+	fn.emit(newX64Target(X64Form.movsdRegBaseDisp, a: x.operand(), b: base.operand(), c: MOperand.absent, aux: 0, imm: 0))
 	mirMark(fn, r: x)
 	return x
 end 'mirFloatRead'
 
 function mirTakeFloat(mutates made Summed, x MReg)
 	let at = made.wordAt()
-	made.fn.emit(newX64Target(X64Form.movsdBaseDispReg, a: mirFramePointer(made.fn), b: x, c: noMReg, aux: at, imm: 0))
+	made.fn.emit(newX64Target(X64Form.movsdBaseDispReg, a: mirFramePointer(made.fn).operand(), b: x.operand(), c: MOperand.absent, aux: at, imm: 0))
 end 'mirTakeFloat'
 
 // startFromCall starts the sum with the result of a call, across which no value keeps a register.
 function startFromCall(mutates made Summed)
 	let one = mirValue(made.fn, n: 1)
-	made.total = mirCallDouble(made.fn, value: one)
+	made.total = mirCallDouble(made.fn, value: one).operand()
 	made.expected = 2
 end 'startFromCall'
 
@@ -623,13 +621,12 @@ test 'a base is read again only where its class has a register beside what is li
 	let base = mirPointer(made.fn, at: 0, to: 1)
 	let x = mirFloatRead(made.fn, base: base)
 	startFromCall(made)
-	var values = mirStairs(made.fn, first: made.total, count: x64Pool)
+	var values = mirStairs(made.fn, first: made.total.required(), count: x64Pool)
 	mirTakeFloat(made, x: x)
 	let last = try values.pop() otherwise panic("a hump of no value")
-	made.total = mirSum(made.fn, first: last, values: values)
+	made.total = mirSum(made.fn, first: last, values: values).operand()
 	made.expected = humpOf(made.expected, count: x64Pool)
-	made.spill("floats", stores: 1, rereads: 0, reloads: 1)
-	made.run("floats")
+	made.spillAndRun("floats")
 end 'a base is read again only where its class has a register beside what is live'
 
 // Two bases are read again, and where the float is read, between the two reads through the other base, one register is left for both.
@@ -641,18 +638,17 @@ test 'a stretch ends where another base takes the last register'
 	let late = mirLoadWord(made.fn, base: wordBase, disp: 0, marked: true)
 	let x = mirFloatRead(made.fn, base: floatBase)
 	startFromCall(made)
-	var values = mirStairs(made.fn, first: made.total, count: x64Pool - 2)
+	var values = mirStairs(made.fn, first: made.total.required(), count: x64Pool - 2)
 	made.expected = humpOf(made.expected, count: x64Pool - 2)
-	let another = made.total
-	made.total = try values.pop() otherwise panic("a hump of no value")
+	let another = made.total.required()
+	made.total = (try values.pop() otherwise panic("a hump of no value")).operand()
 	made.add(early, value: wordValue)
 	values.push(mirAddImm(made.fn, left: another, imm: 1))
 	mirTakeFloat(made, x: x)
 	made.add(late, value: wordValue)
-	made.total = mirSum(made.fn, first: made.total, values: values)
+	made.total = mirSum(made.fn, first: made.total.required(), values: values).operand()
 	made.expected = wrapAdd(made.expected, b: 3)
-	made.spill("twobases", stores: 0, rereads: 6, reloads: 0)
-	made.run("twobases")
+	made.spillAndRun("twobases", stores: 0, rereads: 6, reloads: 0)
 end 'a stretch ends where another base takes the last register'
 
 // mirReadsInLoop is a counted loop that loads count words of the frame each time round, all before it sums them.
@@ -705,10 +701,10 @@ function mirReadInSecondLoop(loaded LoadedIn, marked bool) returns MirFunction
 	var fn = mirRecord("twoloops", count: 1)
 	let at = placeDisp(ast.TargetArch.x64, words: 1, index: 0)
 	let one = mirValue(fn, n: 1)
-	var x = noMReg
-	if loaded == LoadedIn.entry then x = mirLoadWord(fn, base: mirFramePointer(fn), disp: at, marked: marked)
+	var x = MOperand.absent
+	if loaded == LoadedIn.entry then x = mirLoadWord(fn, base: mirFramePointer(fn), disp: at, marked: marked).operand()
 	let before = enterRounds(fn, header: 1, sum: one)
-	if loaded == LoadedIn.first then x = mirLoadWord(fn, base: mirFramePointer(fn), disp: at, marked: marked)
+	if loaded == LoadedIn.first then x = mirLoadWord(fn, base: mirFramePointer(fn), disp: at, marked: marked).operand()
 	mirSplitOnImm(fn, value: before.counter, imm: spillIterations as Imm32, cond: MCond.greaterEqual, target: 3, other: 2)
 	let more = mirAddImm(fn, left: table.itemAt(before.accs, at: 0), imm: 1)
 	let turn = mirAddImm(fn, left: before.counter, imm: 1)
@@ -716,9 +712,9 @@ function mirReadInSecondLoop(loaded LoadedIn, marked bool) returns MirFunction
 	_ = fn.startBlock()
 	let after = enterRounds(fn, header: 4, sum: table.itemAt(before.accs, at: 0))
 	mirSplitOnImm(fn, value: after.counter, imm: spillIterations as Imm32, cond: MCond.greaterEqual, target: 6, other: 5)
-	if loaded == LoadedIn.second then x = mirLoadWord(fn, base: mirFramePointer(fn), disp: at, marked: marked)
+	if loaded == LoadedIn.second then x = mirLoadWord(fn, base: mirFramePointer(fn), disp: at, marked: marked).operand()
 	let held = mirHump(fn, first: table.itemAt(after.accs, at: 0), count: x64Pool)
-	let sum = mirAdd(fn, left: held, right: x)
+	let sum = mirAdd(fn, left: held, right: x.required())
 	let next = mirAddImm(fn, left: after.counter, imm: 1)
 	mirJump(fn, target: 4, args: mirArgs2(next, b: sum))
 	_ = fn.startBlock()
@@ -727,12 +723,17 @@ function mirReadInSecondLoop(loaded LoadedIn, marked bool) returns MirFunction
 	return fn
 end 'mirReadInSecondLoop'
 
+function sameOperand(a MOperand, b MOperand) returns bool
+	if not a.present() then return not b.present()
+	return b.present() and a.required().number() == b.required().number()
+end 'sameOperand'
+
 // expectSameCode holds two functions to the same instructions.
 function expectSameCode(label String, got MirFunction, want MirFunction)
 	expectCount(label, what: "instructions", got: got.instrs.count(), want: want.instrs.count())
 	for k in 0 upto got.instrs.count() 'instrs'
 		let (x, y) = (got.instrAt(k).clone(), want.instrAt(k).clone())
-		if x.kind != y.kind or x.form != y.form or x.a != y.a or x.b != y.b or x.c != y.c or x.aux != y.aux then panic("{label}: instruction {k} is another one")
+		if x.kind != y.kind or x.form != y.form or not sameOperand(x.a, b: y.a) or not sameOperand(x.b, b: y.b) or not sameOperand(x.c, b: y.c) or x.aux != y.aux then panic("{label}: instruction {k} is another one")
 	end 'instrs'
 end 'expectSameCode'
 
@@ -790,8 +791,8 @@ test 'a value read again is the value of the local that it was read for'
 	for x in c.origInstrs 'instrs'
 		if x.kind != MKind.reread then continue 'instrs'
 		pieces = table.successor(pieces)
-		let root = table.itemAt(places.rootOf, at: vregIndex(x.a))
-		if not fn.isReread(root) or not places.reloads.contains(vregIndex(x.a)) then panic("families: virtual register {x.a} is a value of its own")
+		let root = table.itemAt(places.rootOf, at: vregIndex(x.a.required()))
+		if not fn.isReread(root) or not places.reloads.contains(vregIndex(x.a.required())) then panic("families: virtual register {x.a.required().number()} is a value of its own")
 	end 'instrs'
 	expectCount("families", what: "values read again", got: pieces, want: placeReads + 1)
 end 'a value read again is the value of the local that it was read for'

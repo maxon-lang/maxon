@@ -21,16 +21,56 @@ export typealias RegMask = bits(64)
 
 typealias RegMaskList = Array with RegMask
 
-// MReg is a register operand: a physical register by its RegNum, or from firstVirtual on, a virtual register.
-typealias MReg = int(-1 to 2147483647)
+// The register index leaves one bit for the operand tag so each field fits in four bytes.
+typealias MRegIndex = int(0 to 2147483647)
+
+// MReg is a physical register by its RegNum, or from firstVirtual on, a virtual register.
+union MReg implements Cloneable
+	reg(index MRegIndex)
+
+	function number() returns MRegIndex
+		return match self 'register'
+			reg(i) gives i
+		end 'register'
+	end 'number'
+
+	function operand() returns MOperand
+		return MOperand.reg(self.number())
+	end 'operand'
+end 'MReg'
 
 typealias MRegList = Array with MReg
 
-// noMReg is an operand field that the instruction does not have.
-let noMReg = -1 as MReg
+union MOperand implements Cloneable
+	reg(index MRegIndex)
+	absent
+
+	function read() returns MReg throws Miss
+		match self 'operand'
+			reg(i) then return MReg.reg(i)
+			absent then throw Miss.notFound
+		end 'operand'
+	end 'read'
+
+	function required() returns MReg
+		return match self 'operand'
+			reg(i) gives MReg.reg(i)
+			absent gives panic("backend: a required register operand is absent")
+		end 'operand'
+	end 'required'
+
+	function present() returns bool
+		return match self 'operand'
+			reg(_) gives true
+			absent gives false
+		end 'operand'
+	end 'present'
+end 'MOperand'
+
+typealias MOperandList = Array with MOperand
 
 // firstVirtual is one past every number a RegMask can hold, so a physical register of any target is below it.
-let firstVirtual = 64 as MReg
+let firstVirtual = 64 as MRegIndex
 
 typealias MBlockID = int(0 to 2147483647)
 
@@ -168,16 +208,54 @@ type MInstr
 	var form as FormID
 	var cond as MCond
 	var choosesForm as bool
-	var a as MReg
-	var b as MReg
-	var c as MReg
+	var a as MOperand
+	var b as MOperand
+	var c as MOperand
 	var aux as Imm32
 	var imm as FullRangeInt
 
-	static function make(kind MKind, form FormID, a MReg, b MReg, c MReg) returns MInstr
-		return MInstr{kind: kind, ref: MRef.none, form: form, cond: noCond, choosesForm: false, a: a, b: b, c: c, aux: 0, imm: 0}
+	static function accepts(kind MKind, form FormID, a MOperand, b MOperand, c MOperand) returns bool
+		if not a.present() 'empty'
+			return not b.present() and not c.present() and acceptsOperands(kind, form: form, supplied: 0)
+		end 'empty'
+		if not b.present() then return not c.present() and acceptsOperands(kind, form: form, supplied: 1)
+		return acceptsOperands(kind, form: form, supplied: 3 if c.present() else 2)
+	end 'accepts'
+
+	static function make(kind MKind, form FormID, a MOperand, b MOperand, c MOperand) returns MInstr
+		if not MInstr.accepts(kind, form: form, a: a, b: b, c: c) 'invalid'
+			panic("backend: operands do not match the machine instruction")
+		end 'invalid'
+		return MInstr.known(kind, form: form, a: a, b: b, c: c)
 	end 'make'
+
+	// Only a fixed pseudo-instruction or a generator-checked form can supply the operand count by construction.
+	static function known(kind MKind, form FormID, a MOperand, b MOperand, c MOperand) returns MInstr
+		return MInstr{kind: kind, ref: MRef.none, form: form, cond: noCond, choosesForm: false, a: a.clone(), b: b.clone(), c: c.clone(), aux: 0, imm: 0}
+	end 'known'
 end 'MInstr'
+
+function replaceForm(mutates x MInstr, form FormID, a MOperand, b MOperand, c MOperand)
+	if not holdsForm(x) then panic("backend: cannot replace the form of a pseudo-instruction")
+	var replacement = MInstr.make(x.kind, form: form, a: a, b: b, c: c)
+	replacement.ref = x.ref
+	replacement.cond = x.cond
+	replacement.choosesForm = x.choosesForm
+	replacement.aux = x.aux
+	replacement.imm = x.imm
+	x = replacement
+end 'replaceForm'
+
+function changeForm(mutates x MInstr, form FormID, swap bool = false)
+	let a = x.a.clone()
+	let b = x.b.clone()
+	let c = x.c.clone()
+	if swap 'swap'
+		replaceForm(x, form: form, a: a, b: c, c: b)
+	end 'swap' else 'same'
+		replaceForm(x, form: form, a: a, b: b, c: c)
+	end 'same'
+end 'changeForm'
 
 typealias MInstrList = Array with MInstr
 
@@ -186,7 +264,7 @@ typealias MInstrList = Array with MInstr
 typealias MInstrSlots = __SlotArray with MInstr
 
 // newMachine is a form with its register operands, the displacement of a memory operand and an immediate.
-function newMachine(form FormID, a MReg, b MReg, c MReg, aux Imm32, imm FullRangeInt) returns MInstr
+function newMachine(form FormID, a MOperand, b MOperand, c MOperand, aux Imm32, imm FullRangeInt) returns MInstr
 	var x = MInstr.make(MKind.target, form: form, a: a, b: b, c: c)
 	x.aux = aux
 	x.imm = imm
@@ -194,27 +272,27 @@ function newMachine(form FormID, a MReg, b MReg, c MReg, aux Imm32, imm FullRang
 end 'newMachine'
 
 // newMachineReferring is a form whose last field refers to an edge, a symbol, data or an import.
-function newMachineReferring(form FormID, a MReg, ref MRef, aux Imm32) returns MInstr
-	var x = MInstr.make(MKind.target, form: form, a: a, b: noMReg, c: noMReg)
+function newMachineReferring(form FormID, a MOperand, b MOperand, ref MRef, aux Imm32) returns MInstr
+	var x = MInstr.make(MKind.target, form: form, a: a, b: b, c: MOperand.absent)
 	x.ref = ref
 	x.aux = aux
 	return x
 end 'newMachineReferring'
 
 // newMachineConditional is a form with a condition: a branch along an edge, or a setcc or cset of a.
-function newMachineConditional(form FormID, cond MCond, a MReg, ref MRef, aux Imm32) returns MInstr
-	var x = newMachineReferring(form, a: a, ref: ref, aux: aux)
+function newMachineConditional(form FormID, cond MCond, a MOperand, ref MRef, aux Imm32) returns MInstr
+	var x = newMachineReferring(form, a: a, b: MOperand.absent, ref: ref, aux: aux)
 	x.cond = cond
 	return x
 end 'newMachineConditional'
 
 function newCopy(dst MReg, src MReg) returns MInstr
-	return MInstr.make(MKind.copy, form: noForm, a: dst, b: src, c: noMReg)
+	return MInstr.known(MKind.copy, form: noForm, a: dst.operand(), b: src.operand(), c: MOperand.absent)
 end 'newCopy'
 
 // newSlotMove is the move of kind, spill, reload or restore, between the register reg and the spill slot slot.
 function newSlotMove(kind MKind, reg MReg, slot SpillSlot) returns MInstr
-	var x = MInstr.make(kind, form: noForm, a: reg, b: noMReg, c: noMReg)
+	var x = MInstr.make(kind, form: noForm, a: reg.operand(), b: MOperand.absent, c: MOperand.absent)
 	x.aux = slot as Imm32
 	return x
 end 'newSlotMove'
@@ -225,27 +303,27 @@ let outsideArea = 1099511627776 as FullRangeInt
 
 // newAreaBaseRead sets reg to the address at bytes from the start of the function's area (MKind.areaBase).
 function newAreaBaseRead(reg MReg, at Imm32 = 0) returns MInstr
-	var x = MInstr.make(MKind.areaBase, form: noForm, a: reg, b: noMReg, c: noMReg)
+	var x = MInstr.known(MKind.areaBase, form: noForm, a: reg.operand(), b: MOperand.absent, c: MOperand.absent)
 	x.aux = at
 	return x
 end 'newAreaBaseRead'
 
 // newAreaMove is the take of the function's area or a give of it, as an instruction of its body.
 function newAreaMove(kind MKind) returns MInstr
-	return MInstr.make(kind, form: noForm, a: noMReg, b: noMReg, c: noMReg)
+	return MInstr.make(kind, form: noForm, a: MOperand.absent, b: MOperand.absent, c: MOperand.absent)
 end 'newAreaMove'
 
 function newFrameSetup() returns MInstr
-	return MInstr.make(MKind.frameSetup, form: noForm, a: noMReg, b: noMReg, c: noMReg)
+	return MInstr.known(MKind.frameSetup, form: noForm, a: MOperand.absent, b: MOperand.absent, c: MOperand.absent)
 end 'newFrameSetup'
 
 function newFrameTeardown() returns MInstr
-	return MInstr.make(MKind.frameTeardown, form: noForm, a: noMReg, b: noMReg, c: noMReg)
+	return MInstr.known(MKind.frameTeardown, form: noForm, a: MOperand.absent, b: MOperand.absent, c: MOperand.absent)
 end 'newFrameTeardown'
 
 // newCounter is a counter of the word that the function's symbol at symbol names.
 function newCounter(symbol Imm32) returns MInstr
-	var x = MInstr.make(MKind.counter, form: noForm, a: noMReg, b: noMReg, c: noMReg)
+	var x = MInstr.known(MKind.counter, form: noForm, a: MOperand.absent, b: MOperand.absent, c: MOperand.absent)
 	x.ref = MRef.symbol
 	x.aux = symbol
 	return x
@@ -273,44 +351,49 @@ end 'holdsForm'
 
 // operandAt and setOperand are register operand i of an instruction, in the order of its fields a, b and c.
 function operandAt(x MInstr, index Count) returns MReg
-	if index == 0 then return x.a
-	if index == 1 then return x.b
-	if index == 2 then return x.c
-	panic("backend: a machine instruction has three register operands")
+	if not hasOperand(x, index: index) then panic("backend: reading past the machine instruction's operands")
+	let field = match index 'position'
+		0 gives x.a.clone()
+		1 gives x.b.clone()
+		2 gives x.c.clone()
+		default gives panic("backend: no field for a machine operand")
+	end 'position'
+	return field.required()
 end 'operandAt'
 
 function setOperand(mutates x MInstr, index Count, r MReg)
+	if not hasOperand(x, index: index) then panic("backend: writing past the machine instruction's operands")
 	if index == 0 'a'
-		x.a = r
+		x.a = r.operand()
 		return
 	end 'a'
 	if index == 1 'b'
-		x.b = r
+		x.b = r.operand()
 		return
 	end 'b'
 	if index == 2 'c'
-		x.c = r
+		x.c = r.operand()
 		return
 	end 'c'
-	panic("backend: a machine instruction has three register operands")
+	panic("backend: no field for a machine operand")
 end 'setOperand'
 
 function isVirtual(r MReg) returns bool
-	return r >= firstVirtual
+	return r.number() >= firstVirtual
 end 'isVirtual'
 
 function isPhysical(r MReg) returns bool
-	return r >= 0 and r < firstVirtual
+	return not isVirtual(r)
 end 'isPhysical'
 
 // physicalNumber is the register number of a physical operand.
 function physicalNumber(r MReg) returns target.RegNum
-	return try r as target.RegNum otherwise panic("backend: a register operand that is not physical")
+	return try r.number() as target.RegNum otherwise panic("backend: a register operand that is not physical")
 end 'physicalNumber'
 
 // physOfNumber is the physical register of a number in the register file.
 function physOfNumber(number target.RegNum) returns MReg
-	return number as MReg
+	return MReg.reg(number as MRegIndex)
 end 'physOfNumber'
 
 function regBit(number target.RegNum) returns RegMask
@@ -382,7 +465,7 @@ type MCopy
 	var src as MReg
 
 	static function make(dst MReg, src MReg) returns MCopy
-		return MCopy{dst: dst, src: src}
+		return MCopy{dst: dst.clone(), src: src.clone()}
 	end 'make'
 end 'MCopy'
 
@@ -536,7 +619,7 @@ type MirFunction
 	end 'isPassedOn'
 
 	function newVReg(mutates self, class RegClass) returns MReg
-		let r = try (firstVirtual as Count + classes.count()) as MReg otherwise panic("backend: more virtual registers than an operand names")
+		let r = vregAt(classes.count())
 		classes.push(class)
 		wide.push(false)
 		areaAt.push(outsideArea)
@@ -562,7 +645,7 @@ type MirFunction
 	// noteAreaPlace says that the virtual register r holds the address at bytes from the start of the function's area.
 	function noteAreaPlace(mutates self, r MReg, at FullRangeInt)
 		try areaAt.set(vregIndex(r), value: at) otherwise panic("backend: a virtual register past the function's")
-		if at == 0 then areaBases.push(r)
+		if at == 0 then areaBases.push(r.clone())
 	end 'noteAreaPlace'
 
 	// areaPlaceIn is how far from the start of the function's area the address lies that r holds, where it is known to hold one there.
@@ -584,7 +667,8 @@ type MirFunction
 		return self.isMarked(x.b) or self.isMarked(x.c) or (self.isMarked(x.a) and not defines(x))
 	end 'mayReadMarked'
 
-	function isMarked(r MReg) returns bool
+	function isMarked(operand MOperand) returns bool
+		let r = try operand.read() otherwise return false
 		return isVirtual(r) and self.isReread(vregIndex(r))
 	end 'isMarked'
 
@@ -592,7 +676,8 @@ type MirFunction
 	function newVRegLike(mutates self, r MReg) returns MReg
 		if self.isWide(vregIndex(r)) then return self.newWideVReg()
 		let like = self.newVReg(self.classOfVReg(vregIndex(r)))
-		self.noteAreaPlace(like, at: try self.areaPlaceIn(r) otherwise return like)
+		let at = try self.areaPlaceIn(r) otherwise return like
+		self.noteAreaPlace(like, at: at)
 		return like
 	end 'newVRegLike'
 
@@ -671,7 +756,7 @@ type MirFunction
 		let last = self.writing()
 		let after = try (try blocks.get(last) otherwise panic("blocks: index out of range")).params + (try blocks.get(last) otherwise panic("blocks: index out of range")).paramCount otherwise panic("backend: more parameters than memory")
 		if after != blockParams.count() then panic("backend: a block's parameters are added after another block's")
-		blockParams.push(r)
+		blockParams.push(r.clone())
 		(try blocks.get(last) otherwise panic("blocks: index out of range")).paramCount = table.successor((try blocks.get(last) otherwise panic("blocks: index out of range")).paramCount)
 	end 'addBlockParam'
 
@@ -693,7 +778,7 @@ type MirFunction
 	// addParallelCopy is a parallel copy of the pairs dsts[i] := srcs[i].
 	function addParallelCopy(mutates self, dsts MRegList, srcs MRegList) returns MInstr
 		if dsts.count() != srcs.count() then panic("backend: a parallel copy with more targets than sources")
-		var x = MInstr.make(MKind.parallelCopy, form: noForm, a: noMReg, b: noMReg, c: noMReg)
+		var x = MInstr.known(MKind.parallelCopy, form: noForm, a: MOperand.absent, b: MOperand.absent, c: MOperand.absent)
 		x.aux = try copies.count() as Imm32 otherwise panic("backend: more copies than an instruction names")
 		x.imm = dsts.count() as FullRangeInt
 		for i in 0 upto dsts.count() 'pairs'
@@ -784,11 +869,11 @@ type MirFunction
 	// paramOf and argOf take the block or edge itself, not its index, so that the colouring's check reads its original
 	// blocks and edges through them too.
 	function paramOf(block MBlock, i Count) returns MReg
-		return self.blockParamAt(addCounts(block.params, b: i))
+		return self.blockParamAt(addCounts(block.params, b: i)).clone()
 	end 'paramOf'
 
 	function argOf(edge MEdge, i Count) returns MReg
-		return self.edgeArgAt(addCounts(edge.args, b: i))
+		return self.edgeArgAt(addCounts(edge.args, b: i)).clone()
 	end 'argOf'
 
 	function classAt(at Count) returns borrowed RegClass

@@ -121,8 +121,9 @@ type BlockScan
 	end 'isLive'
 
 	// readsLast is whether r, an operand of the instruction the walk is at, is a value read there for the last time.
-	function readsLast(lv Liveness, r MReg) returns bool
-		return isVirtual(r) and not self.isLive(lv, r: r)
+	function readsLast(lv Liveness, r MOperand) returns bool
+		let reg = try r.read() otherwise return false
+		return isVirtual(reg) and not self.isLive(lv, r: reg)
 	end 'readsLast'
 
 	// scan walks block b of fn, whose liveness is lv, from the values live where it ends to where it starts.
@@ -256,8 +257,8 @@ type BlockScan
 			let r = ops.writeAt(d)
 			self.clearLive(fn, lv: lv, r: r)
 		end 'writes'
-		if x.kind == MKind.spill and table.itemAt(dead, at: vregIndex(x.a)) 'opensDead'
-			table.setItemAt(dead, at: vregIndex(x.a), value: false)
+		if x.kind == MKind.spill and table.itemAt(dead, at: vregIndex(x.a.required())) 'opensDead'
+			table.setItemAt(dead, at: vregIndex(x.a.required()), value: false)
 			deadOpen = table.predecessor(deadOpen)
 			deadCode.push(addCounts(first, b: i))
 			return
@@ -266,19 +267,19 @@ type BlockScan
 			let r = ops.readAt(u)
 			self.setLive(fn, lv: lv, r: r)
 		end 'reads'
-		if x.kind == MKind.restore and not self.isLive(lv, r: x.a) 'deadRestore'
-			let v = vregIndex(x.a)
+		if x.kind == MKind.restore and not self.isLive(lv, r: x.a.required()) 'deadRestore'
+			let v = vregIndex(x.a.required())
 			if table.itemAt(dead, at: v) then panic("backend: a value restored twice in one bracket")
 			table.setItemAt(dead, at: v, value: true)
 			deadOpen = table.successor(deadOpen)
 			deadCode.push(addCounts(first, b: i))
 			deadValues.push(v)
 		end 'deadRestore' else if x.kind == MKind.restore 'restore'
-			let v = vregIndex(x.a)
+			let v = vregIndex(x.a.required())
 			if (try out.get(v) otherwise panic("out: index out of range")) then panic("backend: a value restored twice in one bracket")
 			setOut(fn, out: out, outCount: outCount, v: v, isOut: true)
-		end 'restore' else if x.kind == MKind.spill and (try out.get(vregIndex(x.a)) otherwise panic("out: index out of range")) 'opens'
-			setOut(fn, out: out, outCount: outCount, v: vregIndex(x.a), isOut: false)
+		end 'restore' else if x.kind == MKind.spill and (try out.get(vregIndex(x.a.required())) otherwise panic("out: index out of range")) 'opens'
+			setOut(fn, out: out, outCount: outCount, v: vregIndex(x.a.required()), isOut: false)
 			try opens.set(i, value: true) otherwise panic("opens: index out of range")
 		end 'opens'
 	end 'step'
@@ -390,7 +391,7 @@ function verifyPressureUnder(fn MirFunction, convs Conventions) returns NameList
 		end 'points'
 	end 'blocks'
 	for v in scan.deadValues 'dead'
-		problems.push("a bracket of virtual register {vregAt(v)} that nothing reads after its restore")
+		problems.push("a bracket of virtual register {vregAt(v).number()} that nothing reads after its restore")
 	end 'dead'
 	checkPlacement(fn, g: g, convs: convs, problems: problems)
 	return problems
@@ -435,11 +436,11 @@ function checkPlacement(fn MirFunction, g MirGraph, convs Conventions, mutates p
 	var loadedReg = project.CountList.create(0)
 	var loadedSlot = project.CountList.create(0)
 	for k in 0 upto fn.instrs.count() 'instrs'
-		if isSpillCode(fn.instrs.get(k)) and isVirtual(fn.instrs.get(k).a) 'spill'
-			pieceReg.push(vregIndex(fn.instrs.get(k).a))
+		if isSpillCode(fn.instrs.get(k)) and isVirtual(fn.instrs.get(k).a.required()) 'spill'
+			pieceReg.push(vregIndex(fn.instrs.get(k).a.required()))
 			pieceSlot.push(spillSlotOf(fn.instrs.get(k)) as Count)
 			if fn.instrs.get(k).kind == MKind.reload 'loaded'
-				loadedReg.push(vregIndex(fn.instrs.get(k).a))
+				loadedReg.push(vregIndex(fn.instrs.get(k).a.required()))
 				loadedSlot.push(spillSlotOf(fn.instrs.get(k)) as Count)
 			end 'loaded'
 		end 'spill'
@@ -463,7 +464,7 @@ function checkPlacement(fn MirFunction, g MirGraph, convs Conventions, mutates p
 				codeSlot.push(spillSlotOf(fn.instrAt(k)) as Count)
 				codeAt.push(k)
 				if passesOn(fn, loadedFrom: loadedFrom, k: k) 'passed'
-					touch(loadedFrom, r: fn.instrAt(k).a, b: b, slots: touchSlot, blocks: touchBlock)
+					touch(loadedFrom, r: fn.instrAt(k).a.required(), b: b, slots: touchSlot, blocks: touchBlock)
 					touchSlot.push(spillSlotOf(fn.instrAt(k)) as Count)
 					touchBlock.push(b)
 				end 'passed'
@@ -512,8 +513,8 @@ end 'checkPlacement'
 
 // passesOn is whether the instruction at k stores to a slot what its register was loaded from another one.
 function passesOn(fn MirFunction, loadedFrom table.Csr, k Count) returns bool
-	if fn.instrAt(k).kind != MKind.spill or not isVirtual(fn.instrAt(k).a) then return false
-	let v = vregIndex(fn.instrAt(k).a)
+	if fn.instrAt(k).kind != MKind.spill or not isVirtual(fn.instrAt(k).a.required()) then return false
+	let v = vregIndex(fn.instrAt(k).a.required())
 	return loadedFrom.rowLength(v) > 0 and loadedFrom.entryAt(loadedFrom.rowStart(v)) != spillSlotOf(fn.instrAt(k)) as Count
 end 'passesOn'
 

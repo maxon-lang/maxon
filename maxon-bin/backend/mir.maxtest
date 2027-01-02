@@ -15,14 +15,14 @@ function mirPhys(r target.X64Register) returns MReg
 end 'mirPhys'
 
 // mirOp writes a form with its register operands in machine order and an immediate.
-function mirOp(mutates fn MirFunction, form X64Form, a MReg, b MReg, c MReg, imm FullRangeInt)
+function mirOp(mutates fn MirFunction, form X64Form, a MOperand, b MOperand, c MOperand, imm FullRangeInt)
 	fn.emit(newX64Target(form, a: a, b: b, c: c, aux: 0, imm: imm))
 end 'mirOp'
 
 // mirDef is a new register that a form defines from the uses b and c.
-function mirDef(mutates fn MirFunction, form X64Form, b MReg, c MReg, imm FullRangeInt) returns MReg
+function mirDef(mutates fn MirFunction, form X64Form, b MOperand, c MOperand, imm FullRangeInt) returns MReg
 	let d = mirGpr(fn)
-	mirOp(fn, form: form, a: d, b: b, c: c, imm: imm)
+	mirOp(fn, form: form, a: d.operand(), b: b, c: c, imm: imm)
 	return d
 end 'mirDef'
 
@@ -36,40 +36,40 @@ function mirForm(arch ast.TargetArch, x64 X64Form, arm64 Arm64Form) returns Form
 end 'mirForm'
 
 // mirFormDef is a new register that the form of fn's own target defines from the uses b and c.
-function mirFormDef(mutates fn MirFunction, x64 X64Form, arm64 Arm64Form, b MReg, c MReg, aux Imm32, imm FullRangeInt) returns MReg
+function mirFormDef(mutates fn MirFunction, x64 X64Form, arm64 Arm64Form, b MOperand, c MOperand, aux Imm32, imm FullRangeInt) returns MReg
 	let d = mirGpr(fn)
-	fn.emit(newMachine(mirForm(fn.arch, x64: x64, arm64: arm64), a: d, b: b, c: c, aux: aux, imm: imm))
+	fn.emit(newMachine(mirForm(fn.arch, x64: x64, arm64: arm64), a: d.operand(), b: b, c: c, aux: aux, imm: imm))
 	return d
 end 'mirFormDef'
 
 // From mirConst to mirSplit the emitters write the forms of fn's own target, so a shape is built once for both.
 function mirConst(mutates fn MirFunction, value FullRangeInt) returns MReg
 	return match fn.arch 'arch'
-		x64 gives mirDef(fn, form: chooseMovRegImm(value), b: noMReg, c: noMReg, imm: value)
-		arm64 gives a64Def(fn, form: Arm64Form.movzRegImm, b: noMReg, c: noMReg, aux: 0, imm: value)
+		x64 gives mirDef(fn, form: chooseMovRegImm(value), b: MOperand.absent, c: MOperand.absent, imm: value)
+		arm64 gives a64Def(fn, form: Arm64Form.movzRegImm, b: MOperand.absent, c: MOperand.absent, aux: 0, imm: value)
 		wasm32 gives panic("backend: wasm32 has no mirConst")
 	end 'arch'
 end 'mirConst'
 
 function mirAdd(mutates fn MirFunction, left MReg, right MReg) returns MReg
 	return match fn.arch 'arch'
-		x64 gives mirDef(fn, form: X64Form.addRegReg, b: left, c: right, imm: 0)
-		arm64 gives a64Def(fn, form: Arm64Form.addRegReg, b: left, c: right, aux: 0, imm: 0)
+		x64 gives mirDef(fn, form: X64Form.addRegReg, b: left.operand(), c: right.operand(), imm: 0)
+		arm64 gives a64Def(fn, form: Arm64Form.addRegReg, b: left.operand(), c: right.operand(), aux: 0, imm: 0)
 		wasm32 gives panic("backend: wasm32 has no mirAdd")
 	end 'arch'
 end 'mirAdd'
 
 function mirAddImm(mutates fn MirFunction, left MReg, imm Imm32) returns MReg
 	return match fn.arch 'arch'
-		x64 gives mirDef(fn, form: chooseAddRegImm(imm), b: left, c: noMReg, imm: imm as FullRangeInt)
-		arm64 gives a64Def(fn, form: Arm64Form.addRegImm, b: left, c: noMReg, aux: 0, imm: imm as FullRangeInt)
+		x64 gives mirDef(fn, form: chooseAddRegImm(imm), b: left.operand(), c: MOperand.absent, imm: imm as FullRangeInt)
+		arm64 gives a64Def(fn, form: Arm64Form.addRegImm, b: left.operand(), c: MOperand.absent, aux: 0, imm: imm as FullRangeInt)
 		wasm32 gives panic("backend: wasm32 has no mirAddImm")
 	end 'arch'
 end 'mirAddImm'
 
 // mirSum is first and every register of values added to it.
 function mirSum(mutates fn MirFunction, first MReg, values MRegList) returns MReg
-	var total = first
+	var total = first.clone()
 	for k in 0 upto values.count() 'values'
 		total = mirAdd(fn, left: total, right: values.get(k))
 	end 'values'
@@ -79,7 +79,7 @@ end 'mirSum'
 // mirStairs is first and the count - 1 values after it, each the one before it plus its index.
 function mirStairs(mutates fn MirFunction, first MReg, count Count) returns MRegList
 	var xs = MRegList.create(0)
-	xs.push(first)
+	xs.push(first.clone())
 	for k in 1 upto count 'values'
 		xs.push(mirAddImm(fn, left: try xs.get(k - 1) otherwise panic("xs: index out of range"), imm: try k as Imm32 otherwise panic("a step past 32 bits")))
 	end 'values'
@@ -88,7 +88,7 @@ end 'mirStairs'
 
 // mirCmpImm compares a register with an immediate.
 function mirCmpImm(mutates fn MirFunction, value MReg, imm Imm32)
-	fn.emit(newMachine(mirForm(fn.arch, x64: chooseCmpRegImm(imm), arm64: Arm64Form.cmpRegImm), a: value, b: noMReg, c: noMReg, aux: 0, imm: imm as FullRangeInt))
+	fn.emit(newMachine(mirForm(fn.arch, x64: chooseCmpRegImm(imm), arm64: Arm64Form.cmpRegImm), a: value.operand(), b: MOperand.absent, c: MOperand.absent, aux: 0, imm: imm as FullRangeInt))
 end 'mirCmpImm'
 
 function mirCopyOut(mutates fn MirFunction, src target.X64Register) returns MReg
@@ -105,14 +105,14 @@ end 'mirCopyIn'
 // remainder in rdx.
 function mirDivide(mutates fn MirFunction, dividend MReg, divisor MReg)
 	mirCopyIn(fn, dst: target.X64Register.rax, src: dividend)
-	mirOp(fn, form: X64Form.cqo, a: noMReg, b: noMReg, c: noMReg, imm: 0)
-	mirOp(fn, form: X64Form.idivReg, a: divisor, b: noMReg, c: noMReg, imm: 0)
+	mirOp(fn, form: X64Form.cqo, a: MOperand.absent, b: MOperand.absent, c: MOperand.absent, imm: 0)
+	mirOp(fn, form: X64Form.idivReg, a: divisor.operand(), b: MOperand.absent, c: MOperand.absent, imm: 0)
 end 'mirDivide'
 
 // mirShiftByCl is the shift form of a value by a count that is fixed in rcx.
 function mirShiftByCl(mutates fn MirFunction, form X64Form, value MReg, count MReg) returns MReg
 	mirCopyIn(fn, dst: target.X64Register.rcx, src: count)
-	return mirDef(fn, form: form, b: value, c: noMReg, imm: 0)
+	return mirDef(fn, form: form, b: value.operand(), c: MOperand.absent, imm: 0)
 end 'mirShiftByCl'
 
 // mirReturn returns a value in the internal convention's result register.
@@ -123,12 +123,12 @@ function mirReturn(mutates fn MirFunction, value MReg)
 		wasm32 then panic("backend: wasm32 has no mirReturn")
 	end 'arch'
 	fn.emit(newFrameTeardown())
-	fn.emit(newMachine(mirForm(fn.arch, x64: X64Form.ret, arm64: Arm64Form.ret), a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0))
+	fn.emit(newMachine(mirForm(fn.arch, x64: X64Form.ret, arm64: Arm64Form.ret), a: MOperand.absent, b: MOperand.absent, c: MOperand.absent, aux: 0, imm: 0))
 end 'mirReturn'
 
 function mirJump(mutates fn MirFunction, target MBlockID, args MRegList)
 	let edge = fn.addEdge(target, args: args)
-	fn.emit(newMachineReferring(mirForm(fn.arch, x64: X64Form.jmpRel32, arm64: Arm64Form.b), a: noMReg, ref: MRef.edge, aux: edge))
+	fn.emit(newMachineReferring(mirForm(fn.arch, x64: X64Form.jmpRel32, arm64: Arm64Form.b), a: MOperand.absent, b: MOperand.absent, ref: MRef.edge, aux: edge))
 end 'mirJump'
 
 // mirContinue goes on to target, which no register goes to, and starts it.
@@ -139,7 +139,7 @@ end 'mirContinue'
 
 function mirBranch(mutates fn MirFunction, cond MCond, target MBlockID, args MRegList)
 	let edge = fn.addEdge(target, args: args)
-	var branch = newMachineReferring(mirForm(fn.arch, x64: X64Form.jccRel32, arm64: Arm64Form.bCond), a: noMReg, ref: MRef.edge, aux: edge)
+	var branch = newMachineReferring(mirForm(fn.arch, x64: X64Form.jccRel32, arm64: Arm64Form.bCond), a: MOperand.absent, b: MOperand.absent, ref: MRef.edge, aux: edge)
 	branch.cond = cond
 	fn.emit(branch)
 end 'mirBranch'
@@ -166,25 +166,25 @@ end 'mirSplitOnImm'
 
 // mirSplitOnReg is mirSplit, with no arguments, on the comparison of a register with another.
 function mirSplitOnReg(mutates fn MirFunction, value MReg, bound MReg, cond MCond, target MBlockID, other MBlockID)
-	mirOp(fn, form: X64Form.cmpRegReg, a: value, b: bound, c: noMReg, imm: 0)
+	mirOp(fn, form: X64Form.cmpRegReg, a: value.operand(), b: bound.operand(), c: MOperand.absent, imm: 0)
 	mirSplit(fn, cond: cond, target: target, args: MRegList.create(0), other: other)
 end 'mirSplitOnReg'
 
 function mirArgs2(a MReg, b MReg) returns MRegList
-	var list = MRegList from [a]
-	list.push(b)
+	var list = MRegList from [a.clone()]
+	list.push(b.clone())
 	return list
 end 'mirArgs2'
 
 function mirArgs3(a MReg, b MReg, c MReg) returns MRegList
 	var list = mirArgs2(a, b: b)
-	list.push(c)
+	list.push(c.clone())
 	return list
 end 'mirArgs3'
 
 function mirArgs4(a MReg, b MReg, c MReg, d MReg) returns MRegList
 	var list = mirArgs3(a, b: b, c: c)
-	list.push(d)
+	list.push(d.clone())
 	return list
 end 'mirArgs4'
 
@@ -192,7 +192,7 @@ end 'mirArgs4'
 function mirListFrom(prefix MRegList, rest MRegList, start Count) returns MRegList
 	var list = prefix.clone()
 	for k in start upto rest.count() 'rest'
-		list.push(rest.get(k))
+		list.push(rest.get(k).clone())
 	end 'rest'
 	return list
 end 'mirListFrom'
@@ -215,7 +215,7 @@ type CountedEntry
 
 	static function enter(mutates fn MirFunction, target MBlockID, args MRegList) returns CountedEntry
 		let entered = mirEnter(fn, target: target, args: args)
-		return CountedEntry{counter: table.itemAt(entered, at: 0), accs: mirListFrom(MRegList.create(0), rest: entered, start: 1)}
+		return CountedEntry{counter: table.itemAt(entered, at: 0).clone(), accs: mirListFrom(MRegList.create(0), rest: entered, start: 1)}
 	end 'enter'
 end 'CountedEntry'
 
@@ -226,13 +226,13 @@ function mirArithmetic(symbol String) returns MirFunction
 	fn.emit(newFrameSetup())
 	let seven = mirConst(fn, value: 7)
 	let six = mirConst(fn, value: 6)
-	let product = mirDef(fn, form: X64Form.imulRegReg, b: seven, c: six, imm: 0)
-	let less = mirDef(fn, form: chooseSubRegImm(1000), b: product, c: noMReg, imm: 1000)
+	let product = mirDef(fn, form: X64Form.imulRegReg, b: seven.operand(), c: six.operand(), imm: 0)
+	let less = mirDef(fn, form: chooseSubRegImm(1000), b: product.operand(), c: MOperand.absent, imm: 1000)
 	let copied = mirGpr(fn)
 	fn.emit(newCopy(copied, src: less))
 	let back = mirAddImm(fn, left: copied, imm: 1000)
-	let zero = mirDef(fn, form: X64Form.xorRegReg, b: back, c: back, imm: 0)
-	let result = mirDef(fn, form: X64Form.orRegReg, b: back, c: zero, imm: 0)
+	let zero = mirDef(fn, form: X64Form.xorRegReg, b: back.operand(), c: back.operand(), imm: 0)
+	let result = mirDef(fn, form: X64Form.orRegReg, b: back.operand(), c: zero.operand(), imm: 0)
 	mirReturn(fn, value: result)
 	fn.endBlock()
 	return fn
@@ -290,7 +290,7 @@ function mirCalling(symbol String) returns MirFunction
 	let v = mirConst(fn, value: 21)
 	let doubled = mirCallDouble(fn, value: v)
 	let total = mirAdd(fn, left: doubled, right: v)
-	let returned = mirDef(fn, form: chooseSubRegImm(21), b: total, c: noMReg, imm: 21)
+	let returned = mirDef(fn, form: chooseSubRegImm(21), b: total.operand(), c: MOperand.absent, imm: 21)
 	mirReturn(fn, value: returned)
 	fn.endBlock()
 	return fn
@@ -307,7 +307,7 @@ function mirDivision(symbol String) returns MirFunction
 	let quotient = mirCopyOut(fn, src: target.X64Register.rax)
 	let remainder = mirCopyOut(fn, src: target.X64Register.rdx)
 	let three = mirConst(fn, value: 3)
-	let product = mirDef(fn, form: X64Form.imulRegReg, b: quotient, c: three, imm: 0)
+	let product = mirDef(fn, form: X64Form.imulRegReg, b: quotient.operand(), c: three.operand(), imm: 0)
 	let returned = mirAdd(fn, left: product, right: remainder)
 	mirReturn(fn, value: returned)
 	fn.endBlock()
@@ -339,10 +339,10 @@ function mirConditional(symbol String) returns MirFunction
 	fn.emit(newFrameSetup())
 	let a = mirConst(fn, value: 3)
 	let b = mirConst(fn, value: 5)
-	mirOp(fn, form: X64Form.cmpRegReg, a: a, b: b, c: noMReg, imm: 0)
+	mirOp(fn, form: X64Form.cmpRegReg, a: a.operand(), b: b.operand(), c: MOperand.absent, imm: 0)
 	let flag = mirGpr(fn)
-	fn.emit(newConditional(X64Form.setccReg, cond: MCond.less, a: flag, ref: MRef.none, aux: 0))
-	let bit = mirDef(fn, form: X64Form.movzxRegReg8, b: flag, c: noMReg, imm: 0)
+	fn.emit(newConditional(X64Form.setccReg, cond: MCond.less, a: flag.operand(), ref: MRef.none, aux: 0))
+	let bit = mirDef(fn, form: X64Form.movzxRegReg8, b: flag.operand(), c: MOperand.absent, imm: 0)
 	mirSplit(fn, cond: MCond.less, target: less, args: MRegList.create(0), other: other)
 	let fortyOne = mirConst(fn, value: 41)
 	let sum = mirAdd(fn, left: fortyOne, right: bit)

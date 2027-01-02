@@ -12886,6 +12886,11 @@ path of a division on a processor that divides 64 bits slowly) for the passes th
 an operand below that is a physical register by its number in the register file, which is how selection fixes a value to a
 register: it copies the value into, say, rcx before a shift by `cl`, and the allocator sees the fixed register at the copy.
 
+A machine register (`MReg`) is a physical or virtual register. Each instruction field (`MOperand`) holds a register or is
+absent. The register count of the instruction determines exactly which prefix of `a b c` is present. The generator checks
+this prefix for each selection rule and emits a builder taking that many registers. The general constructor checks the
+same count when it builds an instruction or replaces its form. Indexed reads and writes are confined to that prefix.
+
 An instruction (`MInstr`, 32 bytes when packed: kind, reference kind, form, condition, whether it chooses a form, three register operands `a b c`, a
 32-bit `aux` and a 64-bit `imm`) is a form of the function's architecture (`MKind.target`, its `FormID`; `MirFunction.arch`) or a pseudo-instruction: `copy`, `parallelCopy` (a range
 of `copies`, every source read before any target is written), `spill` and `reload` against a spill slot, `restore` (the end of a bracket that a `spill` of the same register opened:

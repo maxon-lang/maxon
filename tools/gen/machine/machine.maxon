@@ -192,7 +192,7 @@ function digits(forms MachineForms, past Count, name String, values Counts) retu
 		table.push(0)
 	end 'zeros'
 	for (i, f) in forms.enumerated() 'forms'
-		let v = try values.get(i) otherwise panic("machine: a form with no value")
+		let v = try values.get(i) otherwise throw MachineError.refused("{name} has no value for {f.form.name}")
 		if v > 9 then throw MachineError.refused("{name} of {f.form.name} is {v}, which no digit is")
 		try table.set(f.id, value: v) otherwise panic("machine: a FormID past the end")
 	end 'forms'
@@ -310,6 +310,20 @@ function generateFrom(targets target.MachineTargets, machines InstructionSets, b
 	b = "{b}// encoder asks of a form for every instruction is one read of data rather than a match over every form.\n"
 	b = "{b}function formDigit(table String, form FormID) returns Count\n"
 	b = "{b}\treturn try (table.byteAt(form as Count) as Count) - formTableZero otherwise panic(\"backend: a form table holds a byte that is no digit\")\nend 'formDigit'\n\n"
+	b = "{b}// Only generated rules use these builders. The generator checks the operands against the form.\n"
+	let fields = ["a", "b", "c"]
+	for count in 0 to fields.count() 'arities'
+		var params = ""
+		var args = ""
+		for (i, field) in fields.enumerated() 'fields'
+			let present = i as Count < count
+			if present then params = "{params}, {field} MReg"
+			let value = "{field}.operand()" if present else "MOperand.absent"
+			args = "{args}, {field}: {value}"
+		end 'fields'
+		b = "{b}function selected{count}(form FormID{params}, aux Imm32, imm FullRangeInt) returns MInstr\n"
+		b = "{b}\tvar x = MInstr.known(MKind.target, form: form{args})\n\tx.aux = aux\n\tx.imm = imm\n\treturn x\nend 'selected{count}'\n\n"
+	end 'arities'
 	for (c, name) in columnNames.enumerated() 'columns'
 		var values = Counts.create(0)
 		for f in forms 'forms'

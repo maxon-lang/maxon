@@ -106,7 +106,7 @@ function mirZeroHead(mutates fn MirFunction, width Count, bound Imm32, exit MBlo
 	let zero = mirConst(fn, value: 0)
 	var init = MRegList.create(0)
 	for _ in 0 upto width 'init'
-		init.push(zero)
+		init.push(zero.clone())
 	end 'init'
 	return mirCountedHead(fn, init: init, bound: bound, exit: exit)
 end 'mirZeroHead'
@@ -118,7 +118,7 @@ type AccumulatorHead
 
 	static function enter(mutates fn MirFunction, bound Imm32, exit MBlockID) returns AccumulatorHead
 		let entered = mirZeroHead(fn, width: 2, bound: bound, exit: exit)
-		return AccumulatorHead{counter: table.itemAt(entered, at: 0), acc: table.itemAt(entered, at: 1)}
+		return AccumulatorHead{counter: table.itemAt(entered, at: 0).clone(), acc: table.itemAt(entered, at: 1).clone()}
 	end 'enter'
 end 'AccumulatorHead'
 
@@ -171,7 +171,7 @@ function mirNestedLoops(symbol String) returns MirFunction
 	let t = mirAdd(fn, left: a, right: j)
 	let u = mirAdd(fn, left: t, right: outer.counter)
 	mirStepBack(fn, header: innerHead, counter: j, carried: MRegList from [u])
-	mirLoopBack(fn, counter: outer.counter, carried: MRegList from [a], result: outer.acc)
+	mirLoopBack(fn, counter: outer.counter, carried: MRegList from [a.clone()], result: outer.acc)
 	return fn
 end 'mirNestedLoops'
 
@@ -191,7 +191,7 @@ function mirCallLoop(symbol String, live Count) returns MirFunction
 	var last = doubled
 	for j in 0 upto accs 'update'
 		last = mirAdd(fn, left: try head.accs.get(j) otherwise panic("acc: index out of range"), right: last)
-		back.push(last)
+		back.push(last.clone())
 	end 'update'
 	mirJump(fn, target: loopHeader, args: back)
 	_ = fn.startBlock()
@@ -230,7 +230,7 @@ end 'mirLoopBackWeighted'
 
 // mirSplitOnParity goes on to odd where the low bit of value is set, and else to even.
 function mirSplitOnParity(mutates fn MirFunction, value MReg, odd MBlockID, even MBlockID)
-	let bit = mirDef(fn, form: chooseAndRegImm(1), b: value, c: noMReg, imm: 1)
+	let bit = mirDef(fn, form: chooseAndRegImm(1), b: value.operand(), c: MOperand.absent, imm: 1)
 	mirSplitOnImm(fn, value: bit, imm: 0, cond: MCond.notEqual, target: odd, other: even)
 end 'mirSplitOnParity'
 
@@ -271,7 +271,7 @@ function mirDivShiftLoop(symbol String) returns MirFunction
 	mirDivide(fn, dividend: dividend, divisor: divisor)
 	let quotient = mirCopyOut(fn, src: target.X64Register.rax)
 	let remainder = mirCopyOut(fn, src: target.X64Register.rdx)
-	let count = mirDef(fn, form: chooseAndRegImm(shiftMask), b: head.counter, c: noMReg, imm: shiftMask as FullRangeInt)
+	let count = mirDef(fn, form: chooseAndRegImm(shiftMask), b: head.counter.operand(), c: MOperand.absent, imm: shiftMask as FullRangeInt)
 	let shifted = mirShiftByCl(fn, form: X64Form.shlRegCl, value: quotient, count: count)
 	let next = mirAdd(fn, left: shifted, right: remainder)
 	mirLoopBack(fn, counter: head.counter, carried: MRegList from [next], result: head.acc)
@@ -318,10 +318,10 @@ function mirLastValueLoop(symbol String) returns MirFunction
 	let i = table.itemAt(entered, at: 0)
 	let held = table.itemAt(entered, at: 1)
 	mirSplitOnParity(fn, value: i, odd: odd, even: even)
-	mirJump(fn, target: join, args: MRegList from [held])
+	mirJump(fn, target: join, args: MRegList from [held.clone()])
 	_ = fn.startBlock()
 	let more = mirAddImm(fn, left: held, imm: 1)
-	let last = table.itemAt(mirEnter(fn, target: join, args: MRegList from [more]), at: 0)
+	let last = table.itemAt(mirEnter(fn, target: join, args: MRegList from [more]), at: 0).clone()
 	let step = mirAddImm(fn, left: i, imm: 1)
 	mirCmpImm(fn, value: step, imm: colourIterations)
 	mirSplit(fn, cond: MCond.less, target: loopHeader, args: mirArgs2(step, b: last), other: after)
@@ -414,9 +414,9 @@ function mirHallCalls(symbol String) returns MirFunction
 	var ys = MRegList.create(0)
 	for k in 0 upto hallKept 'ys'
 		last = mirAdd(fn, left: last, right: try xs.get(k) otherwise panic("xs: index out of range"))
-		ys.push(last)
+		ys.push(last.clone())
 	end 'ys'
-	var sum = try xs.get(0) otherwise panic("xs: index out of range")
+	var sum = (try xs.get(0) otherwise panic("xs: index out of range")).clone()
 	for k in 1 upto hallKept 'sum'
 		sum = mirAdd(fn, left: sum, right: try xs.get(k) otherwise panic("xs: index out of range"))
 	end 'sum'
@@ -436,8 +436,8 @@ let shiftBy = 1
 
 // mirShlByImm shifts a value left by a count that is set in rcx by an immediate move.
 function mirShlByImm(mutates fn MirFunction, value MReg, by Imm32) returns MReg
-	mirOp(fn, form: X64Form.movRegImm32, a: mirPhys(target.X64Register.rcx), b: noMReg, c: noMReg, imm: by as FullRangeInt)
-	return mirDef(fn, form: X64Form.shlRegCl, b: value, c: noMReg, imm: 0)
+	mirOp(fn, form: X64Form.movRegImm32, a: mirPhys(target.X64Register.rcx).operand(), b: MOperand.absent, c: MOperand.absent, imm: by as FullRangeInt)
+	return mirDef(fn, form: X64Form.shlRegCl, b: value.operand(), c: MOperand.absent, imm: 0)
 end 'mirShlByImm'
 
 // mirHallAcross fills every register but rcx in its first block with values that live on into its second, a shift by
@@ -492,7 +492,7 @@ function mirSubLive(symbol String) returns MirFunction
 	let held = mirCountedValues(fn, count: subHeld)
 	let minuend = mirValue(fn, n: subMinuend)
 	let subtrahend = mirValue(fn, n: subSubtrahend)
-	let difference = mirDef(fn, form: X64Form.subRegReg, b: minuend, c: subtrahend, imm: 0)
+	let difference = mirDef(fn, form: X64Form.subRegReg, b: minuend.operand(), c: subtrahend.operand(), imm: 0)
 	let head = mirAdd(fn, left: difference, right: minuend)
 	let sum = mirSum(fn, first: head, values: held)
 	mirReturnMasked(fn, value: sum)

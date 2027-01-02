@@ -89,13 +89,13 @@ end 'arm64WordStore'
 function arm64Pairs(x MInstr, next MInstr) returns bool
 	let loads = arm64WordLoad(x) and arm64WordLoad(next)
 	if not loads and not (arm64WordStore(x) and arm64WordStore(next)) then return false
-	if x.b != next.b then return false
+	if x.b.required().number() != next.b.required().number() then return false
 	let low = x.aux if x.aux < next.aux else next.aux
 	let high = next.aux if x.aux < next.aux else x.aux
 	if (high as FullRangeInt) - (low as FullRangeInt) != arm64PairWordBytes or low < arm64PairLow or low > arm64PairHigh or (low as FullRangeInt) mod arm64PairWordBytes != 0 'offsets'
 		return false
 	end 'offsets'
-	return not loads or (x.a != x.b and x.a != next.a)
+	return not loads or (x.a.required().number() != x.b.required().number() and x.a.required().number() != next.a.required().number())
 end 'arm64Pairs'
 
 // arm64AccessBytes is how many bytes a load or a store at a constant offset from its base reaches, or 0 for an instruction
@@ -168,8 +168,8 @@ function arm64NoteAccesses(fn MirFunction, mutates lay BlockLayout)
 			let x = fn.instrAt(k)
 			if not holdsForm(x) or x.ref != MRef.none then continue 'instrs'
 			let bytes = arm64AccessBytes(x)
-			if (bytes == 0 and not arm64AccessIndexed(x)) or not isPhysical(x.b) then continue 'instrs'
-			let register = physicalNumber(x.b) as Count
+			if (bytes == 0 and not arm64AccessIndexed(x)) or not isPhysical(x.b.required()) then continue 'instrs'
+			let register = physicalNumber(x.b.required()) as Count
 			let index = lay.accessPos.count()
 			let prior = table.itemAt(lay.accessLast, at: register)
 			if prior != noAccess then table.setItemAt(lay.accessNext, at: prior, value: index)
@@ -200,7 +200,7 @@ end 'arm64NoteAccesses'
 // side of the pair, is not.
 function arm64PairForwards(lay BlockLayout, first MInstr, next MInstr, at Count) returns bool
 	let loads = arm64WordLoad(first)
-	if not isPhysical(first.b) then return true
+	if not isPhysical(first.b.required()) then return true
 	let low = first.aux if first.aux < next.aux else next.aux
 	let here = lay.encodingPos
 	let from = table.itemAt(lay.loopFrom, at: here)
@@ -234,10 +234,10 @@ end 'arm64Reached'
 // word first.
 function arm64EncodePair(mutates u CodeUnit, first MInstr, next MInstr)
 	let swapped = next.aux < first.aux
-	let low = arm64GeneralRegister(next.a if swapped else first.a)
-	let high = arm64GeneralRegister(first.a if swapped else next.a)
+	let low = arm64GeneralRegister(next.a.required() if swapped else first.a.required())
+	let high = arm64GeneralRegister(first.a.required() if swapped else next.a.required())
 	let disp = next.aux if swapped else first.aux
-	let base = arm64GeneralRegister(first.b)
+	let base = arm64GeneralRegister(first.b.required())
 	if arm64WordLoad(first) 'load'
 		encodeArm64Ldp64(u.asm.code, first: low, second: high, base: base, disp: disp)
 	end 'load' else 'store'
@@ -251,9 +251,9 @@ function arm64Inverted(x MInstr) returns MInstr
 	if isArm64Form(x, form: Arm64Form.bCond) 'condition'
 		other.cond = negated(x.cond)
 	end 'condition' else if isArm64Form(x, form: Arm64Form.cbz) 'zero'
-		other.form = arm64FormID(Arm64Form.cbnz)
+		changeForm(other, form: arm64FormID(Arm64Form.cbnz))
 	end 'zero' else if isArm64Form(x, form: Arm64Form.cbnz) 'notZero'
-		other.form = arm64FormID(Arm64Form.cbz)
+		changeForm(other, form: arm64FormID(Arm64Form.cbz))
 	end 'notZero' else 'unconditional'
 		panic("backend: an inverted branch of an instruction that is no conditional branch")
 	end 'unconditional'
@@ -287,9 +287,9 @@ function arm64EncodeInstr(mutates u CodeUnit, fn MirFunction, mutates lay BlockL
 		target or
 		reread then arm64EncodeTarget(u, fn: fn, lay: lay, x: x)
 		copy then arm64EncodeCopy(u, x: x)
-		spill then arm64FrameAccess(u, load: false, r: x.a, disp: arm64WordDisp(spillSlotOf(x) as Count) as FullRangeInt)
+		spill then arm64FrameAccess(u, load: false, r: x.a.required(), disp: arm64WordDisp(spillSlotOf(x) as Count) as FullRangeInt)
 		reload or
-		restore then arm64FrameAccess(u, load: true, r: x.a, disp: arm64WordDisp(spillSlotOf(x) as Count) as FullRangeInt)
+		restore then arm64FrameAccess(u, load: true, r: x.a.required(), disp: arm64WordDisp(spillSlotOf(x) as Count) as FullRangeInt)
 		areaBase then arm64EncodeAreaAddress(u, fn: fn, x: x)
 		parallelCopy then panic("backend: a parallel copy that allocation left")
 		frameSetup then arm64EncodePrologue(u, fn: fn, lay: lay)
@@ -302,8 +302,8 @@ end 'arm64EncodeInstr'
 
 // arm64EncodeAreaAddress is encodeAreaAddress on arm64.
 function arm64EncodeAreaAddress(mutates u CodeUnit, fn MirFunction, x MInstr)
-	let r = arm64GeneralRegister(x.a)
-	arm64FrameAccess(u, load: true, r: x.a, disp: arm64WordDisp(areaBaseSlot(fn) as Count) as FullRangeInt)
+	let r = arm64GeneralRegister(x.a.required())
+	arm64FrameAccess(u, load: true, r: x.a.required(), disp: arm64WordDisp(areaBaseSlot(fn) as Count) as FullRangeInt)
 	if x.aux != 0 then u.asm.arm64AddImm(r, src: r, value: x.aux as FullRangeInt)
 end 'arm64EncodeAreaAddress'
 
@@ -319,10 +319,10 @@ end 'arm64NeedsFrame'
 
 // arm64EncodeCopy moves a register to another of its class.
 function arm64EncodeCopy(mutates u CodeUnit, x MInstr)
-	if x.a == x.b then return
-	match classOfNumber(arm64Arch, number: physicalNumber(x.a)) 'class'
-		gpr then encodeArm64MovRegReg(u.asm.code, dest: arm64GeneralRegister(x.a), src: arm64GeneralRegister(x.b))
-		xmm then encodeArm64OrrVec16(u.asm.code, dest: arm64VectorRegister(x.a), left: arm64VectorRegister(x.b), right: arm64VectorRegister(x.b))
+	if x.a.required().number() == x.b.required().number() then return
+	match classOfNumber(arm64Arch, number: physicalNumber(x.a.required())) 'class'
+		gpr then encodeArm64MovRegReg(u.asm.code, dest: arm64GeneralRegister(x.a.required()), src: arm64GeneralRegister(x.b.required()))
+		xmm then encodeArm64OrrVec16(u.asm.code, dest: arm64VectorRegister(x.a.required()), left: arm64VectorRegister(x.b.required()), right: arm64VectorRegister(x.b.required()))
 	end 'class'
 end 'arm64EncodeCopy'
 
@@ -352,10 +352,10 @@ end 'arm64FrameAccess'
 
 // arm64OperandRegister is register operand i of a form as its encoder takes it, of the class the form names it, or x0
 // for one the form does not have, which its encoder does not read.
-function arm64OperandRegister(x MInstr, index Count, count Count) returns target.Arm64Register
-	if index >= count then return target.Arm64Register.x0
-	let r = operandAt(x, index: index)
-	return match operandClass(x.form, index: index) 'class'
+function arm64OperandRegister(field MOperand, index Count, vectors Count) returns target.Arm64Register
+	if not field.present() then return target.Arm64Register.x0
+	let r = field.required()
+	return match classOfOperand(vectors, index: index) 'class'
 		gpr gives arm64GeneralRegister(r)
 		xmm gives arm64VectorRegister(r)
 	end 'class'
@@ -363,8 +363,8 @@ end 'arm64OperandRegister'
 
 // arm64EncodeForm writes the instruction word of x's form from its fields, with any field a reference patches left 0.
 function arm64EncodeForm(mutates u CodeUnit, x MInstr)
-	let n = machineOperandCount(x.form)
-	encodeArm64MachineForm(u.asm.code, form: x.form, a: arm64OperandRegister(x, index: 0, count: n), b: arm64OperandRegister(x, index: 1, count: n), c: arm64OperandRegister(x, index: 2, count: n), aux: x.aux, imm: x.imm, cond: x.cond)
+	let vectors = vectorOperands(x.form)
+	encodeArm64MachineForm(u.asm.code, form: x.form, a: arm64OperandRegister(x.a, index: 0, vectors: vectors), b: arm64OperandRegister(x.b, index: 1, vectors: vectors), c: arm64OperandRegister(x.c, index: 2, vectors: vectors), aux: x.aux, imm: x.imm, cond: x.cond)
 end 'arm64EncodeForm'
 
 function arm64EncodeTarget(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout, x MInstr)

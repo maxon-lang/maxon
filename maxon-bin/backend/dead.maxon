@@ -64,24 +64,21 @@ type DeadCode
 		end 'identity'
 		var any = false
 		for k in 0 upto fn.instrs.count() 'copies'
-			if fn.instrs.get(k).kind == MKind.copy and isVirtual(fn.instrs.get(k).a) and isVirtual(fn.instrs.get(k).b) 'copy'
-				let target = vregIndex(fn.instrs.get(k).a)
-				let source = vregIndex(fn.instrs.get(k).b)
-				if fn.classAt(target) == fn.classAt(source) 'sameClass'
-					try alias.set(target, value: fn.instrs.get(k).b) otherwise panic("alias: index out of range")
-					withdrawReread(fn.rereads, v: source)
-					any = true
-				end 'sameClass'
-			end 'copy'
+			let x = fn.instrAt(k)
+			if x.kind != MKind.copy then continue
+			let dst = x.a.required()
+			let src = x.b.required()
+			if not isVirtual(dst) or not isVirtual(src) then continue
+			let target = vregIndex(dst)
+			let source = vregIndex(src)
+			if fn.classAt(target) != fn.classAt(source) then continue
+			try alias.set(target, value: src) otherwise panic("alias: index out of range")
+			withdrawReread(fn.rereads, v: source)
+			any = true
 		end 'copies'
 		if not any then return
 		for k in 0 upto fn.instrs.count() 'instrs'
-			var start = 0 as Count
-			if defines(fn.instrs.get(k)) then start = 1
-			for i in start upto operandCount(fn.instrs.get(k)) 'operands'
-				let r = operandAt(fn.instrs.get(k), index: i)
-				if isVirtual(r) then setOperand(fn.instrs.get(k), index: i, r: self.root(r))
-			end 'operands'
+			self.propagateReads(fn.instrAt(k))
 		end 'instrs'
 		for i in 0 upto fn.edgeArgs.count() 'args'
 			let r = fn.edgeArgs.get(i)
@@ -89,13 +86,25 @@ type DeadCode
 		end 'args'
 	end 'propagateCopies'
 
+	function propagateReads(mutates x MInstr)
+		if x.a.present() and not defines(x) then self.propagateRead(x.a)
+		if x.b.present() then self.propagateRead(x.b)
+		if x.c.present() then self.propagateRead(x.c)
+	end 'propagateReads'
+
+	function propagateRead(mutates operand MOperand)
+		let r = operand.required()
+		if isVirtual(r) then operand = self.root(r).operand()
+	end 'propagateRead'
+
 	// root is the register a read of r reads once copies are propagated, at the end of a chain of copies.
 	function root(r MReg) returns MReg
-		var at = r
-		while (try alias.get(vregIndex(at)) otherwise panic("alias: index out of range")) != at 'chain'
-			at = try alias.get(vregIndex(at)) otherwise panic("alias: index out of range")
+		var at = r.clone()
+		while true 'chain'
+			let next = try alias.get(vregIndex(at)) otherwise panic("alias: index out of range")
+			if next.number() == at.number() then return at
+			at = next.clone()
 		end 'chain'
-		return at
 	end 'root'
 
 	function countUses(mutates self, fn MirFunction)
@@ -109,8 +118,7 @@ type DeadCode
 			try defAt.set(v, value: noDefinition) otherwise panic("defAt: index out of range")
 		end 'none'
 		for k in 0 upto fn.instrs.count() 'instrs'
-			self.countOperands(fn, x: fn.instrs.get(k), adds: true)
-			if defines(fn.instrs.get(k)) and isVirtual(fn.instrs.get(k).a) then try defAt.set(vregIndex(fn.instrs.get(k).a), value: k) otherwise panic("defAt: index out of range")
+			self.countOperands(fn, k: k, adds: true)
 		end 'instrs'
 	end 'countUses'
 
@@ -121,6 +129,8 @@ type DeadCode
 		var marked = false
 		for k in 0 upto fn.instrs.count() 'instrs'
 			if (try dead.get(k) otherwise panic("dead: index out of range")) then continue
+			let x = fn.instrAt(k)
+			if x.kind != MKind.target or not writesMemory(x.form) then continue 'instrs'
 			let r = try storeConstant(fn, k: k, defAt: defAt, readCount: readCount) otherwise continue
 			self.countRead(r, adds: false)
 			if table.itemAt(readCount, at: vregIndex(r)) != 0 then continue
@@ -132,12 +142,18 @@ type DeadCode
 
 	// countOperands counts a read of each virtual register an instruction reads, its edge's arguments too, or with adds
 	// false takes the reads back.
-	function countOperands(mutates self, fn MirFunction, x MInstr, adds bool)
-		var start = 0 as Count
-		if defines(x) then start = 1
-		for i in start upto operandCount(x) 'operands'
-			self.countRead(operandAt(x, index: i), adds: adds)
-		end 'operands'
+	function countOperands(mutates self, fn MirFunction, k Count, adds bool)
+		let x = fn.instrAt(k)
+		if x.a.present() 'first'
+			let r = x.a.required()
+			if not defines(x) 'read'
+				self.countRead(r, adds: adds)
+			end 'read' else if adds and isVirtual(r) 'definition'
+				try defAt.set(vregIndex(r), value: k) otherwise panic("defAt: index out of range")
+			end 'definition'
+		end 'first'
+		if x.b.present() then self.countRead(x.b.required(), adds: adds)
+		if x.c.present() then self.countRead(x.c.required(), adds: adds)
 		if x.kind == MKind.parallelCopy 'copies'
 			let first = refIndex(x)
 			let stop = try first + copyCount(x) otherwise panic("backend: copies past memory")
@@ -146,9 +162,9 @@ type DeadCode
 			end 'each'
 		end 'copies'
 		if x.ref == MRef.edge 'edge'
-			let e = refIndex(x)
-			let first = fn.edgeAt(e).args
-			let stop = try first + fn.edgeAt(e).argCount otherwise panic("backend: arguments past memory")
+			let e = fn.edgeAt(refIndex(x))
+			let first = e.args
+			let stop = try first + e.argCount otherwise panic("backend: arguments past memory")
 			for i in first upto stop 'args'
 				self.countRead(fn.edgeArgAt(i), adds: adds)
 			end 'args'
@@ -161,8 +177,12 @@ type DeadCode
 		if adds 'add'
 			table.countUp(readCount, at: at)
 		end 'add' else 'drop'
-			try readCount.set(at, value: table.predecessor(try readCount.get(at) otherwise panic("readCount: index out of range"))) otherwise panic("readCount: index out of range")
-			if (try readCount.get(at) otherwise panic("readCount: index out of range")) == 0 and (try defAt.get(at) otherwise panic("defAt: index out of range")) != noDefinition and (try defAt.get(at) otherwise panic("defAt: index out of range")) > sweepAt then again = true
+			let remaining = table.predecessor(table.itemAt(readCount, at: at))
+			try readCount.set(at, value: remaining) otherwise panic("readCount: index out of range")
+			if remaining == 0 'last'
+				let definition = table.itemAt(defAt, at: at)
+				if definition != noDefinition and definition > sweepAt then again = true
+			end 'last'
 		end 'drop'
 	end 'countRead'
 
@@ -178,7 +198,7 @@ type DeadCode
 			if self.isDead(fn.instrAt(k), flagsLive: flagsLive) 'dead'
 				try dead.set(k, value: true) otherwise panic("dead: index out of range")
 				removed = true
-				self.countOperands(fn, x: fn.instrAt(k), adds: false)
+				self.countOperands(fn, k: k, adds: false)
 				continue
 			end 'dead'
 			if killsFlags(fn.instrAt(k)) then flagsLive = false
@@ -192,7 +212,7 @@ type DeadCode
 	function isDead(x MInstr, flagsLive bool) returns bool
 		return match x.kind 'kind'
 			copy or
-			areaBase gives isVirtual(x.a) and (try readCount.get(vregIndex(x.a)) otherwise panic("readCount: index out of range")) == 0
+			areaBase gives self.unread(x.a.required())
 			target gives self.isDeadTarget(x, flagsLive: flagsLive)
 			parallelCopy or
 			spill or
@@ -207,10 +227,14 @@ type DeadCode
 		end 'kind'
 	end 'isDead'
 
+	function unread(r MReg) returns bool
+		return isVirtual(r) and table.itemAt(readCount, at: vregIndex(r)) == 0
+	end 'unread'
+
 	function isDeadTarget(x MInstr, flagsLive bool) returns bool
 		let form = x.form
 		if definesOperand(form) 'defines'
-			if not isVirtual(x.a) or (try readCount.get(vregIndex(x.a)) otherwise panic("readCount: index out of range")) != 0 then return false
+			if not self.unread(x.a.required()) then return false
 		end 'defines' else if not setsFlags(form) or flagsLive 'effect'
 			return false
 		end 'effect'

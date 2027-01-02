@@ -104,7 +104,7 @@ extension Selector
 	// maskInto sets dst to the bits of src that mask has set.
 	function maskInto(mutates self, dst MReg, src MReg, mask FullRangeInt)
 		match arch 'arch'
-			x64 then self.target(chooseAndRegImm(try mask as Imm32 otherwise panic("backend: a mask past 32 bits")), a: dst, b: src, c: noMReg, aux: 0, imm: mask)
+			x64 then self.target2(chooseAndRegImm(try mask as Imm32 otherwise panic("backend: a mask past 32 bits")), a: dst, b: src, aux: 0, imm: mask)
 			arm64 then self.arm64LogicalInto(Arm64Form.andRegMask, register: Arm64Form.andRegReg, dst: dst, src: src, mask: mask)
 			wasm32 then panic("backend: wasm32 has no maskInto")
 		end 'arch'
@@ -114,7 +114,7 @@ extension Selector
 	// it is a logical immediate (a run of ones, rotated and repeated), and whose form register takes any other in a register.
 	function arm64LogicalInto(mutates self, immediate Arm64Form, register Arm64Form, dst MReg, src MReg, mask FullRangeInt)
 		if arm64IsLogicalImmediate(mask) 'immediate'
-			self.arm64Instr(immediate, a: dst, b: src, c: noMReg, aux: 0, imm: mask)
+			self.arm64Instr2(immediate, a: dst, b: src, aux: 0, imm: mask)
 			return
 		end 'immediate'
 		self.arm64Instr(register, a: dst, b: src, c: self.constant(mask), aux: 0, imm: 0)
@@ -169,7 +169,7 @@ extension Selector
 			self.dropString(f, ty: ty, bytes: try words.get(0) otherwise panic("backend: a String place has no first word"), word: try words.get(1) otherwise panic("backend: a String place has no second word"))
 			return
 		end 'string'
-		self.callRoutine(f, kind: RoutineKind.dropRoutine, ty: ty, value: PassedValue.word(try words.get(0) otherwise panic("backend: a place has no word")))
+		self.callRoutine(f, kind: RoutineKind.dropRoutine, ty: ty, value: PassedValue.word(table.itemAt(words, at: 0).clone()))
 	end 'dropPlace'
 
 	// stringInto puts the literal text in the two registers of a String, bytes and word, as emitStr gives a literal.
@@ -434,7 +434,7 @@ extension Selector
 	function bitFieldInto(mutates self, dst MReg, src MReg, lsb Count, width Count)
 		let top = try lsb + width - 1 otherwise panic("backend: a bit field past the word")
 		if arch == ast.TargetArch.arm64 'arm64'
-			self.arm64Instr(Arm64Form.ubfmRegReg, a: dst, b: src, c: noMReg, aux: try top as Imm32 otherwise panic("backend: a bit field past the word"), imm: try lsb as FullRangeInt otherwise panic("backend: a bit field past the word"))
+			self.arm64Instr2(Arm64Form.ubfmRegReg, a: dst, b: src, aux: try top as Imm32 otherwise panic("backend: a bit field past the word"), imm: try lsb as FullRangeInt otherwise panic("backend: a bit field past the word"))
 			return
 		end 'arm64'
 		let up = self.newTemp()
@@ -447,10 +447,7 @@ extension Selector
 		if arch == ast.TargetArch.arm64 'arm64'
 			args.clear()
 			let edge = mir.addEdge(block, args: args)
-			var x = newArm64Target(Arm64Form.cbz, a: r, b: noMReg, c: noMReg, aux: 0, imm: 0)
-			x.ref = MRef.edge
-			x.aux = edge
-			mir.emit(x)
+			mir.emit(newArm64Referring(Arm64Form.cbz, a: r.operand(), b: MOperand.absent, ref: MRef.edge, aux: edge))
 			let next = mir.addBlock()
 			self.jumpTo(next)
 			mir.writeBlock(next)
@@ -481,15 +478,13 @@ extension Selector
 	function selectInto(mutates self, dst MReg, cond MCond, chosen MReg, other MReg)
 		if arch == ast.TargetArch.arm64 'arm64'
 			let form = Arm64Form.fcsel if mir.classAt(vregIndex(dst)) == RegClass.xmm else Arm64Form.cselRegReg
-			var x = newArm64Conditional(form, cond: cond, a: dst, ref: MRef.none, aux: 0)
-			x.b = chosen
-			x.c = other
+			var x = newArm64Target(form, a: dst.operand(), b: chosen.operand(), c: other.operand(), aux: 0, imm: 0)
+			x.cond = cond
 			self.emit(x)
 			return
 		end 'arm64'
-		var x = newConditional(X64Form.cmovccRegReg, cond: cond, a: dst, ref: MRef.none, aux: 0)
-		x.b = other
-		x.c = chosen
+		var x = newX64Target(X64Form.cmovccRegReg, a: dst.operand(), b: other.operand(), c: chosen.operand(), aux: 0, imm: 0)
+		x.cond = cond
 		self.emit(x)
 	end 'selectInto'
 
@@ -500,7 +495,7 @@ extension Selector
 			return
 		end 'arm64'
 		self.copy(x64PhysReg(rcx), src: by)
-		self.target(X64Form.shrRegCl, a: dst, b: src, c: noMReg, aux: 0, imm: 0)
+		self.target2(X64Form.shrRegCl, a: dst, b: src, aux: 0, imm: 0)
 	end 'shiftRightByInto'
 
 	// inlineByteInto sets dst to the byte at an index of a String that holds its bytes in its words, below their count:
@@ -561,6 +556,6 @@ extension Selector
 			self.copy(dst, src: at)
 			return
 		end 'arm64'
-		self.target(X64Form.leaRegBaseDisp, a: dst, b: x64PhysReg(rbp), c: noMReg, aux: disp, imm: 0)
+		self.target2(X64Form.leaRegBaseDisp, a: dst, b: x64PhysReg(rbp), aux: disp, imm: 0)
 	end 'frameAddressInto'
 end 'Selector'

@@ -89,16 +89,16 @@ end 'arm64 the link fills in the offset of a single in its page in units of 4 by
 // allocation and encoded: arithmetic with immediates of each kind, a loop whose header's parameters swap and that leaves
 // along a conditional edge with arguments, a call with values live across it, more values across a call than the
 // convention keeps, a frame of more slots than the pre-indexed record reaches, and a comparison into a flag.
-function a64Def(mutates fn MirFunction, form Arm64Form, b MReg, c MReg, aux Imm32, imm FullRangeInt) returns MReg
+function a64Def(mutates fn MirFunction, form Arm64Form, b MOperand, c MOperand, aux Imm32, imm FullRangeInt) returns MReg
 	let d = mirGpr(fn)
-	fn.emit(newArm64Target(form, a: d, b: b, c: c, aux: aux, imm: imm))
+	fn.emit(newArm64Target(form, a: d.operand(), b: b, c: c, aux: aux, imm: imm))
 	return d
 end 'a64Def'
 
 function a64Call(mutates fn MirFunction, value MReg, symbol String) returns MReg
 	fn.emit(newCopy(arm64PhysReg(arm64InternalArg(0)), src: value))
 	let callee = fn.addSymbol(symbol, addend: 0)
-	fn.emit(newArm64Call(Arm64Form.bl, a: noMReg, ref: MRef.symbol, aux: callee, argRegs: arm64RegMaskOf(arm64InternalArg(0))))
+	fn.emit(newArm64Call(Arm64Form.bl, a: MOperand.absent, ref: MRef.symbol, aux: callee, argRegs: arm64RegMaskOf(arm64InternalArg(0))))
 	let d = mirGpr(fn)
 	fn.emit(newCopy(d, src: arm64PhysReg(arm64InternalResult)))
 	return d
@@ -110,11 +110,11 @@ function a64Arithmetic() returns MirFunction
 	fn.emit(newFrameSetup())
 	let seven = mirConst(fn, value: 7)
 	let six = mirConst(fn, value: 6)
-	let product = a64Def(fn, form: Arm64Form.mulRegReg, b: seven, c: six, aux: 0, imm: 0)
-	let less = a64Def(fn, form: Arm64Form.subRegImm, b: product, c: noMReg, aux: 0, imm: 1000)
-	let back = a64Def(fn, form: Arm64Form.addRegImmHigh, b: less, c: noMReg, aux: 0, imm: 1)
-	let masked = a64Def(fn, form: Arm64Form.andRegMask, b: back, c: noMReg, aux: 0, imm: 0xFF)
-	let wide = a64Def(fn, form: Arm64Form.movkRegImm, b: masked, c: noMReg, aux: 1, imm: 0x1234)
+	let product = a64Def(fn, form: Arm64Form.mulRegReg, b: seven.operand(), c: six.operand(), aux: 0, imm: 0)
+	let less = a64Def(fn, form: Arm64Form.subRegImm, b: product.operand(), c: MOperand.absent, aux: 0, imm: 1000)
+	let back = a64Def(fn, form: Arm64Form.addRegImmHigh, b: less.operand(), c: MOperand.absent, aux: 0, imm: 1)
+	let masked = a64Def(fn, form: Arm64Form.andRegMask, b: back.operand(), c: MOperand.absent, aux: 0, imm: 0xFF)
+	let wide = a64Def(fn, form: Arm64Form.movkRegImm, b: masked.operand(), c: MOperand.absent, aux: 1, imm: 0x1234)
 	let total = mirAdd(fn, left: wide, right: masked)
 	mirReturn(fn, value: total)
 	fn.endBlock()
@@ -146,11 +146,11 @@ function a64Flag() returns MirFunction
 	fn.emit(newFrameSetup())
 	let a = mirConst(fn, value: 3)
 	let b = mirConst(fn, value: 5)
-	fn.emit(newArm64Target(Arm64Form.cmpRegReg, a: a, b: b, c: noMReg, aux: 0, imm: 0))
+	fn.emit(newArm64Target(Arm64Form.cmpRegReg, a: a.operand(), b: b.operand(), c: MOperand.absent, aux: 0, imm: 0))
 	let flag = mirGpr(fn)
-	fn.emit(newArm64Conditional(Arm64Form.csetReg, cond: MCond.less, a: flag, ref: MRef.none, aux: 0))
+	fn.emit(newArm64Conditional(Arm64Form.csetReg, cond: MCond.less, a: flag.operand(), ref: MRef.none, aux: 0))
 	let edge = fn.addEdge(other, args: MRegList.create(0))
-	fn.emit(newArm64Referring(Arm64Form.cbz, a: flag, b: noMReg, ref: MRef.edge, aux: edge))
+	fn.emit(newArm64Referring(Arm64Form.cbz, a: flag.operand(), b: MOperand.absent, ref: MRef.edge, aux: edge))
 	mirReturn(fn, value: flag)
 	_ = fn.startBlock()
 	let one = mirConst(fn, value: 1)
@@ -208,16 +208,16 @@ function a64Far() returns MirFunction
 	let none = MRegList.create(0)
 	_ = fn.startBlock()
 	let past = fn.addEdge(back, args: none)
-	fn.emit(newArm64Referring(Arm64Form.cbz, a: arm64PhysReg(target.Arm64Register.x0), b: noMReg, ref: MRef.edge, aux: past))
+	fn.emit(newArm64Referring(Arm64Form.cbz, a: arm64PhysReg(target.Arm64Register.x0).operand(), b: MOperand.absent, ref: MRef.edge, aux: past))
 	mirJump(fn, target: long, args: none)
 	_ = fn.startBlock()
 	for _ in 0 upto a64FarNops 'nops'
-		fn.emit(newArm64Target(Arm64Form.nop, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0))
+		fn.emit(newArm64Target(Arm64Form.nop, a: MOperand.absent, b: MOperand.absent, c: MOperand.absent, aux: 0, imm: 0))
 	end 'nops'
 	mirJump(fn, target: back, args: none)
 	_ = fn.startBlock()
 	mirBranch(fn, cond: MCond.equal, target: entry, args: none)
-	fn.emit(newArm64Target(Arm64Form.ret, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0))
+	fn.emit(newArm64Target(Arm64Form.ret, a: MOperand.absent, b: MOperand.absent, c: MOperand.absent, aux: 0, imm: 0))
 	fn.endBlock()
 	return fn
 end 'a64Far'
@@ -264,7 +264,7 @@ enum HalfAccess
 end 'HalfAccess'
 
 function a64Access(mutates fn MirFunction, form Arm64Form, register target.Arm64Register, aux Imm32)
-	fn.emit(newArm64Target(form, a: arm64PhysReg(register), b: arm64PhysReg(target.Arm64Register.x0), c: noMReg, aux: aux, imm: 0))
+	fn.emit(newArm64Target(form, a: arm64PhysReg(register).operand(), b: arm64PhysReg(target.Arm64Register.x0).operand(), c: MOperand.absent, aux: aux, imm: 0))
 end 'a64Access'
 
 // a64Pair is a function whose middle block, which a branch at its end repeats where repeats, loads two words or else stores them, with an
@@ -287,7 +287,7 @@ function a64Pair(loads bool, half HalfAccess, repeats bool) returns MirFunction
 	mirJump(fn, target: 2 as MBlockID, args: MRegList.create(0))
 	_ = fn.startBlock()
 	if half == HalfAccess.blockAfter then a64Access(fn, form: other, register: x3, aux: arm64PairWordBytes)
-	fn.emit(newArm64Target(Arm64Form.ret, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0))
+	fn.emit(newArm64Target(Arm64Form.ret, a: MOperand.absent, b: MOperand.absent, c: MOperand.absent, aux: 0, imm: 0))
 	fn.endBlock()
 	if repeats then (try fn.blocks.get(pair as Count) otherwise panic("a64.pair: no middle block")).loopDepth = 1
 	return fn

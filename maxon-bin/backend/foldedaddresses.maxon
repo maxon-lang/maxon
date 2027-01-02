@@ -20,7 +20,7 @@ type FoldedAddress
 	var disp as Imm32
 
 	static function make(at Count, x MInstr, shift Count) returns FoldedAddress
-		return FoldedAddress{at: at, address: x.a, base: x.b, index: x.c, shift: shift, disp: x.aux}
+		return FoldedAddress{at: at, address: x.a.required(), base: x.b.required(), index: x.c.required(), shift: shift, disp: x.aux}
 	end 'make'
 end 'FoldedAddress'
 
@@ -69,8 +69,8 @@ type AddressFold
 		for k in 0 upto fn.instrs.count() 'instrs'
 			let x = fn.instrAt(k).clone()
 			let shift = try x64AddressShift(x) otherwise continue 'instrs'
-			if not isVirtual(x.a) or not isVirtual(x.c) or x.ref != MRef.none or fn.isPassedOn(vregIndex(x.a)) then continue 'instrs'
-			let reads = lv.usesOf.rowLength(vregIndex(x.a))
+			if not isVirtual(x.a.required()) or not isVirtual(x.c.required()) or x.ref != MRef.none or fn.isPassedOn(vregIndex(x.a.required())) then continue 'instrs'
+			let reads = lv.usesOf.rowLength(vregIndex(x.a.required()))
 			if reads == 0 or reads > mostFoldedAccesses then continue 'instrs'
 			addresses.push(FoldedAddress.make(k, x: x, shift: shift))
 			allowed.push(0)
@@ -98,8 +98,8 @@ type AddressFold
 		while k > fn.blockAt(b).first 'back'
 			k = table.predecessor(k)
 			// A restore closes a bracket that a spill further up opens (MKind.restore): the value is out between the two.
-			if fn.kindAt(k) == MKind.restore then table.setItemAt(outBlock, at: vregIndex(fn.instrAt(k).a), value: indexOfCount(b))
-			if fn.kindAt(k) == MKind.spill then table.setItemAt(outBlock, at: vregIndex(fn.instrAt(k).a), value: noDef)
+			if fn.kindAt(k) == MKind.restore then table.setItemAt(outBlock, at: vregIndex(fn.instrAt(k).a.required()), value: indexOfCount(b))
+			if fn.kindAt(k) == MKind.spill then table.setItemAt(outBlock, at: vregIndex(fn.instrAt(k).a.required()), value: noDef)
 			ops.load(lv, k: k)
 			for i in 0 upto ops.readLen 'reads'
 				let c = table.itemAt(addressOf, at: vregIndex(ops.readAt(i)))
@@ -169,14 +169,12 @@ end 'addressSlot'
 // foldAccess gives x, a load or a store at an address's register, that address's base and index as its own.
 function foldAccess(mutates x MInstr, address FoldedAddress, access FoldedAccess)
 	if defines(x) 'load'
-		x.b = address.base
-		x.c = address.index
+		let dst = x.a.clone()
+		replaceForm(x, form: x64FormID(access.form), a: dst, b: address.base.operand(), c: address.index.operand())
 	end 'load' else 'store'
-		x.c = x.b
-		x.a = address.base
-		x.b = address.index
+		let src = x.b.clone()
+		replaceForm(x, form: x64FormID(access.form), a: address.base.operand(), b: address.index.operand(), c: src)
 	end 'store'
-	x.form = x64FormID(access.form)
 	x.aux = access.disp
 end 'foldAccess'
 

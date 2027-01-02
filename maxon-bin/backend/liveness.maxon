@@ -28,11 +28,11 @@ end 'maxOf'
 
 // vregIndex is the number of a virtual register among the function's, from 0.
 function vregIndex(r MReg) returns Count
-	return try (r - firstVirtual) as Count otherwise panic("backend: a register operand that is not virtual")
+	return try (r.number() - firstVirtual) as Count otherwise panic("backend: a register operand that is not virtual")
 end 'vregIndex'
 
 function vregAt(index Count) returns MReg
-	return try (firstVirtual as Count + index) as MReg otherwise panic("backend: more virtual registers than an operand names")
+	return MReg.reg(try (firstVirtual as Count + index) as MRegIndex otherwise panic("backend: more virtual registers than an operand names"))
 end 'vregAt'
 
 function indexOfCount(n Count) returns ir.Index
@@ -84,10 +84,10 @@ let topByte = 56
 // each form reads and writes are looked up once, and the stack and frame pointers are the conventions', since every pass
 // of allocation asks them of every instruction.
 type Operands
-	var reads as MRegList
+	var reads as Array with MRegIndex
 	var slots as Array with Count
 	var readLen as Count
-	var writes as MRegList
+	var writes as Array with MRegIndex
 	var writeLen as Count
 	var physReads as RegMask
 	var physWrites as RegMask
@@ -103,24 +103,32 @@ type Operands
 			fixedReads.push(fixedUses(form))
 			fixedWrites.push(formWrites(form))
 		end 'forms'
-		return Operands{reads: MRegList.create(0), slots: Array.create(0), readLen: 0, writes: MRegList.create(0), writeLen: 0, physReads: 0, physWrites: 0, usesOfForm: fixedReads, writesOfForm: fixedWrites, reserved: 0}
+		return Operands{reads: Array.create(0), slots: Array.create(0), readLen: 0, writes: Array.create(0), writeLen: 0, physReads: 0, physWrites: 0, usesOfForm: fixedReads, writesOfForm: fixedWrites, reserved: 0}
 	end 'new'
+
+	function addVirtualRead(mutates self, r MReg, slot Count)
+		placeAt(reads, at: readLen, value: r.number())
+		placeAt(slots, at: readLen, value: slot)
+		readLen = table.successor(readLen)
+	end 'addVirtualRead'
+
+	function addVirtualWrite(mutates self, r MReg)
+		placeAt(writes, at: writeLen, value: r.number())
+		writeLen = table.successor(writeLen)
+	end 'addVirtualWrite'
 
 	function addRead(mutates self, r MReg, slot Count)
 		if isVirtual(r) 'virtual'
-			placeAt(reads, at: readLen, value: r)
-			placeAt(slots, at: readLen, value: slot)
-			readLen = table.successor(readLen)
-		end 'virtual' else if isPhysical(r) 'physical'
+			self.addVirtualRead(r, slot: slot)
+		end 'virtual' else 'physical'
 			physReads = physReads or heldBit(r, reserved: reserved)
 		end 'physical'
 	end 'addRead'
 
 	function addWrite(mutates self, r MReg)
 		if isVirtual(r) 'virtual'
-			placeAt(writes, at: writeLen, value: r)
-			writeLen = table.successor(writeLen)
-		end 'virtual' else if isPhysical(r) 'physical'
+			self.addVirtualWrite(r)
+		end 'virtual' else 'physical'
 			physWrites = physWrites or heldBit(r, reserved: reserved)
 		end 'physical'
 	end 'addWrite'
@@ -137,9 +145,9 @@ type Operands
 			target or
 			reread then self.gatherTarget(fn, x: x, convs: convs)
 			copy then self.gatherCopy(x)
-			spill then self.addRead(x.a, slot: 0)
+			spill then self.addRead(x.a.required(), slot: 0)
 			areaBase or
-			reload then self.addWrite(x.a)
+			reload then self.addWrite(x.a.required())
 			restore then return
 			parallelCopy then self.gatherParallelCopy(fn, x: x)
 			areaTake or
@@ -151,8 +159,8 @@ type Operands
 	end 'gather'
 
 	function gatherCopy(mutates self, x MInstr)
-		self.addWrite(x.a)
-		self.addRead(x.b, slot: 1)
+		self.addWrite(x.a.required())
+		self.addRead(x.b.required(), slot: 1)
 	end 'gatherCopy'
 
 	function gatherParallelCopy(mutates self, fn MirFunction, x MInstr)
@@ -165,20 +173,17 @@ type Operands
 	end 'gatherParallelCopy'
 
 	function gatherTarget(mutates self, fn MirFunction, x MInstr, convs Conventions)
-		var n = operandCount(x)
-		var first = 0 as Count
-		if defines(x) 'defines'
-			self.addWrite(x.a)
-			first = 1
-		end 'defines'
-		if isZeroIdiom(x) then n = first
-		for i in first upto n 'uses'
-			self.addRead(operandAt(x, index: i), slot: i)
+		let hasDef = defines(x)
+		if hasDef then self.addWrite(x.a.required())
+		if not isZeroIdiom(x) 'uses'
+			if x.a.present() and not hasDef then self.addRead(x.a.required(), slot: 0)
+			if x.b.present() then self.addRead(x.b.required(), slot: 1)
+			if x.c.present() then self.addRead(x.c.required(), slot: 2)
 		end 'uses'
 		if x.ref == MRef.edge 'edge'
-			let edge = refIndex(x)
-			for i in 0 upto fn.edgeAt(edge).argCount 'args'
-				self.addRead(fn.argOf(fn.edgeAt(edge), i: i), slot: addCounts(firstListUse, b: i))
+			let edge = fn.edgeAt(refIndex(x))
+			for i in 0 upto edge.argCount 'args'
+				self.addRead(fn.argOf(edge, i: i), slot: addCounts(firstListUse, b: i))
 			end 'args'
 		end 'edge'
 		// The stack and frame pointers are never a value's, so nothing counts them as held.
@@ -193,10 +198,10 @@ type Operands
 		readLen = 0
 		writeLen = 0
 		for rec in table.itemAt(lv.readFrom, at: k) upto table.itemAt(lv.readTo, at: k) 'reads'
-			self.addRead(lv.recordRegAt(rec), slot: lv.recordSlotAt(rec))
+			self.addVirtualRead(lv.recordRegAt(rec), slot: lv.recordSlotAt(rec))
 		end 'reads'
 		for d in table.itemAt(lv.writeFrom, at: k) upto table.itemAt(lv.writeTo, at: k) 'writes'
-			self.addWrite(table.itemAt(lv.writeList, at: d))
+			self.addVirtualWrite(table.itemAt(lv.writeList, at: d))
 		end 'writes'
 		physReads = table.itemAt(lv.physIn, at: k)
 		physWrites = table.itemAt(lv.physOut, at: k)
@@ -205,24 +210,24 @@ type Operands
 	// isRead and isWritten are whether the instruction reads or defines the virtual register r.
 	function isRead(r MReg) returns bool
 		for i in 0 upto readLen 'reads'
-			if self.readAt(i) == r then return true
+			if self.readAt(i).number() == r.number() then return true
 		end 'reads'
 		return false
 	end 'isRead'
 
 	function isWritten(r MReg) returns bool
 		for i in 0 upto writeLen 'writes'
-			if self.writeAt(i) == r then return true
+			if self.writeAt(i).number() == r.number() then return true
 		end 'writes'
 		return false
 	end 'isWritten'
 
-	function readAt(at Count) returns borrowed MReg
-		return table.itemAt(reads, at: at)
+	function readAt(at Count) returns MReg
+		return MReg.reg(try reads.get(at) otherwise panic("reads: index out of range"))
 	end 'readAt'
 
-	function writeAt(at Count) returns borrowed MReg
-		return table.itemAt(writes, at: at)
+	function writeAt(at Count) returns MReg
+		return MReg.reg(try writes.get(at) otherwise panic("writes: index out of range"))
 	end 'writeAt'
 end 'Operands'
 
@@ -245,7 +250,7 @@ end 'heldBit'
 function useOperand(fn MirFunction, k Count, slot Count) returns MReg
 	if slot < firstListUse then return operandAt(fn.instrAt(k), index: slot)
 	let i = slot - firstListUse
-	if fn.instrAt(k).kind == MKind.parallelCopy then return fn.copyAt(addCounts(refIndex(fn.instrAt(k)), b: i)).src
+	if fn.instrAt(k).kind == MKind.parallelCopy then return fn.copyAt(addCounts(refIndex(fn.instrAt(k)), b: i)).src.clone()
 	return fn.argOf(fn.edgeAt(refIndex(fn.instrAt(k))), i: i)
 end 'useOperand'
 
@@ -258,11 +263,11 @@ function renameUse(mutates fn MirFunction, k Count, slot Count, r MReg)
 	let i = slot - firstListUse
 	if fn.instrAt(k).kind == MKind.parallelCopy 'copy'
 		let at = addCounts(refIndex(fn.instrAt(k)), b: i)
-		fn.copyAt(at).src = r
+		fn.copyAt(at).src = r.clone()
 		return
 	end 'copy'
 	let at = addCounts(fn.edgeAt(refIndex(fn.instrAt(k))).args, b: i)
-	try fn.edgeArgs.set(at, value: r) otherwise panic("MirFunction.edgeArgs: an index past the end")
+	try fn.edgeArgs.set(at, value: r.clone()) otherwise panic("MirFunction.edgeArgs: an index past the end")
 end 'renameUse'
 
 // MirGraph is the blocks of a function as a graph (ir.Graph), the loops with each one's preheader, and which blocks are
@@ -394,7 +399,7 @@ function newEdgeBlock(mutates fn MirFunction, from Count, source Count) returns 
 	let at = try jump as Count otherwise panic("backend: an edge below 0")
 	fn.edgeAt(at).args = fn.edgeAt(from).args
 	fn.edgeAt(at).argCount = fn.edgeAt(from).argCount
-	fn.emit(newMachineReferring(jumpForm(fn.arch), a: noMReg, ref: MRef.edge, aux: jump))
+	fn.emit(newMachineReferring(jumpForm(fn.arch), a: MOperand.absent, b: MOperand.absent, ref: MRef.edge, aux: jump))
 	var block = MBlock.make(first, params: fn.blockParams.count(), origin: ir.originEdge)
 	block.endAt = fn.instrs.count()
 	block.likelihood = colder(fn.blockAt(source).likelihood, b: fn.blockAt(target as Count).likelihood)
@@ -587,11 +592,11 @@ function addPreheaders(mutates fn MirFunction, g MirGraph) returns bool
 		for i in 0 upto fn.blockAt(head).paramCount 'params'
 			let like = fn.paramOf(fn.blockAt(head), i: i)
 			let r = fn.newVRegLike(like)
-			fn.blockParams.push(r)
+			fn.blockParams.push(r.clone())
 			args.push(r)
 		end 'params'
 		let jump = fn.addEdge(blockIdOf(head), args: args)
-		fn.emit(newMachineReferring(jumpForm(fn.arch), a: noMReg, ref: MRef.edge, aux: jump))
+		fn.emit(newMachineReferring(jumpForm(fn.arch), a: MOperand.absent, b: MOperand.absent, ref: MRef.edge, aux: jump))
 		var block = MBlock.make(first, params: params, origin: ir.originEdge)
 		block.paramCount = args.count()
 		block.endAt = fn.instrs.count()
@@ -811,13 +816,13 @@ type Liveness
 	function takeKept(mutates self, fn MirFunction, b Count, k Count, was Count)
 		try writeFrom.set(k, value: writeList.count()) otherwise panic("writeFrom: index out of range")
 		for d in (try lastWriteFrom.get(was) otherwise panic("lastWriteFrom: index out of range")) upto (try lastWriteTo.get(was) otherwise panic("lastWriteTo: index out of range")) 'defs'
-			let r = try lastWriteList.get(d) otherwise panic("lastWriteList: index out of range")
+			let r = (try lastWriteList.get(d) otherwise panic("lastWriteList: index out of range")).clone()
 			self.takeDef(r, b: b, k: k)
 		end 'defs'
 		try writeTo.set(k, value: writeList.count()) otherwise panic("writeTo: index out of range")
 		try readFrom.set(k, value: recordAt.count()) otherwise panic("readFrom: index out of range")
 		for rec in (try lastReadFrom.get(was) otherwise panic("lastReadFrom: index out of range")) upto (try lastReadTo.get(was) otherwise panic("lastReadTo: index out of range")) 'uses'
-			let r = try lastRecordReg.get(rec) otherwise panic("lastRecordReg: index out of range")
+			let r = (try lastRecordReg.get(rec) otherwise panic("lastRecordReg: index out of range")).clone()
 			let slot = try lastRecordSlot.get(rec) otherwise panic("lastRecordSlot: index out of range")
 			self.takeUse(fn, r: r, slot: slot, b: b, k: k)
 		end 'uses'
@@ -828,7 +833,7 @@ type Liveness
 
 	function takeDef(mutates self, r MReg, b Count, k Count)
 		self.define(r, block: b, at: indexOfCount(k))
-		writeList.push(r)
+		writeList.push(r.clone())
 	end 'takeDef'
 
 	function takeUse(mutates self, fn MirFunction, r MReg, slot Count, b Count, k Count)
@@ -836,7 +841,7 @@ type Liveness
 		useOwner.push(v)
 		recordAt.push(k)
 		recordSlot.push(slot)
-		recordReg.push(r)
+		recordReg.push(r.clone())
 		if table.itemAt(defBlock, at: v) != indexOfCount(b) and table.itemAt(lastCross, at: v) != table.successor(b) then self.takeCross(fn, v: v, b: b)
 	end 'takeUse'
 
@@ -844,7 +849,7 @@ type Liveness
 	// value is live into any block. The layout is a dominance order, so the definition has been taken in.
 	function takeCross(mutates self, fn MirFunction, v Count, b Count)
 		let home = self.defBlockAt(v)
-		if home == noBlock then panic("backend: '{fn.symbol}': virtual register {vregAt(v)} is read but never defined")
+		if home == noBlock then panic("backend: '{fn.symbol}': virtual register {vregAt(v).number()} is read but never defined")
 		if self.numberAt(v) == noDef 'new'
 			let c = classIndex(fn.classAt(v))
 			table.setItemAt(numberOf, at: v, value: indexOfCount(valueOf.count()))
@@ -1020,7 +1025,7 @@ type Liveness
 
 	function define(mutates self, r MReg, block Count, at ir.Index)
 		let v = vregIndex(r)
-		if (try defBlock.get(v) otherwise panic("defBlock: index out of range")) != noBlock then panic("backend: virtual register {r} is defined twice")
+		if (try defBlock.get(v) otherwise panic("defBlock: index out of range")) != noBlock then panic("backend: virtual register {r.number()} is defined twice")
 		try defBlock.set(v, value: indexOfCount(block)) otherwise panic("defBlock: index out of range")
 		try defAt.set(v, value: at) otherwise panic("defAt: index out of range")
 	end 'define'

@@ -218,11 +218,11 @@ type Colourer
 
 	function hintBlock(mutates self, fn MirFunction, b Count)
 		for k in fn.blockAt(b).first upto fn.blockAt(b).endAt 'instrs'
-			let kind = fn.instrAt(k).kind
-			match kind 'kind'
-				copy then self.hintCopy(fn.instrAt(k).a, src: fn.instrAt(k).b)
-				parallelCopy then self.hintParallelCopy(fn, k: k)
-				target then self.hintTarget(fn, k: k)
+			let x = fn.instrAt(k)
+			match x.kind 'kind'
+				copy then self.hintCopy(x.a.required(), src: x.b.required())
+				parallelCopy then self.hintParallelCopy(fn, x: x)
+				target then self.hintTarget(fn, x: x)
 				spill or
 				reload or
 				restore or
@@ -258,24 +258,26 @@ type Colourer
 		table.setItemAt(laterHint, at: v, value: table.itemAt(laterHint, at: v) or bit)
 	end 'hintFixed'
 
-	function hintParallelCopy(mutates self, fn MirFunction, k Count)
-		let start = refIndex(fn.instrAt(k))
-		for i in 0 upto copyCount(fn.instrAt(k)) 'pairs'
-			let at = addCounts(start, b: i)
-			self.hintCopy(fn.copyAt(at).dst, src: fn.copyAt(at).src)
+	function hintParallelCopy(mutates self, fn MirFunction, x MInstr)
+		let start = refIndex(x)
+		for i in 0 upto copyCount(x) 'pairs'
+			let pair = fn.copyAt(addCounts(start, b: i))
+			self.hintCopy(pair.dst, src: pair.src)
 		end 'pairs'
 	end 'hintParallelCopy'
 
-	function hintTarget(mutates self, fn MirFunction, k Count)
-		if reuses(fn.instrAt(k)) and isVirtual(fn.instrAt(k).a) and isVirtual(fn.instrAt(k).b) 'reuse'
-			self.pair(fn.instrAt(k).a, b: fn.instrAt(k).b)
+	function hintTarget(mutates self, fn MirFunction, x MInstr)
+		if reuses(x) 'reuse'
+			let dst = x.a.required()
+			let src = x.b.required()
+			if isVirtual(dst) and isVirtual(src) then self.pair(dst, b: src)
 		end 'reuse'
-		if fn.instrAt(k).ref != MRef.edge then return
-		let edge = refIndex(fn.instrAt(k))
-		let target = fn.edgeAt(edge).target as Count
-		for i in 0 upto fn.edgeAt(edge).argCount 'args'
-			let arg = fn.argOf(fn.edgeAt(edge), i: i)
-			let param = fn.paramOf(fn.blockAt(target), i: i)
+		if x.ref != MRef.edge then return
+		let edge = fn.edgeAt(refIndex(x))
+		let target = fn.blockAt(edge.target as Count)
+		for i in 0 upto edge.argCount 'args'
+			let arg = fn.argOf(edge, i: i)
+			let param = fn.paramOf(target, i: i)
 			if isVirtual(arg) then self.pair(arg, b: param)
 		end 'args'
 	end 'hintTarget'
@@ -382,13 +384,16 @@ type Colourer
 	// of its register as the spill that opens it; within a bracket the value is not in a register, so what the
 	// instructions there write does not touch it.
 	function surveyBracket(mutates self, fn MirFunction, k Count)
-		let kind = fn.instrAt(k).kind
-		if kind == MKind.restore 'restore'
-			let v = vregIndex(fn.instrAt(k).a)
+		let x = fn.instrAt(k)
+		if x.kind == MKind.restore 'restore'
+			let v = vregIndex(x.a.required())
 			try bracketed.set(v, value: true) otherwise panic("bracketed: index out of range")
 			try restoreAt.set(v, value: k) otherwise panic("restoreAt: index out of range")
-		end 'restore' else if kind == MKind.spill and isVirtual(fn.instrAt(k).a) and (try bracketed.get(vregIndex(fn.instrAt(k).a)) otherwise panic("bracketed: index out of range")) 'opens'
-			let v = vregIndex(fn.instrAt(k).a)
+		end 'restore' else if x.kind == MKind.spill 'opens'
+			let r = x.a.required()
+			if not isVirtual(r) then return
+			let v = vregIndex(r)
+			if not table.itemAt(bracketed, at: v) then return
 			try bracketed.set(v, value: false) otherwise panic("bracketed: index out of range")
 			try opens.set(k, value: true) otherwise panic("opens: index out of range")
 			try bracketEnd.set(k, value: try restoreAt.get(v) otherwise panic("restoreAt: index out of range")) otherwise panic("bracketEnd: index out of range")
@@ -399,7 +404,7 @@ type Colourer
 	function occupy(mutates self, v Count, r Count)
 		let bit = maskOfCount(r)
 		if (busy and bit) != 0 'taken'
-			panic("backend: register {r} given to virtual register {vregAt(v)} while it holds virtual register {vregAt(try holder.get(r) otherwise panic("holder: index out of range"))}")
+			panic("backend: register {r} given to virtual register {vregAt(v).number()} while it holds virtual register {vregAt(try holder.get(r) otherwise panic("holder: index out of range")).number()}")
 		end 'taken'
 		busy = busy or bit
 		try holder.set(r, value: v) otherwise panic("holder: index out of range")
@@ -473,7 +478,7 @@ type Colourer
 		for i in 0 upto entered.count() 'liveIn'
 			let v = table.itemAt(entered, at: i)
 			if not (try coloured.get(v) otherwise panic("coloured: index out of range")) 'uncoloured'
-				panic("backend: virtual register {vregAt(v)} is live into block {b} before it is coloured")
+				panic("backend: virtual register {vregAt(v).number()} is live into block {b} before it is coloured")
 			end 'uncoloured'
 			// A value gives its home up only in a block it dies in, so it enters every other block in its home.
 			try homeless.set(v, value: false) otherwise panic("homeless: index out of range")
@@ -493,7 +498,7 @@ type Colourer
 		for i in 0 upto flagged.count() 'closed'
 			let v = try flagged.get(i) otherwise panic("flagged: index out of range")
 			if (try openWin.get(v) otherwise panic("openWin: index out of range")) != noDef and self.isPlaced(v) 'open'
-				if last == MRef.edge or last == MRef.table then panic("backend: virtual register {vregAt(v)} leaves block {b} out of its register")
+				if last == MRef.edge or last == MRef.table then panic("backend: virtual register {vregAt(v).number()} leaves block {b} out of its register")
 				self.closeWindow(v, stop: fn.blockAt(b).endAt)
 			end 'open'
 		end 'closed'
@@ -529,11 +534,11 @@ type Colourer
 	function step(mutates self, mutates fn MirFunction, lv Liveness, b Count, k Count)
 		let kind = fn.instrAt(k).kind
 		if kind == MKind.restore 'restore'
-			self.closeBracket(fn, v: vregIndex(fn.instrAt(k).a), b: b, k: k)
+			self.closeBracket(fn, v: vregIndex(fn.instrAt(k).a.required()), b: b, k: k)
 			return
 		end 'restore'
 		if kind == MKind.spill and (try opens.get(k) otherwise panic("opens: index out of range")) 'opens'
-			let v = vregIndex(fn.instrAt(k).a)
+			let v = vregIndex(fn.instrAt(k).a.required())
 			openValue.push(v)
 			openReg.push(try loc.get(v) otherwise panic("loc: index out of range"))
 			openEnd.push(try bracketEnd.get(k) otherwise panic("bracketEnd: index out of range"))
@@ -554,11 +559,14 @@ type Colourer
 		try throughAt.set(k, value: busy or (try physBefore.get(k) otherwise panic("physBefore: index out of range")) or (try physAfter.get(k) otherwise panic("physAfter: index out of range"))) otherwise panic("throughAt: index out of range")
 		for d in 0 upto ops.writeLen 'defs'
 			let v = vregIndex(ops.writeAt(d))
-			if kind == MKind.target and reuses(fn.instrAt(k)) and isVirtual(fn.instrAt(k).b) 'reuse'
-				self.colourReuse(fn, v: v, b: b, k: k, useMask: useMask)
-			end 'reuse' else 'plain'
-				self.colourAt(fn, v: v, b: b, k: k, avail: allocatable(arch, class: fn.classAt(v)), reads: useMask, operand: noDef, atEntry: false)
-			end 'plain'
+			if kind == MKind.target and reuses(fn.instrAt(k)) 'reuse'
+				let r = fn.instrAt(k).b.required()
+				if isVirtual(r) 'virtual'
+					self.colourReuse(fn, v: v, b: b, k: k, useMask: useMask, operand: vregIndex(r))
+					continue
+				end 'virtual'
+			end 'reuse'
+			self.colourAt(fn, v: v, b: b, k: k, avail: allocatable(arch, class: fn.classAt(v)), reads: useMask, operand: noDef, atEntry: false)
 		end 'defs'
 		self.retireDying(k, defined: true)
 	end 'step'
@@ -600,7 +608,7 @@ type Colourer
 				return
 			end 'found'
 		end 'open'
-		panic("backend: a restore of virtual register {vregAt(v)} that no spill opened")
+		panic("backend: a restore of virtual register {vregAt(v).number()} that no spill opened")
 	end 'closeBracket'
 
 	// fixedAt is the registers the instruction at k fixes before or after it, or writes.
@@ -621,7 +629,7 @@ type Colourer
 		let keep = self.fixedAt(k)
 		let room = allocatable(arch, class: fn.classAt(w)) and not busy and not keep and not self.bracketMask(w, k: k)
 		if room == 0 'none'
-			panic("backend: in '{fn.symbol}', virtual register {vregAt(w)} has nowhere to go out of a lent register before the restore at instruction {k}, which spilling rules out")
+			panic("backend: in '{fn.symbol}', virtual register {vregAt(w).number()} has nowhere to go out of a lent register before the restore at instruction {k}, which spilling rules out")
 		end 'none'
 		var pick = room and not homes
 		if not (try homeless.get(w) otherwise panic("homeless: index out of range")) and maskHas(room, number: regNumOfCount(try reg.get(w) otherwise panic("reg: index out of range"))) 'home'
@@ -641,11 +649,11 @@ type Colourer
 	// register for it beside the dying ones. The register of a dying use the definition may share stays one it may
 	// start in when another value has it as its home (the use was in a window there): the definition then takes a home
 	// of its own and starts in a window in that register, which spilling counted as the one the definition shares.
-	function colourReuse(mutates self, mutates fn MirFunction, v Count, b Count, k Count, useMask RegMask)
-		let operand = vregIndex(fn.instrAt(k).b)
+	function colourReuse(mutates self, mutates fn MirFunction, v Count, b Count, k Count, useMask RegMask, operand Count)
 		if self.takeDying(fn, v: v, k: k, operand: operand) then return
-		if commutes(fn.instrAt(k)) and isVirtual(fn.instrAt(k).c) 'commutes'
-			if self.takeDying(fn, v: v, k: k, operand: vregIndex(fn.instrAt(k).c)) 'swapped'
+		if commutes(fn.instrAt(k)) 'commutes'
+			let other = fn.instrAt(k).c.required()
+			if isVirtual(other) and self.takeDying(fn, v: v, k: k, operand: vregIndex(other)) 'swapped'
 				try commuted.set(k, value: true) otherwise panic("commuted: index out of range")
 				return
 			end 'swapped'
@@ -755,7 +763,7 @@ type Colourer
 		if pick == 0 then pick = unclaimed and not lent
 		if pick == 0 then pick = unclaimed
 		if pick == 0 'none'
-			panic("backend: virtual register {vregAt(v)} has no home at instruction {k}: more values are live there than its class has registers (homes {homes}, busy {busy}), which spilling rules out")
+			panic("backend: virtual register {vregAt(v).number()} has no home at instruction {k}: more values are live there than its class has registers (homes {homes}, busy {busy}), which spilling rules out")
 		end 'none'
 		let h = self.choose(v, free: pick)
 		try reg.set(v, value: h) otherwise panic("reg: index out of range")
@@ -770,7 +778,7 @@ type Colourer
 			var start = suits and not homes
 			if start == 0 then start = suits
 			if start == 0 'none'
-				panic("backend: virtual register {vregAt(v)} has no free register at instruction {k}, which spilling rules out")
+				panic("backend: virtual register {vregAt(v).number()} has no free register at instruction {k}, which spilling rules out")
 			end 'none'
 			let t = lowestRegister(start)
 			self.occupy(v, r: t)
@@ -784,8 +792,10 @@ type Colourer
 	// lives on. It is no register where there is none such.
 	function swapToOther(mutates self, fn MirFunction, k Count, free RegMask) returns RegMask
 		let x = fn.instrAt(k)
-		if x.kind != MKind.target or not reuses(x) or not commutes(x) or not isVirtual(x.b) or not isVirtual(x.c) then return 0
-		let other = vregIndex(x.c)
+		if x.kind != MKind.target or not reuses(x) or not commutes(x) or not isVirtual(x.b.required()) then return 0
+		let r = x.c.required()
+		if not isVirtual(r) then return 0
+		let other = vregIndex(r)
 		if not self.dyingAt(other, k: k) then return 0
 		let shared = maskOfCount(try loc.get(other) otherwise panic("loc: index out of range")) and free
 		if shared != 0 then try commuted.set(k, value: true) otherwise panic("commuted: index out of range")
@@ -1006,7 +1016,7 @@ type Colourer
 				end 'dying'
 			end 'held'
 		end 'registers'
-		panic("backend: in '{fn.symbol}', virtual register {vregAt(w)} must leave its register before instruction {k} and has nowhere to go: the values live across it are more than the registers it leaves, which spilling rules out")
+		panic("backend: in '{fn.symbol}', virtual register {vregAt(w).number()} must leave its register before instruction {k} and has nowhere to go: the values live across it are more than the registers it leaves, which spilling rules out")
 	end 'takeFromDying'
 
 	// reconcile puts every flagged value that is out of its home back in it, by one parallel copy before the branch at k
@@ -1032,11 +1042,11 @@ type Colourer
 			if (busy and maskOfCount(h)) != 0 'taken'
 				let x = try holder.get(h) otherwise panic("holder: index out of range")
 				if not (try homeless.get(x) otherwise panic("homeless: index out of range")) 'owned'
-					panic("backend: virtual register {vregAt(w)} and virtual register {vregAt(x)} share a home")
+					panic("backend: virtual register {vregAt(w).number()} and virtual register {vregAt(x).number()} share a home")
 				end 'owned'
 				let room = allocatable(arch, class: fn.classAt(x)) and not busy and not homes and not self.windowMask(x, k: k) and not self.bracketMask(x, k: k)
 				if room == 0 'none'
-					panic("backend: virtual register {vregAt(x)} has nowhere to go out of a home before the branch at instruction {k}, which spilling rules out")
+					panic("backend: virtual register {vregAt(x).number()} has nowhere to go out of a home before the branch at instruction {k}, which spilling rules out")
 				end 'none'
 				moveValue.push(x)
 				self.moveInto(x, r: lowestRegister(room))
@@ -1123,9 +1133,9 @@ type Colourer
 
 	// physAt is r, or the register its value is in at instruction k.
 	function physAt(r MReg, k Count) returns MReg
-		if not isVirtual(r) then return r
+		if not isVirtual(r) then return r.clone()
 		let v = vregIndex(r)
-		if not self.colouredAt(v) then panic("backend: virtual register {r} is read but has no register")
+		if not self.colouredAt(v) then panic("backend: virtual register {r.number()} is read but has no register")
 		let (held, _) = self.registerOf(v, k: k)
 		return physOfCount(held)
 	end 'physAt'
@@ -1188,30 +1198,31 @@ type Colourer
 
 	// rewriteInstr writes what the instruction at k of block b becomes, reading it in place.
 	function rewriteInstr(mutates self, mutates fn MirFunction, mutates out MInstrList, k Count, lv Liveness)
-		let kind = (try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).kind
-		match kind 'kind'
+		let x = self.origInstrAt(k)
+		match x.kind 'kind'
 			target or
-			reread then self.rewriteTarget(fn, out: out, k: k, lv: lv)
-			copy then self.rewriteCopy(out, k: k)
-			parallelCopy then self.rewriteParallelCopy(fn, out: out, k: k)
+			reread then self.rewriteTarget(fn, out: out, k: k, lv: lv, x: x.clone())
+			copy then self.rewriteCopy(out, k: k, target: x.a.required(), source: x.b.required())
+			parallelCopy then self.rewriteParallelCopy(fn, out: out, k: k, start: refIndex(x), pairs: copyCount(x))
 			spill or
 			reload or
 			areaBase or
-			restore then self.rewriteSpillCode(fn, out: out, k: k)
+			restore then self.rewriteSpillCode(fn, out: out, k: k, x: x.clone())
 			frameSetup or
 			frameTeardown or
 			areaTake or
 			areaGive or
-			counter then self.emitAt(out, x: (try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).clone(), k: k)
+			counter then self.emitAt(out, x: x.clone(), k: k)
 		end 'kind'
 	end 'rewriteInstr'
 
 	// rewriteSpillCode writes a spill, reload or restore over its register, or the area's base, and says by its imm how much of the register it moves,
 	// which only the virtual register it was made for knows.
-	function rewriteSpillCode(mutates self, fn MirFunction, mutates out MInstrList, k Count)
-		var y = (try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).clone()
-		if isVirtual(y.a) then y.imm = widthOfMove(fn.isWide(vregIndex(y.a)))
-		y.a = self.physAt((try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).a, k: k)
+	function rewriteSpillCode(mutates self, fn MirFunction, mutates out MInstrList, k Count, consumes x MInstr)
+		var y = x
+		let r = y.a.required()
+		if isVirtual(r) then y.imm = widthOfMove(fn.isWide(vregIndex(r)))
+		y.a = self.physAt(r, k: k).operand()
 		self.emitAt(out, x: y, k: k)
 	end 'rewriteSpillCode'
 
@@ -1220,15 +1231,20 @@ type Colourer
 		out.push(x)
 	end 'emitAt'
 
-	function rewriteTarget(mutates self, mutates fn MirFunction, mutates out MInstrList, k Count, lv Liveness)
-		var y = (try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).clone()
-		for i in 0 upto operandCount(y) 'operands'
-			setOperand(y, index: i, r: self.physAt(operandAt(try origInstrs.get(k) otherwise panic("origInstrs: index out of range"), index: i), k: k))
-		end 'operands'
+	function rewriteTarget(mutates self, mutates fn MirFunction, mutates out MInstrList, k Count, lv Liveness, consumes x MInstr)
+		var y = x
+		if y.a.present() then y.a = self.physAt(y.a.required(), k: k).operand()
+		var virtualB = false
+		if y.b.present() 'second'
+			let r = y.b.required()
+			virtualB = isVirtual(r)
+			y.b = self.physAt(r, k: k).operand()
+		end 'second'
+		if y.c.present() then y.c = self.physAt(y.c.required(), k: k).operand()
 		if (try commuted.get(k) otherwise panic("commuted: index out of range")) 'swap'
 			swapUses(y)
-		end 'swap' else if reuses(y) and isVirtual((try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).b) 'reuse'
-			y.b = y.a
+		end 'swap' else if virtualB and reuses(y) 'reuse'
+			y.b = y.a.clone()
 		end 'reuse'
 		if y.ref == MRef.edge 'edge'
 			let edge = refIndex(y)
@@ -1242,26 +1258,26 @@ type Colourer
 		self.emitAt(out, x: y, k: k)
 	end 'rewriteTarget'
 
-	function rewriteCopy(mutates self, mutates out MInstrList, k Count)
-		let dst = self.physAt((try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).a, k: k)
-		let src = self.physAt((try origInstrs.get(k) otherwise panic("origInstrs: index out of range")).b, k: k)
-		if dst == src 'same'
+	function rewriteCopy(mutates self, mutates out MInstrList, k Count, target MReg, source MReg)
+		let dst = self.physAt(target, k: k)
+		let src = self.physAt(source, k: k)
+		if dst.number() == src.number() 'same'
 			result.elided = table.successor(result.elided)
 			return
 		end 'same'
 		self.emitAt(out, x: newCopy(dst, src: src), k: k)
 	end 'rewriteCopy'
 
-	function rewriteParallelCopy(mutates self, fn MirFunction, mutates out MInstrList, k Count)
+	function rewriteParallelCopy(mutates self, fn MirFunction, mutates out MInstrList, k Count, start Count, pairs Count)
 		var dsts = project.CountList.create(0)
 		var srcs = project.CountList.create(0)
-		let start = refIndex(try origInstrs.get(k) otherwise panic("origInstrs: index out of range"))
-		for i in 0 upto copyCount(try origInstrs.get(k) otherwise panic("origInstrs: index out of range")) 'pairs'
+		for i in 0 upto pairs 'pairs'
 			let at = addCounts(start, b: i)
-			let dst = fn.copyAt(at).dst
+			let pair = fn.copyAt(at)
+			let dst = pair.dst.clone()
 			if isVirtual(dst) and not (try coloured.get(vregIndex(dst)) otherwise panic("coloured: index out of range")) then continue 'pairs'
 			dsts.push(countOfMReg(self.physAt(dst, k: k)))
-			srcs.push(countOfMReg(self.physAt(fn.copyAt(at).src, k: k)))
+			srcs.push(countOfMReg(self.physAt(pair.src, k: k)))
 		end 'pairs'
 		let through = try throughAt.get(k) otherwise panic("throughAt: index out of range")
 		sequenceCopies(out, arch: arch, level: level, wide: wide, dsts: dsts, srcs: srcs, through: through, callerSaved: callerSaved, result: result)
@@ -1291,10 +1307,11 @@ type Colourer
 	function savedRegisters(fn MirFunction) returns RegMask
 		var used = 0 as RegMask
 		for k in 0 upto fn.instrs.count() 'instrs'
-			if defines(fn.instrs.get(k)) or fn.instrs.get(k).kind == MKind.restore then used = used or maskOfMReg(fn.instrs.get(k).a)
-			if fn.instrs.get(k).kind != MKind.target then continue 'instrs'
-			if isExchange(fn.instrs.get(k)) then used = used or maskOfMReg(fn.instrs.get(k).c)
-			used = used or formWrites(fn.instrs.get(k).form)
+			let x = fn.instrAt(k)
+			if defines(x) or x.kind == MKind.restore then used = used or maskOfMReg(x.a.required())
+			if x.kind != MKind.target then continue 'instrs'
+			if isExchange(x) then used = used or maskOfMReg(x.c.required())
+			used = used or formWrites(x.form)
 		end 'instrs'
 		return used and calleeSaved and not reservedMask(arch)
 	end 'savedRegisters'
@@ -1351,18 +1368,16 @@ function maskOfCount(r Count) returns RegMask
 end 'maskOfCount'
 
 function physOfCount(r Count) returns MReg
-	return try r as MReg otherwise panic("backend: a register past an operand")
+	return physOfNumber(regNumOfCount(r))
 end 'physOfCount'
 
 function countOfMReg(r MReg) returns Count
 	return physicalNumber(r) as Count
 end 'countOfMReg'
 
-// maskOfMReg is the register a physical operand names, as a mask, or none for an operand that is absent.
 function maskOfMReg(r MReg) returns RegMask
 	if isPhysical(r) then return regBit(physicalNumber(r))
-	if r == noMReg or isVirtual(r) then return 0
-	panic("backend: an operand that is neither a register nor absent")
+	return 0
 end 'maskOfMReg'
 
 // lowestRegister is the lowest-numbered register of a mask that holds one.

@@ -109,24 +109,24 @@ end 'DebugFrame'
 
 export typealias DebugFrameList = Array with DebugFrame
 
-// MNamed is a word of a binding (firstWord, or a String's secondWord): in a virtual register, or, where reg is noMReg, at a
+// MNamed is a word of a binding (firstWord, or a String's secondWord): in a virtual register, or, where reg is absent, at a
 // place of the frame or the area for the whole function (placeAs). A parameter's word that selection takes into a register has
 // the place its caller passed it in as incoming (an argument register's number, or a place on the stack), any other word
 // noValue. A word whose value code reads and nothing holds is at nowherePlace. value is which value of the binding it holds (valueOfReg, paramValue, heldInFrame).
 type MNamed
 	var binding as Count
-	var reg as MReg
+	var reg as MOperand
 	var disp as FullRangeInt
 	var word as Count
 	var incoming as Count
 	var value as Count
 
 	static function inRegister(binding Count, reg MReg, word Count, incoming Count, value Count) returns MNamed
-		return MNamed{binding: binding, reg: reg, disp: 0, word: word, incoming: incoming, value: value}
+		return MNamed{binding: binding, reg: reg.operand(), disp: 0, word: word, incoming: incoming, value: value}
 	end 'inRegister'
 
 	static function inFrame(binding Count, disp FullRangeInt, word Count, value Count) returns MNamed
-		return MNamed{binding: binding, reg: noMReg, disp: disp, word: word, incoming: noValue, value: value}
+		return MNamed{binding: binding, reg: MOperand.absent, disp: disp, word: word, incoming: noValue, value: value}
 	end 'inFrame'
 
 	// Selection can replace a load of a parameter with its prologue copy, whose virtual register names no IR register.
@@ -207,7 +207,7 @@ end 'nameValue'
 function nameRegister(mutates named MNamedList, sel Selector, f ir.IrFunction, binding Count, r ir.Reg)
 	let value = ir.regIndex(r) as Count
 	named.push(MNamed.inRegister(binding, reg: vregOf(r), word: firstWord, incoming: noValue, value: value))
-	if isStringReg(f, r: r) then named.push(MNamed.inRegister(binding, reg: table.itemAt(sel.second, at: ir.regIndex(r)), word: secondWord, incoming: noValue, value: value))
+	if isStringReg(f, r: r) then named.push(MNamed.inRegister(binding, reg: sel.secondOf(r), word: secondWord, incoming: noValue, value: value))
 end 'nameRegister'
 
 // nameSlot names the words of a slot that stays in the frame, two for a String.
@@ -246,8 +246,7 @@ function paramValue(f ir.IrFunction, place Count) returns Count
 end 'paramValue'
 
 function nameParamWord(mutates named MNamedList, sel Selector, binding Count, w Count, word Count, value Count)
-	let v = sel.paramAt(w)
-	if v != noMReg 'register'
+	if let v = try sel.paramAt(w) 'register'
 		named.push(MNamed.inRegister(binding, reg: v, word: word, incoming: sel.paramPlaceAt(w), value: value))
 		return
 	end 'register'
@@ -261,8 +260,8 @@ end 'nameParamWord'
 // followCopies names, in place of each register a copy defined, the register the dead code removal has its reads read.
 function followCopies(mutates named MNamedList, dead DeadCode)
 	for i in 0 upto named.count() 'named'
-		let r = named.get(i).reg
-		if r != noMReg and isVirtual(r) and vregIndex(r) < dead.alias.count() then named.get(i).reg = dead.root(r)
+		let r = try table.itemAt(named, at: i).reg.read() otherwise continue 'named'
+		if isVirtual(r) and vregIndex(r) < dead.alias.count() then named.get(i).reg = dead.root(r).operand()
 	end 'named'
 end 'followCopies'
 
@@ -271,14 +270,14 @@ end 'followCopies'
 function nameHomes(mutates named MNamedList, homes FrameHomes, fn MirFunction)
 	for i in 0 upto named.count() 'named'
 		let word = named.get(i).clone()
-		if word.reg == noMReg and word.disp == nowherePlace then continue 'named'
-		if word.reg == noMReg 'framed'
+		if not word.reg.present() 'framed'
+			if word.disp == nowherePlace then continue 'named'
 			if let moved = try areaPlaceOf(fn.areaObjects, disp: try word.disp as FrameOffset otherwise panic("backend: a local past the frame")) 'moved'
 				named.get(i).disp = placeAs(mxdbg.MxdbgLocKind.areaSlot, disp: try moved as FullRangeInt otherwise panic("backend: an area past memory"))
 			end 'moved'
 			continue 'named'
 		end 'framed'
-		let place = try homes.addressIn(word.reg) otherwise continue 'named'
+		let place = try homes.addressIn(word.reg.required()) otherwise continue 'named'
 		let disp = placeAs(mxdbg.MxdbgLocKind.areaAddress, disp: homes.areaOffset(place)) if homes.facts.inArea(place.object) else placeAs(mxdbg.MxdbgLocKind.frameAddress, disp: place.disp as FullRangeInt)
 		named.set(i, value: MNamed.inFrame(word.binding, disp: disp, word: word.word, value: word.value))
 	end 'named'
@@ -490,13 +489,13 @@ type LocalHarvest
 		for o in 0 upto remakes.operands.count() 'operands'
 			let word = (try remakes.operands.get(o) otherwise panic("operands: index out of range")).clone()
 			words.begin(forCall: forCall)
-			if word.reg == noMReg 'framed'
+			if not word.reg.present() 'framed'
 				let ready = frameSetupEndOf(fn, lay: lay)
 				if ready != notPlaced and ready < functionEnd then words.record(o, kind: placeKind(word.disp), value: placeFigure(word.disp), start: ready, stop: functionEnd, def: word.value)
 				remakes.noteSwept(words.firstRecord, past: words.outBinding.count())
 				continue 'operands'
 			end 'framed'
-			let root = places.describedAs(s, r: word.reg)
+			let root = places.describedAs(s, r: word.reg.required())
 			if root != noValue 'value'
 				let earlier = table.itemAt(operandByRoot, at: root)
 				if earlier != noValue 'again'
@@ -532,7 +531,7 @@ type LocalHarvest
 			groupPast.push(words.firstRecord)
 			return
 		end 'nowhere'
-		let sole = noValue if upTo != table.successor(first) or head.reg == noMReg else places.describedAs(s, r: head.reg)
+		let sole = noValue if upTo != table.successor(first) or not head.reg.present() else places.describedAs(s, r: head.reg.required())
 		if sole != noValue 'sole'
 			let index = sole if self.keepsPastRead(f, word: head) else addCounts(sole, b: places.roots.count())
 			let describedBy = table.itemAt(describer, at: index)
@@ -567,8 +566,9 @@ type LocalHarvest
 	function keepsPastRead(f ir.IrFunction, word MNamed) returns bool
 		let entry = f.debugAt(word.binding)
 		if entry.lentForScope or entry.kind == ir.DebugKind.debugHeld then return true
-		if entry.byRef or not isVirtual(word.reg) then return false
-		let v = vregIndex(word.reg)
+		let reg = try word.reg.read() otherwise return false
+		if entry.byRef or not isVirtual(reg) then return false
+		let v = vregIndex(reg)
 		return v < places.moving.count() and not places.moving.get(v)
 	end 'keepsPastRead'
 
@@ -597,14 +597,14 @@ type LocalHarvest
 	// binding's reach where it holds that value, the only ones finish keeps its records in.
 	function addMember(mutates self, m Count, fn MirFunction, s Spiller, c Colourer, shared bool, rank Count)
 		let binding = self.memberAt(m).binding
-		let reg = self.memberAt(m).reg
 		let incoming = self.memberAt(m).incoming
 		let value = self.memberAt(m).value
 		let everywhere = shared or not reach.isTracked(binding)
-		if reg == noMReg 'framed'
+		if not self.memberAt(m).reg.present() 'framed'
 			self.addOver(noValue, fn: fn, c: c, binding: binding, value: value, disp: self.memberAt(m).disp, everywhere: everywhere, rank: rank)
 			return
 		end 'framed'
+		let reg = self.memberAt(m).reg.required()
 		if incoming != noValue 'incoming'
 			let copied = self.addIncoming(fn, s: s, c: c, place: incoming, binding: binding, value: value, reg: reg, rank: rank)
 			if not copied then return
@@ -736,12 +736,16 @@ type LocalHarvest
 		end 'remade'
 		words.begin()
 		for i in 0 upto named.count() 'words'
-			let v = reach.numberOf((try named.get(i) otherwise panic("named: index out of range")).value)
+			let word = try named.get(i) otherwise panic("named: index out of range")
+			let v = reach.numberOf(word.value)
 			if v == noValue then continue 'words'
-			let reg = (try named.get(i) otherwise panic("named: index out of range")).reg
-			let incoming = (try named.get(i) otherwise panic("named: index out of range")).incoming
-			if reg == noMReg then everywhere = withRow(pool, set: everywhere, firsts: reach.pairFirst, row: v)
-			if reg == noMReg or incoming == noValue then continue 'words'
+			if not word.reg.present() 'framed'
+				everywhere = withRow(pool, set: everywhere, firsts: reach.pairFirst, row: v)
+				continue 'words'
+			end 'framed'
+			let incoming = word.incoming
+			if incoming == noValue then continue 'words'
+			let reg = word.reg.required()
 			let from = words.pieceBlock.count()
 			_ = self.addIncoming(fn, s: s, c: c, place: incoming, binding: 0, value: 0, reg: reg, rank: 0)
 			for p in from upto words.pieceBlock.count() 'pieces'
@@ -800,7 +804,8 @@ type LocalHarvest
 
 	// hasNoPlace is whether word is of a local, and of a register of f that nothing defines in the machine code.
 	function hasNoPlace(f ir.IrFunction, word MNamed, s Spiller) returns bool
-		return word.reg != noMReg and word.value < f.regs.count() and f.debugAt(word.binding).kind == ir.DebugKind.debugLocal and places.describedAs(s, r: word.reg) == noValue
+		let reg = try word.reg.read() otherwise return false
+		return word.value < f.regs.count() and f.debugAt(word.binding).kind == ir.DebugKind.debugLocal and places.describedAs(s, r: reg) == noValue
 	end 'hasNoPlace'
 
 	// framedKey is the key of a word at the place disp: that of a value that is nowhere, and, for a slot of the frame and a parameter
@@ -828,7 +833,7 @@ type LocalHarvest
 	// name over the whole function.
 	function onlyFramed(first Count, upTo Count) returns bool
 		for m in first upto upTo 'members'
-			if self.memberAt(m).reg != noMReg or self.memberAt(m).disp == nowherePlace then return false
+			if self.memberAt(m).reg.present() or self.memberAt(m).disp == nowherePlace then return false
 		end 'members'
 		return true
 	end 'onlyFramed'
@@ -1629,8 +1634,12 @@ function placeOrder(named MNamedList, a Count, b Count) returns Ordering
 	let byValue = table.countOrderAfter(table.countOrder(left.binding, b: right.binding), a: left.value, b: right.value)
 	let byIncoming = table.countOrderAfter(byValue, a: left.incoming, b: right.incoming)
 	if byIncoming != Ordering.equalTo then return byIncoming
-	let byReg = left.reg.compare(right.reg)
-	return byReg if byReg != Ordering.equalTo else left.disp.compare(right.disp)
+	if let reg = try left.reg.read() 'register'
+		let other = try right.reg.read() otherwise return Ordering.greaterThan
+		return reg.number().compare(other.number())
+	end 'register'
+	if right.reg.present() then return Ordering.lessThan
+	return left.disp.compare(right.disp)
 end 'placeOrder'
 
 // bucketByKey lists the places by their keys (keyOf, each below keyCount), those of one key in the order of places: the places

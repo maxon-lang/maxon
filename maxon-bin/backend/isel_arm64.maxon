@@ -10,48 +10,70 @@ extension Selector
 	// tpidrro_el0 points at, that the key in rt.tlsOffset names.
 	function arm64ContextInto(mutates self, dst MReg)
 		match arm64ThreadContext(system) 'context'
-			threadRegister then self.arm64Instr(Arm64Form.mrsTpidr, a: dst, b: noMReg, c: noMReg, aux: 0, imm: 0)
+			threadRegister then self.arm64Instr1(Arm64Form.mrsTpidr, a: dst, aux: 0, imm: 0)
 			tlsSlot then self.arm64TsdContextInto(dst)
 		end 'context'
 	end 'arm64ContextInto'
 
 	function arm64TsdContextInto(mutates self, dst MReg)
-		let pointer = self.arm64Define(Arm64Form.mrsTpidrro, b: noMReg, c: noMReg, aux: 0, imm: 0)
-		let tsd = self.arm64Define(Arm64Form.andRegMask, b: pointer, c: noMReg, aux: 0, imm: arm64TsdMask as FullRangeInt)
-		let refers = self.symbolRef(ir.rtSymbol(ir.Rt.rtTlsOffset))
-		let page = self.newTemp()
-		self.arm64Refer(Arm64Form.adrp, a: page, b: noMReg, refers: refers)
-		let key = self.newTemp()
-		self.arm64Refer(Arm64Form.ldr64PageOff, a: key, b: page, refers: refers)
+		let pointer = self.arm64Define0(Arm64Form.mrsTpidrro, aux: 0, imm: 0)
+		let tsd = self.arm64Define1(Arm64Form.andRegMask, b: pointer, aux: 0, imm: arm64TsdMask as FullRangeInt)
+		let key = self.arm64Address(ir.rtSymbol(ir.Rt.rtTlsOffset), pageOff: Arm64Form.ldr64PageOff)
 		self.arm64Instr(Arm64Form.ldr64Idx, a: dst, b: tsd, c: key, aux: 0, imm: 0)
 	end 'arm64TsdContextInto'
 
 	// arm64StackPointer is a register that holds the stack pointer: an operand of 31 names the zero register outside an address
 	// and an add.
 	function arm64StackPointer(mutates self) returns MReg
-		return self.arm64Define(Arm64Form.addRegImm, b: arm64PhysReg(target.Arm64Register.sp), c: noMReg, aux: 0, imm: 0)
+		return self.arm64Define1(Arm64Form.addRegImm, b: arm64PhysReg(target.Arm64Register.sp), aux: 0, imm: 0)
 	end 'arm64StackPointer'
 
+	function arm64Instr0(mutates self, form Arm64Form, aux Imm32, imm FullRangeInt)
+		mir.emit(newArm64Target(form, a: MOperand.absent, b: MOperand.absent, c: MOperand.absent, aux: aux, imm: imm))
+	end 'arm64Instr0'
+
+	function arm64Instr1(mutates self, form Arm64Form, a MReg, aux Imm32, imm FullRangeInt)
+		mir.emit(newArm64Target(form, a: a.operand(), b: MOperand.absent, c: MOperand.absent, aux: aux, imm: imm))
+	end 'arm64Instr1'
+
+	function arm64Instr2(mutates self, form Arm64Form, a MReg, b MReg, aux Imm32, imm FullRangeInt)
+		mir.emit(newArm64Target(form, a: a.operand(), b: b.operand(), c: MOperand.absent, aux: aux, imm: imm))
+	end 'arm64Instr2'
+
 	function arm64Instr(mutates self, form Arm64Form, a MReg, b MReg, c MReg, aux Imm32, imm FullRangeInt)
-		mir.emit(newArm64Target(form, a: a, b: b, c: c, aux: aux, imm: imm))
+		mir.emit(newArm64Target(form, a: a.operand(), b: b.operand(), c: c.operand(), aux: aux, imm: imm))
 	end 'arm64Instr'
 
-	// arm64Define is a new register that a form defines from the uses b and c.
+	function arm64Define0(mutates self, form Arm64Form, aux Imm32, imm FullRangeInt) returns MReg
+		return self.defineTemp(arm64FormID(form), class: RegClass.gpr, b: MOperand.absent, c: MOperand.absent, aux: aux, imm: imm)
+	end 'arm64Define0'
+
+	function arm64Define1(mutates self, form Arm64Form, b MReg, aux Imm32, imm FullRangeInt) returns MReg
+		return self.defineTemp(arm64FormID(form), class: RegClass.gpr, b: b.operand(), c: MOperand.absent, aux: aux, imm: imm)
+	end 'arm64Define1'
+
 	function arm64Define(mutates self, form Arm64Form, b MReg, c MReg, aux Imm32, imm FullRangeInt) returns MReg
-		let d = self.newTemp()
-		self.arm64Instr(form, a: d, b: b, c: c, aux: aux, imm: imm)
-		return d
+		return self.defineTemp(arm64FormID(form), class: RegClass.gpr, b: b.operand(), c: c.operand(), aux: aux, imm: imm)
 	end 'arm64Define'
 
+	function arm64DefineVector1(mutates self, form Arm64Form, b MReg) returns MReg
+		return self.defineTemp(arm64FormID(form), class: RegClass.xmm, b: b.operand(), c: MOperand.absent)
+	end 'arm64DefineVector1'
+
 	function arm64DefineVector(mutates self, form Arm64Form, b MReg, c MReg) returns MReg
-		let d = self.newTempOf(RegClass.xmm)
-		self.arm64Instr(form, a: d, b: b, c: c, aux: 0, imm: 0)
-		return d
+		return self.defineTemp(arm64FormID(form), class: RegClass.xmm, b: b.operand(), c: c.operand())
 	end 'arm64DefineVector'
 
-	// arm64Refer writes a form whose last field refers to what refers names, after the register operands a and b.
+	function arm64Refer0(mutates self, form Arm64Form, refers Referent)
+		mir.emit(newArm64Referring(form, a: MOperand.absent, b: MOperand.absent, ref: refers.ref, aux: refers.aux))
+	end 'arm64Refer0'
+
+	function arm64Refer1(mutates self, form Arm64Form, a MReg, refers Referent)
+		mir.emit(newArm64Referring(form, a: a.operand(), b: MOperand.absent, ref: refers.ref, aux: refers.aux))
+	end 'arm64Refer1'
+
 	function arm64Refer(mutates self, form Arm64Form, a MReg, b MReg, refers Referent)
-		mir.emit(newArm64Referring(form, a: a, b: b, ref: refers.ref, aux: refers.aux))
+		mir.emit(newArm64Referring(form, a: a.operand(), b: b.operand(), ref: refers.ref, aux: refers.aux))
 	end 'arm64Refer'
 
 	// arm64ConstantInto sets dst to a word: in one move where the ladder of the word is one, or where it is a logical
@@ -61,14 +83,14 @@ extension Selector
 		let word = value as ir.Word
 		if arm64OneMove(word) 'one'
 			let form = Arm64Form.movnRegImm if arm64LadderInverted(value) else Arm64Form.movzRegImm
-			self.arm64Instr(form, a: dst, b: noMReg, c: noMReg, aux: arm64OneMoveShift(word) as Imm32, imm: arm64OneMoveHalfword(word) as FullRangeInt)
+			self.arm64Instr1(form, a: dst, aux: arm64OneMoveShift(word) as Imm32, imm: arm64OneMoveHalfword(word) as FullRangeInt)
 			return
 		end 'one'
 		if arm64IsLogicalImmediate(value) 'mask'
-			self.arm64Instr(Arm64Form.movRegMask, a: dst, b: noMReg, c: noMReg, aux: 0, imm: value)
+			self.arm64Instr1(Arm64Form.movRegMask, a: dst, aux: 0, imm: value)
 			return
 		end 'mask'
-		self.arm64Instr(Arm64Form.movRegWord, a: dst, b: noMReg, c: noMReg, aux: 0, imm: value)
+		self.arm64Instr1(Arm64Form.movRegWord, a: dst, aux: 0, imm: value)
 	end 'arm64ConstantInto'
 
 	// arm64AddConst is a register that src plus a constant defines: an add or a sub of an immediate where 12 bits hold
@@ -76,14 +98,14 @@ extension Selector
 	// it. It leaves the flags as they are.
 	function arm64AddConst(mutates self, src MReg, value FullRangeInt) returns MReg
 		match arm64ImmWay(value) 'way'
-			plain then return self.arm64Define(Arm64Form.addRegImm, b: src, c: noMReg, aux: 0, imm: value)
-			negated then return self.arm64Define(Arm64Form.subRegImm, b: src, c: noMReg, aux: 0, imm: arm64Negated(value))
+			plain then return self.arm64Define1(Arm64Form.addRegImm, b: src, aux: 0, imm: value)
+			negated then return self.arm64Define1(Arm64Form.subRegImm, b: src, aux: 0, imm: arm64Negated(value))
 			neither then break
 		end 'way'
 		if value > 0 and value < arm64WideImmediate 'split'
-			let high = self.arm64Define(Arm64Form.addRegImmHigh, b: src, c: noMReg, aux: 0, imm: value shr arm64Imm12Bits)
+			let high = self.arm64Define1(Arm64Form.addRegImmHigh, b: src, aux: 0, imm: value shr arm64Imm12Bits)
 			if (value and arm64Imm12Max) == 0 then return high
-			return self.arm64Define(Arm64Form.addRegImm, b: high, c: noMReg, aux: 0, imm: value and arm64Imm12Max)
+			return self.arm64Define1(Arm64Form.addRegImm, b: high, aux: 0, imm: value and arm64Imm12Max)
 		end 'split'
 		let held = self.constant(value)
 		return self.arm64Define(Arm64Form.addRegReg, b: src, c: held, aux: 0, imm: 0)
@@ -110,30 +132,30 @@ extension Selector
 
 	// arm64Access is the load or the store of r at base plus disp by one of its forms, the scaled and the unscaled offset, as way says.
 	function arm64Access(mutates self, scaledForm Arm64Form, unscaledForm Arm64Form, r MReg, base MReg, disp FullRangeInt, way Arm64OffsetWay)
-		var at = base
+		var at = base.clone()
 		if way == Arm64OffsetWay.added then at = self.arm64AddConst(base, value: disp)
 		match way 'way'
-			scaled then self.arm64Instr(scaledForm, a: r, b: base, c: noMReg, aux: arm64Field32(disp), imm: 0)
-			unscaled then self.arm64Instr(unscaledForm, a: r, b: base, c: noMReg, aux: arm64Field32(disp), imm: 0)
-			added then self.arm64Instr(scaledForm, a: r, b: at, c: noMReg, aux: 0, imm: 0)
+			scaled then self.arm64Instr2(scaledForm, a: r, b: base, aux: arm64Field32(disp), imm: 0)
+			unscaled then self.arm64Instr2(unscaledForm, a: r, b: base, aux: arm64Field32(disp), imm: 0)
+			added then self.arm64Instr2(scaledForm, a: r, b: at, aux: 0, imm: 0)
 		end 'way'
 	end 'arm64Access'
 
 	// arm64ShiftRightInto is lsr: ubfm of the bits from count up.
 	function arm64ShiftRightInto(mutates self, dst MReg, src MReg, count Count)
-		self.arm64Instr(Arm64Form.ubfmRegReg, a: dst, b: src, c: noMReg, aux: arm64SignShift as Imm32, imm: try count as FullRangeInt otherwise panic("backend: a shift past the word"))
+		self.arm64Instr2(Arm64Form.ubfmRegReg, a: dst, b: src, aux: arm64SignShift as Imm32, imm: try count as FullRangeInt otherwise panic("backend: a shift past the word"))
 	end 'arm64ShiftRightInto'
 
 	// arm64ShiftLeftInto is lsl: ubfm that moves the low bits up by count.
 	function arm64ShiftLeftInto(mutates self, dst MReg, src MReg, count Count)
 		let shift = try count as ir.Word otherwise panic("backend: a shift past the word")
 		let imms = try arm64LslImms(shift) as Imm32 otherwise panic("backend: a shift past the word")
-		self.arm64Instr(Arm64Form.ubfmRegReg, a: dst, b: src, c: noMReg, aux: imms, imm: try arm64LslImmr(shift) as FullRangeInt otherwise panic("backend: a shift past the word"))
+		self.arm64Instr2(Arm64Form.ubfmRegReg, a: dst, b: src, aux: imms, imm: try arm64LslImmr(shift) as FullRangeInt otherwise panic("backend: a shift past the word"))
 	end 'arm64ShiftLeftInto'
 
 	function arm64ReferAddressInto(mutates self, dst MReg, refers Referent)
 		let page = self.newTemp()
-		self.arm64Refer(Arm64Form.adrp, a: page, b: noMReg, refers: refers)
+		self.arm64Refer1(Arm64Form.adrp, a: page, refers: refers)
 		self.arm64Refer(Arm64Form.addPageOff, a: dst, b: page, refers: refers)
 	end 'arm64ReferAddressInto'
 
@@ -156,12 +178,12 @@ extension Selector
 		self.arm64StoreWord(base, disp: disp, src: held)
 	end 'arm64StoreImm'
 
-	function arm64Address(mutates self, symbol String) returns MReg
+	function arm64Address(mutates self, symbol String, pageOff Arm64Form = Arm64Form.addPageOff) returns MReg
 		let refers = self.symbolRef(symbol)
 		let page = self.newTemp()
-		self.arm64Refer(Arm64Form.adrp, a: page, b: noMReg, refers: refers)
+		self.arm64Refer1(Arm64Form.adrp, a: page, refers: refers)
 		let d = self.newTemp()
-		self.arm64Refer(Arm64Form.addPageOff, a: d, b: page, refers: refers)
+		self.arm64Refer(pageOff, a: d, b: page, refers: refers)
 		return d
 	end 'arm64Address'
 
@@ -169,7 +191,7 @@ extension Selector
 	// access of arm64 takes no displacement beside its index, so the sum is made first, by the add or the sub of an immediate
 	// where one holds it (arm64AddConst).
 	function arm64DisplacedIndex(mutates self, index MReg, disp ir.Word) returns MReg
-		if disp == ir.noDisplacement then return index
+		if disp == ir.noDisplacement then return index.clone()
 		return self.arm64AddConst(index, value: disp as FullRangeInt)
 	end 'arm64DisplacedIndex'
 
@@ -187,7 +209,7 @@ extension Selector
 	end 'arm64MulImm'
 
 	function arm64LoadIndexedByte(mutates self, base MReg, index MReg, disp Imm32) returns MReg
-		var at = base
+		var at = base.clone()
 		if disp != 0 then at = self.arm64AddConst(base, value: disp as FullRangeInt)
 		return self.arm64Define(Arm64Form.ldrbIdx, b: at, c: index, aux: 0, imm: 0)
 	end 'arm64LoadIndexedByte'
@@ -201,7 +223,7 @@ extension Selector
 	end 'arm64StoreIndexedWord'
 
 	function arm64Compare(mutates self, a MReg, b MReg)
-		self.arm64Instr(Arm64Form.cmpRegReg, a: a, b: b, c: noMReg, aux: 0, imm: 0)
+		self.arm64Instr2(Arm64Form.cmpRegReg, a: a, b: b, aux: 0, imm: 0)
 	end 'arm64Compare'
 
 	// arm64CompareWith compares with an immediate where 12 bits hold the constant or its negation, and with a register
@@ -209,19 +231,17 @@ extension Selector
 	function arm64CompareWith(mutates self, a MReg, value ir.Word)
 		let wanted = value as FullRangeInt
 		let way = arm64ImmWay(wanted)
-		var bound = noMReg
-		if way == Arm64ImmWay.neither then bound = self.constant(wanted)
 		match way 'way'
-			plain then self.arm64Instr(Arm64Form.cmpRegImm, a: a, b: noMReg, c: noMReg, aux: 0, imm: wanted)
-			negated then self.arm64Instr(Arm64Form.cmnRegImm, a: a, b: noMReg, c: noMReg, aux: 0, imm: arm64Negated(wanted))
-			neither then self.arm64Compare(a, b: bound)
+			plain then self.arm64Instr1(Arm64Form.cmpRegImm, a: a, aux: 0, imm: wanted)
+			negated then self.arm64Instr1(Arm64Form.cmnRegImm, a: a, aux: 0, imm: arm64Negated(wanted))
+			neither then self.arm64Compare(a, b: self.constant(wanted))
 		end 'way'
 	end 'arm64CompareWith'
 
 	// arm64FlagInto sets the result register by the condition.
 	function arm64FlagInto(mutates self, ins ir.Instr, cond MCond)
 		let result = self.resultOf(ins)
-		self.emit(newArm64Conditional(Arm64Form.csetReg, cond: cond, a: result, ref: MRef.none, aux: 0))
+		self.emit(newArm64Conditional(Arm64Form.csetReg, cond: cond, a: result.operand(), ref: MRef.none, aux: 0))
 	end 'arm64FlagInto'
 
 	// arm64ZeroInto is the exclusive or of the register with itself, of its class.
@@ -239,7 +259,7 @@ extension Selector
 		for i in 0 upto callArgs.count() 'stack'
 			if isStackPlace(arch, place: try places.get(i) otherwise panic("places: index out of range")) 'stored'
 				let at = try stackSlotOf(arch, place: try places.get(i) otherwise panic("places: index out of range")) * wordBytes otherwise panic("backend: more arguments than memory")
-				let v = try callArgs.get(i) otherwise panic("callArgs: index out of range")
+				let v = table.itemAt(callArgs, at: i).clone()
 				let float = try callFloats.get(i) otherwise panic("callFloats: index out of range")
 				self.arm64Store(sp, disp: arm64Disp(at), src: v, float: float)
 			end 'stored'
@@ -250,7 +270,7 @@ extension Selector
 	end 'arm64PassArgs'
 
 	// arm64CallForm emits a call of the internal convention with the arguments of the call being selected.
-	function arm64CallForm(mutates self, form Arm64Form, code MReg, refers Referent)
+	function arm64CallForm(mutates self, form Arm64Form, code MOperand, refers Referent)
 		let argRegs = self.arm64PassArgs()
 		mir.emit(newArm64Call(form, a: code, ref: refers.ref, aux: refers.aux, argRegs: argRegs))
 		callArgs.clear()
@@ -259,11 +279,11 @@ extension Selector
 
 	function arm64CallSymbol(mutates self, symbol String)
 		let callee = self.symbolRef(symbol)
-		self.arm64CallForm(Arm64Form.bl, code: noMReg, refers: callee)
+		self.arm64CallForm(Arm64Form.bl, code: MOperand.absent, refers: callee)
 	end 'arm64CallSymbol'
 
 	function arm64CallRegister(mutates self, code MReg)
-		self.arm64CallForm(Arm64Form.blr, code: code, refers: Referent.make(MRef.none, aux: 0))
+		self.arm64CallForm(Arm64Form.blr, code: code.operand(), refers: Referent.make(MRef.none, aux: 0))
 	end 'arm64CallRegister'
 
 	// arm64TakeParams loads the parameters the convention passes on the stack from where the prologue left their address,
@@ -277,7 +297,7 @@ extension Selector
 				let float = try paramFloats.get(try wordPositions.get(k) otherwise panic("wordPositions: index out of range")) otherwise panic("paramFloats: index out of range")
 				let v = self.newTempOf(RegClass.xmm if float else RegClass.gpr)
 				self.arm64Load(v, base: base, disp: try (stackSlotOf(arch, place: place) * wordBytes) as FullRangeInt otherwise panic("backend: a parameter past memory"), float: float)
-				try params.set(k, value: v) otherwise panic("params: index out of range")
+				try params.set(k, value: v.operand()) otherwise panic("params: index out of range")
 				mir.incomingStack = true
 			end 'loaded'
 		end 'stack'
@@ -286,13 +306,13 @@ extension Selector
 
 	function arm64JumpTo(mutates self, block MBlockID)
 		let edge = mir.addEdge(block, args: args)
-		mir.emit(newArm64Referring(Arm64Form.b, a: noMReg, b: noMReg, ref: MRef.edge, aux: edge))
+		mir.emit(newArm64Referring(Arm64Form.b, a: MOperand.absent, b: MOperand.absent, ref: MRef.edge, aux: edge))
 	end 'arm64JumpTo'
 
 	function arm64BranchTo(mutates self, cond MCond, block MBlockID)
 		args.clear()
 		let edge = mir.addEdge(block, args: args)
-		mir.emit(newArm64Conditional(Arm64Form.bCond, cond: cond, a: noMReg, ref: MRef.edge, aux: edge))
+		mir.emit(newArm64Conditional(Arm64Form.bCond, cond: cond, a: MOperand.absent, ref: MRef.edge, aux: edge))
 		let next = mir.addBlock()
 		self.jumpTo(next)
 		mir.writeNext(next)
@@ -301,7 +321,7 @@ extension Selector
 	// arm64TableBase is the address of the table of the indexed jump that ends the block, which the encoder writes after it.
 	function arm64TableBase(mutates self) returns MReg
 		let d = self.newTemp()
-		self.arm64Refer(Arm64Form.adr, a: d, b: noMReg, refers: Referent.make(MRef.table, aux: 0))
+		self.arm64Refer1(Arm64Form.adr, a: d, refers: Referent.make(MRef.table, aux: 0))
 		return d
 	end 'arm64TableBase'
 
@@ -313,30 +333,30 @@ extension Selector
 
 	// arm64TableEntry makes an edge a successor of the indexed jump that ends the block.
 	function arm64TableEntry(mutates self, refers Referent)
-		self.arm64Refer(Arm64Form.tableEntry, a: noMReg, b: noMReg, refers: refers)
+		self.arm64Refer0(Arm64Form.tableEntry, refers: refers)
 	end 'arm64TableEntry'
 
 	function arm64TableJump(mutates self, target MReg)
-		self.arm64Instr(Arm64Form.br, a: target, b: noMReg, c: noMReg, aux: 0, imm: 0)
+		self.arm64Instr1(Arm64Form.br, a: target, aux: 0, imm: 0)
 	end 'arm64TableJump'
 
 	function arm64FailTo(mutates self, cond MCond, block ir.BlockID)
 		args.clear()
 		let edge = mir.addEdge(blockOf(block), args: args)
-		mir.emit(newArm64Conditional(Arm64Form.bCond, cond: cond, a: noMReg, ref: MRef.edge, aux: edge))
+		mir.emit(newArm64Conditional(Arm64Form.bCond, cond: cond, a: MOperand.absent, ref: MRef.edge, aux: edge))
 	end 'arm64FailTo'
 
 	function arm64Leave(mutates self)
 		self.emit(newFrameTeardown())
-		self.arm64Instr(Arm64Form.ret, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0)
+		self.arm64Instr0(Arm64Form.ret, aux: 0, imm: 0)
 	end 'arm64Leave'
 
 	function arm64JumpAlong(mutates self, refers Referent)
-		self.arm64Refer(Arm64Form.b, a: noMReg, b: noMReg, refers: refers)
+		self.arm64Refer0(Arm64Form.b, refers: refers)
 	end 'arm64JumpAlong'
 
 	function arm64BranchAlong(mutates self, cond MCond, refers Referent)
-		self.emit(newArm64Conditional(Arm64Form.bCond, cond: cond, a: noMReg, ref: refers.ref, aux: refers.aux))
+		self.emit(newArm64Conditional(Arm64Form.bCond, cond: cond, a: MOperand.absent, ref: refers.ref, aux: refers.aux))
 	end 'arm64BranchAlong'
 end 'Selector'
 
@@ -347,12 +367,11 @@ let arm64WideImmediate = 0x1000000
 // the function makes the word once (WordSharing), and the word's ladder otherwise.
 function emitArm64Constant(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let result = sel.resultOf(ins)
-	let held = sel.sharedWords.sharedOf(ins.requiredResult())
-	if held != noMReg 'shared'
-		sel.copy(result, src: held)
+	let held = try sel.sharedWords.sharedOf(ins.requiredResult()) otherwise 'local'
+		sel.arm64ConstantInto(result, value: ir.constValue(ins) as FullRangeInt)
 		return
-	end 'shared'
-	sel.arm64ConstantInto(result, value: ir.constValue(ins) as FullRangeInt)
+	end 'local'
+	sel.copy(result, src: held)
 end 'emitArm64Constant'
 
 // WordSharing makes once in a function each word that no one move sets, on arm64. The IR writes a constant again at each
@@ -365,14 +384,13 @@ end 'emitArm64Constant'
 // each place gives.
 type WordSharing
 	var flow as ir.Flow
-	// shared is the register that holds the word of each constant register the function makes once, and noMReg for every
-	// other register.
-	var shared as MRegList
+	// shared is the register that holds the word of each constant register the function makes once.
+	var shared as MOperandList
 	// The words due: make dueReg[i] the word dueValue[i] before the instruction dueAt[i] of the block dueBlock[i], or
 	// before its terminator where dueAt[i] is the block's end.
 	var dueBlock as project.CountList
 	var dueAt as project.CountList
-	var dueReg as MRegList
+	var dueReg as MOperandList
 	var dueValue as Array with FullRangeInt
 	// The constants that write such a word, by instruction and word, and whether each is placed yet. nextSame is the next
 	// site of the same word, and noWordSite past the last; dueFirst is the first site of each word due.
@@ -389,14 +407,14 @@ type WordSharing
 	var loops as ir.GraphLoops
 
 	static function new() returns WordSharing
-		return WordSharing{flow: ir.Flow.new(), shared: MRegList.create(0), dueBlock: project.CountList.create(0), dueAt: project.CountList.create(0), dueReg: MRegList.create(0), dueValue: Array.create(0), siteAt: project.CountList.create(0), siteValue: Array.create(0), placed: Array.create(0), siteGroup: project.CountList.create(0), nextSame: project.CountList.create(0), dueFirst: project.CountList.create(0), dueByAt: table.Csr.new(), steps: 0, loops: ir.GraphLoops.new()}
+		return WordSharing{flow: ir.Flow.new(), shared: MOperandList.create(0), dueBlock: project.CountList.create(0), dueAt: project.CountList.create(0), dueReg: MOperandList.create(0), dueValue: Array.create(0), siteAt: project.CountList.create(0), siteValue: Array.create(0), placed: Array.create(0), siteGroup: project.CountList.create(0), nextSame: project.CountList.create(0), dueFirst: project.CountList.create(0), dueByAt: table.Csr.new(), steps: 0, loops: ir.GraphLoops.new()}
 	end 'new'
 
-	// sharedOf is the register that holds the word of the constant register r, or noMReg where r writes it in place.
-	function sharedOf(r ir.Reg) returns MReg
+	// sharedOf is the register that holds the word of the constant register r when shared.
+	function sharedOf(r ir.Reg) returns MReg throws Miss
 		let i = ir.regIndex(r)
-		if i >= shared.count() then return noMReg
-		return shared.get(i)
+		if i >= shared.count() then throw Miss.notFound
+		return try shared.get(i).read()
 	end 'sharedOf'
 
 	// clear makes no word shared, as for a function selected for x64.
@@ -469,7 +487,7 @@ type WordSharing
 	// give: siteGroup is the word due of each site, or noLoop for one written in place.
 	function place(mutates self, f ir.IrFunction)
 		for _ in 0 upto f.regs.count() 'regs'
-			shared.push(noMReg)
+			shared.push(MOperand.absent)
 		end 'regs'
 		flow.build(f)
 		loops.find(flow.graph)
@@ -513,7 +531,7 @@ type WordSharing
 			end 'inPlace'
 			dueBlock.push(flow.segBlockAt(at))
 			dueAt.push(flow.segFirstAt(at))
-			dueReg.push(noMReg)
+			dueReg.push(MOperand.absent)
 			dueValue.push(self.siteValueOf(i))
 			dueFirst.push(i)
 		end 'words'
@@ -526,11 +544,11 @@ type WordSharing
 
 	// give makes held the register of the word due g, which each of its sites copies.
 	function give(mutates self, f ir.IrFunction, g Count, held MReg)
-		try dueReg.set(g, value: held) otherwise panic("dueReg: index out of range")
+		try dueReg.set(g, value: held.operand()) otherwise panic("dueReg: index out of range")
 		var j = try dueFirst.get(g) otherwise panic("dueFirst: index out of range")
 		while j != noWordSite 'sites'
 			steps = table.successor(steps)
-			if (try siteGroup.get(j) otherwise panic("siteGroup: index out of range")) == g then try shared.set(ir.regIndex(f.instrAt(try siteAt.get(j) otherwise panic("siteAt: index out of range")).requiredResult()), value: held) otherwise panic("shared: index out of range")
+			if (try siteGroup.get(j) otherwise panic("siteGroup: index out of range")) == g then try shared.set(ir.regIndex(f.instrAt(try siteAt.get(j) otherwise panic("siteAt: index out of range")).requiredResult()), value: held.operand()) otherwise panic("shared: index out of range")
 			j = try nextSame.get(j) otherwise panic("nextSame: index out of range")
 		end 'sites'
 	end 'give'
@@ -569,9 +587,9 @@ extension Selector
 		sharedWords.duesBefore(b, at: at, out: dueHere)
 		for i in 0 upto dueHere.count() 'due'
 			let g = try dueHere.get(i) otherwise panic("dueHere: index out of range")
-			let held = table.itemAt(sharedWords.dueReg, at: g)
+			let held = table.itemAt(sharedWords.dueReg, at: g).required()
 			let value = table.itemAt(sharedWords.dueValue, at: g)
-			self.arm64Instr(Arm64Form.movRegWord, a: held, b: noMReg, c: noMReg, aux: 0, imm: value)
+			self.arm64Instr1(Arm64Form.movRegWord, a: held, aux: 0, imm: value)
 		end 'due'
 	end 'makeDueWords'
 end 'Selector'
@@ -644,7 +662,7 @@ function emitArm64DisplacedSum(mutates sel Selector, form Arm64Form, ins ir.Inst
 	let at = sel.arm64DisplacedIndex(vregOf(index), disp: disp)
 	let sum = sel.arm64Define(Arm64Form.addRegReg, b: vregOf(data), c: at, aux: 0, imm: 0)
 	let r = sel.resultOf(ins)
-	sel.arm64Instr(form, a: r, b: sum, c: noMReg, aux: 0, imm: 0)
+	sel.arm64Instr2(form, a: r, b: sum, aux: 0, imm: 0)
 end 'emitArm64DisplacedSum'
 
 function emitArm64DisplacedLoadAt(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
@@ -723,7 +741,7 @@ end 'emitArm64CheckedDivide'
 function emitArm64CompareExchange(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let start = ir.compareExchangeArgsStart(ins)
 	sel.copy(arm64PhysReg(target.Arm64Register.x0), src: argAt(fn, start: start, index: 1))
-	sel.arm64Instr(Arm64Form.casalX0, a: argAt(fn, start: start, index: 2), b: argAt(fn, start: start, index: 0), c: noMReg, aux: 0, imm: 0)
+	sel.arm64Instr2(Arm64Form.casalX0, a: argAt(fn, start: start, index: 2), b: argAt(fn, start: start, index: 0), aux: 0, imm: 0)
 	sel.takeFrom(ins, src: arm64PhysReg(target.Arm64Register.x0))
 end 'emitArm64CompareExchange'
 
@@ -734,7 +752,7 @@ function emitArm64ImportCall(mutates sel Selector, fn ir.IrFunction, ins ir.Inst
 	requireArm64Import(sel.system, host: host)
 	let refers = Referent.make(MRef.importSlot, aux: slot)
 	let page = sel.newTemp()
-	sel.arm64Refer(Arm64Form.adrp, a: page, b: noMReg, refers: refers)
+	sel.arm64Refer1(Arm64Form.adrp, a: page, refers: refers)
 	let code = sel.newTemp()
 	sel.arm64Refer(Arm64Form.ldr64PageOff, a: code, b: page, refers: refers)
 	emitArm64HostCall(sel, fn: fn, ins: ins, start: start, count: count, fixed: arm64FixedWords(sel.system, host: host, count: count), code: code)
@@ -792,7 +810,7 @@ function emitArm64HostCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr,
 	sel.constantInto(arm64PhysReg(arm64HostCallStackWords), value: imm32Of(stackWords) as FullRangeInt)
 	let argRegs = wordArgRegs(sel.arch, kind: ConventionKind.host, system: sel.system, count: fixed) or arm64RegMaskOf(arm64HostCallCode) or arm64RegMaskOf(arm64HostCallStackWords)
 	let door = sel.symbolRef(ir.rtSymbol(ir.Rt.rtHostCall))
-	sel.emit(newArm64Call(Arm64Form.bl, a: noMReg, ref: door.ref, aux: door.aux, argRegs: argRegs))
+	sel.emit(newArm64Call(Arm64Form.bl, a: MOperand.absent, ref: door.ref, aux: door.aux, argRegs: argRegs))
 	sel.takeFrom(ins, src: arm64PhysReg(arm64HostResult(sel.system)))
 end 'emitArm64HostCall'
 
@@ -813,10 +831,10 @@ end 'arm64FrameBoxDisp'
 function emitArm64LoadParam(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let w = table.itemAt(sel.paramWordAt, at: ir.loadParamParam(ins))
 	let result = sel.resultOf(ins)
-	let first = sel.paramAt(w)
+	let first = try sel.paramAt(w) otherwise panic("backend: an arm64 parameter word without a register")
 	sel.copy(result, src: first)
 	if isStringResult(fn, ins: ins) 'string'
-		let word = sel.paramAt(table.successor(w))
+		let word = try sel.paramAt(table.successor(w)) otherwise panic("backend: an arm64 parameter word without a register")
 		let second = sel.secondOf(ins.requiredResult())
 		sel.copy(second, src: word)
 	end 'string'
@@ -859,7 +877,7 @@ function emitArm64ShuffleDwords(mutates sel Selector, fn ir.IrFunction, ins ir.I
 	let r = sel.resultOf(ins)
 	let lane = order and dwordLaneMask
 	if order == lane * broadcastOrder 'broadcast'
-		sel.arm64Instr(Arm64Form.dupVec4SLane, a: r, b: x, c: noMReg, aux: 0, imm: lane as FullRangeInt)
+		sel.arm64Instr2(Arm64Form.dupVec4SLane, a: r, b: x, aux: 0, imm: lane as FullRangeInt)
 		return
 	end 'broadcast'
 	if order == halvesSwapped 'swapped'
@@ -906,7 +924,7 @@ end 'emitArm64BlendWords'
 function arm64VectorOfWords(mutates sel Selector, low Count, high Count) returns MReg
 	let lowWord = sel.constant(ir.wordOfBits(low) as FullRangeInt)
 	let highWord = sel.constant(ir.wordOfBits(high) as FullRangeInt)
-	let half = sel.arm64DefineVector(Arm64Form.fmovDX, b: lowWord, c: noMReg)
+	let half = sel.arm64DefineVector1(Arm64Form.fmovDX, b: lowWord)
 	return sel.arm64DefineVector(Arm64Form.insVecD1, b: half, c: highWord)
 end 'arm64VectorOfWords'
 
@@ -946,9 +964,13 @@ typealias ShaOperands = int(1 to 3)
 function emitArm64Sha(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, form Arm64Form, operands ShaOperands)
 	let start = ir.vecShaArgsStart(ins)
 	if operands == 3 then sel.copy(physOfCount(target.arm64FirstVector), src: argAt(fn, start: start, index: 2))
-	let second = argAt(fn, start: start, index: 1) if operands > 1 else noMReg
 	let d = sel.resultOf(ins)
-	sel.arm64Instr(form, a: d, b: argAt(fn, start: start, index: 0), c: second, aux: 0, imm: 0)
+	let first = argAt(fn, start: start, index: 0)
+	if operands == 1 'unary'
+		sel.arm64Instr2(form, a: d, b: first, aux: 0, imm: 0)
+	end 'unary' else 'multiple'
+		sel.arm64Instr(form, a: d, b: first, c: argAt(fn, start: start, index: 1), aux: 0, imm: 0)
+	end 'multiple'
 end 'emitArm64Sha'
 
 // arm64CarryOperand is the register of the carry instruction's word at index: the zero register for the constant 0, which
@@ -974,11 +996,11 @@ function arm64CarryFlag(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, ch
 	if not chained 'set'
 		var carryIn = vregOf(fn.argAt(carryArgAt(ins, index: carryInArg)))
 		if not adds 'borrow'
-			sel.arm64Instr(Arm64Form.cmpRegImm, a: carryIn, b: noMReg, c: noMReg, aux: 0, imm: 0)
+			sel.arm64Instr1(Arm64Form.cmpRegImm, a: carryIn, aux: 0, imm: 0)
 			carryIn = sel.newTemp()
-			sel.emit(newArm64Conditional(Arm64Form.csetReg, cond: MCond.equal, a: carryIn, ref: MRef.none, aux: 0))
+			sel.emit(newArm64Conditional(Arm64Form.csetReg, cond: MCond.equal, a: carryIn.operand(), ref: MRef.none, aux: 0))
 		end 'borrow'
-		sel.arm64Instr(Arm64Form.cmpRegImm, a: carryIn, b: noMReg, c: noMReg, aux: 0, imm: 1)
+		sel.arm64Instr1(Arm64Form.cmpRegImm, a: carryIn, aux: 0, imm: 1)
 	end 'set'
 	return sel.arm64Define(Arm64Form.adcsRegReg if adds else Arm64Form.sbcsRegReg, b: left, c: right, aux: 0, imm: 0)
 end 'arm64CarryFlag'

@@ -72,18 +72,22 @@ function layoutGuard(arch ast.TargetArch) returns MirFunction
 	return fn
 end 'layoutGuard'
 
+function layoutReturns(mutates fn MirFunction, first FullRangeInt, second FullRangeInt)
+	let a = mirConst(fn, value: first)
+	mirReturn(fn, value: a)
+	_ = fn.startBlock()
+	let b = mirConst(fn, value: second)
+	mirReturn(fn, value: b)
+	fn.endBlock()
+end 'layoutReturns'
+
 // layoutBoth returns 7 along the branch of its first block, block 1, where equal, and 9 along the other, block 2: nothing
 // says which of them is the likelier.
 function layoutBoth(arch ast.TargetArch) returns MirFunction
 	var fn = newTestMir("layout.both", arch: arch)
 	let n = mirConst(fn, value: 3)
 	mirSplitOnImm(fn, value: n, imm: 0, cond: MCond.equal, target: 1, other: 2)
-	let seven = mirConst(fn, value: 7)
-	mirReturn(fn, value: seven)
-	_ = fn.startBlock()
-	let nine = mirConst(fn, value: 9)
-	mirReturn(fn, value: nine)
-	fn.endBlock()
+	layoutReturns(fn, first: 7, second: 9)
 	return fn
 end 'layoutBoth'
 
@@ -99,23 +103,16 @@ function layoutSearch(arch ast.TargetArch, withMoves bool) returns MirFunction
 	if withMoves then entering = mirArgs2(zero, b: one)
 	mirJump(fn, target: 1, args: entering)
 	_ = fn.startBlock()
-	var p = noMReg
-	var q = noMReg
+	var again = MRegList.create(0)
 	if withMoves 'params'
-		p = fn.addParam(RegClass.gpr)
-		q = fn.addParam(RegClass.gpr)
+		let p = fn.addParam(RegClass.gpr)
+		let q = fn.addParam(RegClass.gpr)
+		again = mirArgs2(q, b: p)
 	end 'params'
 	mirSplitOnImm(fn, value: n, imm: 0, cond: MCond.equal, target: 3, other: 2)
 	mirCmpImm(fn, value: n, imm: 9)
-	var again = MRegList.create(0)
-	if withMoves then again = mirArgs2(q, b: p)
 	mirSplit(fn, cond: MCond.less, target: 1, args: again, other: 4)
-	let five = mirConst(fn, value: 5)
-	mirReturn(fn, value: five)
-	_ = fn.startBlock()
-	let six = mirConst(fn, value: 6)
-	mirReturn(fn, value: six)
-	fn.endBlock()
+	layoutReturns(fn, first: 5, second: 6)
 	return fn
 end 'layoutSearch'
 
@@ -133,7 +130,7 @@ function layoutChecked(arch ast.TargetArch) returns MirFunction
 	var fn = newTestMir("layout.checked", arch: arch)
 	let n = mirConst(fn, value: 3)
 	mirSplitOnImm(fn, value: n, imm: 0, cond: MCond.equal, target: 1, other: 2)
-	fn.emit(newMachine(mirForm(arch, x64: X64Form.ud2, arm64: Arm64Form.brk), a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0))
+	fn.emit(newMachine(mirForm(arch, x64: X64Form.ud2, arm64: Arm64Form.brk), a: MOperand.absent, b: MOperand.absent, c: MOperand.absent, aux: 0, imm: 0))
 	_ = fn.startBlock()
 	let seven = mirConst(fn, value: 7)
 	mirReturn(fn, value: seven)

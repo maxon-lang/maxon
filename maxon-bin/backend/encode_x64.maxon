@@ -44,12 +44,12 @@ function encodeAt(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout, k
 			return table.successor(after)
 		end 'overJump'
 		if isOneLea(fn, lay: lay, k: k) 'lea'
-			encodeLeaRegBaseDisp(u.asm.code, dest: generalRegister(fn.instrAt(after).a), base: generalRegister(fn.instrAt(k).b), disp: addedDisp(fn.instrAt(after)))
+			encodeLeaRegBaseDisp(u.asm.code, dest: generalRegister(fn.instrAt(after).a.required()), base: generalRegister(fn.instrAt(k).b.required()), disp: addedDisp(fn.instrAt(after)))
 			return table.successor(after)
 		end 'lea'
 	end 'pair'
 	if isShortZero(fn, lay: lay, k: k) 'zero'
-		let r = generalRegister(fn.instrAt(k).a)
+		let r = generalRegister(fn.instrAt(k).a.required())
 		encodeXorRegReg(u.asm.code, dest: r, src: r)
 		return after
 	end 'zero'
@@ -77,11 +77,10 @@ end 'isShortZero'
 // isCopyAdded is whether add adds a constant that a displacement holds to the register a copy before it wrote, the copy that
 // allocation makes of a two-address form's operand where the operand lives on. No displacement holds the negation of imm32Min.
 function isCopyAdded(copy MInstr, add MInstr) returns bool
-	if copy.kind != MKind.copy or copy.a == copy.b or add.kind != MKind.target or add.a != copy.a or add.b != copy.a 'apart'
-		return false
-	end 'apart'
-	if isX64Form(add, form: X64Form.addRegImm8) or isX64Form(add, form: X64Form.addRegImm32) then return true
-	return isImmediateSub(add) and add.imm != imm32Min
+	if copy.kind != MKind.copy or copy.a.required().number() == copy.b.required().number() then return false
+	if not isX64Form(add, form: X64Form.addRegImm8) and not isX64Form(add, form: X64Form.addRegImm32) and not (isImmediateSub(add) and add.imm != imm32Min) then return false
+	let dst = copy.a.required().number()
+	return add.a.required().number() == dst and add.b.required().number() == dst
 end 'isCopyAdded'
 
 // isImmediateSub is whether x subtracts a constant from a register.
@@ -122,7 +121,7 @@ end 'encodeMachineInstr'
 
 // encodeAreaAddress sets a register to an address of the function's area (MKind.areaBase), and leaves the flags as they are.
 function encodeAreaAddress(mutates u CodeUnit, fn MirFunction, x MInstr)
-	let r = generalRegister(x.a)
+	let r = generalRegister(x.a.required())
 	u.asm.load(r, base: rbp, disp: spillSlotOffset(areaBaseSlot(fn)))
 	if x.aux != 0 then u.asm.lea(r, base: r, disp: x.aux)
 end 'encodeAreaAddress'
@@ -182,10 +181,10 @@ end 'encodeVectorLoad'
 // encodeCopy moves a register to another of its class: an xmm register whole, or a ymm one in a function that holds a 256-bit vector,
 // whose copies need not know which of its xmm registers hold one (MirFunction.holdsWide).
 function encodeCopy(mutates u CodeUnit, fn MirFunction, x MInstr)
-	if x.a == x.b then return
-	match classOfNumber(x64Arch, number: physicalNumber(x.a)) 'class'
-		gpr then encodeMovRegReg(u.asm.code, dest: generalRegister(x.a), src: generalRegister(x.b))
-		xmm then encodeVectorCopy(u.asm.code, level: fn.level, wide: fn.holdsWide, dest: vectorRegister(x.a), src: vectorRegister(x.b))
+	if x.a.required().number() == x.b.required().number() then return
+	match classOfNumber(x64Arch, number: physicalNumber(x.a.required())) 'class'
+		gpr then encodeMovRegReg(u.asm.code, dest: generalRegister(x.a.required()), src: generalRegister(x.b.required()))
+		xmm then encodeVectorCopy(u.asm.code, level: fn.level, wide: fn.holdsWide, dest: vectorRegister(x.a.required()), src: vectorRegister(x.b.required()))
 	end 'class'
 end 'encodeCopy'
 
@@ -193,17 +192,17 @@ end 'encodeCopy'
 // of one that holds a 256-bit vector.
 function encodeSpill(mutates u CodeUnit, fn MirFunction, x MInstr)
 	let disp = spillSlotOffset(spillSlotOf(x))
-	match classOfNumber(x64Arch, number: physicalNumber(x.a)) 'class'
-		gpr then encodeStoreBaseDispReg(u.asm.code, base: target.X64Register.rbp, disp: disp, src: generalRegister(x.a))
-		xmm then encodeVectorStore(u.asm.code, level: fn.level, wide: movesWholeWide(x), base: target.X64Register.rbp, disp: disp, src: vectorRegister(x.a))
+	match classOfNumber(x64Arch, number: physicalNumber(x.a.required())) 'class'
+		gpr then encodeStoreBaseDispReg(u.asm.code, base: target.X64Register.rbp, disp: disp, src: generalRegister(x.a.required()))
+		xmm then encodeVectorStore(u.asm.code, level: fn.level, wide: movesWholeWide(x), base: target.X64Register.rbp, disp: disp, src: vectorRegister(x.a.required()))
 	end 'class'
 end 'encodeSpill'
 
 function encodeReload(mutates u CodeUnit, fn MirFunction, x MInstr)
 	let disp = spillSlotOffset(spillSlotOf(x))
-	match classOfNumber(x64Arch, number: physicalNumber(x.a)) 'class'
-		gpr then encodeLoadRegBaseDisp(u.asm.code, dest: generalRegister(x.a), base: target.X64Register.rbp, disp: disp)
-		xmm then encodeVectorLoad(u.asm.code, level: fn.level, wide: movesWholeWide(x), dest: vectorRegister(x.a), base: target.X64Register.rbp, disp: disp)
+	match classOfNumber(x64Arch, number: physicalNumber(x.a.required())) 'class'
+		gpr then encodeLoadRegBaseDisp(u.asm.code, dest: generalRegister(x.a.required()), base: target.X64Register.rbp, disp: disp)
+		xmm then encodeVectorLoad(u.asm.code, level: fn.level, wide: movesWholeWide(x), dest: vectorRegister(x.a.required()), base: target.X64Register.rbp, disp: disp)
 	end 'class'
 end 'encodeReload'
 
@@ -218,10 +217,10 @@ end 'writesVzeroupper'
 
 // operandRegister is register operand i of a form as its encoder takes it, of the class the form names it, or rax for
 // one the form does not have, which its encoder does not read.
-function operandRegister(x MInstr, index Count, count Count) returns target.X64Register
-	if index >= count then return target.X64Register.rax
-	let r = operandAt(x, index: index)
-	return match operandClass(x.form, index: index) 'class'
+function operandRegister(field MOperand, index Count, vectors Count) returns target.X64Register
+	if not field.present() then return target.X64Register.rax
+	let r = field.required()
+	return match classOfOperand(vectors, index: index) 'class'
 		gpr gives generalRegister(r)
 		xmm gives vectorRegister(r)
 	end 'class'
@@ -230,8 +229,8 @@ end 'operandRegister'
 function encodeTargetInstr(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout, x MInstr)
 	requireEncodable(x)
 	if isCall(x.form) and writesVzeroupper(fn) then encodeVzeroupper(u.asm.code)
-	let n = machineOperandCount(x.form)
-	encodeMachineForm(u.asm.code, form: x.form, a: operandRegister(x, index: 0, count: n), b: operandRegister(x, index: 1, count: n), c: operandRegister(x, index: 2, count: n), aux: x.aux, imm: x.imm, cond: x.cond)
+	let vectors = vectorOperands(x.form)
+	encodeMachineForm(u.asm.code, form: x.form, a: operandRegister(x.a, index: 0, vectors: vectors), b: operandRegister(x.b, index: 1, vectors: vectors), c: operandRegister(x.c, index: 2, vectors: vectors), aux: x.aux, imm: x.imm, cond: x.cond)
 	if callsUnnamed(x) then u.asm.noteUnnamedCall()
 	match x.ref 'ref'
 		none then return
@@ -380,7 +379,7 @@ function needsFrame(fn MirFunction) returns bool
 end 'needsFrame'
 
 // instrsUseFrame is whether an instruction of fn needs a frame of its own: a call, a spill or a reload, a push or a pop, or
-// one that names the frame pointer fp or other (namesFrame).
+// one that names the frame pointer fp or other (namesEither).
 function instrsUseFrame(fn MirFunction, arch ast.TargetArch, fp MReg, other MReg) returns bool
 	for k in 0 upto fn.instrs.count() 'instrs'
 		if usesFrame(fn.instrs.get(k), arch: arch, fp: fp, other: other) then return true
@@ -390,9 +389,9 @@ end 'instrsUseFrame'
 
 function usesFrame(x MInstr, arch ast.TargetArch, fp MReg, other MReg) returns bool
 	return match x.kind 'kind'
-		target gives isCall(x.form) or movesStack(x, arch: arch) or namesFrame(x, fp: fp, other: other)
+		target gives isCall(x.form) or movesStack(x, arch: arch) or namesEither(x, fp: fp, other: other)
 		copy or
-		reread gives namesFrame(x, fp: fp, other: other)
+		reread gives namesEither(x, fp: fp, other: other)
 		spill or
 		reload or
 		restore or
@@ -414,13 +413,3 @@ function movesStack(x MInstr, arch ast.TargetArch) returns bool
 		wasm32 gives panic("backend: wasm32 has no movesStack")
 	end 'arch'
 end 'movesStack'
-
-// namesFrame is whether an instruction names as an operand the frame pointer or the other register a frame of its own
-// is kept by: x64's stack pointer, or arm64's link register, which the frame record saves.
-function namesFrame(x MInstr, fp MReg, other MReg) returns bool
-	for i in 0 upto operandCount(x) 'operands'
-		let r = operandAt(x, index: i)
-		if r == fp or r == other then return true
-	end 'operands'
-	return false
-end 'namesFrame'

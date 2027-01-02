@@ -160,9 +160,9 @@ end 'value'
 // emitForm writes result k: a copy, or a form with its fields.
 function emitForm(mutates b String, mutates e Emitter, set isa.InstructionSet, k Count, res OpTerm, tables Tables) throws Problem
 	let sh = try shapeOf(set, r: e.r, res: res)
-	var la = "noMReg"
-	var lb = "noMReg"
-	var lc = "noMReg"
+	var la = tsv.CellText.unwritten
+	var lb = tsv.CellText.unwritten
+	var lc = tsv.CellText.unwritten
 	var aux = "0"
 	var imm = "0"
 	var cond = tsv.CellText.unwritten
@@ -174,12 +174,12 @@ function emitForm(mutates b String, mutates e Emitter, set isa.InstructionSet, k
 		let p = paramAt(sh, i: i as Count)
 		if p.role == isa.Role.use 'use'
 			let found = reg(e, set: set, name: a.variableName())
-			if p.letter.holds("a") then la = found.clone()
-			if p.letter.holds("b") then lb = found.clone()
-			if p.letter.holds("c") then lc = found.clone()
+			if p.letter.holds("a") then la = tsv.CellText.written(found.clone())
+			if p.letter.holds("b") then lb = tsv.CellText.written(found.clone())
+			if p.letter.holds("c") then lc = tsv.CellText.written(found.clone())
 		end 'use' else if p.role == isa.Role.reuse 'reuse'
 			let name = a.variableName()
-			lb = reg(e, set: set, name: name)
+			lb = tsv.CellText.written(reg(e, set: set, name: name))
 			if set.registers.contains(name) 'fixed'
 				la = lb.clone()
 			end 'fixed' else 'defines'
@@ -189,7 +189,7 @@ function emitForm(mutates b String, mutates e Emitter, set isa.InstructionSet, k
 		end 'reuse' else if p.role == isa.Role.def 'def'
 			let name = a.variableName()
 			if set.registers.contains(name) 'fixed'
-				la = reg(e, set: set, name: name)
+				la = tsv.CellText.written(reg(e, set: set, name: name))
 			end 'fixed' else 'defines'
 				defs.push(name.clone())
 				vector.push(p.vector)
@@ -224,14 +224,21 @@ function emitForm(mutates b String, mutates e Emitter, set isa.InstructionSet, k
 	// The registers a form reads are named before the ones it defines, so a two-address form reads the register its variable
 	// named before it.
 	for (i, name) in defs.enumerated() 'defs'
-		la = define(b, e: e, k: k, name: name, vector: try vector.get(i) otherwise panic("rule: a definition with no class"))
+		la = tsv.CellText.written(define(b, e: e, k: k, name: name, vector: try vector.get(i) otherwise panic("rule: a definition with no class")))
 	end 'defs'
 	if sh.form == copyForm 'copy'
-		line(b, text: "sel.emit(newCopy({la}, src: {lb}))")
+		line(b, text: "sel.emit(newCopy({la.held("destination")}, src: {lb.held("source")}))")
 		return
 	end 'copy'
+	var args = ""
+	let letters = ["a", "b", "c"]
+	for (i, cell) in [la, lb, lc].enumerated() 'operands'
+		let letter = try letters.get(i) otherwise panic("rule: invalid operand index")
+		if cell.isWritten() != (i as Count < sh.operands) then throw e.r.at.fail("{sh.name} requires a prefix of {sh.operands} registers")
+		if cell.isWritten() then args = "{args}, {letter}: {cell.held(letter)}"
+	end 'operands'
 	let m = e.temp("mi")
-	line(b, text: "var {m} = new{set.typeName("Target")}({form}, a: {la}, b: {lb}, c: {lc}, aux: {aux}, imm: {imm})")
+	line(b, text: "var {m} = selected{sh.operands}({set.name}FormID({form}){args}, aux: {aux}, imm: {imm})")
 	if cond.isWritten() then line(b, text: "{m}.cond = {cond.held("condition")}")
 	if ref.isWritten() 'ref'
 		let referred = ref.held("referent")

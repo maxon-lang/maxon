@@ -98,7 +98,7 @@ type ValuePlaces
 			let kind = c.origInstrs.get(k).kind
 			if kind == MKind.reload or kind == MKind.restore then slots.noteRead(spillSlotOf(c.origInstrs.get(k)) as Count, at: k)
 			if kind != MKind.spill then continue 'spills'
-			let stored = c.origInstrs.get(k).a
+			let stored = c.origInstrs.get(k).a.required()
 			let v = vregIndex(stored) if isVirtual(stored) else mixedSlot
 			slots.noteStore(spillSlotOf(c.origInstrs.get(k)) as Count, at: k, value: v)
 			if v == mixedSlot or not table.itemAt(c.opens, at: k) then continue 'spills'
@@ -112,9 +112,12 @@ type ValuePlaces
 			let h = table.itemAt(slots.holding, at: e)
 			if h == noValue then continue 'reloads'
 			let x = c.origInstrAt(table.itemAt(slots.places, at: e))
-			if x.kind != MKind.reload or not isVirtual(x.a) or vregIndex(x.a) >= vregs then continue 'reloads'
-			table.setItemAt(rootOf, at: vregIndex(x.a), value: slots.holdingValue(h))
-			reloads.push(vregIndex(x.a))
+			if x.kind != MKind.reload then continue 'reloads'
+			let reg = x.a.required()
+			if not isVirtual(reg) or vregIndex(reg) >= vregs then continue 'reloads'
+			let v = vregIndex(reg)
+			table.setItemAt(rootOf, at: v, value: slots.holdingValue(h))
+			reloads.push(v)
 		end 'reloads'
 		// A constant made again and a value read again from its place touch no slot.
 		for v in 0 upto vregs 'pieces'
@@ -145,7 +148,7 @@ type ValuePlaces
 		copyTo.clear()
 		for k in 0 upto c.origInstrs.count() 'copies'
 			let x = c.origInstrAt(k)
-			if x.kind == MKind.copy then self.addCopy(fn, from: x.b, to: x.a, vregs: vregs)
+			if x.kind == MKind.copy then self.addCopy(fn, from: x.b.required(), to: x.a.required(), vregs: vregs)
 		end 'copies'
 		table.resetCounts(edgesInto, n: c.origBlocks.count())
 		for e in 0 upto c.origEdges.count() 'counted'
@@ -209,16 +212,18 @@ type ValuePlaces
 
 	function markMoving(mutates self, words MNamedList, f ir.IrFunction)
 		for entry in words 'words'
-			if not isVirtual(entry.reg) or entry.holdsNumber(f) then continue 'words'
-			let v = vregIndex(entry.reg)
+			let reg = try entry.reg.read() otherwise continue 'words'
+			if not isVirtual(reg) or entry.holdsNumber(f) then continue 'words'
+			let v = vregIndex(reg)
 			if v < moving.count() then moving.set(v, value: true)
 		end 'words'
 	end 'markMoving'
 
 	function describeWords(mutates self, words MNamedList, fn MirFunction, s Spiller, c Colourer)
 		for entry in words 'words'
-			if entry.reg == noMReg or not definedIn(s, r: entry.reg) then continue 'words'
-			let v = vregIndex(entry.reg)
+			let reg = try entry.reg.read() otherwise continue 'words'
+			if not definedIn(s, r: reg) then continue 'words'
+			let v = vregIndex(reg)
 			if table.itemAt(rootOf, at: v) != v or table.itemAt(described, at: v) != noValue then continue 'words'
 			table.setItemAt(described, at: v, value: roots.count())
 			roots.push(v)
@@ -371,8 +376,11 @@ type ValuePlaces
 	// argument or the return that gives it back does. A stop at that call or return reads m there, before it runs.
 	function addForwarded(mutates self, fn MirFunction, s Spiller, c Colourer, m Count, b Count, at Count)
 		let copy = c.origInstrAt(at)
-		if copy.kind != MKind.copy or not isPhysical(copy.a) or not isVirtual(copy.b) or vregIndex(copy.b) != m then return
-		let number = physicalNumber(copy.a)
+		if copy.kind != MKind.copy then return
+		let dst = copy.a.required()
+		let src = copy.b.required()
+		if not isPhysical(dst) or not isVirtual(src) or vregIndex(src) != m then return
+		let number = physicalNumber(dst)
 		var reach = table.successor(at)
 		for k in table.successor(at) upto c.origBlockAt(b).endAt 'after'
 			if readsRegister(c.origInstrAt(k), fn: fn, number: number) then reach = table.successor(k)
@@ -398,8 +406,10 @@ type ValuePlaces
 	function nameValues(mutates self, named MNamedList, fn MirFunction, s Spiller, c Colourer, reach ReachFlow, mutates pool SharedSets)
 		namedKeys.clear()
 		for entry in named 'named'
-			let v = noValue if entry.reg == noMReg else reach.numberOf(entry.value)
-			let root = noValue if v == noValue else self.describedAs(s, r: entry.reg)
+			let reg = try entry.reg.read() otherwise continue 'named'
+			let v = reach.numberOf(entry.value)
+			if v == noValue then continue 'named'
+			let root = self.describedAs(s, r: reg)
 			if root != noValue then namedKeys.push(table.pairKey(root, value: v))
 		end 'named'
 		sortOnce(namedKeys, scratch: scratch)

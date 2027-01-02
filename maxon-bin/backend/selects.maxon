@@ -20,7 +20,7 @@ union SelectMask
 	function parts() returns (MReg, bool)
 		return match self 'last'
 			none panic("backend: no mask was made")
-			made(_, _, mask, narrow) gives (mask, narrow)
+			made(_, _, mask, narrow) gives (mask.clone(), narrow)
 		end 'last'
 	end 'parts'
 end 'SelectMask'
@@ -99,7 +99,7 @@ extension Selector
 			let left = ir.f32CmpLeft(x) if single else ir.fCmpLeft(x)
 			let right = ir.f32CmpRight(x) if single else ir.fCmpRight(x)
 			let compare = Arm64Form.fcmpS if single else Arm64Form.fcmp
-			self.arm64Instr(compare, a: vregOf(left), b: vregOf(right), c: noMReg, aux: 0, imm: 0)
+			self.arm64Instr2(compare, a: vregOf(left), b: vregOf(right), aux: 0, imm: 0)
 		end 'written'
 		return match floatCompareOp(x) 'op'
 			cmpEq gives MCond.equal
@@ -142,8 +142,8 @@ extension Selector
 	// testZero writes the flags of a comparison of r with 0: notEqual holds where r is not 0.
 	function testZero(mutates self, r MReg)
 		match arch 'arch'
-			x64 then self.target(X64Form.testRegReg, a: r, b: r, c: noMReg, aux: 0, imm: 0)
-			arm64 then self.arm64Instr(Arm64Form.cmpRegImm, a: r, b: noMReg, c: noMReg, aux: 0, imm: 0)
+			x64 then self.target2(X64Form.testRegReg, a: r, b: r, aux: 0, imm: 0)
+			arm64 then self.arm64Instr1(Arm64Form.cmpRegImm, a: r, aux: 0, imm: 0)
 			wasm32 then panic("backend: wasm32 has no testZero")
 		end 'arch'
 	end 'testZero'
@@ -180,15 +180,15 @@ extension Selector
 			narrow = false
 			mask = self.x64FlagMask(holds)
 		end 'tested'
-		selectMask = SelectMask.made(r, block: irBlock, mask: mask, narrow: narrow)
+		selectMask = SelectMask.made(r, block: irBlock, mask: mask.clone(), narrow: narrow)
 		return self.x64WholeMask(mask, widens: narrow and wholeWord)
 	end 'x64SelectMask'
 
 	// x64WholeMask is the mask, its low 32 bits copied to the 32 above them where widens.
 	function x64WholeMask(mutates self, mask MReg, widens bool) returns MReg
-		if not widens then return mask
+		if not widens then return mask.clone()
 		let whole = self.newTempOf(RegClass.xmm)
-		self.target(X64Form.pshufdRegRegImm8, a: whole, b: mask, c: noMReg, aux: 0, imm: firstLaneEverywhere)
+		self.target2(X64Form.pshufdRegRegImm8, a: whole, b: mask, aux: 0, imm: firstLaneEverywhere)
 		return whole
 	end 'x64WholeMask'
 
@@ -226,11 +226,11 @@ extension Selector
 	// a reader after goes by the ones that stand.
 	function x64FlagMask(mutates self, holds MCond) returns MReg
 		let flag = self.newTemp()
-		self.emit(newConditional(X64Form.setccReg, cond: negated(holds), a: flag, ref: MRef.none, aux: 0))
+		self.emit(newConditional(X64Form.setccReg, cond: negated(holds), a: flag.operand(), ref: MRef.none, aux: 0))
 		let failed = self.newTemp()
-		self.target(X64Form.movzxRegReg8, a: failed, b: flag, c: noMReg, aux: 0, imm: 0)
-		let bits = self.define(X64Form.leaRegBaseDisp, b: failed, c: noMReg, aux: -1, imm: 0)
-		return self.defineXmm(X64Form.movqXmmReg, b: bits, c: noMReg)
+		self.target2(X64Form.movzxRegReg8, a: failed, b: flag, aux: 0, imm: 0)
+		let bits = self.define1(X64Form.leaRegBaseDisp, b: failed, aux: -1, imm: 0)
+		return self.defineXmm1(X64Form.movqXmmReg, b: bits)
 	end 'x64FlagMask'
 end 'Selector'
 

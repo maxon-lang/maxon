@@ -13,12 +13,12 @@ function mirValue(mutates fn MirFunction, n FullRangeInt) returns MReg
 end 'mirValue'
 
 function mirSar(mutates fn MirFunction, src MReg) returns MReg
-	return mirDef(fn, form: X64Form.sarRegImm8, b: src, c: noMReg, imm: 1)
+	return mirDef(fn, form: X64Form.sarRegImm8, b: src.operand(), c: MOperand.absent, imm: 1)
 end 'mirSar'
 
 // mirReturnMasked returns the low byte of a value.
 function mirReturnMasked(mutates fn MirFunction, value MReg)
-	let masked = mirDef(fn, form: chooseAndRegImm(exitMask), b: value, c: noMReg, imm: exitMask)
+	let masked = mirDef(fn, form: chooseAndRegImm(exitMask), b: value.operand(), c: MOperand.absent, imm: exitMask)
 	mirReturn(fn, value: masked)
 end 'mirReturnMasked'
 
@@ -135,7 +135,7 @@ let coldEvery = 4
 
 // mirColdBit is the bit of the counter that sends an iteration through a cold block.
 function mirColdBit(mutates fn MirFunction, counter MReg) returns MReg
-	return mirDef(fn, form: chooseAndRegImm(coldEvery), b: counter, c: noMReg, imm: coldEvery as FullRangeInt)
+	return mirDef(fn, form: chooseAndRegImm(coldEvery), b: counter.operand(), c: MOperand.absent, imm: coldEvery as FullRangeInt)
 end 'mirColdBit'
 
 // loopExpected is what the loop of a shape returns, worked out directly.
@@ -152,6 +152,13 @@ end 'loopExpected'
 
 let coldUseValue = 5
 
+function mirExitSum(mutates fn MirFunction, header MBlockID, through MRegList, accs MRegList) returns MReg
+	mirJump(fn, target: header, args: through)
+	_ = fn.startBlock()
+	let zero = mirConst(fn, value: 0)
+	return mirSum(fn, first: zero, values: accs)
+end 'mirExitSum'
+
 // mirShapedLoop builds the loop of a shape.
 function mirShapedLoop(symbol String, shape LoopShape) returns MirFunction
 	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
@@ -165,8 +172,8 @@ function mirShapedLoop(symbol String, shape LoopShape) returns MirFunction
 	let boundSlot = try shape.memory as SpillSlot otherwise panic("a slot past the frame")
 	if shape.bracket then fn.spillSlots = table.successor(shape.memory)
 	let idle = mirIdleValues(fn, count: shape.idle)
-	var coldValue = noMReg
-	if shape.coldUse then coldValue = mirValue(fn, n: coldUseValue)
+	var coldValue = MOperand.absent
+	if shape.coldUse then coldValue = mirValue(fn, n: coldUseValue).operand()
 	let bound = mirValue(fn, n: spillIterations as FullRangeInt)
 	var args = MRegList.create(0)
 	args.push(mirConst(fn, value: 0))
@@ -197,31 +204,24 @@ function mirShapedLoop(symbol String, shape LoopShape) returns MirFunction
 	end 'update'
 	let step = mirAddImm(fn, left: i, imm: 1)
 	if shape.bracket then fn.emit(newSlotMove(MKind.restore, reg: bound, slot: boundSlot))
+	var through = mirListFrom(MRegList from [step.clone()], rest: current, start: 0)
 	if shape.call or shape.coldUse 'branches'
-		var through = mirListFrom(MRegList from [step], rest: current, start: 0)
 		if shape.call and not shape.coldCall 'hotCall'
 			let doubled = mirCallDouble(fn, value: i)
 			try current.set(0, value: mirAdd(fn, left: try current.get(0) otherwise panic("current: index out of range"), right: doubled)) otherwise panic("current: index out of range")
-			try through.set(1, value: try current.get(0) otherwise panic("current: index out of range")) otherwise panic("through: index out of range")
-			mirJump(fn, target: header, args: through)
+			try through.set(1, value: (try current.get(0) otherwise panic("current: index out of range")).clone()) otherwise panic("through: index out of range")
 		end 'hotCall' else 'cold'
 			let bit = mirColdBit(fn, counter: i)
 			mirBranchOnZero(fn, value: bit, cond: MCond.notEqual, target: cold)
-			mirJump(fn, target: header, args: through)
 		end 'cold'
-	end 'branches' else 'plain'
-		mirJump(fn, target: header, args: mirListFrom(MRegList from [step], rest: current, start: 0))
-	end 'plain'
-	_ = fn.startBlock()
-	var total = mirConst(fn, value: 0)
-	for j in 0 upto shape.accs 'sum'
+	end 'branches'
+	var total = mirExitSum(fn, header: header, through: through, accs: head.accs)
+	for j in registers upto shape.accs 'sum'
 		let value = accRead(fn, current: head.accs, j: j, registers: registers)
 		total = mirAdd(fn, left: total, right: value)
 	end 'sum'
-	for j in 0 upto idle.count() 'idleSum'
-		total = mirAdd(fn, left: total, right: idle.get(j))
-	end 'idleSum'
-	if shape.coldUse then total = mirAdd(fn, left: total, right: coldValue)
+	total = mirSum(fn, first: total, values: idle)
+	if shape.coldUse then total = mirAdd(fn, left: total, right: coldValue.required())
 	mirReturnMasked(fn, value: total)
 	if (shape.call and shape.coldCall) or shape.coldUse 'coldBlock'
 		_ = fn.startBlock()
@@ -229,8 +229,8 @@ function mirShapedLoop(symbol String, shape LoopShape) returns MirFunction
 		var extra = mirConst(fn, value: 0)
 		if shape.call then extra = mirCallDouble(fn, value: i)
 		if shape.coldUse 'use'
-			let junk = mirAdd(fn, left: coldValue, right: coldValue)
-			let none = mirDef(fn, form: chooseAndRegImm(0), b: junk, c: noMReg, imm: 0)
+			let junk = mirAdd(fn, left: coldValue.required(), right: coldValue.required())
+			let none = mirDef(fn, form: chooseAndRegImm(0), b: junk.operand(), c: MOperand.absent, imm: 0)
 			extra = mirAdd(fn, left: extra, right: none)
 		end 'use'
 		let first = mirAdd(fn, left: try current.get(0) otherwise panic("current: index out of range"), right: extra)
@@ -294,7 +294,7 @@ end 'accStartArgs'
 
 // accRead is the current value of accumulator j: its register, or a reload of its slot.
 function accRead(mutates fn MirFunction, current MRegList, j Count, registers Count) returns MReg
-	if j < registers then return try current.get(j) otherwise panic("current: index out of range")
+	if j < registers then return (try current.get(j) otherwise panic("current: index out of range")).clone()
 	let v = mirGpr(fn)
 	fn.emit(newSlotMove(MKind.reload, reg: v, slot: try (j - registers) as SpillSlot otherwise panic("a slot below 0")))
 	return v
@@ -305,7 +305,7 @@ end 'accRead'
 function mirCallDouble(mutates fn MirFunction, value MReg) returns MReg
 	mirCopyIn(fn, dst: x64InternalArg(0), src: value)
 	let callee = fn.addSymbol(mirDoubleSymbol, addend: 0)
-	fn.emit(newCall(X64Form.callRel32, a: noMReg, ref: MRef.symbol, aux: callee, argRegs: backend.regMaskOf(backend.x64InternalArg(0))))
+	fn.emit(newCall(X64Form.callRel32, a: MOperand.absent, ref: MRef.symbol, aux: callee, argRegs: backend.regMaskOf(backend.x64InternalArg(0))))
 	return mirCopyOut(fn, src: x64InternalResult)
 end 'mirCallDouble'
 
@@ -447,8 +447,8 @@ function mirDoorLoop(symbol String, shape DoorShape) returns MirFunction
 	mirReturnMasked(fn, value: total)
 	for j in 0 upto shape.reads 'reads'
 		let acc = try head.accs.get(j) otherwise panic("accs: index out of range")
-		first.push(acc)
-		second.push(acc)
+		first.push(acc.clone())
+		second.push(acc.clone())
 	end 'reads'
 	mirDoorBlock(fn, at: coldFirst, read: first, words: shape.words, back: between)
 	mirDoorBlock(fn, at: coldSecond, read: second, words: shape.words, back: latch)
@@ -459,7 +459,7 @@ end 'mirDoorLoop'
 function mirDoorBlock(mutates fn MirFunction, at MBlockID, read MRegList, words Count, back MBlockID)
 	_ = fn.startBlock()
 	fn.blockAt(at as Count).likelihood = Likelihood.cold
-	var sum = try read.get(0) otherwise panic("read: index out of range")
+	var sum = (try read.get(0) otherwise panic("read: index out of range")).clone()
 	for j in 1 upto read.count() 'reads'
 		sum = mirAdd(fn, left: sum, right: read.get(j))
 	end 'reads'
@@ -470,7 +470,7 @@ function mirDoorBlock(mutates fn MirFunction, at MBlockID, read MRegList, words 
 		args = args or backend.regMaskOf(backend.x64InternalArg(w))
 	end 'words'
 	let callee = fn.addSymbol(mirDoubleSymbol, addend: 0)
-	fn.emit(newCall(X64Form.callRel32, a: noMReg, ref: MRef.symbol, aux: callee, argRegs: args))
+	fn.emit(newCall(X64Form.callRel32, a: MOperand.absent, ref: MRef.symbol, aux: callee, argRegs: args))
 	mirJump(fn, target: back, args: MRegList.create(0))
 end 'mirDoorBlock'
 
@@ -549,16 +549,11 @@ function mirTurned(symbol String, turns project.CountList) returns MirFunction
 	var first = 0 as Count
 	for size in turns 'turned'
 		for j in 0 upto size 'turn'
-			through.push(try head.accs.get(addCounts(first, b: table.successor(j) mod size)) otherwise panic("accs: index out of range"))
+			through.push((try head.accs.get(addCounts(first, b: table.successor(j) mod size)) otherwise panic("accs: index out of range")).clone())
 		end 'turn'
 		first = addCounts(first, b: size)
 	end 'turned'
-	mirJump(fn, target: header, args: through)
-	_ = fn.startBlock()
-	var total = mirConst(fn, value: 0)
-	for value in head.accs 'sum'
-		total = mirAdd(fn, left: total, right: value)
-	end 'sum'
+	let total = mirExitSum(fn, header: header, through: through, accs: head.accs)
 	mirReturnMasked(fn, value: total)
 	fn.endBlock()
 	return fn
@@ -663,7 +658,7 @@ function mirNested(symbol String) returns MirFunction
 	mirCmpImm(fn, value: j, imm: outerIterations)
 	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
 	let into = mirListFrom(MRegList from [mirConst(fn, value: 0)], rest: outerAcc, start: 0)
-	let innerHead = mirMixingLoop(fn, header: inner, body: body, exit: latch, args: into, adds: MRegList from [j])
+	let innerHead = mirMixingLoop(fn, header: inner, body: body, exit: latch, args: into, adds: MRegList from [j.clone()])
 	let nextW = mirAdd(fn, left: w, right: j)
 	let round = mirListFrom(mirArgs2(mirAddImm(fn, left: j, imm: 1), b: nextW), rest: innerHead.accs, start: 0)
 	mirJump(fn, target: outer, args: round)
@@ -757,7 +752,7 @@ function mirSiblings(symbol String) returns MirFunction
 	mirCmpImm(fn, value: j, imm: outerIterations)
 	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
 	let startA = mirCountedStart(fn, accs: siblingAccsA)
-	let loopA = mirMixingLoop(fn, header: headA, body: bodyA, exit: between, args: startA, adds: MRegList from [j])
+	let loopA = mirMixingLoop(fn, header: headA, body: bodyA, exit: between, args: startA, adds: MRegList from [j.clone()])
 	let sumA = mirSum(fn, first: loopA.counter, values: loopA.accs)
 	var later = MRegList.create(0)
 	for m in 0 upto siblingLater 'later'
@@ -885,7 +880,7 @@ function testSpillStraightLine(mutates p ast.Project)
 		x = wrapAdd(x, b: k as FullRangeInt)
 		expected = wrapAdd(expected, b: x)
 	end 'values'
-	var total = try xs.get(straightValues - 1) otherwise panic("xs: index out of range")
+	var total = (try xs.get(straightValues - 1) otherwise panic("xs: index out of range")).clone()
 	var k = (straightValues - 1) as Count
 	while k > 0 'sum'
 		k = k - 1
@@ -933,7 +928,7 @@ function testSpillEdgeConstants(mutates p ast.Project)
 	let xs = mirStairs(fn, first: first, count: edgeValues)
 	mirJump(fn, target: join, args: args)
 	_ = fn.startBlock()
-	var total = sum
+	var total = sum.clone()
 	for j in 0 upto edgeConstants 'params'
 		let param = fn.addParam(RegClass.gpr)
 		total = mirAdd(fn, left: total, right: param)
@@ -983,7 +978,7 @@ function spillFixedCase(mutates p ast.Project, label String, shifted bool)
 	let entry = addFunction(p, name: "main", errTy: ast.noType)
 	var fn = newTestMir(ast.funcLinkName(p, fid: entry), arch: ast.TargetArch.x64)
 	let live = mirIdleValues(fn, count: fixedLive)
-	var head = noMReg
+	var head as MReg
 	var added = divisionResult as FullRangeInt
 	if shifted 'shift'
 		let five = mirValue(fn, n: 5)
@@ -1078,13 +1073,13 @@ end 'SegmentStep'
 // block after it. It gives the header's registers.
 function mirSegmentLoop(mutates fn MirFunction, carry MReg, seg Count, blocks Count, accs Count, step SegmentStep) returns CountedEntry
 	let head = enterSegmentLoop(fn, carry: carry, seg: seg, blocks: blocks, accs: accs)
-	var doubled = noMReg
-	if step == SegmentStep.called then doubled = mirCallDouble(fn, value: head.counter)
+	var doubled = MOperand.absent
+	if step == SegmentStep.called then doubled = mirCallDouble(fn, value: head.counter).operand()
 	var back = MRegList from [mirAddImm(fn, left: head.counter, imm: 1)]
 	for j in 0 upto accs 'update'
 		let added = match step 'step'
 			halved gives mirSar(fn, src: try head.accs.get(nextAcc(j, accs: accs)) otherwise panic("acc: index out of range"))
-			called gives doubled
+			called gives doubled.required()
 		end 'step'
 		back.push(mirAdd(fn, left: try head.accs.get(j) otherwise panic("acc: index out of range"), right: added))
 	end 'update'
@@ -1102,20 +1097,20 @@ function mirScale(segments Count, straight Count) returns MirFunction
 		let cold = segmentBlock(seg, blocks: scaleBlocks, offset: scaleCold)
 		let join = segmentBlock(seg, blocks: scaleBlocks, offset: scaleJoin)
 		let head = mirSegmentLoop(fn, carry: carry, seg: seg, blocks: scaleBlocks, accs: scaleAccs, step: SegmentStep.halved)
-		var sum = try head.accs.get(0) otherwise panic("acc: index out of range")
+		var sum = (try head.accs.get(0) otherwise panic("acc: index out of range")).clone()
 		for j in 1 upto scaleAccs 'sum'
 			sum = mirAdd(fn, left: sum, right: try head.accs.get(j) otherwise panic("acc: index out of range"))
 		end 'sum'
 		let xs = mirStairs(fn, first: sum, count: straight)
 		let last = table.predecessor(straight)
-		var total = try xs.get(last) otherwise panic("xs: index out of range")
+		var total = (try xs.get(last) otherwise panic("xs: index out of range")).clone()
 		var k = last as Count
 		while k > 0 'fold'
 			k = k - 1
 			total = mirAdd(fn, left: total, right: try xs.get(k) otherwise panic("xs: index out of range"))
 		end 'fold'
 		mirBranchOnZero(fn, value: total, cond: MCond.equal, target: cold)
-		mirJump(fn, target: join, args: MRegList from [total])
+		mirJump(fn, target: join, args: MRegList from [total.clone()])
 		_ = fn.startBlock()
 		fn.blockAt(cold as Count).likelihood = Likelihood.cold
 		let called = MRegList from [mirCallDouble(fn, value: total)]
@@ -1391,7 +1386,7 @@ let reloadedIdle = 14
 // mirReloaded enters an outer loop at block first, which adds reads and what an inner loop makes to the sum it carries. The
 // inner loop holds reads idle, and values of the outer one. It gives the sum in the block after both.
 function mirReloaded(mutates fn MirFunction, first Count, sum MReg, reads MRegList) returns MReg
-	let outer = mirCountedFrom(fn, header: reloadedBlock(first, offset: 0), body: reloadedBlock(first, offset: 1), exit: reloadedBlock(first, offset: 5), accs: MRegList from [sum])
+	let outer = mirCountedFrom(fn, header: reloadedBlock(first, offset: 0), body: reloadedBlock(first, offset: 1), exit: reloadedBlock(first, offset: 5), accs: MRegList from [sum.clone()])
 	let step = mirAddImm(fn, left: outer.counter, imm: 1)
 	let idle = mirStairs(fn, first: step, count: reloadedIdle)
 	let starts = mirCountedStart(fn, accs: reloadedAccs)
@@ -1401,7 +1396,7 @@ function mirReloaded(mutates fn MirFunction, first Count, sum MReg, reads MRegLi
 	let held = mirSum(fn, first: made, values: idle)
 	let total = mirSum(fn, first: held, values: reads)
 	mirStepBack(fn, header: reloadedBlock(first, offset: 0), counter: outer.counter, carried: MRegList from [total])
-	return carried
+	return carried.clone()
 end 'mirReloaded'
 
 function reloadedBlock(first Count, offset Count) returns MBlockID
@@ -1614,7 +1609,7 @@ test 'a sweep holds no register for a value that a split has taken past its bloc
 	let arm = 2 as MBlockID
 	let join = 3 as MBlockID
 	mirSplitOnImm(fn, value: flag, imm: 0, cond: MCond.equal, target: other, other: arm)
-	mirJump(fn, target: join, args: MRegList from [briefly])
+	mirJump(fn, target: join, args: MRegList from [briefly.clone()])
 	_ = fn.startBlock()
 	var constants = MRegList.create(0)
 	for j in 0 upto pastConstants 'constants'
@@ -1671,7 +1666,7 @@ test 'a loop keeps in registers what its usual path reads next, though its seldo
 	let entered = CountedEntry.enter(fn, target: seldomHeader as MBlockID, args: starts)
 	let bit = mirColdBit(fn, counter: entered.counter)
 	mirSplitOnImm(fn, value: bit, imm: 0, cond: MCond.notEqual, target: seldomChooses as MBlockID, other: usualDivides as MBlockID)
-	let later = mirDef(fn, form: chooseAndRegImm(laterBit), b: entered.counter, c: noMReg, imm: laterBit as FullRangeInt)
+	let later = mirDef(fn, form: chooseAndRegImm(laterBit), b: entered.counter.operand(), c: MOperand.absent, imm: laterBit as FullRangeInt)
 	mirSplitOnImm(fn, value: later, imm: 0, cond: MCond.notEqual, target: usualDivides as MBlockID, other: seldomDivides as MBlockID)
 	fn.blockAt(seldomChooses).likelihood = Likelihood.seldom
 	fn.blockAt(seldomDivides).likelihood = Likelihood.seldom
@@ -1683,8 +1678,8 @@ test 'a loop keeps in registers what its usual path reads next, though its seldo
 		carried.push(mirAdd(fn, left: acc, right: quotient))
 	end 'update'
 	let step = mirAddImm(fn, left: entered.counter, imm: 1)
-	mirOp(fn, form: X64Form.cmpRegReg, a: step, b: bound, c: noMReg, imm: 0)
-	mirSplit(fn, cond: MCond.less, target: seldomHeader as MBlockID, args: mirListFrom(MRegList from [step], rest: carried, start: 0), other: seldomExit as MBlockID)
+	mirOp(fn, form: X64Form.cmpRegReg, a: step.operand(), b: bound.operand(), c: MOperand.absent, imm: 0)
+	mirSplit(fn, cond: MCond.less, target: seldomHeader as MBlockID, args: mirListFrom(MRegList from [step.clone()], rest: carried, start: 0), other: seldomExit as MBlockID)
 	let total = mirSum(fn, first: step, values: carried)
 	mirReturnMasked(fn, value: total)
 	fn.endBlock()
@@ -1757,8 +1752,8 @@ end 'StackedShape'
 
 // mirConvert writes into dst the value converted by the form of fn's target.
 function mirConvert(mutates fn MirFunction, dst MReg, value MReg, x64 X64Form, arm64 Arm64Form) returns MReg
-	fn.emit(newMachine(mirForm(fn.arch, x64: x64, arm64: arm64), a: dst, b: value, c: noMReg, aux: 0, imm: 0))
-	return dst
+	fn.emit(newMachine(mirForm(fn.arch, x64: x64, arm64: arm64), a: dst.operand(), b: value.operand(), c: MOperand.absent, aux: 0, imm: 0))
+	return dst.clone()
 end 'mirConvert'
 
 // mirFloatOf is a word converted to a float, mirWordOf the word of a float.
@@ -1798,18 +1793,18 @@ function mirStackedCall(mutates fn MirFunction, symbol String, args MRegList, fl
 		i = i - 1
 		let place = table.itemAt(places, at: i)
 		if not isStackPlace(fn.arch, place: place) then continue 'stack'
-		var v = table.itemAt(args, at: i)
+		var v = table.itemAt(args, at: i).clone()
 		stacked = table.successor(stacked)
 		if fn.arch == ast.TargetArch.arm64 'arm64'
 			let form = Arm64Form.strDOff if floats else Arm64Form.str64Off
-			fn.emit(newArm64Target(form, a: v, b: arm64PhysReg(target.Arm64Register.sp), c: noMReg, aux: mirStackDisp(fn.arch, place: place), imm: 0))
+			fn.emit(newArm64Target(form, a: v.operand(), b: arm64PhysReg(target.Arm64Register.sp).operand(), c: MOperand.absent, aux: mirStackDisp(fn.arch, place: place), imm: 0))
 			continue 'stack'
 		end 'arm64'
-		if floats then v = mirDef(fn, form: X64Form.movqRegXmm, b: v, c: noMReg, imm: 0)
+		if floats then v = mirDef(fn, form: X64Form.movqRegXmm, b: v.operand(), c: MOperand.absent, imm: 0)
 		if pushes 'push'
-			mirOp(fn, form: X64Form.pushReg, a: v, b: noMReg, c: noMReg, imm: 0)
+			mirOp(fn, form: X64Form.pushReg, a: v.operand(), b: MOperand.absent, c: MOperand.absent, imm: 0)
 		end 'push' else 'store'
-			fn.emit(newX64Target(X64Form.storeBaseDispReg, a: x64PhysReg(rsp), b: v, c: noMReg, aux: mirStackDisp(fn.arch, place: place), imm: 0))
+			fn.emit(newX64Target(X64Form.storeBaseDispReg, a: x64PhysReg(rsp).operand(), b: v.operand(), c: MOperand.absent, aux: mirStackDisp(fn.arch, place: place), imm: 0))
 		end 'store'
 	end 'stack'
 	let bytes = try stacked * wordBytes otherwise panic("a test argument past memory")
@@ -1828,7 +1823,7 @@ function mirStackedCall(mutates fn MirFunction, symbol String, args MRegList, fl
 	if pushes and bytes > 0 'pop'
 		let sp = x64PhysReg(rsp)
 		let taken = imm32Of(bytes)
-		mirOp(fn, form: chooseAddRegImm(taken), a: sp, b: sp, c: noMReg, imm: taken as FullRangeInt)
+		mirOp(fn, form: chooseAddRegImm(taken), a: sp.operand(), b: sp.operand(), c: MOperand.absent, imm: taken as FullRangeInt)
 	end 'pop'
 	return result
 end 'mirStackedCall'
@@ -1851,17 +1846,17 @@ function mirStackedCallee(count Count, floats bool) returns MirFunction
 	var next = 0 as Count
 	for k in 0 upto count 'args'
 		let place = table.itemAt(places, at: k)
-		var word = noMReg
+		var word as MReg
 		if isStackPlace(fn.arch, place: place) 'stack'
 			word = mirGpr(fn)
-			fn.emit(newX64Target(X64Form.loadRegBaseDisp, a: word, b: x64PhysReg(target.X64Register.rbp), c: noMReg, aux: paramDisp(place), imm: 0))
+			fn.emit(newX64Target(X64Form.loadRegBaseDisp, a: word.operand(), b: x64PhysReg(target.X64Register.rbp).operand(), c: MOperand.absent, aux: paramDisp(place), imm: 0))
 			if floats 'float'
 				let x = mirXmm(fn)
-				mirOp(fn, form: X64Form.movqXmmReg, a: x, b: word, c: noMReg, imm: 0)
+				mirOp(fn, form: X64Form.movqXmmReg, a: x.operand(), b: word.operand(), c: MOperand.absent, imm: 0)
 				word = mirWordOf(fn, value: x)
 			end 'float'
 		end 'stack' else 'register'
-			word = table.itemAt(inRegisters, at: next)
+			word = table.itemAt(inRegisters, at: next).clone()
 			next = table.successor(next)
 			if floats then word = mirWordOf(fn, value: word)
 		end 'register'
@@ -1884,11 +1879,11 @@ function mirStackedLoop(symbol String, arch ast.TargetArch, shape StackedShape, 
 		let word = mirAddImm(fn, left: head.counter, imm: try (j + 1) as Imm32 otherwise panic("a step past 32 bits"))
 		values.push(mirFloatOf(fn, value: word) if shape.floats else word)
 	end 'values'
-	var total = sum
+	var total = sum.clone()
 	if shape.readBefore then total = mirSum(fn, first: total, values: values)
 	var args = MRegList.create(0)
 	for k in 0 upto shape.args.count() 'args'
-		args.push(table.itemAt(values, at: table.itemAt(shape.args, at: k)))
+		args.push(table.itemAt(values, at: table.itemAt(shape.args, at: k)).clone())
 	end 'args'
 	let result = mirStackedCall(fn, symbol: mirStackedSymbol, args: args, floats: shape.floats, stores: shape.stores)
 	total = mirAdd(fn, left: total, right: result)
@@ -2009,7 +2004,7 @@ function expectSlotCode(label String, fn MirFunction, value MReg, stores Count, 
 	var stored = 0 as Count
 	var slots = project.CountList.create(0)
 	for k in 0 upto fn.instrs.count() 'spills'
-		if fn.instrAt(k).kind == MKind.spill and fn.instrAt(k).a == value 'spill'
+		if fn.instrAt(k).kind == MKind.spill and fn.instrAt(k).a.required().number() == value.number() 'spill'
 			stored = table.successor(stored)
 			slots.push(spillSlotOf(fn.instrAt(k)) as Count)
 		end 'spill'
@@ -2108,7 +2103,7 @@ function mirCarriedLoop(otherArm bool) returns MirFunction
 	let added = mirFloatOf(fn, value: result)
 	var carried = MRegList.create(0)
 	for acc in accs 'update'
-		carried.push(mirXmmDef(fn, form: X64Form.addsdRegReg, b: acc, c: added))
+		carried.push(mirXmmDef(fn, form: X64Form.addsdRegReg, b: acc.operand(), c: added.operand()))
 	end 'update'
 	mirStepBack(fn, header: 1, counter: counter, carried: carried)
 	var total = mirConst(fn, value: 0)
@@ -2169,14 +2164,14 @@ function mirArmsLoop(symbol String, callFirst bool) returns MirFunction
 	let bit = mirColdBit(fn, counter: head.counter)
 	mirSplitOnImm(fn, value: bit, imm: 0, cond: MCond.equal, target: second, other: first)
 	for arm in 0 upto 2 'arms'
-		var result = noMReg
+		var result as MReg
 		if (arm == 0) == callFirst 'call'
 			var args = MRegList.create(0)
 			for j in 0 upto armRegisters 'registers'
 				args.push(mirAddImm(fn, left: head.counter, imm: (armRegisterBase + j) as Imm32))
 			end 'registers'
 			for value in values 'passed'
-				args.push(value)
+				args.push(value.clone())
 			end 'passed'
 			result = mirStackedCall(fn, symbol: mirStackedSymbol, args: args, floats: false, stores: false)
 		end 'call' else 'read'
@@ -2381,7 +2376,7 @@ function mirAppendPassingLoop(mutates fn MirFunction)
 	mirInnerLoop(fn, from: passingAccs - passingWidth)
 	let step = mirAddImm(fn, left: outer.counter, imm: 1)
 	mirSplitOnImm(fn, value: step, imm: spillIterations, cond: MCond.greaterEqual, target: blockIdOf(addCounts(header, b: 8)), other: blockIdOf(addCounts(header, b: 7)))
-	var passed = MRegList from [step]
+	var passed = MRegList from [step.clone()]
 	for j in 0 upto passingAccs 'loaded'
 		let loaded = mirSlotValue(fn, j: j)
 		let copied = mirGpr(fn)
@@ -2493,9 +2488,9 @@ function mirRoundLoop(symbol String, shape RoundShape) returns MirFunction
 	let carry = table.itemAt(head.accs, at: 0)
 	let accs = mirListFrom(MRegList.create(0), rest: head.accs, start: 1)
 	mirSplitOnReg(fn, value: i, bound: bound, cond: MCond.greaterEqual, target: exit, other: body)
-	var seed = i
+	var seed = i.clone()
 	if shape.readsFirst then seed = mirSum(fn, first: carry, values: accs)
-	var added = carry
+	var added = carry.clone()
 	if shape.calls and shape.callsFirst then added = mirCallDouble(fn, value: seed)
 	var next = MRegList from [mirAddImm(fn, left: i, imm: 1)]
 	var sums = MRegList.create(0)
@@ -2622,7 +2617,7 @@ function mirPassedPieces(symbol String) returns MirFunction
 	var first = mirStairs(fn, first: above, count: x64Pool)
 	let lowest = try first.pop() otherwise panic("a sum starts from a value")
 	let sum = mirSum(fn, first: lowest, values: first)
-	let p = table.itemAt(mirEnter(fn, target: second, args: MRegList from [q]), at: 0)
+	let p = table.itemAt(mirEnter(fn, target: second, args: MRegList from [q.clone()]), at: 0).clone()
 	let past = mirAddImm(fn, left: sum, imm: 1)
 	let others = mirStairs(fn, first: past, count: x64Pool)
 	let total = mirSum(fn, first: p, values: others)
@@ -2714,12 +2709,12 @@ function bracketedAccess(held Count, fixed Count) returns MirFunction
 	let i = head.counter
 	let total = try head.accs.get(0) otherwise panic("no total")
 	mirSplitOnReg(fn, value: i, bound: bound, cond: MCond.greaterEqual, target: exit, other: 2 as MBlockID)
-	var sum = total
+	var sum = total.clone()
 	for v in values 'each'
 		sum = mirAdd(fn, left: sum, right: v)
 	end 'each'
-	let address = mirDef(fn, form: X64Form.leaRegBaseIndex8Disp, b: base, c: index, imm: 0)
-	let word = mirDef(fn, form: X64Form.loadRegBaseDisp, b: address, c: noMReg, imm: 0)
+	let address = mirDef(fn, form: X64Form.leaRegBaseIndex8Disp, b: base.operand(), c: index.operand(), imm: 0)
+	let word = mirDef(fn, form: X64Form.loadRegBaseDisp, b: address.operand(), c: MOperand.absent, imm: 0)
 	sum = mirAdd(fn, left: sum, right: word)
 	mirBranchOnZero(fn, value: word, cond: MCond.notEqual, target: cold)
 	mirJump(fn, target: rejoin, args: MRegList.create(0))
@@ -2731,13 +2726,13 @@ function bracketedAccess(held Count, fixed Count) returns MirFunction
 		mirCopyIn(fn, dst: x64InternalArg(j), src: i)
 	end 'fixed'
 	let junk = [mirAddImm(fn, left: i, imm: 1), mirAddImm(fn, left: i, imm: 2), mirAddImm(fn, left: i, imm: 3)]
-	var more = mirDef(fn, form: X64Form.loadRegBaseDisp, b: address, c: noMReg, imm: 0)
+	var more = mirDef(fn, form: X64Form.loadRegBaseDisp, b: address.operand(), c: MOperand.absent, imm: 0)
 	for j in junk 'junk'
 		more = mirAdd(fn, left: more, right: j)
 	end 'junk'
 	mirCopyIn(fn, dst: x64InternalArg(1), src: more)
 	let callee = fn.addSymbol(mirDoubleSymbol, addend: 0)
-	fn.emit(newCall(X64Form.callRel32, a: noMReg, ref: MRef.symbol, aux: callee, argRegs: regMaskOf(x64InternalArg(0)) or regMaskOf(x64InternalArg(1))))
+	fn.emit(newCall(X64Form.callRel32, a: MOperand.absent, ref: MRef.symbol, aux: callee, argRegs: regMaskOf(x64InternalArg(0)) or regMaskOf(x64InternalArg(1))))
 	mirJump(fn, target: rejoin, args: MRegList.create(0))
 	_ = fn.startBlock()
 	let step = mirAddImm(fn, left: i, imm: 1)

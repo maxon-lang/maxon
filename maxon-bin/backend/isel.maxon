@@ -73,7 +73,7 @@ union BoxInput
 	function subject() returns MReg
 		return match self 'read'
 			unused gives panic("backend: a call needs a box value it did not load")
-			loaded(held) gives held
+			loaded(held) gives held.clone()
 		end 'read'
 	end 'subject'
 end 'BoxInput'
@@ -87,14 +87,13 @@ export type Selector
 	var anchors as MirPlaces
 	// defs is the instruction that defines each register of the function being selected.
 	var defs as DefAtList
-	// second is the virtual register of the second word of each String register of the function being selected, its word,
-	// and noMReg for every other register: a String is two words, and the IR register's own is its first.
-	var second as MRegList
+	// A String's first word uses the IR register's own virtual register.
+	var second as MOperandList
 	// selectMask is the mask that a select of the function being selected made last.
 	var selectMask as SelectMask
 	// passesOn is what every way out of an entry written in place that grows an array passes last to the block after it: the
-	// array, where an own before the call gives it (ownedBefore) and more than the call reads it, and noMReg elsewhere.
-	var passesOn as MReg
+	// array, where an own before the call gives it (ownedBefore) and more than the call reads it.
+	var passesOn as MOperand
 	// stringPlaces are the types the function drops in a place that are held as a String's two words (ast.heldAsString), of
 	// which a drop of the place reads both.
 	var stringPlaces as project.CountList
@@ -104,10 +103,9 @@ export type Selector
 	var callArgs as MRegList
 	var callFloats as Array with bool
 	var places as project.CountList
-	// params are the registers the function's parameters were copied to out of the argument registers, noMReg for one
-	// passed on the stack, and paramPlaces where the convention passes each; paramFloats are which of them are floats, in
-	// the order the convention passes them.
-	var params as MRegList
+	// A parameter word left on the stack has no entry register. paramPlaces records where the convention passes
+	// each word, and paramFloats its class in the convention's order.
+	var params as MOperandList
 	var paramPlaces as project.CountList
 	var paramFloats as Array with bool
 	// params and paramPlaces are by word, a String parameter's two in a row: paramWordAt is the first word of each
@@ -199,7 +197,7 @@ export type Selector
 	var sanitized as bool
 
 	static function new(verifies bool, target ast.Target) returns Selector
-		return Selector{selectMask: SelectMask.none, passesOn: noMReg, u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), ownWords: ir.WordPlan.new(), calleeWords: WordPlans.new(), passedWords: ir.WordPlan.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: NamedTables.new(), due: ir.WitnessTableList.create(0), thunks: ThunkSet.new(), dueThunks: DueThunks.create(0), asyncArguments: CoroutineLayouts.new(), datums: NamedDatums.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, pairs: BlockPairs.new(), dead: DeadCode.new(), homes: FrameHomes.new(), takeNotes: TakeNotes.new(), addressWalk: AddressWalk.new(), layout: BlockLayout.new(target.system), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), statements: StatementPlaces.new(), harvestInstrs: 0, sharedWords: WordSharing.new(), dueHere: project.CountList.create(0), spareInstrs: MInstrList.create(0), placement: CodePlacement.outsideRuntime(), zeroing: SlotZeroing.new(), slotPlaces: FrameSlots.new(), sanitized: false, latePlaces: Array.create(0)}
+		return Selector{selectMask: SelectMask.none, passesOn: MOperand.absent, u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MOperandList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MOperandList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), ownWords: ir.WordPlan.new(), calleeWords: WordPlans.new(), passedWords: ir.WordPlan.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: NamedTables.new(), due: ir.WitnessTableList.create(0), thunks: ThunkSet.new(), dueThunks: DueThunks.create(0), asyncArguments: CoroutineLayouts.new(), datums: NamedDatums.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, pairs: BlockPairs.new(), dead: DeadCode.new(), homes: FrameHomes.new(), takeNotes: TakeNotes.new(), addressWalk: AddressWalk.new(), layout: BlockLayout.new(target.system), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), statements: StatementPlaces.new(), harvestInstrs: 0, sharedWords: WordSharing.new(), dueHere: project.CountList.create(0), spareInstrs: MInstrList.create(0), placement: CodePlacement.outsideRuntime(), zeroing: SlotZeroing.new(), slotPlaces: FrameSlots.new(), sanitized: false, latePlaces: Array.create(0)}
 	end 'new'
 
 	function collectsLocals(f ir.IrFunction) returns bool
@@ -396,6 +394,12 @@ export type Selector
 		return mir.newVReg(class)
 	end 'newTempOf'
 
+	function defineTemp(mutates self, form FormID, class RegClass, b MOperand, c MOperand, aux Imm32 = 0, imm FullRangeInt = 0) returns MReg
+		let dst = self.newTempOf(class)
+		mir.emit(newMachine(form, a: dst.operand(), b: b, c: c, aux: aux, imm: imm))
+		return dst
+	end 'defineTemp'
+
 	// avx2 is whether the function being selected is at level avx2, whose rules may pick BMI2's instructions.
 	function avx2() returns bool
 		return level == ast.CpuLevel.avx2
@@ -455,8 +459,8 @@ export type Selector
 		for i in 0 upto count 'args'
 			let r = f.argAt(try start + i otherwise panic("backend: an argument past the pool"))
 			args.push(vregOf(r))
-			let word = try second.get(ir.regIndex(r)) otherwise panic("second: index out of range")
-			if word != noMReg then args.push(word)
+			let word = try self.secondWord(r) otherwise continue 'args'
+			args.push(word)
 		end 'args'
 		let edge = mir.addEdge(blockOf(target), args: args)
 		if f.keepsSpans then anchors.edgeMade(mir, target: target, start: start, count: count, edge: edge)
@@ -526,7 +530,7 @@ export type Selector
 
 	// addArg adds an argument to the call being selected, a float or a word.
 	function addArg(mutates self, v MReg, float bool)
-		callArgs.push(v)
+		callArgs.push(v.clone())
 		callFloats.push(float)
 	end 'addArg'
 
@@ -541,15 +545,17 @@ export type Selector
 	// addValue adds an IR register to the call being selected: a float, a word, or the two words of a String, in order.
 	function addValue(mutates self, r ir.Reg, float bool)
 		self.addArg(vregOf(r), float: float)
-		let word = try second.get(ir.regIndex(r)) otherwise panic("second: index out of range")
-		if word != noMReg then self.addArg(word, float: false)
+		let word = try self.secondWord(r) otherwise return
+		self.addArg(word, float: false)
 	end 'addValue'
+
+	function secondWord(r ir.Reg) returns MReg throws Miss
+		return try table.itemAt(second, at: ir.regIndex(r)).read()
+	end 'secondWord'
 
 	// secondOf is the second word of the String in the IR register r.
 	function secondOf(r ir.Reg) returns MReg
-		let word = try second.get(ir.regIndex(r)) otherwise panic("second: index out of range")
-		if word == noMReg then panic("backend: in {fnSymbol}, the second word of register {r}, which holds no String")
-		return word
+		return try self.secondWord(r) otherwise panic("backend: in {fnSymbol}, the second word of register {r}, which holds no String")
 	end 'secondOf'
 
 	// pairStrings gives each String register of f the virtual register of its second word, after those of every register.
@@ -557,9 +563,9 @@ export type Selector
 		second.clear()
 		for r in 0 upto f.regs.count() 'regs'
 			if f.regAt(r) == ir.IrKind.kindString 'string'
-				second.push(mir.newVReg(RegClass.gpr))
+				second.push(mir.newVReg(RegClass.gpr).operand())
 			end 'string' else 'other'
-				second.push(noMReg)
+				second.push(MOperand.absent)
 			end 'other'
 		end 'regs'
 	end 'pairStrings'
@@ -577,8 +583,8 @@ export type Selector
 	function takeResult(mutates self, ins ir.Instr, float bool)
 		if let dst = try ir.instrDef(ins) 'kept'
 			self.copy(vregOf(dst), src: physOfNumber(internalResult(arch, float: float)))
-			let word = try second.get(ir.regIndex(dst)) otherwise panic("second: index out of range")
-			if word != noMReg then self.copy(word, src: physOfNumber(internalSecondResultOf(arch)))
+			let word = try self.secondWord(dst) otherwise return
+			self.copy(word, src: physOfNumber(internalSecondResultOf(arch)))
 		end 'kept'
 	end 'takeResult'
 
@@ -724,7 +730,7 @@ export type Selector
 	function dropString(mutates self, f ir.IrFunction, ty ast.TypeID, bytes MReg, word MReg)
 		let done = mir.addBlock()
 		self.skipUnlessStringNeeds(RoutineKind.dropRoutine, word: word, block: done)
-		self.callRoutine(f, kind: RoutineKind.dropRoutine, ty: ty, value: PassedValue.words(bytes, word: word))
+		self.callRoutine(f, kind: RoutineKind.dropRoutine, ty: ty, value: PassedValue.words(bytes.clone(), word: word.clone()))
 		self.jumpBare(done)
 		mir.writeBlock(done)
 	end 'dropString'
@@ -747,15 +753,15 @@ export type Selector
 	// jumpWith jumps to a block that takes one parameter, passing it value.
 	function jumpWith(mutates self, block MBlockID, value MReg)
 		args.clear()
-		args.push(value)
+		args.push(value.clone())
 		self.jumpTo(block)
 	end 'jumpWith'
 
 	// jumpWithString jumps to a block that takes a String, passing its two words.
 	function jumpWithString(mutates self, block MBlockID, bytes MReg, word MReg)
 		args.clear()
-		args.push(bytes)
-		args.push(word)
+		args.push(bytes.clone())
+		args.push(word.clone())
 		self.jumpTo(block)
 	end 'jumpWithString'
 
@@ -768,17 +774,12 @@ export type Selector
 	end 'jumpWithReturned'
 
 	// reach jumps to a block where paths meet, passing value when the block takes it.
-	function reach(mutates self, block MBlockID, value MReg, keeps bool)
+	function reach(mutates self, block MBlockID, value MOperand = MOperand.absent)
 		args.clear()
-		if keeps then args.push(value)
-		if passesOn != noMReg then args.push(passesOn)
+		if value.present() then args.push(value.required())
+		if passesOn.present() then args.push(passesOn.required())
 		self.jumpTo(block)
 	end 'reach'
-
-	// grew is reach of an entry written in place that gives nothing.
-	function grew(mutates self, block MBlockID)
-		self.reach(block, value: noMReg, keeps: false)
-	end 'grew'
 
 	function jumpBare(mutates self, block MBlockID)
 		args.clear()
@@ -795,8 +796,8 @@ export type Selector
 	// addParamOf adds an IR register to the parameters of the block being written: its word, or a String's two.
 	function addParamOf(mutates self, r ir.Reg)
 		mir.addBlockParam(vregOf(r))
-		let word = try second.get(ir.regIndex(r)) otherwise panic("second: index out of range")
-		if word != noMReg then mir.addBlockParam(word)
+		let word = try self.secondWord(r) otherwise return
+		mir.addBlockParam(word)
 	end 'addParamOf'
 
 	// inBounds goes to slow unless the index is below the length the box holds at lengthOffset. The comparison is
@@ -871,7 +872,7 @@ export type Selector
 	// is then read by no own, and where nothing else reads it the dead code removal leaves it out, so that a loop that
 	// pushes computes none.
 	function storeOwnedAt(mutates self, f ir.IrFunction, ins ir.Instr, made MReg)
-		var stored = made
+		var stored = made.clone()
 		if ir.ownAtHasKey(ins) then stored = self.offset(made, disp: imm32Of(try ir.ownAtKey(ins) otherwise panic("backend: an OwnAt that has a key names none")))
 		let base = ir.ownAtBase(ins)
 		if self.definedBy(f, r: base, op: ir.Opcode.opSlotAddr) 'frame'
@@ -909,7 +910,7 @@ export type Selector
 				word(value) then self.storeImm(box, disp: disp, value: try value as Imm32 otherwise panic("backend: a word stored in a box past 2 GiB"))
 				codeAddress(symbol) then self.store(box, disp: disp, src: self.address(symbol.clone()))
 				value(place) then self.storeValue(box, disp: disp, r: try values.get(place) otherwise panic("backend: a store of a value that the box is not made from"), f: f)
-				lowBytes(place, width) then self.storeNarrow(vregOf(try values.get(place) otherwise panic("backend: a store of a value that the box is not made from")), address: NarrowAddress.offset(box, disp: disp as FullRangeInt), width: width)
+				lowBytes(place, width) then self.storeNarrow(vregOf(try values.get(place) otherwise panic("backend: a store of a value that the box is not made from")), address: NarrowAddress.offset(box.clone(), disp: disp as FullRangeInt), width: width)
 			end 'field'
 		end 'stores'
 	end 'fillBox'
@@ -943,9 +944,10 @@ export type Selector
 		for k in 0 upto callArgs.count() 'registers'
 			let place = try places.get(k) otherwise panic("places: index out of range")
 			if not isStackPlace(arch, place: place) 'register'
-				let v = try callArgs.get(k) otherwise panic("callArgs: index out of range")
-				self.copy(placeRegister(place), src: v)
-				argRegs = argRegs or regBit(physicalNumber(placeRegister(place)))
+				let v = table.itemAt(callArgs, at: k).clone()
+				let dst = physOfCount(place)
+				self.copy(dst, src: v)
+				argRegs = argRegs or regBit(physicalNumber(dst))
 			end 'register'
 		end 'registers'
 		return argRegs
@@ -1058,7 +1060,7 @@ export type Selector
 
 	// zeroBytes writes zeros over the bytes bytes at base plus start, which is a multiple of a word, and over none past them.
 	function zeroBytes(mutates self, base MReg, start Imm32, bytes Count)
-		var zero = noMReg
+		var zero = MOperand.absent
 		var at = 0 as Count
 		while at < bytes 'pieces'
 			let piece = ir.pieceAt(at, past: bytes)
@@ -1068,8 +1070,8 @@ export type Selector
 				self.storeImm(base, disp: disp, value: 0)
 				continue 'pieces'
 			end 'word'
-			if zero == noMReg then zero = self.constant(0)
-			self.storeNarrow(zero, address: NarrowAddress.offset(base, disp: disp as FullRangeInt), width: ir.rawWidthOfBytes(piece))
+			if not zero.present() then zero = self.constant(0).operand()
+			self.storeNarrow(zero.required(), address: NarrowAddress.offset(base.clone(), disp: disp as FullRangeInt), width: ir.rawWidthOfBytes(piece))
 		end 'pieces'
 	end 'zeroBytes'
 
@@ -1115,8 +1117,8 @@ export type Selector
 	// storeWidth stores the low bytes of src that width holds at the address base.
 	function storeWidth(mutates self, base MReg, src MReg, width ir.RawWidth)
 		match arch 'arch'
-			x64 then self.target(x64StoreOfWidth(width), a: base, b: src, c: noMReg, aux: 0, imm: 0)
-			arm64 then self.arm64Instr(arm64StoreOfWidth(width), a: src, b: base, c: noMReg, aux: 0, imm: 0)
+			x64 then self.target2(x64StoreOfWidth(width), a: base, b: src, aux: 0, imm: 0)
+			arm64 then self.arm64Instr2(arm64StoreOfWidth(width), a: src, b: base, aux: 0, imm: 0)
 			wasm32 then panic("backend: wasm32 has no storeWidth")
 		end 'arch'
 	end 'storeWidth'
@@ -1313,7 +1315,7 @@ export type Selector
 		paramPlaces.clear()
 		for w in 0 upto wordPositions.count() 'params'
 			paramPlaces.push(try places.get(wordPositions.get(w)) otherwise panic("places: index out of range"))
-			params.push(noMReg)
+			params.push(MOperand.absent)
 		end 'params'
 	end 'placeParams'
 
@@ -1322,9 +1324,10 @@ export type Selector
 		for w in 0 upto wordPositions.count() 'params'
 			let place = self.paramPlaceAt(w)
 			if isStackPlace(arch, place: place) then continue 'params'
-			let v = self.newTempOf(classOfNumber(arch, number: physicalNumber(placeRegister(place))))
-			self.copy(v, src: placeRegister(place))
-			try params.set(w, value: v) otherwise panic("params: index out of range")
+			let src = physOfCount(place)
+			let v = self.newTempOf(classOfNumber(arch, number: physicalNumber(src)))
+			self.copy(v, src: src)
+			try params.set(w, value: v.operand()) otherwise panic("params: index out of range")
 		end 'params'
 	end 'takeRegisterParams'
 
@@ -1332,10 +1335,16 @@ export type Selector
 		return table.itemAt(paramPlaces, at: at)
 	end 'paramPlaceAt'
 
-	function paramAt(at Count) returns borrowed MReg
-		return table.itemAt(params, at: at)
+	function paramAt(at Count) returns MReg throws Miss
+		return try table.itemAt(params, at: at).read()
 	end 'paramAt'
 end 'Selector'
+
+extension MReg
+	function keptWhen(keeps bool) returns MOperand
+		return self.operand() if keeps else MOperand.absent
+	end 'keptWhen'
+end 'MReg'
 
 // definitionsOf is the instruction that defines each register of f, noDefAt for a register that none does (a parameter).
 export function definitionsOf(f ir.IrFunction) returns DefAtList
@@ -1530,7 +1539,7 @@ function emitKernelCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, nu
 	let numberReg = syscallNumber(sel.arch, system: sel.system)
 	sel.copy(physOfCount(numberReg as Count), src: number)
 	let reads = wordArgRegs(sel.arch, kind: ConventionKind.syscall, system: sel.system, count: words) or regBit(numberReg)
-	sel.emit(newMachineCall(kernelCallForm(sel.arch), a: noMReg, ref: MRef.none, aux: 0, argRegs: reads))
+	sel.emit(newMachineCall(kernelCallForm(sel.arch), a: MOperand.absent, ref: MRef.none, aux: 0, argRegs: reads))
 	let result = physOfCount(conventionResult(sel.arch, kind: ConventionKind.syscall, system: sel.system) as Count)
 	sel.takeFrom(ins, src: result)
 end 'emitKernelCall'
@@ -1563,7 +1572,7 @@ function emitShift(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.mir.writeBlock(big)
 	if left and ir.binHasFail(ins) 'lost'
 		match sel.arch 'arch'
-			x64 then sel.target(X64Form.testRegReg, a: x, b: x, c: noMReg, aux: 0, imm: 0)
+			x64 then sel.target2(X64Form.testRegReg, a: x, b: x, aux: 0, imm: 0)
 			arm64 then sel.arm64CompareWith(x, value: 0)
 			wasm32 then panic("backend: wasm32 has no emitShift")
 		end 'arch'
@@ -1571,8 +1580,8 @@ function emitShift(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	end 'lost'
 	if not left and not ir.binUnsigned(ins) 'sign'
 		let sign = match sel.arch 'arch'
-			x64 gives sel.define(X64Form.sarRegImm8, b: x, c: noMReg, aux: 0, imm: signBitShift)
-			arm64 gives sel.arm64Define(Arm64Form.sbfmRegReg, b: x, c: noMReg, aux: arm64SignShift, imm: arm64SignShift)
+			x64 gives sel.define1(X64Form.sarRegImm8, b: x, aux: 0, imm: signBitShift)
+			arm64 gives sel.arm64Define1(Arm64Form.sbfmRegReg, b: x, aux: arm64SignShift, imm: arm64SignShift)
 			wasm32 gives panic("backend: wasm32 has no emitShift")
 		end 'arch'
 		sel.jumpWith(done, value: sign)
@@ -1612,7 +1621,7 @@ function shiftedBy(mutates sel Selector, left bool, unsigned bool, x MReg, count
 	let bmi2 = sel.avx2()
 	let form = shiftForm(left, unsigned: unsigned, bmi2: bmi2)
 	if bmi2 then return sel.define(form, b: x, c: count, aux: 0, imm: 0)
-	return sel.define(form, b: x, c: noMReg, aux: 0, imm: 0)
+	return sel.define1(form, b: x, aux: 0, imm: 0)
 end 'shiftedBy'
 
 // emitSlotAddr gives the address of a slot of the frame.
@@ -1782,9 +1791,9 @@ union CallInputs
 
 	function subjectOf() returns MReg
 		return match self 'inputs'
-			subject(held) gives held
-			call(_, closure) gives closure
-			behaviour(held, _) gives held
+			subject(held) gives held.clone()
+			call(_, closure) gives closure.clone()
+			behaviour(held, _) gives held.clone()
 			default panic("backend: a lowered call is made for a value its instruction does not have")
 		end 'inputs'
 	end 'subjectOf'
@@ -1830,8 +1839,8 @@ union PassedValue
 	function firstWord() returns MReg
 		return match self 'value'
 			reg(r) gives vregOf(r)
-			word(w) gives w
-			words(bytes, _) gives bytes
+			word(w) gives w.clone()
+			words(bytes, _) gives bytes.clone()
 		end 'value'
 	end 'firstWord'
 end 'PassedValue'
@@ -1859,7 +1868,7 @@ function emitCallWitness(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let operands = OperandRun.make(start, count: ir.callWitnessArgsCount(ins), floats: ir.callFloats(fn, x: ins))
 	let iface = argAt(fn, start: start, index: 0)
 	let call = witnessCall(ir.callWitnessSlot(ins), recv: ir.callWitnessRecv(ins))
-	sel.callLowered(call, f: fn, inputs: CallInputs.call(operands, closure: iface))
+	sel.callLowered(call, f: fn, inputs: CallInputs.call(operands, closure: iface.clone()))
 	sel.takeResult(ins, float: ir.callReturnsFloat(ins))
 	if let err = try ir.callWitnessErrReg(ins) 'error'
 		sel.takeError(err)
@@ -1981,7 +1990,7 @@ function emitInPlace(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, entry
 	let index = argAt(fn, start: start, index: 1)
 	// Whether anything past the call names the array that an own gave.
 	let kept = owned.isOwned() and table.itemAt(sel.readCount, at: ir.regIndex(fn.argAt(start))) > 1
-	sel.passesOn = box if kept else noMReg
+	sel.passesOn = box.keptWhen(kept)
 	if kept then sel.anchors.givenLate(fn.argAt(start), at: sel.irAt)
 	// A push has no room only where its buffer is full, which grows by a factor, so it seldom does; an insert below the end is
 	// no such one.
@@ -2020,21 +2029,21 @@ function emitInPlace(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, entry
 			sel.addWords(fn, start: table.successor(start), count: table.predecessor(ir.callRuntimeArgsCount(ins)))
 			sel.callSymbol(ir.rtSymbol(ir.callRuntimeSymbol(ins)))
 		end 'apart'
-		if kept then sel.passesOn = array
+		if kept then sel.passesOn = array.operand()
 	end 'owned' else 'entry'
 		sel.addWords(fn, start: start, count: ir.callRuntimeArgsCount(ins))
 		sel.callSymbol(ir.rtSymbol(ir.callRuntimeSymbol(ins)))
 	end 'entry'
 	if keeps 'gives'
 		let result = sel.returned()
-		sel.reach(done, value: result, keeps: true)
+		sel.reach(done, value: result.operand())
 		sel.join(done, r: ins.requiredResult())
 	end 'gives' else 'none'
-		sel.grew(done)
+		sel.reach(done)
 		sel.mir.writeBlock(done)
 	end 'none'
 	if kept then sel.mir.addBlockParam(vregOf(fn.argAt(start)))
-	sel.passesOn = noMReg
+	sel.passesOn = MOperand.absent
 end 'emitInPlace'
 
 // storeOwnedLate stores the array made where own, which the slow arm of the call after it makes, holds it. The address of a
@@ -2181,20 +2190,20 @@ end 'emitOwn'
 function emitElementAt(mutates sel Selector, box MReg, index MReg, slow MBlockID, done MBlockID, keeps bool, shift Count)
 	let data = sel.elementBuffer(box, index: index, slow: slow)
 	let at = sel.elementAddress(data, index: index, shift: shift)
-	sel.reach(done, value: at, keeps: keeps)
+	sel.reach(done, value: at.keptWhen(keeps))
 end 'emitElementAt'
 
 // emitRecordAt is the address of a record of bytes held in place at an index below an array's length.
 function emitRecordAt(mutates sel Selector, box MReg, index MReg, slow MBlockID, done MBlockID, keeps bool, bytes Count)
 	let data = sel.elementBuffer(box, index: index, slow: slow)
 	let at = sel.strideAddress(data, index: index, bytes: bytes)
-	sel.reach(done, value: at, keeps: keeps)
+	sel.reach(done, value: at.keptWhen(keeps))
 end 'emitRecordAt'
 
 function emitBytesGet(mutates sel Selector, box MReg, index MReg, slow MBlockID, done MBlockID, keeps bool)
 	let data = sel.elementBuffer(box, index: index, slow: slow)
 	let byte = sel.loadIndexedByte(data, index: index, disp: 0)
-	sel.reach(done, value: byte, keeps: keeps)
+	sel.reach(done, value: byte.keptWhen(keeps))
 end 'emitBytesGet'
 
 // emitStringsOpen opens the room past the length for a String, which holds none yet: it is left empty, as the entry leaves it.
@@ -2202,7 +2211,7 @@ function emitStringsOpen(mutates sel Selector, fn ir.IrFunction, start Count, bo
 	let data = sel.pushInPlace(fn, start: start, box: box, index: index, slow: slow)
 	let at = sel.elementAddress(data, index: index, shift: stringElementShift)
 	sel.emptyString(at, disp: 0)
-	sel.reach(done, value: at, keeps: keeps)
+	sel.reach(done, value: at.keptWhen(keeps))
 end 'emitStringsOpen'
 
 // emitRecordsOpen opens the room past the length for a record, whose bytes may be an element's that a shrink left: they are
@@ -2211,27 +2220,27 @@ function emitRecordsOpen(mutates sel Selector, fn ir.IrFunction, start Count, bo
 	let data = sel.pushInPlace(fn, start: start, box: box, index: index, slow: slow)
 	let at = sel.strideAddress(data, index: index, bytes: bytes)
 	sel.zeroBytes(at, start: 0, bytes: bytes)
-	sel.reach(done, value: at, keeps: keeps)
+	sel.reach(done, value: at.keptWhen(keeps))
 end 'emitRecordsOpen'
 
 function emitArrayInsert(mutates sel Selector, fn ir.IrFunction, start Count, box MReg, index MReg, slow MBlockID, done MBlockID)
 	let data = sel.pushInPlace(fn, start: start, box: box, index: index, slow: slow)
 	sel.storeIndexedWord(data, index: index, src: argAt(fn, start: start, index: 2))
-	sel.grew(done)
+	sel.reach(done)
 end 'emitArrayInsert'
 
 // emitArrayInsertSized puts a number in the bytes that an element of the array takes, and writes none beside them.
 function emitArrayInsertSized(mutates sel Selector, fn ir.IrFunction, start Count, box MReg, index MReg, slow MBlockID, done MBlockID, bytes Count)
 	let data = sel.pushInPlace(fn, start: start, box: box, index: index, slow: slow)
-	let at = NarrowAddress.element(data, index: index, shift: ir.elementShiftOf(bytes), disp: ir.noDisplacement)
+	let at = NarrowAddress.element(data, index: index.clone(), shift: ir.elementShiftOf(bytes), disp: ir.noDisplacement)
 	sel.storeNarrow(argAt(fn, start: start, index: 2), address: at, width: ir.rawWidthOfBytes(bytes))
-	sel.grew(done)
+	sel.reach(done)
 end 'emitArrayInsertSized'
 
 function emitBytesInsert(mutates sel Selector, fn ir.IrFunction, start Count, box MReg, index MReg, slow MBlockID, done MBlockID)
 	let data = sel.pushInPlace(fn, start: start, box: box, index: index, slow: slow)
 	sel.storeIndexedByte(data, index: index, src: argAt(fn, start: start, index: 2))
-	sel.grew(done)
+	sel.reach(done)
 end 'emitBytesInsert'
 
 // emitAppendWord appends the low width bytes of a word where the room past the length holds the store of them (storedWidthOf), as
@@ -2247,7 +2256,7 @@ function emitAppendWord(mutates sel Selector, box MReg, word MReg, slow MBlockID
 	sel.store(box, disp: imm32Of(arrayLengthOffset), src: grown)
 	let at = sel.arrayElementAddress(box, index: length, shift: 0)
 	sel.storeWidth(at, src: word, width: ir.rawWidthOfBytes(stored))
-	sel.grew(done)
+	sel.reach(done)
 end 'emitAppendWord'
 
 // emitStringByteAt reads a byte of a String below its length; one that holds its bytes in its words has it read from them.
@@ -2263,14 +2272,14 @@ function emitStringByteAt(mutates sel Selector, fn ir.IrFunction, start Count, b
 	sel.branchTo(MCond.aboveEqual, block: slow)
 	let inlineByte = sel.newTemp()
 	sel.inlineByteInto(inlineByte, text: fn.argAt(start), index: index)
-	sel.reach(done, value: inlineByte, keeps: keeps)
+	sel.reach(done, value: inlineByte.keptWhen(keeps))
 	sel.mir.writeBlock(heldElsewhere)
 	let length = sel.newTemp()
 	sel.shiftRightInto(length, src: sel.secondOf(fn.argAt(start)), count: stringLengthShift)
 	sel.compare(index, b: length)
 	sel.branchTo(MCond.aboveEqual, block: slow)
 	let byte = sel.loadIndexedByte(box, index: index, disp: 0)
-	sel.reach(done, value: byte, keeps: keeps)
+	sel.reach(done, value: byte.keptWhen(keeps))
 end 'emitStringByteAt'
 
 // emitFailure is the panic of a checked element entry whose index is outside, where its failure, at in fn's strings, names
@@ -2372,7 +2381,7 @@ end 'emitWhen'
 
 // parkRecord makes the call of the runtime's park with a message's record, and takes what it gives.
 function parkRecord(mutates sel Selector, fn ir.IrFunction, call LoweredCall, record MReg, outcome MReg)
-	sel.callLowered(call, f: fn, inputs: CallInputs.subject(record))
+	sel.callLowered(call, f: fn, inputs: CallInputs.subject(record.clone()))
 	sel.copy(outcome, src: physOfNumber(internalResultOf(sel.arch)))
 end 'parkRecord'
 
@@ -2401,7 +2410,7 @@ function startCoroutine(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, lo
 	let g = vregOf(ins.requiredResult())
 	let record = match lowering.image 'image'
 		imaged(image) gives newCoroutineRecord(sel, fn: fn, g: g, image: image)
-		direct gives g
+		direct gives g.clone()
 	end 'image'
 	sel.fillBox(fn, box: record, stores: lowering.stores, values: lowering.values)
 	sel.callLowered(lowering.start, f: fn, inputs: CallInputs.subject(g))
@@ -2769,14 +2778,17 @@ function selectInstruction(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	if (ins.op == ir.Opcode.opElemAddr or ins.op == ir.Opcode.opElemAddrAt) and fn.isPassedOn(ir.regIndex(ins.requiredResult())) then markAddressesMade(sel, from: first)
 	// Each acquire rule ends in the load. Its destination can be a fresh temporary, and on x64 its form alone
 	// cannot distinguish it from an ordinary load.
-	if ins.op == ir.Opcode.opLoadAcquire then sel.dead.acquires.push(sel.mir.instrAt(table.predecessor(sel.mir.instrs.count())).a)
+	if ins.op == ir.Opcode.opLoadAcquire then sel.dead.acquires.push(sel.mir.instrAt(table.predecessor(sel.mir.instrs.count())).a.required())
 end 'selectInstruction'
 
 // markAddressesMade marks every register that the machine instructions from from on define, those of the address of an element
 // that the program uses as a value. The address is defined by one of them, which copies that are taken out leave unsaid.
 function markAddressesMade(mutates sel Selector, from Count)
 	for k in from upto sel.mir.instrs.count() 'instrs'
-		if defines(sel.mir.instrAt(k)) and isVirtual(sel.mir.instrAt(k).a) then sel.mir.passOn(sel.mir.instrAt(k).a)
+		if defines(sel.mir.instrAt(k)) 'definition'
+			let r = sel.mir.instrAt(k).a.required()
+			if isVirtual(r) then sel.mir.passOn(r)
+		end 'definition'
 	end 'instrs'
 end 'markAddressesMade'
 

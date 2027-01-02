@@ -1,0 +1,52 @@
+test 'machine register arity'
+	if acceptsOperands(MKind.copy, form: noForm, supplied: 1) then panic("copy accepted a missing source")
+	let add = x64FormID(X64Form.addRegReg)
+	if acceptsOperands(MKind.target, form: add, supplied: 2) then panic("add accepted a missing input")
+	if not acceptsOperands(MKind.target, form: add, supplied: 3) then panic("add refused both inputs")
+	let finish = x64FormID(X64Form.ret)
+	if acceptsOperands(MKind.target, form: finish, supplied: 1) then panic("ret accepted an extra register")
+	if not acceptsOperands(MKind.target, form: finish, supplied: 0) then panic("ret required a register")
+	if registerArity(MKind.target, form: arm64FormID(Arm64Form.adrp)) != 1 then panic("adrp requires a destination")
+	if registerArity(MKind.target, form: arm64FormID(Arm64Form.addPageOff)) != 2 then panic("page offset requires a base")
+end 'machine register arity'
+
+test 'machine operand positions'
+	let zero = physOfCount(0)
+	if MInstr.accepts(MKind.copy, form: noForm, a: physOfCount(1).operand(), b: MOperand.absent, c: zero.operand()) then panic("copy accepted a gap before its source")
+	let move = newCopy(physOfCount(1), src: zero)
+	if not hasOperand(move, index: 1) or operandAt(move, index: 1).number() != zero.number() then panic("lost physical register zero")
+	if hasOperand(move, index: 2) then panic("copy has a third operand")
+	if hasOperand(move, index: 3) then panic("accepted an index beyond the register fields")
+	if hasOperand(newCounter(0), index: 0) then panic("counter has an operand")
+end 'machine operand positions'
+
+test 'form replacement changes the operand prefix and preserves instruction metadata'
+	let base = physOfCount(0)
+	let src = physOfCount(1)
+	var x = newX64Target(X64Form.storeBaseDispReg, a: base.operand(), b: src.operand(), c: MOperand.absent, aux: 8, imm: 0)
+	x.choosesForm = true
+	replaceForm(x, form: x64FormID(X64Form.storeBaseDispImm32), a: base.operand(), b: MOperand.absent, c: MOperand.absent)
+	if not x.choosesForm or x.aux != 8 or operandCount(x) != 1 or x.b.present() or x.a.required().number() != base.number() then panic("store lost its address or kept a register source")
+	let page = newArm64Referring(Arm64Form.addPageOff, a: src.operand(), b: base.operand(), ref: MRef.data, aux: 8)
+	if operandAt(page, index: 1).number() != base.number() or page.ref != MRef.data then panic("page reference lost its base")
+end 'form replacement changes the operand prefix and preserves instruction metadata'
+
+test 'missing registers in selection and spilling cannot name register zero'
+	var sel = Selector.new(true, target: ast.Target.windowsX64())
+	sel.params.push(MOperand.absent)
+	sel.second.push(MOperand.absent)
+	if let found = try sel.paramAt(0) 'present'
+		panic("a stack parameter has a register {found.number()}")
+	end 'present'
+	if let found = try sel.secondWord(ir.regOf(0)) 'present'
+		panic("a single word has a second register {found.number()}")
+	end 'present'
+	var s = Spiller.new(ast.Target.windowsX64())
+	if let found = try takeVictim(s) 'present'
+		panic("an empty heap gave a victim {found.number()}")
+	end 'present'
+end 'missing registers in selection and spilling cannot name register zero'
+
+test 'machine instruction size'
+	if sizeof(MInstr) != 32 then panic("machine instruction occupies {sizeof(MInstr)} bytes")
+end 'machine instruction size'
