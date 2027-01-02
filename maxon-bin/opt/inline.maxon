@@ -130,41 +130,34 @@ let oneLoopDeep = 1 as Count
 // multiplications, and fewer calls are copied than at 1; a deeper walk copies more calls and gains nothing measured.
 let maxLoopCallerDepth = 2 as Count
 
-// noPlace is a function's place in Leaves.places when it is no leaf.
-let noPlace = 0 as Count
-
-typealias PlaceList = Array with Count
-
-typealias PlaceLists = Array with PlaceList
-
 // Leaves are the leaves of one module's lowered functions: by the list of the slot of the function table that holds the
 // module's entries and the index of a function's entry in that list (two functions of different lists share an index), its
-// place in the module's list plus 1, or noPlace; and its bodies the same way, and in unshared those that only the module's
+// place in the module's list if present; and its bodies the same way, and in unshared those that only the module's
 // own code copies, leaves and bodies: those that name a function whose handle another compile may give another function
 // (stableCallee). framed
 // are, the same way, the parameters of each function that leave an array where it is, a table.ArgSet of framedWide of their
 // places among its IR's parameters (paramframes.maxon), as a word.
 export type Leaves
 	var slot as Count
-	var places as PlaceLists
-	var bodies as PlaceLists
-	var unshared as PlaceLists
-	var framed as PlaceLists
+	var places as Array with (Array with table.IndexWord)
+	var bodies as Array with (Array with table.IndexWord)
+	var unshared as Array with (Array with bool)
+	var framed as Array with (Array with table.ArgSet)
 	export var framedWide as table.WideArgs
 
 	export static function empty() returns Leaves
-		return Leaves{slot: 0, places: PlaceLists.create(0), bodies: PlaceLists.create(0), unshared: PlaceLists.create(0), framed: PlaceLists.create(0), framedWide: table.WideArgs.none}
+		return Leaves{slot: 0, places: Array.create(0), bodies: Array.create(0), unshared: Array.create(0), framed: Array.create(0), framedWide: table.WideArgs.none}
 	end 'empty'
 
 	export static function of(slot Count) returns Leaves
-		return Leaves{slot: slot, places: PlaceLists.create(0), bodies: PlaceLists.create(0), unshared: PlaceLists.create(0), framed: PlaceLists.create(0), framedWide: table.WideArgs.none}
+		return Leaves{slot: slot, places: Array.create(0), bodies: Array.create(0), unshared: Array.create(0), framed: Array.create(0), framedWide: table.WideArgs.none}
 	end 'of'
 
 	// framedArgs is the parameters of the function f that leave an array where it is, a set of framedWide, empty for a
 	// function of another slot.
 	export function framedArgs(f ast.FuncID) returns table.ArgSet
 		if ast.funcSlotOf(f) != slot then return table.noArgs
-		return placeIn(framed, f: f) as table.ArgSet
+		return functionFact(framed, f: f, empty: table.noArgs)
 	end 'framedArgs'
 
 	// framesArg is whether the parameter at place of the function f leaves an array where it is.
@@ -175,26 +168,26 @@ export type Leaves
 	// addFramed adds the parameter at place, one of the places of the function f, to those that leave an array where it is.
 	function addFramed(mutates self, f ast.FuncID, place Count, paramCount Count)
 		let set = table.withArg(self.framedArgs(f), place: place, places: paramCount, wide: framedWide)
-		putPlace(framed, f: f, value: set as Count)
+		setFunctionFact(framed, f: f, value: set, empty: table.noArgs)
 	end 'addFramed'
 
 	// holds is whether the function f is one of the leaves.
 	export function holds(f ast.FuncID) returns bool
-		return ast.funcSlotOf(f) == slot and placeIn(places, f: f) != noPlace
+		return ast.funcSlotOf(f) == slot and table.hasIndex(functionFact(places, f: f, empty: table.vacant))
 	end 'holds'
 
 	// holdsBody is whether the function f is one of the bodies.
 	export function holdsBody(f ast.FuncID) returns bool
-		return ast.funcSlotOf(f) == slot and placeIn(bodies, f: f) != noPlace
+		return ast.funcSlotOf(f) == slot and table.hasIndex(functionFact(bodies, f: f, empty: table.vacant))
 	end 'holdsBody'
 
 	// sharesLeaf is whether the function f is one of the leaves that another module may copy, and sharesBody one of the bodies.
 	export function sharesLeaf(f ast.FuncID) returns bool
-		return self.holds(f) and placeIn(unshared, f: f) == noPlace
+		return self.holds(f) and not functionFact(unshared, f: f, empty: false)
 	end 'sharesLeaf'
 
 	export function sharesBody(f ast.FuncID) returns bool
-		return self.holdsBody(f) and placeIn(unshared, f: f) == noPlace
+		return self.holdsBody(f) and not functionFact(unshared, f: f, empty: false)
 	end 'sharesBody'
 
 	// isCopied is whether another module may copy the function f, whole or its body.
@@ -202,37 +195,35 @@ export type Leaves
 		return self.sharesLeaf(f) or self.sharesBody(f)
 	end 'isCopied'
 
-	// placeOf is the place of the leaf f in its module's list.
-	export function placeOf(f ast.FuncID) returns Count
-		if not self.holds(f) then panic("opt: the place of a function that is no leaf")
-		return table.predecessor(placeIn(places, f: f))
+	function placeOf(f ast.FuncID, body bool = false) returns Count throws Miss
+		if ast.funcSlotOf(f) != slot then throw Miss.notFound
+		let index = functionFact(bodies, f: f, empty: table.vacant) if body else functionFact(places, f: f, empty: table.vacant)
+		return try table.readIndex(index) otherwise throw Miss.notFound
 	end 'placeOf'
-
-	// bodyPlaceOf is the place of the body f in its module's list.
-	export function bodyPlaceOf(f ast.FuncID) returns Count
-		if not self.holdsBody(f) then panic("opt: the place of a function that is no body")
-		return table.predecessor(placeIn(bodies, f: f))
-	end 'bodyPlaceOf'
 
 	// add makes the function f, at place in its module's list, one of the leaves, and no body.
 	function add(mutates self, f ast.FuncID, place Count)
-		putPlace(places, f: f, value: table.successor(place))
-		putPlace(bodies, f: f, value: noPlace)
+		setFunctionFact(places, f: f, value: table.indexWord(place), empty: table.vacant)
+		self.dropBody(f)
 	end 'add'
 
 	// share sets whether another module may copy the function f, a leaf or a body.
 	function share(mutates self, f ast.FuncID, shared bool)
-		putPlace(unshared, f: f, value: noPlace if shared else table.successor(noPlace))
+		if shared 'shared'
+			clearFunctionFact(unshared, f: f, empty: false)
+		end 'shared' else 'local'
+			setFunctionFact(unshared, f: f, value: true, empty: false)
+		end 'local'
 	end 'share'
 
 	// addBody makes the function f, at place in its module's list, one of the bodies.
 	function addBody(mutates self, f ast.FuncID, place Count)
-		putPlace(bodies, f: f, value: table.successor(place))
+		setFunctionFact(bodies, f: f, value: table.indexWord(place), empty: table.vacant)
 	end 'addBody'
 
 	// dropBody makes the function f no body.
 	function dropBody(mutates self, f ast.FuncID)
-		putPlace(bodies, f: f, value: noPlace)
+		clearFunctionFact(bodies, f: f, empty: table.vacant)
 	end 'dropBody'
 
 	// classify makes the function f, at place in its module's list, what judge found it to be.
@@ -246,27 +237,26 @@ export type Leaves
 	end 'classify'
 end 'Leaves'
 
-// placeIn is the place of the function f in lists plus 1, or noPlace.
-function placeIn(lists PlaceLists, f ast.FuncID) returns Count
-	let l = ast.funcListOf(f)
-	let i = ast.funcPlaceOf(f)
-	if l < lists.count() and i < lists.get(l).count() then return lists.get(l).get(i)
-	return noPlace
-end 'placeIn'
-
-// putPlace sets the place of the function f in lists to value.
-function putPlace(mutates lists PlaceLists, f ast.FuncID, value Count)
+function functionFact(lists Array with (Array with T), f ast.FuncID, empty T) uses T returns T where T implements Cloneable
 	let list = ast.funcListOf(f)
 	let at = ast.funcPlaceOf(f)
-	if value == noPlace and placeIn(lists, f: f) == noPlace then return
+	if list >= lists.count() or at >= lists.get(list).count() then return empty.clone()
+	return lists.get(list).get(at).clone()
+end 'functionFact'
+
+function setFunctionFact(mutates lists Array with (Array with T), f ast.FuncID, consumes value T, empty T) uses T where T implements Droppable and Cloneable
+	let list = ast.funcListOf(f)
 	while lists.count() <= list 'growLists'
-		lists.push(PlaceList.create(0))
+		lists.push(Array.create(0))
 	end 'growLists'
-	while lists.get(list).count() <= at 'grow'
-		lists.get(list).push(noPlace)
-	end 'grow'
-	lists.get(list).set(at, value: value)
-end 'putPlace'
+	table.setPadded(lists.get(list), at: ast.funcPlaceOf(f), value: value, filler: empty)
+end 'setFunctionFact'
+
+function clearFunctionFact(mutates lists Array with (Array with T), f ast.FuncID, consumes empty T) uses T where T implements Droppable
+	let list = ast.funcListOf(f)
+	let at = ast.funcPlaceOf(f)
+	if list < lists.count() and at < lists.get(list).count() then lists.get(list).set(at, value: empty)
+end 'clearFunctionFact'
 
 // InlineKind is what a function is to the inliner.
 enum InlineKind
@@ -480,53 +470,35 @@ end 'sizedVerdict'
 function calleesFirst(calls table.NodeEdges) returns Array with Count
 	var order as Array with Count
 	order = Array.create(0)
-	var state as Array with Count
-	state = Array.create(0)
-	for _ in 0 upto calls.count() 'unseen'
-		state.push(unseenFunction)
-	end 'unseen'
+	var seen = Marks.create(calls.count())
 	var stack as Array with Count
 	stack = Array.create(0)
 	var cursor as Array with Count
 	cursor = Array.create(0)
 	for root in 0 upto calls.count() 'roots'
-		if (try state.get(root) otherwise panic("state: index out of range")) != unseenFunction then continue 'roots'
-		try state.set(root, value: openFunction) otherwise panic("state: index out of range")
+		if table.itemAt(seen, at: root) then continue 'roots'
+		table.setItemAt(seen, at: root, value: true)
 		stack.push(root)
 		cursor.push(0)
 		while stack.count() > 0 'walk'
 			let top = stack.count() - 1
 			let i = stack.get(top)
-			var next = noPlace
-			var k = try cursor.get(top) otherwise panic("cursor: index out of range")
-			while k < table.itemAt(calls, at: i).count() and next == noPlace 'calls'
+			for k in table.itemAt(cursor, at: top) upto table.itemAt(calls, at: i).count() 'calls'
 				let j = table.itemAt(table.itemAt(calls, at: i), at: k)
-				if table.itemAt(state, at: j) == unseenFunction then next = table.successor(j)
-				k = k + 1
-			end 'calls'
-			try cursor.set(top, value: k) otherwise panic("cursor: index out of range")
-			if next == noPlace 'done'
-				try state.set(i, value: doneFunction) otherwise panic("state: index out of range")
-				order.push(i)
-				_ = stack.pop()
-				_ = try cursor.pop() otherwise panic("opt: an empty walk")
-			end 'done' else 'deeper'
-				let j = next - 1
-				try state.set(j, value: openFunction) otherwise panic("state: index out of range")
+				if table.itemAt(seen, at: j) then continue 'calls'
+				table.setItemAt(cursor, at: top, value: table.successor(k))
+				table.setItemAt(seen, at: j, value: true)
 				stack.push(j)
 				cursor.push(0)
-			end 'deeper'
+				continue 'walk'
+			end 'calls'
+			order.push(i)
+			_ = stack.pop()
+			_ = try cursor.pop() otherwise panic("opt: an empty walk")
 		end 'walk'
 	end 'roots'
 	return order
 end 'calleesFirst'
-
-// The states of a function in the walk of calleesFirst.
-let unseenFunction = 0 as Count
-
-let openFunction = 1 as Count
-
-let doneFunction = 2 as Count
 
 // isLeafSize is whether a function whose hot path and cold blocks are hot and cold long, and which calls code of the program
 // on its hot path where calls says so, is a leaf (see the top of this file).
@@ -735,7 +707,7 @@ export type Inliner
 	var ignored as ir.RegList
 	// What dropIgnored reads of each register, how many times it is read and the instruction plus 1 that gives it, and its edits.
 	var reads as Array with Count
-	var defAt as Array with Count
+	var defAt as Array with table.IndexWord
 	var scratch as ir.RegList
 	var editor as Editor
 
@@ -760,7 +732,7 @@ export type Inliner
 				if plan.copyAt(k) 'copy'
 					let call = f.instrAt(k).clone()
 					let span = ir.spanAt(f, k: k)
-					let (_, list, place) = findInlinee(f.instrAt(k), f: f, own: own, named: named, looks: plan.looks)
+					let (_, list, place) = try findInlinee(f.instrAt(k), f: f, own: own, named: named, looks: plan.looks) otherwise panic("opt: a planned inline copy has no callee")
 					let target = ir.callCallee(f, x: call)
 					plan.looks.noteCopy(target)
 					splicer.takes(f, k: k)
@@ -794,11 +766,11 @@ export type Inliner
 	function dropIgnored(mutates self, mutates f ir.IrFunction)
 		if ignored.count() == 0 then return
 		ir.countReads(f, counts: reads, scratch: scratch)
-		table.resetCounts(defAt, n: f.regs.count())
+		table.resetIndices(defAt, n: f.regs.count())
 		for k in 0 upto f.instrs.count() 'defs'
 			let x = f.instrAt(k)
 			if let dst = try ir.instrDef(x) 'defined'
-				table.setItemAt(defAt, at: ir.regIndex(dst), value: table.successor(k))
+				table.setItemAt(defAt, at: ir.regIndex(dst), value: table.indexWord(k))
 			end 'defined'
 		end 'defs'
 		editor.begin(f)
@@ -806,9 +778,9 @@ export type Inliner
 		while next < ignored.count() 'work'
 			let r = ir.regIndex(ignored.get(next))
 			next = table.successor(next)
-			let at = table.itemAt(defAt, at: r)
-			if at == noPlace or table.itemAt(reads, at: r) != 0 then continue 'work'
-			let k = table.predecessor(at)
+			if table.itemAt(reads, at: r) != 0 then continue 'work'
+			let def = try instructionAt(table.itemAt(defAt, at: r)) otherwise continue 'work'
+			let k = def as Count
 			if editor.isRemoved(k) or not passable(f.instrAt(k)) then continue 'work'
 			editor.remove(k)
 			scratch.clear()
@@ -856,27 +828,34 @@ function inlineeOf(plan InlinePlan, ownFns ir.IrFunctionList, named NamedModules
 end 'inlineeOf'
 
 // findInlinee is which x calls, a leaf or a body that f may copy, its module's own or one of a module it named that this
-// compile lowers (named), or neither, and where its IR is: the list, the module's own functions (ownList) or those of a
+// compile lowers (named), and where its IR is: the list, the module's own functions (ownList) or those of a
 // named module, and the place in it. A function is never a body to itself.
-function findInlinee(x ir.Instr, f ir.IrFunction, own Leaves, named NamedModules, mutates looks Looks) returns (InlineKind, Count, Count)
-	if x.op != ir.Opcode.opCall then return (InlineKind.neither, ownList, 0)
+function findInlinee(x ir.Instr, f ir.IrFunction, own Leaves, named NamedModules, mutates looks Looks) returns (InlineKind, Count, Count) throws Miss
+	if x.op != ir.Opcode.opCall then throw Miss.notFound
 	let callee = ir.callCallee(f, x: x)
-	if own.holds(callee) then return (InlineKind.leaf, ownList, own.placeOf(callee))
-	if callee == f.decl then return (InlineKind.neither, ownList, 0)
-	if own.holdsBody(callee) then return (InlineKind.body, ownList, own.bodyPlaceOf(callee))
-	let at = try named.readsAt(callee) otherwise return (InlineKind.neither, ownList, 0)
+	if let leaf = try own.placeOf(callee) 'leaf'
+		return (InlineKind.leaf, ownList, leaf)
+	end 'leaf'
+	if callee == f.decl then throw Miss.notFound
+	if let body = try own.placeOf(callee, body: true) 'body'
+		return (InlineKind.body, ownList, body)
+	end 'body'
+	let at = try named.readsAt(callee)
 	looks.note(callee)
 	let list = table.successor(at)
-	if named.leavesAt(at).sharesLeaf(callee) then return (InlineKind.leaf, list, named.leavesAt(at).placeOf(callee))
-	if named.leavesAt(at).sharesBody(callee) then return (InlineKind.body, list, named.leavesAt(at).bodyPlaceOf(callee))
-	return (InlineKind.neither, list, 0)
+	let leaves = named.leavesAt(at)
+	if functionFact(leaves.unshared, f: callee, empty: false) then throw Miss.notFound
+	if let leaf = try leaves.placeOf(callee) 'sharedLeaf'
+		return (InlineKind.leaf, list, leaf)
+	end 'sharedLeaf'
+	return (InlineKind.body, list, try leaves.placeOf(callee, body: true))
 end 'findInlinee'
 
 // InlinePlan is what the inliner copies into one function, kept from one function to the next so that its arrays keep
 // their capacity: whether each instruction is a call that is copied; and what the choices read, found once a function
 // calls a body (findPlanFacts): for each block the innermost loop that holds it, whether f is straight (straight), for
 // each loop whether its calls are all copied (flattens) and what the copies add to it, and for each register the
-// instruction plus 1 of the constant that defines it, or noPlace, and whether a frame area's address is it.
+// facts that it is a constant or a frame area's address.
 type InlinePlan
 	// looks are those of the module being inlined, over all its functions.
 	var looks as Looks
@@ -886,7 +865,7 @@ type InlinePlan
 	var loopOps as Array with Count
 	// quietLoops is the loops that findQuietLoops has found nothing against.
 	var quietLoops as Marks
-	var constAt as Array with Count
+	var constAt as Marks
 	var areaAt as Marks
 	// The scratch of prunedCost: what its walk knows of the registers of the callee (walked), and the blocks it reached and
 	// has still to walk; and whether the walk reached a call of code of the program.
@@ -916,8 +895,8 @@ type InlinePlan
 	// readState is how f reads each register (findResultReads), found once a plan asks, as readsFound says.
 	var readState as Array with Count
 	var readsFound as bool
-	// addrObj is, for each register that a fieldaddr defines, the register plus 1 whose field's address it is, or noAddr.
-	var addrObj as Array with Count
+	// addrObj is, for each register that a fieldaddr defines, the register whose field's address it is.
+	var addrObj as Array with table.IndexWord
 	// classState is the readState of each class of the optimizer's BoxJoins, found with readState.
 	var classState as Array with Count
 	// straight is whether f held no loop when it entered inlining, decided before its first round and kept through the rest
@@ -1043,7 +1022,7 @@ end 'InlinePlan'
 // usesDepth is whether anything reads the depth of the stack that f's calls take, which the function that only asks for its room
 // (__Raw.askWholeStack) drops. Few functions of the runtime come here.
 function usesDepth(f ir.IrFunction, depth ir.Reg) returns bool
-	var counts = PlaceList.create(0)
+	var counts = Array.create(0) as Array with Count
 	var scratch = ir.RegList.create(0)
 	ir.countReads(f, counts: counts, scratch: scratch)
 	return table.itemAt(counts, at: ir.regIndex(depth)) > 0
@@ -1065,7 +1044,7 @@ function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns i
 		let cold = isColdBlock(f, b: b)
 		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
 			if f.instrAt(k).op == ir.Opcode.opCalleeStackDepth and usesDepth(f, depth: f.instrAt(k).requiredResult()) then return false
-			let (kind, list, place) = findInlinee(f.instrAt(k), f: f, own: own, named: named, looks: o.plan.looks)
+			let (kind, list, place) = try findInlinee(f.instrAt(k), f: f, own: own, named: named, looks: o.plan.looks) otherwise continue 'instrs'
 			if cold and (kind != InlineKind.leaf or not isEmptyBody(inlineeOf(o.plan, ownFns: ownFns, named: named, list: list, place: place, callee: ir.callCallee(f, x: f.instrAt(k))))) then continue 'instrs'
 			if kind == InlineKind.leaf 'leaf'
 				try o.plan.copies.set(k, value: true) otherwise panic("InlinePlan.copies: an index past the end")
@@ -1084,7 +1063,7 @@ function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns i
 		let looped = l != ir.noLoop
 		let flattened = l != ir.noLoop and o.plan.flattenAt(l as Count)
 		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
-			let (kind, list, place) = findInlinee(f.instrAt(k), f: f, own: own, named: named, looks: o.plan.looks)
+			let (kind, list, place) = try findInlinee(f.instrAt(k), f: f, own: own, named: named, looks: o.plan.looks) otherwise continue 'instrs'
 			if kind == InlineKind.body 'body'
 				let callee = inlineeOf(o.plan, ownFns: ownFns, named: named, list: list, place: place, callee: ir.callCallee(f, x: f.instrAt(k)))
 				if not looped and chooseStraight(o, f: f, k: k, callee: callee, copied: copied, own: own, ownFns: ownFns, named: named, depth: depth) 'straight'
@@ -1122,18 +1101,20 @@ function chooseBody(mutates o Optimizer, f ir.IrFunction, k Count, callee ir.IrF
 		if cost > siteOps then return false
 		return takeCopy(o, k: k, cost: cost, limit: maxCopiedOps, calls: calls, copied: copied)
 	end 'unboxes'
-	if passesFrameAddress(o.plan, f: f, call: f.instrAt(k)) 'lent'
-		let lentCost = prunedCost(o.plan, f: f, call: f.instrAt(k), callee: callee)
+	let call = f.instrAt(k)
+	// A result written into the caller's frame can stay in registers once the call is copied.
+	if passesAny(o.plan.areaAt, f: f, call: call) 'lent'
+		let lentCost = prunedCost(o.plan, f: f, call: call, callee: callee)
 		let lentCalls = o.plan.prunedCalls
 		if isLeafSize(lentCost, cold: cold, calls: lentCalls) and takeCopy(o, k: k, cost: lentCost, limit: maxCopiedOps, calls: lentCalls, copied: copied) then return true
 	end 'lent'
-	let call = f.instrAt(k)
 	let decided = looped and passesConstant(o.plan, f: f, call: call, callee: callee)
-	let forwards = not decided and passesAnyConstant(o.plan, f: f, call: call) and mayLoop(callee) and loopsOnGiven(o.plan, f: f, call: call, callee: callee)
+	let givenConstant = not decided and passesAny(o.plan.constAt, f: f, call: call)
+	let forwards = givenConstant and mayLoop(callee) and loopsOnGiven(o.plan, f: f, call: call, callee: callee)
 	o.plan.forwardable = forwards
 	if not decided 'thin'
 		if not isThin(o.plan, callee: callee, hot: full, cold: cold) then return false
-		let thinCalls = calls and (looped or passesAnyConstant(o.plan, f: f, call: call))
+		let thinCalls = calls and (looped or givenConstant)
 		return takeCopy(o, k: k, cost: full, limit: maxCopiedOps, calls: thinCalls, copied: copied)
 	end 'thin'
 	let cost = prunedCost(o.plan, f: f, call: call, callee: callee)
@@ -1241,7 +1222,7 @@ end 'bringsLoopOnce'
 function chooseStraight(mutates o Optimizer, f ir.IrFunction, k Count, callee ir.IrFunction, mutates copied Count, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count) returns bool
 	if not o.plan.straight then return false
 	let call = f.instrAt(k)
-	if not passesAnyConstant(o.plan, f: f, call: call) then return false
+	if not passesAny(o.plan.constAt, f: f, call: call) then return false
 	if not isCalledFromLoop(o, f: f, ownFns: ownFns) then return false
 	// Later rounds decide which descendants still belong to straight code, so only the root is charged here.
 	let planned = o.plan.loopBodies.count()
@@ -1269,15 +1250,12 @@ function chooseForwarded(mutates o Optimizer, f ir.IrFunction, k Count, callee i
 	return takeCopy(o, k: k, cost: cost, limit: maxCopiedOps, calls: calls, copied: copied)
 end 'chooseForwarded'
 
-// passesFrameAddress is whether call passes an address in f's frame: the area a callee that returns its result in place
-// writes to, which stays in memory while the call does and which a copy lets the frame areas made slots (frameareas.maxon)
-// keep in registers.
-function passesFrameAddress(plan InlinePlan, f ir.IrFunction, call ir.Instr) returns bool
+function passesAny(marked Marks, f ir.IrFunction, call ir.Instr) returns bool
 	for i in 0 upto ir.callArgsCount(call) 'args'
-		if table.itemAt(plan.areaAt, at: ir.regIndex(callArg(f, call: call, at: i))) then return true
+		if table.itemAt(marked, at: ir.regIndex(callArg(f, call: call, at: i))) then return true
 	end 'args'
 	return false
-end 'passesFrameAddress'
+end 'passesAny'
 
 function callArg(f ir.IrFunction, call ir.Instr, at Count) returns ir.Reg
 	return f.argAt(try ir.callArgsStart(call) + at otherwise panic("opt: an argument past memory"))
@@ -1320,20 +1298,17 @@ let readByCopy = 1 as Count
 
 let readOtherwise = 2 as Count
 
-// noAddr is what InlinePlan.addrObj holds for a register that is no field's address: 0, what its reset gives.
-let noAddr = 0 as Count
-
 // findResultReads finds the readState of each register of f, by what the instructions and terminators of f read it as, and
 // of each class of BoxJoins, the most of its registers': an edge's argument is read as its parameter is, which is its
 // class's. A read of a field's address as anything but what a value is moved out of is a read of its box.
 function findResultReads(mutates plan InlinePlan, mutates joins BoxJoins, f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules)
 	plan.readsFound = true
 	table.resetCounts(plan.readState, n: f.regs.count())
-	table.resetCounts(plan.addrObj, n: f.regs.count())
+	table.resetIndices(plan.addrObj, n: f.regs.count())
 	ir.resetFlags(joins.fresh, n: f.regs.count())
 	for j in 0 upto f.instrs.count() 'addresses'
 		if f.instrs.get(j).op == ir.Opcode.opFieldAddr 'field'
-			try plan.addrObj.set(ir.regIndex(f.instrs.get(j).requiredResult()), value: table.successor(ir.regIndex(ir.fieldAddrObj(f.instrs.get(j))))) otherwise panic("InlinePlan.addrObj: an index past the end")
+			try plan.addrObj.set(ir.regIndex(f.instrs.get(j).requiredResult()), value: table.indexWord(ir.regIndex(ir.fieldAddrObj(f.instrs.get(j))))) otherwise panic("InlinePlan.addrObj: an index past the end")
 		end 'field' else if f.instrs.get(j).op == ir.Opcode.opAlloc or makesFresh(plan, f: f, x: f.instrAt(j), own: own, ownFns: ownFns, named: named) 'fresh'
 			table.setItemAt(joins.fresh, at: ir.regIndex(f.instrs.get(j).requiredResult()), value: true)
 		end 'fresh'
@@ -1348,7 +1323,7 @@ function findResultReads(mutates plan InlinePlan, mutates joins BoxJoins, f ir.I
 			continue 'instrs'
 		end 'own'
 		if let moved = try ir.movedOutOf(x) 'moves'
-			if table.itemAt(plan.addrObj, at: ir.regIndex(moved)) != noAddr 'known'
+			if table.hasIndex(table.itemAt(plan.addrObj, at: ir.regIndex(moved))) 'known'
 				if x.op == ir.Opcode.opTakeAt then readAs(plan, r: ir.regIndex(ir.takeAtSrc(x)), how: readOtherwise)
 				continue 'instrs'
 			end 'known'
@@ -1385,16 +1360,15 @@ end 'findResultReads'
 // makesFresh is whether x, an instruction of f, is a call of a function that returnsFresh, which a copy makes an allocation.
 function makesFresh(mutates plan InlinePlan, f ir.IrFunction, x ir.Instr, own Leaves, ownFns ir.IrFunctionList, named NamedModules) returns bool
 	if not ir.hasResult(x) then return false
-	let (kind, list, place) = findInlinee(x, f: f, own: own, named: named, looks: plan.looks)
-	if kind == InlineKind.neither then return false
+	let (_, list, place) = try findInlinee(x, f: f, own: own, named: named, looks: plan.looks) otherwise return false
 	return returnsFresh(inlineeOf(plan, ownFns: ownFns, named: named, list: list, place: place, callee: ir.callCallee(f, x: x)))
 end 'makesFresh'
 
 // readAs records that the register r is read as how, and so is the box whose field's address it is.
 function readAs(mutates plan InlinePlan, r Count, how Count)
 	if plan.readStateAt(r) < how then try plan.readState.set(r, value: how) otherwise panic("InlinePlan.readState: an index past the end")
-	let obj = table.itemAt(plan.addrObj, at: r)
-	if obj != noAddr and plan.readStateAt(obj - 1) < how then try plan.readState.set(obj - 1, value: how) otherwise panic("InlinePlan.readState: an index past the end")
+	let obj = try registerAt(table.itemAt(plan.addrObj, at: r)) otherwise return
+	if plan.readStateAt(ir.regIndex(obj)) < how then table.setItemAt(plan.readState, at: ir.regIndex(obj), value: how)
 end 'readAs'
 
 // allocates is whether the register r of f is the box of an allocation of f.
@@ -1542,10 +1516,7 @@ function findPlanFacts(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns 
 	o.plan.loopOps.clear()
 	o.plan.forgetRound()
 	// The walks of the copied trees below read the constants of f, as the first level of treeKnown.
-	table.resetCounts(o.plan.constAt, n: f.regs.count())
-	for k in 0 upto f.instrs.count() 'instrs'
-		if f.instrs.get(k).op == ir.Opcode.opConst then try o.plan.constAt.set(ir.regIndex(f.instrs.get(k).requiredResult()), value: table.successor(k)) otherwise panic("InlinePlan.constAt: an index past the end")
-	end 'instrs'
+	_ = ir.markDefs(o.plan.constAt, f: f, op: ir.Opcode.opConst)
 	_ = ir.markDefs(o.plan.areaAt, f: f, op: ir.Opcode.opFrameArea)
 	o.plan.treeKnown.truncate(0)
 	o.plan.args.truncate(0)
@@ -1655,8 +1626,8 @@ end 'loopOfBlock'
 // copies and maxLoopOps (maxQuietOps where plan.quiet), each body whose copied tree is a loop nest brought into region once (bringsLoopOnce). What the copy
 // of f knows of its registers is plan.treeKnown's from callerBase on.
 function copiedCost(mutates plan InlinePlan, x ir.Instr, f ir.IrFunction, callerBase Count, current ast.FuncID, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count, region ir.Index) returns (Count, Count) throws Miss
-	let (kind, list, place) = findInlinee(x, f: f, own: own, named: named, looks: plan.looks)
-	if kind == InlineKind.neither or depth == 0 or ir.callCallee(f, x: x) == current then throw Miss.notFound
+	let (kind, list, place) = try findInlinee(x, f: f, own: own, named: named, looks: plan.looks)
+	if depth == 0 or ir.callCallee(f, x: x) == current then throw Miss.notFound
 	let g = inlineeOf(plan, ownFns: ownFns, named: named, list: list, place: place, callee: ir.callCallee(f, x: x))
 	let (cost, loopDepth) = try treeCost(plan, g: g, call: x, caller: f, callerBase: callerBase, current: current, own: own, ownFns: ownFns, named: named, depth: depth, region: region)
 	if kind != InlineKind.leaf and not bringsLoopOnce(plan, g: g, region: region, loopDepth: loopDepth) then throw Miss.notFound
@@ -1815,19 +1786,11 @@ function copiesEveryCall(mutates plan InlinePlan, g ir.IrFunction, knownBase Cou
 	return true
 end 'copiesEveryCall'
 
-// passesAnyConstant is whether call passes a constant to any parameter.
-function passesAnyConstant(plan InlinePlan, f ir.IrFunction, call ir.Instr) returns bool
-	for i in 0 upto ir.callArgsCount(call) 'args'
-		if table.itemAt(plan.constAt, at: ir.regIndex(callArg(f, call: call, at: i))) != noPlace then return true
-	end 'args'
-	return false
-end 'passesAnyConstant'
-
 // passesConstant is whether call passes a constant to a parameter that callee reads to decide something (decides).
 function passesConstant(plan InlinePlan, f ir.IrFunction, call ir.Instr, callee ir.IrFunction) returns bool
 	for k in 0 upto callee.instrs.count() 'params'
 		if callee.instrs.get(k).op == ir.Opcode.opLoadParam 'param'
-			if table.itemAt(plan.constAt, at: ir.regIndex(paramArg(f, call: call, callee: callee, k: k))) != noPlace and decides(callee, r: callee.instrs.get(k).requiredResult()) then return true
+			if table.itemAt(plan.constAt, at: ir.regIndex(paramArg(f, call: call, callee: callee, k: k))) and decides(callee, r: callee.instrs.get(k).requiredResult()) then return true
 		end 'param'
 	end 'params'
 	return false
@@ -1863,7 +1826,7 @@ function givenConstants(mutates plan InlinePlan, f ir.IrFunction, call ir.Instr,
 		if opAt(callee, k: j) != ir.Opcode.opLoadParam then continue 'params'
 		let param = callee.instrAt(j)
 		let given = ir.regIndex(table.itemAt(f.args, at: try outerArgs + ir.loadParamParam(param) otherwise panic("opt: an argument past memory")))
-		if table.itemAt(plan.constAt, at: given) != noPlace then plan.scratch.push(param.requiredResult())
+		if table.itemAt(plan.constAt, at: given) then plan.scratch.push(param.requiredResult())
 	end 'params'
 	return plan.scratch.count() > 0
 end 'givenConstants'
@@ -1897,8 +1860,7 @@ function forwardsToDispatch(mutates plan InlinePlan, f ir.IrFunction, call ir.In
 			if opAt(callee, k: k) != ir.Opcode.opCall then continue 'instrs'
 			let inner = callee.instrAt(k)
 			if not passesAnyOf(callee, call: inner, regs: plan.scratch) then continue 'instrs'
-			let (kind, list, place) = findInlinee(inner, f: callee, own: own, named: named, looks: plan.looks)
-			if kind == InlineKind.neither then continue 'instrs'
+			let (_, list, place) = try findInlinee(inner, f: callee, own: own, named: named, looks: plan.looks) otherwise continue 'instrs'
 			if not judged 'judge'
 				around = inCycle(plan, f: callee, b: b)
 				judged = true
@@ -2332,8 +2294,8 @@ end 'copyInto'
 // another function. Of a part of a function (IrFunction.declIsEnclosing) it answers for the function around it, and the body of a closure or
 // a behaviour, which no call names, is none that a loop calls.
 function isCalledFromLoop(mutates o Optimizer, f ir.IrFunction, ownFns ir.IrFunctionList) returns bool
-	if not o.plan.calls.indexOf.holds(f.decl) then return false
-	return loopWithin(o, at: o.plan.calls.indexOf.placeOf(f.decl), levels: maxLoopCallerDepth, ownFns: ownFns)
+	let at = try o.plan.calls.indexOf.placeOf(f.decl) otherwise return false
+	return loopWithin(o, at: at, levels: maxLoopCallerDepth, ownFns: ownFns)
 end 'isCalledFromLoop'
 
 // loopWithin is whether a loop of the module is within levels levels of callers above the function of index at: a loop
@@ -2345,11 +2307,12 @@ function loopWithin(mutates o Optimizer, at Count, levels Count, ownFns ir.IrFun
 	let key = try (levels - 1) * o.plan.calls.callerHead.count() + at otherwise panic("opt: a level past maxLoopCallerDepth")
 	if table.itemAt(o.plan.reachDecided, at: key) then return table.itemAt(o.plan.reaches, at: key)
 	table.setItemAt(o.plan.reachDecided, at: key, value: true)
-	var edge = table.itemAt(o.plan.calls.callerHead, at: at)
-	while edge != noPlace 'callers'
+	var link = table.itemAt(o.plan.calls.callerHead, at: at)
+	while true 'callers'
+		let edge = try table.readIndex(link) otherwise break 'callers'
 		o.plan.loopWalkSteps = table.successor(o.plan.loopWalkSteps)
-		let caller = table.itemAt(o.plan.calls.callerOf, at: edge - 1)
-		edge = table.itemAt(o.plan.calls.callerNext, at: edge - 1)
+		let caller = table.itemAt(o.plan.calls.callerOf, at: edge)
+		link = table.itemAt(o.plan.calls.callerNext, at: edge)
 		if not table.itemAt(o.plan.loopAnalyzed, at: caller) then requireUncopied(o.plan, fns: ownFns, place: caller)
 		analyzeLoops(o, at: caller, ownFns: ownFns)
 		if levels > 1 and loopWithin(o, at: caller, levels: levels - 1, ownFns: ownFns) 'above'
@@ -2378,11 +2341,11 @@ function findCallers(mutates o Optimizer, ownFns ir.IrFunctionList, slot Count)
 end 'findCallers'
 
 // ModuleCalls are the calls between the functions of a module: the place of each in the module's list (indexOf), and the calls as
-// edges, each in the chain of its callee's callers (callerHead by the callee, callerNext and callerOf by the edge plus 1).
+// edges, each in the chain of its callee's callers (callerHead by the callee, callerNext and callerOf by the edge).
 type ModuleCalls
 	var indexOf as Leaves
-	var callerHead as Array with Count
-	var callerNext as Array with Count
+	var callerHead as Array with table.IndexWord
+	var callerNext as Array with table.IndexWord
 	var callerOf as Array with Count
 
 	static function of(fns ir.IrFunctionList, slot Count) returns ModuleCalls
@@ -2394,7 +2357,8 @@ type ModuleCalls
 		calls.callerHead.resize(fns.count())
 		for i in 0 upto fns.count() 'functions'
 			for callee in fns.get(i).callees 'callees'
-				if calls.indexOf.holds(callee) then calls.addCall(i, callee: calls.indexOf.placeOf(callee))
+				let at = try calls.indexOf.placeOf(callee) otherwise continue 'callees'
+				calls.addCall(i, callee: at)
 			end 'callees'
 		end 'functions'
 		return calls
@@ -2403,8 +2367,8 @@ type ModuleCalls
 	// addCall puts the call of the function of index callee by the function of index caller first in the callers of callee.
 	function addCall(mutates self, caller Count, callee Count)
 		callerNext.push(table.itemAt(callerHead, at: callee))
+		table.setItemAt(callerHead, at: callee, value: table.indexWord(callerOf.count()))
 		callerOf.push(caller)
-		table.setItemAt(callerHead, at: callee, value: callerOf.count())
 	end 'addCall'
 end 'ModuleCalls'
 
@@ -2425,8 +2389,7 @@ function takeEarlyLoops(mutates o Optimizer, ownFns ir.IrFunctionList, rankOf Ar
 		let above = lastBelow.clone()
 		for i in 0 upto ownFns.count() 'functions'
 			for callee in ownFns.get(i).callees 'callees'
-				if not o.plan.calls.indexOf.holds(callee) then continue 'callees'
-				let at = o.plan.calls.indexOf.placeOf(callee)
+				let at = try o.plan.calls.indexOf.placeOf(callee) otherwise continue 'callees'
 				if at == i then continue 'callees'
 				let last = max(table.itemAt(rankOf, at: at), table.itemAt(above, at: at))
 				if last > table.itemAt(lastBelow, at: i) then table.setItemAt(lastBelow, at: i, value: last)
@@ -2450,7 +2413,8 @@ function findCalleesInLoops(mutates o Optimizer, g ir.IrFunction)
 		for k in block.first upto block.endAt 'instrs'
 			if opAt(g, k: k) != ir.Opcode.opCall then continue 'instrs'
 			let callee = ir.callCallee(g, x: g.instrAt(k))
-			if o.plan.calls.indexOf.holds(callee) then table.setItemAt(o.plan.loopCalled, at: o.plan.calls.indexOf.placeOf(callee), value: true)
+			let at = try o.plan.calls.indexOf.placeOf(callee) otherwise continue 'instrs'
+			table.setItemAt(o.plan.loopCalled, at: at, value: true)
 		end 'instrs'
 	end 'blocks'
 end 'findCalleesInLoops'

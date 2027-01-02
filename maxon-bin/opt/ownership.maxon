@@ -18,9 +18,6 @@
 // to more, and those can double at each branch: the origin is then left unjudged, which is told and is no fault (untold).
 let spareStates = 64 as Count
 
-// noClass is the class of a register or a slot that no origin's value can reach.
-let noClass = 0 as Count
-
 // tagBits is the low bits of a tagged word, which hold its key.
 let tagBits = 7 as Count
 
@@ -682,7 +679,7 @@ type Origin
 end 'Origin'
 
 // State is one state of an origin at the start of a block, its names and facts ranges of the pools, and next the place
-// plus 1 of the next state of the block, or 0. How many facts it has and whether it waits to be walked from change, and are
+// of the next state of the block. How many facts it has and whether it waits to be walked from change, and are
 // the verifier's (factCounts, queued).
 type State
 	var block as Count
@@ -691,9 +688,9 @@ type State
 	var names as Count
 	var nameCount as Count
 	var facts as Count
-	var next as Count
+	var next as table.IndexWord
 
-	static function make(block Count, status Status, slot Count, names Count, nameCount Count, facts Count, next Count) returns State
+	static function make(block Count, status Status, slot Count, names Count, nameCount Count, facts Count, next table.IndexWord) returns State
 		return State{block: block, status: status, slot: slot, names: names, nameCount: nameCount, facts: facts, next: next}
 	end 'make'
 end 'State'
@@ -720,8 +717,8 @@ type OwnershipVerifier
 	var failTo as Array with Count
 	var blockFails as Array with Count
 	var origins as Array with Origin
-	// sharers is, by register, the number of the boxes whose slots it is to share, or 0, and empty but in judgeSharing.
-	var sharers as Array with Count
+	// sharers is, by register, the number of the boxes whose slots it is to share, and empty but in judgeSharing.
+	var sharers as Array with table.IndexWord
 	// loadsOf is, by parameter word, how many instructions load it.
 	var loadsOf as Array with Count
 	// The nodes that one value can pass between, linkFrom to linkTo, which links holds both ways for the classes and then back
@@ -730,7 +727,7 @@ type OwnershipVerifier
 	var linkFrom as Array with Count
 	var linkTo as Array with Count
 	var links as table.Csr
-	var classOf as Array with Count
+	var classOf as Array with table.IndexWord
 	var followed as Array with bool
 	var classEvents as table.Csr
 	var handedOver as Array with Count
@@ -756,13 +753,13 @@ type OwnershipVerifier
 	var work as Array with Count
 	// untold is the origins left with too many states to judge, of the functions verified since the list was last cleared.
 	var untold as FindingList
-	// What is followed now: its place among origins, and its states, by block the place plus 1 of its first and their count.
+	// What is followed now: its place among origins, and its states, by block the place of its first and their count.
 	var current as Count
 	var givenUp as bool
 	var states as Array with State
 	var factCounts as Array with Count
 	var queued as Array with bool
-	var heads as Array with Count
+	var heads as Array with table.IndexWord
 	var stateCounts as Array with Count
 	var touched as Array with Count
 	var namePool as Array with Count
@@ -821,7 +818,7 @@ type OwnershipVerifier
 	end 'findUnreceived'
 
 	// judgeSharing judges f, without the bodies in it, before the boxes that sharing numbers share their slots.
-	function judgeSharing(mutates self, f ir.IrFunction, consumes sharing Array with Count, mutates findings FindingList)
+	function judgeSharing(mutates self, f ir.IrFunction, consumes sharing Array with table.IndexWord, mutates findings FindingList)
 		sharers = sharing
 		self.judge(f, findings: findings)
 		sharers = Array.create(0)
@@ -835,7 +832,7 @@ type OwnershipVerifier
 		self.findMattering(f)
 		self.findLive(f)
 		self.findReached(f)
-		table.resetCounts(heads, n: f.blocks.count())
+		table.resetIndices(heads, n: f.blocks.count())
 		table.resetCounts(stateCounts, n: f.blocks.count())
 		ir.resetFlags(unjudgedAt, n: f.instrs.count())
 		touched.clear()
@@ -846,7 +843,7 @@ type OwnershipVerifier
 	end 'judge'
 
 	function originClass(i Count) returns Count
-		return table.itemAt(classOf, at: table.itemAt(origins, at: i).node)
+		return try table.readIndex(table.itemAt(classOf, at: table.itemAt(origins, at: i).node)) otherwise panic("opt: an origin without a class")
 	end 'originClass'
 
 	// scan finds the events, the failure edges, the origins and the links of f.
@@ -1150,26 +1147,25 @@ type OwnershipVerifier
 			pairTo.push(linkFrom.get(i))
 		end 'links'
 		links.build(pairFrom, targets: pairTo, nodes: nodes)
-		table.resetCounts(classOf, n: nodes)
+		table.resetIndices(classOf, n: nodes)
 		followed.clear()
-		followed.push(false)
 		for i in 0 upto origins.count() 'origins'
-			if self.originClass(i) == noClass 'label'
-				self.label(table.itemAt(origins, at: i).node, class: followed.count())
-				followed.push(false)
-			end 'label'
-			if table.itemAt(origins, at: i).status != Status.borrowed then table.setItemAt(followed, at: self.originClass(i), value: true)
+			let node = table.itemAt(origins, at: i).node
+			let class = self.label(node)
+			if table.itemAt(origins, at: i).status != Status.borrowed then table.setItemAt(followed, at: class, value: true)
 		end 'origins'
-		work.clear()
+		pairFrom.clear()
+		pairTo.clear()
 		for e in 0 upto eventKinds.count() 'events'
-			let class = table.itemAt(classOf, at: table.itemAt(eventAt, at: e))
-			work.push(class)
-			if class != noClass and takesValue(eventKinds.get(e)) then table.setItemAt(followed, at: class, value: true)
+			let class = try table.readIndex(table.itemAt(classOf, at: table.itemAt(eventAt, at: e))) otherwise continue 'events'
+			pairFrom.push(class)
+			pairTo.push(e)
+			if takesValue(eventKinds.get(e)) then table.setItemAt(followed, at: class, value: true)
 		end 'events'
-		classEvents.buildIndexes(work, nodes: followed.count())
+		classEvents.build(pairFrom, targets: pairTo, nodes: followed.count())
 		for i in 0 upto handedOver.count() 'handed'
-			let class = table.itemAt(classOf, at: handedOver.get(i))
-			if class != noClass then table.setItemAt(followed, at: class, value: true)
+			let class = try table.readIndex(table.itemAt(classOf, at: handedOver.get(i))) otherwise continue 'handed'
+			table.setItemAt(followed, at: class, value: true)
 		end 'handed'
 		for i in 0 upto followed.count() 'any'
 			if followed.get(i) then return true
@@ -1177,26 +1173,34 @@ type OwnershipVerifier
 		return false
 	end 'classify'
 
-	// label gives class to every node that links reach from node.
-	function label(mutates self, node Count, class Count)
+	// An origin may reach a node already labelled through another origin.
+	function label(mutates self, node Count) returns Count
+		if let known = try table.readIndex(table.itemAt(classOf, at: node)) 'known'
+			return known
+		end 'known'
+		let class = followed.count()
+		let word = table.indexWord(class)
+		followed.push(false)
 		work.clear()
 		work.push(node)
-		table.setItemAt(classOf, at: node, value: class)
+		table.setItemAt(classOf, at: node, value: word)
 		while work.count() > 0 'reach'
 			let n = work.pop()
 			for i in links.rowStart(n) upto links.rowEnd(n) 'linked'
 				let other = links.entryAt(i)
-				if table.itemAt(classOf, at: other) == noClass 'new'
-					table.setItemAt(classOf, at: other, value: class)
+				if not table.hasIndex(table.itemAt(classOf, at: other)) 'new'
+					table.setItemAt(classOf, at: other, value: word)
 					work.push(other)
 				end 'new'
 			end 'linked'
 		end 'reach'
+		return class
 	end 'label'
 
 	// follows is whether the register r holds a value of a class that is followed.
 	function follows(r Count) returns bool
-		return table.itemAt(followed, at: table.itemAt(classOf, at: r))
+		let class = try table.readIndex(table.itemAt(classOf, at: r)) otherwise return false
+		return table.itemAt(followed, at: class)
 	end 'follows'
 
 	// findWanted marks the registers that facts are kept of. A test teaches something that a later one can use where its
@@ -1272,9 +1276,11 @@ type OwnershipVerifier
 	end 'findMattering'
 
 	function matter(mutates self, node Count)
-		if table.itemAt(matters, at: node) or not self.follows(node) then return
+		if table.itemAt(matters, at: node) then return
+		let class = try table.readIndex(table.itemAt(classOf, at: node)) otherwise return
+		if not table.itemAt(followed, at: class) then return
 		table.setItemAt(matters, at: node, value: true)
-		table.countUp(placesOf, at: table.itemAt(classOf, at: node))
+		table.countUp(placesOf, at: class)
 		work.push(node)
 	end 'matter'
 
@@ -1486,7 +1492,7 @@ type OwnershipVerifier
 		current = i
 		givenUp = false
 		for t in 0 upto touched.count() 'touched'
-			table.setItemAt(heads, at: touched.get(t), value: 0)
+			table.setItemAt(heads, at: touched.get(t), value: table.vacant)
 			table.setItemAt(stateCounts, at: touched.get(t), value: 0)
 		end 'touched'
 		touched.clear()
@@ -1583,7 +1589,7 @@ type OwnershipVerifier
 
 	// lastPut is the last event before bound, of the segment s, that puts a value in the slot node or takes the one there.
 	function lastPut(node Count, s Count, bound Count) returns EventKind throws Miss
-		let class = table.itemAt(classOf, at: node)
+		let class = self.originClass(current)
 		let start = table.itemAt(blockEvents, at: flow.segBlockAt(s))
 		var at = firstInRow(classEvents, row: class, key: bound)
 		while at > classEvents.rowStart(class) 'events'
@@ -1717,7 +1723,7 @@ type OwnershipVerifier
 		let node = table.itemAt(origins, at: current).node
 		if status != Status.inFlight or node >= sharers.count() or other >= sharers.count() then return true
 		let shared = table.itemAt(sharers, at: node)
-		if shared == 0 or table.itemAt(sharers, at: other) != shared then return true
+		if not table.hasIndex(shared) or table.itemAt(sharers, at: other) != shared then return true
 		return self.broken(f, place: atInstr(f, k: k), fault: fault, findings: findings)
 	end 'sharesUntouched'
 
@@ -2018,9 +2024,10 @@ type OwnershipVerifier
 	// join adds what the walk enters target with to the states of target: to the one with the same owner and names, whose
 	// facts keep what both know, or as another. A state that is new or knows less is walked from again.
 	function join(mutates self, f ir.IrFunction, target Count)
-		var at = table.itemAt(heads, at: target)
-		while at != 0 'states'
-			let s = table.predecessor(at)
+		let head = table.itemAt(heads, at: target)
+		var at = head
+		while true 'states'
+			let s = try table.readIndex(at) otherwise break 'states'
 			if self.isSameState(s) 'same'
 				if self.intersect(s) and not table.itemAt(queued, at: s) 'again'
 					table.setItemAt(queued, at: s, value: true)
@@ -2037,12 +2044,13 @@ type OwnershipVerifier
 			untold.push(Finding.make(f, made: table.itemAt(origins, at: current).made, place: place, block: target, fault: Fault.cannotJudge(Unjudged.tooManyStates)))
 			return
 		end 'full'
-		if table.itemAt(heads, at: target) == 0 then touched.push(target)
-		work.push(states.count())
-		states.push(State.make(target, status: status, slot: owningSlot, names: namePool.count(), nameCount: nextNames.count(), facts: factPool.count(), next: table.itemAt(heads, at: target)))
+		if not table.hasIndex(head) then touched.push(target)
+		let state = states.count()
+		work.push(state)
+		states.push(State.make(target, status: status, slot: owningSlot, names: namePool.count(), nameCount: nextNames.count(), facts: factPool.count(), next: head))
 		factCounts.push(nextFacts.count())
 		queued.push(true)
-		table.setItemAt(heads, at: target, value: states.count())
+		table.setItemAt(heads, at: target, value: table.indexWord(state))
 		table.countUp(stateCounts, at: target)
 		for i in 0 upto nextNames.count() 'names'
 			namePool.push(nextNames.get(i))

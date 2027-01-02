@@ -23,9 +23,6 @@
 // Only an array or a view of a declared function's parameter is a candidate: not of an instance of a generic function, a closure, a
 // function a link may replace (whose code a link may swap for another's), a lazy or a `consumes` parameter.
 
-// noOrigin is what ParamFrames.origin holds for a register that is no candidate parameter's.
-let noOrigin = 0 as Count
-
 // What a register of a candidate parameter is: the array's box; the address of the caller's place, which holds the box (a
 // `mutates` array); or the address of a view's words (ArrayView: its source box, its start and its count), the parameter's
 // own or a frame area of the function that a box of the parameter's array is stored in as its source.
@@ -37,9 +34,7 @@ enum ParamRole
 end 'ParamRole'
 
 type ParamFrames
-	// By register of the function looked at: the candidate parameter, plus 1, whose box, place or view it is, or noOrigin;
-	// what it is of the parameter; and whether a FrameArea defines it.
-	var origin as Array with Count
+	var origin as Array with table.IndexWord
 	var role as Array with ParamRole
 	var isArea as Array with bool
 	var scratch as ir.RegList
@@ -101,7 +96,7 @@ type ParamFrames
 	function refuseMoved(mutates self, f ir.IrFunction, candidates table.ArgSet, places table.ArgSet, views table.ArgSet, wide table.WideArgs, own Leaves, named NamedModules, mutates looks Looks, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
 		ir.resetFlags(refused, n: f.paramCount)
 		calls.prepare(f, tt: tt, reads: types, b: b, ft: ft, funcReads: funcReads)
-		table.resetCounts(origin, n: f.regs.count())
+		table.resetIndices(origin, n: f.regs.count())
 		ir.resetFlags(isArea, n: f.regs.count())
 		role.clear()
 		role.resize(f.regs.count())
@@ -114,7 +109,7 @@ type ParamFrames
 			var r = ParamRole.box
 			if table.hasArg(places, place: param, wide: wide) then r = ParamRole.place
 			if table.hasArg(views, place: param, wide: wide) then r = ParamRole.view
-			self.mark(x.requiredResult(), o: table.successor(param), r2: r)
+			self.mark(x.requiredResult(), o: table.indexWord(param), r2: r)
 		end 'params'
 		self.derive(f)
 		for k in 0 upto f.instrs.count() 'uses'
@@ -141,10 +136,9 @@ type ParamFrames
 		end 'terms'
 	end 'refuseMoved'
 
-	// refuse refuses the candidate o, plus 1, none for noOrigin.
-	function refuse(mutates self, o Count)
-		if o == noOrigin then return
-		table.setItemAt(refused, at: table.predecessor(o), value: true)
+	function refuse(mutates self, o table.IndexWord)
+		let candidate = try table.readIndex(o) otherwise return
+		table.setItemAt(refused, at: candidate, value: true)
 	end 'refuse'
 
 	// derive marks the registers that a candidate's place, view or box gives: the box loaded from a place or read from a view's
@@ -162,14 +156,14 @@ type ParamFrames
 				end 'place' else if x.op == ir.Opcode.opLoadField and ir.loadFieldOffset(x) == ast.viewSourceOffset and self.roleOf(ir.loadFieldObj(x)) == ParamRole.view 'source'
 					grew = self.markOnce(x.requiredResult(), o: table.itemAt(origin, at: ir.regIndex(ir.loadFieldObj(x))), r2: ParamRole.box) or grew
 				end 'source' else if self.viewStore(x) 'viewed'
-					let obj = ir.regIndex(ir.storeFieldObj(x))
-					let o = table.itemAt(origin, at: ir.regIndex(ir.storeFieldSrc(x)))
-					if table.itemAt(origin, at: obj) != noOrigin and table.itemAt(origin, at: obj) != o 'two'
+					let (o, previous) = try changedView(x, sources: origin, views: origin) otherwise continue 'instrs'
+					if table.hasIndex(previous) 'two'
 						self.refuse(o)
-						self.refuse(table.itemAt(origin, at: obj))
+						self.refuse(previous)
 						continue 'instrs'
 					end 'two'
-					grew = self.markOnce(ir.storeFieldObj(x), o: o, r2: ParamRole.view) or grew
+					self.mark(ir.storeFieldObj(x), o: o, r2: ParamRole.view)
+					grew = true
 				end 'viewed'
 			end 'instrs'
 		end 'rounds'
@@ -178,8 +172,7 @@ type ParamFrames
 	// viewStore is whether x stores a candidate's box, lent, as the first word of a frame area of the function: the source
 	// of a view that the function makes of the array.
 	function viewStore(x ir.Instr) returns bool
-		if x.op != ir.Opcode.opStoreField or ir.storeFieldOffset(x) != ast.viewSourceOffset or not ir.storeFieldBorrow(x) then return false
-		return self.roleOf(ir.storeFieldSrc(x)) == ParamRole.box and table.itemAt(isArea, at: ir.regIndex(ir.storeFieldObj(x)))
+		return storesViewSource(x, areas: isArea) and self.roleOf(ir.storeFieldSrc(x)) == ParamRole.box
 	end 'viewStore'
 
 	// refuseStore refuses the candidates that the StoreField x moves: one whose register it stores anywhere but as the
@@ -194,22 +187,20 @@ type ParamFrames
 		self.refuse(table.itemAt(origin, at: obj))
 	end 'refuseStore'
 
-	// mark makes r the register of the candidate o, plus 1, as what r2 says it is.
-	function mark(mutates self, r ir.Reg, o Count, r2 ParamRole)
+	function mark(mutates self, r ir.Reg, o table.IndexWord, r2 ParamRole)
 		table.setItemAt(origin, at: ir.regIndex(r), value: o)
 		try role.set(ir.regIndex(r), value: r2) otherwise panic("opt: a register past the function's")
 	end 'mark'
 
 	// markOnce marks r as mark does where it is no candidate's yet, and gives whether it did.
-	function markOnce(mutates self, r ir.Reg, o Count, r2 ParamRole) returns bool
-		if table.itemAt(origin, at: ir.regIndex(r)) != noOrigin then return false
+	function markOnce(mutates self, r ir.Reg, o table.IndexWord, r2 ParamRole) returns bool
+		if table.hasIndex(table.itemAt(origin, at: ir.regIndex(r))) then return false
 		self.mark(r, o: o, r2: r2)
 		return true
 	end 'markOnce'
 
 	// roleOf is what the register r is of a candidate, none where it is no candidate's.
 	function roleOf(r ir.Reg) returns ParamRole
-		if table.itemAt(origin, at: ir.regIndex(r)) == noOrigin then return ParamRole.none
 		return try role.get(ir.regIndex(r)) otherwise panic("opt: a register past the function's")
 	end 'roleOf'
 
@@ -218,9 +209,10 @@ type ParamFrames
 	function refuseReads(mutates self, f ir.IrFunction, x ir.Instr)
 		for i in 0 upto scratch.count() 'reads'
 			let r = try scratch.get(i) otherwise panic("opt: a read past the list")
-			if table.itemAt(origin, at: ir.regIndex(r)) == noOrigin then continue 'reads'
-			if self.roleOf(r) == ParamRole.box and leavesInPlace(ir.operandUse(f, x: x, operand: ir.Operand.read(i), calls: calls)) then continue 'reads'
-			self.refuse(table.itemAt(origin, at: ir.regIndex(r)))
+			let o = table.itemAt(origin, at: ir.regIndex(r))
+			if not table.hasIndex(o) then continue 'reads'
+			if table.itemAt(role, at: ir.regIndex(r)) == ParamRole.box and leavesInPlace(ir.operandUse(f, x: x, operand: ir.Operand.read(i), calls: calls)) then continue 'reads'
+			self.refuse(o)
 		end 'reads'
 	end 'refuseReads'
 
@@ -239,7 +231,7 @@ type ParamFrames
 		let start = ir.callArgsStart(x)
 		for j in 0 upto ir.callArgsCount(x) 'args'
 			let o = table.itemAt(origin, at: ir.regIndex(table.itemAt(f.args, at: try start + j otherwise panic("opt: an argument past memory"))))
-			if o == noOrigin then continue 'args'
+			if not table.hasIndex(o) then continue 'args'
 			if not framedAt(callee, param: j, own: own, named: named, looks: looks) then self.refuse(o)
 		end 'args'
 	end 'refuseArgs'

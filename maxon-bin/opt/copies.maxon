@@ -27,21 +27,18 @@
 // maxLentWindow is the most instructions a lent copy's paths to its drops may hold, so the pass stays linear.
 let maxLentWindow = 256 as Count
 
-// noField is what fieldOf gives for an address that is not one of the base's fields.
-let noField = 0 as Count
-
 export type Copies
 	// elided is how many copies the pass removed, over every function it was given.
 	export var elided as Count
 	var editor as Editor
-	// By block: how many edges enter it. By register: the instruction plus 1 that defines it, whether an elision already
-	// involved it, the register it is read as, and of a block's parameter, its block plus 1 and its place there.
+	// By block: how many edges enter it. By register: the instruction that defines it, whether an elision already
+	// involved it, the register it is read as, and of a block's parameter, its block and its place there.
 	var preds as Array with Count
-	var defAt as Array with Count
+	var defAt as Array with table.IndexWord
 	var involved as Array with bool
 	var repl as ir.RegList
 	var replaced as bool
-	var paramBlock as Array with Count
+	var paramBlock as Array with table.IndexWord
 	var paramIndex as Array with Count
 	// Each read of a register: the register, where it is read and its place among the reads there, and readers, the
 	// reads of each register. A read by the terminator of block b is at f.instrs.count() + b.
@@ -127,8 +124,8 @@ export type Copies
 	// copiedFrom is the register that a chain of copies ending in r copies, r itself where no copy defines it.
 	function copiedFrom(f ir.IrFunction, r Count) returns Count
 		var at = r
-		while table.itemAt(defAt, at: at) != 0 'copies'
-			let k = table.predecessor(table.itemAt(defAt, at: at))
+		while true 'copies'
+			let k = (try instructionAt(table.itemAt(defAt, at: at)) otherwise break 'copies') as Count
 			if f.instrAt(k).op != ir.Opcode.opCopy then break 'copies'
 			at = ir.regIndex(ir.copySrc(f.instrAt(k)))
 		end 'copies'
@@ -186,7 +183,7 @@ export type Copies
 		table.resetCounts(preds, n: blocks)
 		table.resetCounts(visited, n: blocks)
 		stamp = 0
-		table.resetCounts(defAt, n: nRegs)
+		table.resetIndices(defAt, n: nRegs)
 		ir.resetFlags(involved, n: nRegs)
 		f.placeParams(paramBlock, placeOf: paramIndex)
 		table.resetCounts(inWeb, n: nRegs)
@@ -211,7 +208,7 @@ export type Copies
 				regs.clear()
 				ir.instrWrites(f.instrAt(k), out: regs)
 				for w in 0 upto regs.count() 'writes'
-					try defAt.set(ir.regIndex(regs.get(w)), value: table.successor(k)) otherwise panic("defAt: index out of range")
+					try defAt.set(ir.regIndex(regs.get(w)), value: table.indexWord(k)) otherwise panic("defAt: index out of range")
 				end 'writes'
 				let fail = ir.failTarget(f.instrAt(k))
 				if fail != ir.noBlock 'fails'
@@ -329,8 +326,8 @@ export type Copies
 			let m = web.get(at)
 			at = at + 1
 			if not self.lendsWhole(f, m: m) then return false
-			let home = table.itemAt(paramBlock, at: m)
-			if home != 0 and not self.takesWeb(f, b: home - 1, i: table.itemAt(paramIndex, at: m)) then return false
+			let home = try indexedBlock(table.itemAt(paramBlock, at: m)) otherwise continue 'members'
+			if not self.takesWeb(f, b: ir.blockIndex(home), i: table.itemAt(paramIndex, at: m)) then return false
 		end 'members'
 		for w in 0 upto web.count() 'projections'
 			if not self.projectionsOnlyRead(f, c: try web.get(w) otherwise panic("web: index out of range")) then return false
@@ -341,9 +338,7 @@ export type Copies
 	// copiesData is whether the register r is defined by a copy, not removed, of a register that is data and that no
 	// elision involved.
 	function copiesData(f ir.IrFunction, r Count) returns bool
-		let at = table.itemAt(defAt, at: r)
-		if at == 0 then return false
-		let k = at - 1
+		let k = (try instructionAt(table.itemAt(defAt, at: r)) otherwise return false) as Count
 		if f.instrAt(k).op != ir.Opcode.opCopy or editor.isRemoved(k) then return false
 		let x = ir.regIndex(ir.copySrc(f.instrAt(k)))
 		return table.itemAt(data, at: x) and not table.itemAt(involved, at: x)
@@ -408,7 +403,7 @@ export type Copies
 		for k in 0 upto starts.count() 'edges'
 			let s = try starts.get(k) otherwise panic("starts: index out of range")
 			let arg = ir.regIndex(f.argAt(try s + i otherwise panic("opt: an edge's arguments past memory")))
-			if table.itemAt(paramBlock, at: arg) == 0 and not self.copiesData(f, r: arg) then return false
+			if not table.hasIndex(table.itemAt(paramBlock, at: arg)) and not self.copiesData(f, r: arg) then return false
 			if not self.joinWeb(arg) then return false
 		end 'edges'
 		return true
@@ -423,7 +418,10 @@ export type Copies
 				let site = table.itemAt(readSites, at: readers.entryAt(e))
 				if site < instrs and not editor.isRemoved(site) and f.instrAt(site).op == ir.Opcode.opDrop then editor.remove(site)
 			end 'reads'
-			if table.itemAt(paramBlock, at: m) == 0 then self.replace(f, k: table.predecessor(table.itemAt(defAt, at: m)))
+			if not table.hasIndex(table.itemAt(paramBlock, at: m)) 'defined'
+				let k = try instructionAt(table.itemAt(defAt, at: m)) otherwise panic("opt: a copy has no definition")
+				self.replace(f, k: k as Count)
+			end 'defined'
 		end 'members'
 	end 'removeWeb'
 
@@ -516,26 +514,24 @@ export type Copies
 	// changes nothing the copy names; where it is, the drop becomes the take of the field's value (stateMove).
 	function moved(mutates self, mutates f ir.IrFunction, k Count) returns bool
 		let x = ir.regIndex(ir.copySrc(f.instrAt(k)))
-		let link = table.itemAt(defAt, at: x)
-		if link == 0 then return false
-		let d = link - 1
+		let d = (try instructionAt(table.itemAt(defAt, at: x)) otherwise return false) as Count
 		let b = try blockOf.get(k) otherwise panic("blockOf: index out of range")
 		let c = ir.regIndex(f.instrAt(k).requiredResult())
 		if f.instrAt(d).op != ir.Opcode.opLoadField or (try blockOf.get(d) otherwise panic("blockOf: index out of range")) != b then return false
 		let base = ir.loadFieldObj(f.instrAt(d))
-		let field = table.successor(ir.loadFieldOffset(f.instrAt(d)))
+		let field = ir.loadFieldOffset(f.instrAt(d))
 		let bytes = ir.placedBytes(f.instrAt(d).placed())
 		stamp = table.successor(stamp)
 		for j in table.successor(d) upto f.blockAt(b).endAt 'instrs'
 			if editor.isRemoved(j) or j == k then continue 'instrs'
 			if f.instrAt(j).op == ir.Opcode.opDropAt 'dropAt'
-				let at = self.fieldOf(f, addr: ir.dropAtAddr(f.instrAt(j)), base: base)
+				let at = try self.fieldOf(f, addr: ir.dropAtAddr(f.instrAt(j)), base: base) otherwise return false
 				if at == field and j > k 'same'
 					if not self.storedNext(f, j: j, b: b, base: base, field: field, bytes: bytes) then return false
 					self.stateMove(f, k: k, j: j, b: b)
 					return true
 				end 'same'
-				if at == noField or at == field then return false
+				if at == field then return false
 				continue 'instrs'
 			end 'dropAt'
 			if j > k 'shared'
@@ -544,7 +540,7 @@ export type Copies
 				if fail != ir.noBlock and not self.endsUnchanged(f, t: ir.blockIndex(fail), c: c) then return false
 			end 'shared'
 			if f.instrAt(j).op == ir.Opcode.opStoreField and ir.storeFieldObj(f.instrAt(j)) == base 'store'
-				if shareByte(bytesIn(ir.storeFieldOffset(f.instrAt(j))), aBytes: ir.placedBytes(f.instrAt(j).placed()), b: bytesIn(table.predecessor(field)), bBytes: bytes) then return false
+				if shareByte(bytesIn(ir.storeFieldOffset(f.instrAt(j))), aBytes: ir.placedBytes(f.instrAt(j).placed()), b: bytesIn(field), bBytes: bytes) then return false
 				continue 'instrs'
 			end 'store'
 			if not self.lendsAll(f, x: f.instrAt(j), r: x) then return false
@@ -563,7 +559,7 @@ export type Copies
 		// A copy of the value moved is left a copy, as a copy of the copy is.
 		repl.push(out)
 		involved.push(true)
-		defAt.push(table.successor(j))
+		defAt.push(table.indexWord(j))
 		editor.replace(j, x: ir.newTakeAt(out, addr: ir.dropAtAddr(f.instrAt(j)), src: ir.copySrc(f.instrAt(k))))
 		self.nameMoved(f, c: c, out: out, j: j, b: b)
 		try repl.set(c, value: out) otherwise panic("repl: index out of range")
@@ -626,24 +622,22 @@ export type Copies
 		return false
 	end 'endsUnchanged'
 
-	// fieldOf is the offset plus 1 of the field of base whose address addr is, or noField when addr is not one.
-	function fieldOf(f ir.IrFunction, addr ir.Reg, base ir.Reg) returns Count
-		let at = try defAt.get(ir.regIndex(addr)) otherwise panic("defAt: index out of range")
-		if at == 0 then return noField
-		let i = at - 1
-		if f.instrAt(i).op != ir.Opcode.opFieldAddr or ir.fieldAddrObj(f.instrAt(i)) != base then return noField
-		return table.successor(ir.fieldAddrOffset(f.instrAt(i)))
+	function fieldOf(f ir.IrFunction, addr ir.Reg, base ir.Reg) returns Count throws Miss
+		let i = (try instructionAt(table.itemAt(defAt, at: ir.regIndex(addr))) otherwise throw Miss.notFound) as Count
+		if f.instrAt(i).op != ir.Opcode.opFieldAddr or ir.fieldAddrObj(f.instrAt(i)) != base then throw Miss.notFound
+		return ir.fieldAddrOffset(f.instrAt(i))
 	end 'fieldOf'
 
-	// storedNext is whether the instruction after the drop j in block b stores the whole field of base at field (its offset
-	// plus 1), of so many bytes, again.
 	function storedNext(f ir.IrFunction, j Count, b Count, base ir.Reg, field Count, bytes Count) returns bool
 		for n in table.successor(j) upto f.blockAt(b).endAt 'next'
 			if editor.isRemoved(n) then continue 'next'
 			let x = f.instrAt(n)
 			if x.op != ir.Opcode.opStoreField and x.op != ir.Opcode.opStoreAt or ir.placedBytes(x.placed()) != bytes then return false
-			if x.op == ir.Opcode.opStoreAt then return self.fieldOf(f, addr: ir.storeAtAddr(x), base: base) == field
-			return ir.storeFieldObj(x) == base and table.successor(ir.storeFieldOffset(x)) == field
+			if x.op == ir.Opcode.opStoreAt 'address'
+				let offset = try self.fieldOf(f, addr: ir.storeAtAddr(x), base: base) otherwise return false
+				return offset == field
+			end 'address'
+			return ir.storeFieldObj(x) == base and ir.storeFieldOffset(x) == field
 		end 'next'
 		return false
 	end 'storedNext'

@@ -9,11 +9,33 @@
 // the writes of the parts that each binding holds and keeps the changes of what is held (SplitJoins), which SSA construction
 // reads once it has placed its parameters.
 
-// noEdge is the edge of a definition that happens on every path.
-let noEdge = 4294967295 as Count
+// A binding can hold a class or a phi with the same index. Both index arrays of words, so the top two bits are free.
+typealias HeldWord = bits(64)
 
-// unresolvedHeld is the value of a phi whose edges are not yet known to give it anything.
-let unresolvedHeld = 4294967294 as Count
+let heldAbsent = 0 as HeldWord
+
+let heldUnresolved = 0x4000000000000000 as HeldWord
+
+let heldClassTag = 0x8000000000000000 as HeldWord
+
+let heldPhiTag = 0xc000000000000000 as HeldWord
+
+let heldPayload = 0x3fffffffffffffff as HeldWord
+
+function heldClass(c Count) returns HeldWord
+	if c > heldPayload as Count then panic("opt: a split class beyond addressable memory")
+	return heldClassTag or (c as HeldWord)
+end 'heldClass'
+
+function heldPhi(p Count) returns HeldWord
+	if p > heldPayload as Count then panic("opt: a split phi beyond addressable memory")
+	return heldPhiTag or (p as HeldWord)
+end 'heldPhi'
+
+function phiOf(value HeldWord) returns Count throws Miss
+	if (value and (not heldPayload)) != heldPhiTag then throw Miss.notFound
+	return (value and heldPayload) as Count
+end 'phiOf'
 
 // Chains is a list for each row of nodes numbered from 0, a node in at most one of them, which a node joins and leaves at a
 // cost that the row's length does not change.
@@ -61,6 +83,13 @@ type Chains
 		if after != 0 then table.setItemAt(prev, at: table.predecessor(after), value: before)
 		table.setItemAt(rowOf, at: node, value: 0)
 	end 'remove'
+
+	function change(mutates self, node Count, value HeldWord)
+		self.remove(node)
+		if value == heldAbsent then return
+		if (value and (not heldPayload)) != heldClassTag then panic("opt: an unresolved split binding")
+		self.add(node, row: (value and heldPayload) as Count)
+	end 'change'
 
 	function pushRow(row Count, mutates out Array with Count)
 		var at = table.itemAt(head, at: row)
@@ -196,7 +225,7 @@ type SplitJoins
 	// The changes of what each binding holds, in the order the second walk made them, and, among them, where each block
 	// starts.
 	var changedBinding as Array with Count
-	var changedValue as Array with Count
+	var changedValue as Array with HeldWord
 	var startAt as Array with Count
 	var startBlock as Array with Count
 	// By block: whether two edges or more reach it.
@@ -214,8 +243,7 @@ type SplitJoins
 	var pieceStart as Array with Count
 	var pieceOffset as Array with Count
 	var pieceBinding as Array with Count
-	// By slot: its part's class, or noSplitClass, and offset.
-	var slotClass as Array with Count
+	var slotClass as Array with table.IndexWord
 	var slotOffset as Array with Count
 	// What holdersAt found: by parameter, the pieces that hold it, in the order of their bindings.
 	var found as table.Csr
@@ -274,7 +302,6 @@ type SplitJoins
 		for k in 0 upto paramBlock.count() 'params'
 			let b = table.itemAt(paramBlock, at: k)
 			if b >= joinBlock.count() or not table.itemAt(joinBlock, at: b) then continue 'params'
-			if table.itemAt(slotClass, at: table.itemAt(paramSlot, at: k)) == noSplitClass then continue 'params'
 			keys.push(b)
 			targets.push(k)
 		end 'params'
@@ -287,8 +314,7 @@ type SplitJoins
 			while at < table.itemAt(startAt, at: s) 'changes'
 				let a = table.itemAt(changedBinding, at: at)
 				let value = table.itemAt(changedValue, at: at)
-				holders.remove(a)
-				if value != noSplitClass then holders.add(a, row: value)
+				holders.change(a, value: value)
 				at = table.successor(at)
 			end 'changes'
 			self.answer(table.itemAt(startBlock, at: s), paramSlot: paramSlot)
@@ -309,8 +335,9 @@ type SplitJoins
 	function answer(mutates self, b Count, paramSlot Array with Count)
 		for e in queries.rowStart(b) upto queries.rowEnd(b) 'params'
 			let k = queries.entryAt(e)
+			let c = try table.readIndex(table.itemAt(slotClass, at: table.itemAt(paramSlot, at: k))) otherwise continue 'params'
 			members.clear()
-			holders.pushRow(table.itemAt(slotClass, at: table.itemAt(paramSlot, at: k)), out: members)
+			holders.pushRow(c, out: members)
 			for a in members 'holders'
 				if self.valuedAtStart(a, block: b) then continue 'holders'
 				pairBinding.push(a)
@@ -339,12 +366,10 @@ end 'SplitJoins'
 // SplitSweep is the work of one function's sweep, reused for the next.
 type SplitSweep
 	var classCount as Count
-	// By debug entry: the binding it is of, its class of boxes or noSplitClass, the segment it is in, and the edge it is on
-	// (a place in the segments' successors) or noEdge.
-	var eventBinding as Array with Count
-	var eventValue as Array with Count
+	var eventBinding as Array with table.IndexWord
+	var eventValue as Array with HeldWord
 	var eventSeg as Array with Count
-	var eventEdge as Array with Count
+	var eventEdge as Array with table.IndexWord
 	// The definitions and ends, by the segment they are in or by their edge, in the order they take effect, and by binding.
 	var segEvents as table.Csr
 	var edgeEvents as table.Csr
@@ -364,11 +389,11 @@ type SplitSweep
 	var home as Array with Count
 	var phiSeg as Array with Count
 	var phiBinding as Array with Count
-	var phiValue as Array with Count
+	var phiValue as Array with HeldWord
 	var phisBySeg as table.Csr
 	// What each edge into a phi gives it.
 	var argPhi as Array with Count
-	var argValue as Array with Count
+	var argValue as Array with HeldWord
 	var argsByPhi as table.Csr
 	var usersByPhi as table.Csr
 	// The ends of scopes that reach a join along some path to it, and, by join, which.
@@ -382,9 +407,9 @@ type SplitSweep
 	var expanded as Array with Count
 	// The walk: what each binding holds, what to put back, and its own stack, since a function can have more blocks than the
 	// native stack has frames.
-	var cur as Array with Count
+	var cur as Array with HeldWord
 	var undoBinding as Array with Count
-	var undoValue as Array with Count
+	var undoValue as Array with HeldWord
 	var holders as Chains
 	var depths as HeldByDepth
 	var stack as Array with Count
@@ -418,7 +443,7 @@ type SplitSweep
 		self.walk(f, analysis: analysis, joins: joins, resolved: true)
 	end 'run'
 
-	function indexSlotOps(mutates self, f ir.IrFunction, flow ir.Flow, slotToPart Array with Count, partClass Array with Count)
+	function indexSlotOps(mutates self, f ir.IrFunction, flow ir.Flow, slotToPart Array with table.IndexWord, partClass Array with Count)
 		opInstr.clear()
 		opBlock.clear()
 		opClass.clear()
@@ -428,8 +453,7 @@ type SplitSweep
 			for k in flow.segFirstAt(s) upto flow.segEndAt(s) 'instrs'
 				let op = f.instrAt(k).op
 				if op != ir.Opcode.opStoreSlot and op != ir.Opcode.opOwnSlot and op != ir.Opcode.opMoveSlot and op != ir.Opcode.opDropSlot then continue 'instrs'
-				let p = table.itemAt(slotToPart, at: ir.instrSlot(f.instrAt(k)))
-				if p == noSplitPart then continue 'instrs'
+				let p = try table.readIndex(table.itemAt(slotToPart, at: ir.instrSlot(f.instrAt(k)))) otherwise continue 'instrs'
 				opInstr.push(k)
 				opBlock.push(b)
 				opClass.push(table.itemAt(partClass, at: p))
@@ -452,10 +476,11 @@ type SplitSweep
 				table.setItemAt(inEdge, at: t, value: e)
 			end 'edges'
 		end 'segs'
-		fillCounts(eventBinding, n: f.debug.count(), value: noAffected)
-		fillCounts(eventValue, n: f.debug.count(), value: noSplitClass)
+		table.resetIndices(eventBinding, n: f.debug.count())
+		eventValue.clear()
+		eventValue.resize(f.debug.count())
 		fillCounts(eventSeg, n: f.debug.count(), value: 0)
-		fillCounts(eventEdge, n: f.debug.count(), value: noEdge)
+		table.resetIndices(eventEdge, n: f.debug.count())
 		onSegments.clear()
 		onEdges.clear()
 	end 'begin'
@@ -465,16 +490,13 @@ type SplitSweep
 		return table.itemAt(reachedPreds, at: s) >= 2
 	end 'joins'
 
-	// addEvent takes the definition or end i of binding a, or the end of scopes i (a is noAffected), of a block the entry
-	// reaches, which gives value.
-	function addEvent(mutates self, f ir.IrFunction, flow ir.Flow, i Count, a Count, value Count)
+	function addEvent(mutates self, f ir.IrFunction, flow ir.Flow, i Count)
 		let b = f.debugAt(i).block
-		table.setItemAt(eventBinding, at: i, value: a)
-		table.setItemAt(eventValue, at: i, value: value)
 		let last = blockLastSeg(flow, blk: b)
 		if f.debugAt(i).edge != ir.noAnchor 'edge'
 			table.setItemAt(eventSeg, at: i, value: last)
-			table.setItemAt(eventEdge, at: i, value: try flow.graph.succ.rowStart(last) + f.debugAt(i).edge otherwise panic("opt: an edge past memory"))
+			let edge = try flow.graph.succ.rowStart(last) + f.debugAt(i).edge otherwise panic("opt: an edge past memory")
+			table.setItemAt(eventEdge, at: i, value: table.indexWord(edge))
 			onEdges.push(i)
 			return
 		end 'edge'
@@ -498,14 +520,13 @@ type SplitSweep
 		onEdges.sortBy(function(a Count, b Count) gives table.countOrderAfter(table.countOrder(f.debugAt(a).block, b: f.debugAt(b).block), a: a, b: b))
 		keys.clear()
 		for i in onEdges 'edges'
-			keys.push(table.itemAt(eventEdge, at: i))
+			keys.push(try table.readIndex(table.itemAt(eventEdge, at: i)) otherwise panic("opt: an edge event without an edge"))
 		end 'edges'
 		edgeEvents.build(keys, targets: onEdges, nodes: flow.graph.succ.rowEnd(table.predecessor(flow.segCount())))
 		keys.clear()
 		targets.clear()
 		for i in 0 upto eventBinding.count() 'entries'
-			let a = table.itemAt(eventBinding, at: i)
-			if a == noAffected then continue 'entries'
+			let a = try table.readIndex(table.itemAt(eventBinding, at: i)) otherwise continue 'entries'
 			keys.push(a)
 			targets.push(i)
 		end 'entries'
@@ -539,8 +560,7 @@ type SplitSweep
 			end 'body'
 			let depth = f.debugAt(i).depth
 			var from = table.itemAt(eventSeg, at: i)
-			let edge = table.itemAt(eventEdge, at: i)
-			if edge != noEdge 'onEdge'
+			if let edge = try table.readIndex(table.itemAt(eventEdge, at: i)) 'onEdge'
 				from = analysis.flow.graph.succ.entryAt(edge)
 				if self.joins(from) then self.markEnd(from, run: run, body: body, depth: depth)
 			end 'onEdge'
@@ -580,7 +600,7 @@ type SplitSweep
 		for a in 0 upto bindings 'bindings'
 			for e in ownByBinding.rowStart(a) upto ownByBinding.rowEnd(a) 'definitions'
 				let i = ownByBinding.entryAt(e)
-				if table.itemAt(eventValue, at: i) == noSplitClass then continue 'definitions'
+				if table.itemAt(eventValue, at: i) == heldAbsent then continue 'definitions'
 				let s = self.definingSeg(i, flow: analysis.flow)
 				if table.itemAt(named, at: a) 'another'
 					table.setItemAt(home, at: a, value: analysis.flow.graph.commonDominatorOf(table.itemAt(home, at: a), other: s))
@@ -593,14 +613,13 @@ type SplitSweep
 			work.clear()
 			for e in ownByBinding.rowStart(a) upto ownByBinding.rowEnd(a) 'seeds'
 				let i = ownByBinding.entryAt(e)
-				let edge = table.itemAt(eventEdge, at: i)
-				if edge == noEdge 'everywhere'
+				if let edge = try table.readIndex(table.itemAt(eventEdge, at: i)) 'edge'
+					let t = analysis.flow.graph.succ.entryAt(edge)
+					if self.joins(t) then self.placePhi(t, a: a, analysis: analysis)
+					work.push(t)
+				end 'edge' else 'everywhere'
 					work.push(table.itemAt(eventSeg, at: i))
-					continue 'seeds'
 				end 'everywhere'
-				let t = analysis.flow.graph.succ.entryAt(edge)
-				if self.joins(t) then self.placePhi(t, a: a, analysis: analysis)
-				work.push(t)
 			end 'seeds'
 			while work.count() > 0 'frontier'
 				let d = work.pop()
@@ -615,8 +634,7 @@ type SplitSweep
 	// definingSeg is where the definition i gives its value: its segment, or for one on an edge, the edge's target where that
 	// is the one way in.
 	function definingSeg(i Count, flow ir.Flow) returns Count
-		let edge = table.itemAt(eventEdge, at: i)
-		if edge == noEdge then return table.itemAt(eventSeg, at: i)
+		let edge = try table.readIndex(table.itemAt(eventEdge, at: i)) otherwise return table.itemAt(eventSeg, at: i)
 		let t = flow.graph.succ.entryAt(edge)
 		return table.itemAt(eventSeg, at: i) if self.joins(t) else t
 	end 'definingSeg'
@@ -631,11 +649,10 @@ type SplitSweep
 		work.push(join)
 	end 'placePhi'
 
-	// walk goes through the dominator tree in preorder with what each binding holds: before the phis are resolved, a phi's
-	// value is its number past the classes, and each edge into a join records what it gives each phi there.
 	function walk(mutates self, f ir.IrFunction, analysis Analysis, mutates joins SplitJoins, resolved bool)
 		let bindings = ownByBinding.rowCount()
-		fillCounts(cur, n: bindings, value: noSplitClass)
+		cur.clear()
+		cur.resize(bindings)
 		holders.reset(classCount, nodes: bindings)
 		depths.reset()
 		undoBinding.clear()
@@ -672,7 +689,7 @@ type SplitSweep
 				end 'ends'
 				for e in phisBySeg.rowStart(s) upto phisBySeg.rowEnd(s) 'phis'
 					let p = phisBySeg.entryAt(e)
-					let value = table.itemAt(phiValue, at: p) if resolved else try classCount + p otherwise panic("opt: more phis than a count holds")
+					let value = table.itemAt(phiValue, at: p) if resolved else heldPhi(p)
 					self.set(table.itemAt(phiBinding, at: p), value: value, joins: joins, resolved: resolved)
 				end 'phis'
 			end 'join' else 'one'
@@ -730,18 +747,19 @@ type SplitSweep
 			self.endScopes(f.debugAt(i).body, depth: f.debugAt(i).depth, joins: joins, resolved: resolved)
 			return
 		end 'scopes'
-		self.set(table.itemAt(eventBinding, at: i), value: table.itemAt(eventValue, at: i), joins: joins, resolved: resolved)
+		let a = try table.readIndex(table.itemAt(eventBinding, at: i)) otherwise panic("opt: a split event without a binding")
+		self.set(a, value: table.itemAt(eventValue, at: i), joins: joins, resolved: resolved)
 	end 'apply'
 
 	function endScopes(mutates self, body Count, depth Count, mutates joins SplitJoins, resolved bool)
 		ended.clear()
 		depths.takeEnded(body, depth: depth, out: ended)
 		for k in 0 upto ended.count() 'ended'
-			self.set(table.itemAt(ended, at: k), value: noSplitClass, joins: joins, resolved: resolved)
+			self.set(table.itemAt(ended, at: k), value: heldAbsent, joins: joins, resolved: resolved)
 		end 'ended'
 	end 'endScopes'
 
-	function set(mutates self, a Count, value Count, mutates joins SplitJoins, resolved bool)
+	function set(mutates self, a Count, value HeldWord, mutates joins SplitJoins, resolved bool)
 		let held = table.itemAt(cur, at: a)
 		if held == value then return
 		undoBinding.push(a)
@@ -757,12 +775,11 @@ type SplitSweep
 		end 'undo'
 	end 'undoTo'
 
-	function put(mutates self, a Count, value Count, mutates joins SplitJoins, resolved bool)
+	function put(mutates self, a Count, value HeldWord, mutates joins SplitJoins, resolved bool)
 		table.setItemAt(cur, at: a, value: value)
-		depths.hold(a, holds: value != noSplitClass)
+		depths.hold(a, holds: value != heldAbsent)
 		if not resolved then return
-		holders.remove(a)
-		if value != noSplitClass then holders.add(a, row: value)
+		holders.change(a, value: value)
 		joins.changedBinding.push(a)
 		joins.changedValue.push(value)
 	end 'put'
@@ -771,12 +788,16 @@ type SplitSweep
 	// nothing has given a value yet, each of which falls at most twice.
 	function resolve(mutates self)
 		let phis = phiSeg.count()
-		fillCounts(phiValue, n: phis, value: unresolvedHeld)
+		phiValue.clear()
+		phiValue.reserve(phis)
+		for _ in 0 upto phis 'unresolved'
+			phiValue.push(heldUnresolved)
+		end 'unresolved'
 		argsByPhi.buildIndexes(argPhi, nodes: phis)
 		keys.clear()
 		targets.clear()
 		for i in 0 upto argPhi.count() 'args'
-			if let from = try self.phiOf(table.itemAt(argValue, at: i)) 'phi'
+			if let from = try phiOf(table.itemAt(argValue, at: i)) 'phi'
 				keys.push(from)
 				targets.push(table.itemAt(argPhi, at: i))
 			end 'phi'
@@ -794,23 +815,17 @@ type SplitSweep
 			usersByPhi.pushRow(p, out: work)
 		end 'fall'
 		for p in 0 upto phis 'unreached'
-			if table.itemAt(phiValue, at: p) == unresolvedHeld then table.setItemAt(phiValue, at: p, value: noSplitClass)
+			if table.itemAt(phiValue, at: p) == heldUnresolved then table.setItemAt(phiValue, at: p, value: heldAbsent)
 		end 'unreached'
 	end 'resolve'
 
-	// phiOf is the phi that the value stands for, where it is one's.
-	function phiOf(value Count) returns Count throws Miss
-		if value < classCount or value == noSplitClass then throw Miss.notFound
-		return value - classCount
-	end 'phiOf'
-
-	function meet(p Count) returns Count
-		var met = unresolvedHeld
+	function meet(p Count) returns HeldWord
+		var met = heldUnresolved
 		for e in argsByPhi.rowStart(p) upto argsByPhi.rowEnd(p) 'args'
 			let given = table.itemAt(argValue, at: argsByPhi.entryAt(e))
-			let value = try table.itemAt(phiValue, at: self.phiOf(given)) otherwise given
-			if value == unresolvedHeld then continue 'args'
-			if met != unresolvedHeld and met != value then return noSplitClass
+			let value = try table.itemAt(phiValue, at: phiOf(given)) otherwise given
+			if value == heldUnresolved then continue 'args'
+			if met != heldUnresolved and met != value then return heldAbsent
 			met = value
 		end 'args'
 		return met

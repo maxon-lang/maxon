@@ -14,19 +14,15 @@
 // argument a use at the end of the segment the edge leaves, and a read of the address of a field a use of the box. A block
 // parameter is defined where its block starts, so the argument an edge passes it does not overlap it.
 
-// noObj is what addrObj holds for a register that is no field's address.
-let noObj = 0 as Count
-
 type BoxJoins
 	// By register: whether it is a fresh box, which the caller marks before find; its parent in the union, then its class;
-	// whether a const defines it as 0 and whether it is a block parameter; and, for the address of a field, its box plus 1,
-	// or noObj.
+	// whether a const defines it as 0 and whether it is a block parameter; and, for the address of a field, its box.
 	var fresh as Array with bool
 	var parent as Array with Count
 	var classOfReg as Array with Count
 	var zero as Array with bool
 	var param as Array with bool
-	var addrObj as Array with Count
+	var addrObj as Array with table.IndexWord
 	// By class: how many of its definitions are fresh boxes, whether one is not, whether a block parameter is in it, and
 	// whether two of its boxes may be held at once.
 	var freshDefs as Array with Count
@@ -41,11 +37,11 @@ type BoxJoins
 	// The registers of each class and the reads of each register, the latter as places in the lists above.
 	var membersByClass as table.Csr
 	var usesByReg as table.Csr
-	// The segment of each instruction; by segment, the register, plus 1, that the last walk back found live at its start, and
+	// The segment of each instruction; by segment, the register that the last walk back found live at its start, and
 	// the one whose box the last walk on found held there; and the segments a walk has still to visit.
 	var segOf as Array with Count
-	var liveIn as Array with Count
-	var heldIn as Array with Count
+	var liveIn as Array with table.IndexWord
+	var heldIn as Array with table.IndexWord
 	var work as Array with Count
 	// comesBack is, by segment, whether a way on from it returns or throws. owed is, by register, whether it may hold
 	// a box where it is defined, and owing is those of the class under test whose ways on are still to be walked.
@@ -70,12 +66,12 @@ type BoxJoins
 		table.fillPlaces(parent, n: n)
 		ir.resetFlags(zero, n: n)
 		ir.resetFlags(param, n: n)
-		table.resetCounts(addrObj, n: n)
+		table.resetIndices(addrObj, n: n)
 		for k in 0 upto f.instrs.count() 'instrs'
 			if f.instrs.get(k).op == ir.Opcode.opConst and ir.constValue(f.instrs.get(k)) == 0 'zero'
 				table.setItemAt(zero, at: ir.regIndex(f.instrs.get(k).requiredResult()), value: true)
 			end 'zero' else if f.instrs.get(k).op == ir.Opcode.opFieldAddr 'address'
-				table.setItemAt(addrObj, at: ir.regIndex(f.instrs.get(k).requiredResult()), value: table.successor(ir.regIndex(ir.fieldAddrObj(f.instrs.get(k)))))
+				table.setItemAt(addrObj, at: ir.regIndex(f.instrs.get(k).requiredResult()), value: table.indexWord(ir.regIndex(ir.fieldAddrObj(f.instrs.get(k)))))
 			end 'address'
 		end 'instrs'
 		for bl in 0 upto f.blocks.count() 'blocks'
@@ -187,8 +183,8 @@ type BoxJoins
 		end 'terms'
 		membersByClass.buildIndexes(classOfReg, nodes: self.classCount())
 		usesByReg.buildIndexes(useReg, nodes: f.regs.count())
-		table.resetCounts(liveIn, n: flow.segCount())
-		table.resetCounts(heldIn, n: flow.segCount())
+		table.resetIndices(liveIn, n: flow.segCount())
+		table.resetIndices(heldIn, n: flow.segCount())
 		ir.resetFlags(owed, n: f.regs.count())
 		self.findComesBack(f)
 		for c in 0 upto self.classCount() 'tests'
@@ -209,8 +205,9 @@ type BoxJoins
 	function recordUses(mutates self, seg Count, key Count)
 		for i in 0 upto scratch.count() 'reads'
 			var r = ir.regIndex(scratch.get(i))
-			while table.itemAt(addrObj, at: r) != noObj 'box'
-				r = table.predecessor(table.itemAt(addrObj, at: r))
+			while true 'box'
+				let obj = try registerAt(table.itemAt(addrObj, at: r)) otherwise break 'box'
+				r = ir.regIndex(obj)
 			end 'box'
 			if self.tested(table.itemAt(classOfReg, at: r)) 'tested'
 				useReg.push(r)
@@ -284,8 +281,8 @@ type BoxJoins
 		end 'uses'
 		while work.count() > 0 'walk'
 			let s = work.pop()
-			if table.itemAt(liveIn, at: s) == table.successor(r) then continue 'walk'
-			table.setItemAt(liveIn, at: s, value: table.successor(r))
+			if table.itemAt(liveIn, at: s) == table.indexWord(r) then continue 'walk'
+			table.setItemAt(liveIn, at: s, value: table.indexWord(r))
 			for e in flow.graph.pred.rowStart(s) upto flow.graph.pred.rowEnd(s) 'preds'
 				if flow.graph.pred.entryAt(e) != home then work.push(flow.graph.pred.entryAt(e))
 			end 'preds'
@@ -302,8 +299,8 @@ type BoxJoins
 		if self.meetsIn(home, from: flow.segFirstAt(home) if at == ir.noDef else table.successor(at as Count), r: r, f: f) then return true
 		while work.count() > 0 'walk'
 			let s = work.pop()
-			if table.itemAt(heldIn, at: s) == table.successor(r) then continue 'walk'
-			table.setItemAt(heldIn, at: s, value: table.successor(r))
+			if table.itemAt(heldIn, at: s) == table.indexWord(r) then continue 'walk'
+			table.setItemAt(heldIn, at: s, value: table.indexWord(r))
 			if self.meetsIn(s, from: flow.segFirstAt(s), r: r, f: f) then return true
 		end 'walk'
 		return false
@@ -333,7 +330,7 @@ type BoxJoins
 				passed = true
 			end 'args'
 			// A parameter that borrows leaves the box to r, which is live there still.
-			if passed and table.itemAt(liveIn, at: next) != table.successor(r) then continue 'edges'
+			if passed and table.itemAt(liveIn, at: next) != table.indexWord(r) then continue 'edges'
 			// The block gives its parameter r another value there, which its drop is of.
 			if not passed and next == flow.defs.segAt(r) and table.itemAt(param, at: r) and not table.itemAt(comesBack, at: next) then return true
 			self.holdIn(next, r: r)
@@ -343,7 +340,7 @@ type BoxJoins
 
 	// holdIn has the walk of r's box go on in the segment s, where r may hold it yet.
 	function holdIn(mutates self, s Count, r Count)
-		if table.itemAt(liveIn, at: s) == table.successor(r) or not table.itemAt(comesBack, at: s) then work.push(s)
+		if table.itemAt(liveIn, at: s) == table.indexWord(r) or not table.itemAt(comesBack, at: s) then work.push(s)
 	end 'holdIn'
 
 	// takesAt is whether the instruction of the turn at i takes r too, in a turn after it.

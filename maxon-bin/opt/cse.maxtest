@@ -212,8 +212,9 @@ test 'a keyed instruction hashes under the process seed, as the fold of what it 
 		var fold = partsFold(cse, f: f, x: x)
 		if cse.computationHash(f, x: x) != fold.finish() then panic("the hash of instruction {k} is not the seeded fold of its parts")
 		fold = partsFold(cse, f: f, x: x)
-		fold.add(5 as Count)
-		let slotHash = cse.hashOf(f, x: x, reading: Reading.computation, v: 5)
+		let version = table.indexWord(5)
+		fold.add(version as Count)
+		let slotHash = cse.hashOf(f, x: x, reading: Reading.computation, v: version)
 		if slotHash != fold.finish() then panic("the slot hash of instruction {k} is not the seeded fold of its parts and its version")
 		if slotHash > 4294967295 then panic("the slot hash of instruction {k} does not fit 32 bits")
 		checked = try checked + 1 otherwise panic("a count past a word")
@@ -1786,13 +1787,22 @@ test 'probing a memory key allocates nothing whatever the process seed'
 		let k = defOf(analysis.flow.defs, r: r)
 		let x = f.instrAt(k)
 		let reading = cse.readingOf(f, x: x, analysis: analysis)
-		cse.record(f, k: k, reading: cse.readingOf(f, x: x, analysis: analysis), v: noVersion)
+		cse.record(f, k: k, reading: cse.readingOf(f, x: x, analysis: analysis), v: table.vacant)
 		let before = HeapStats.threadAllocations()
-		let slot = cse.lookupAt(f, x: x, reading: reading, v: noVersion, analysis: analysis)
+		let (_, matched) = try cse.lookupAt(f, x: x, reading: reading, v: table.vacant, analysis: analysis) otherwise panic("the read of %{r} did not find its own key")
 		let made = try HeapStats.threadAllocations() - before otherwise panic("the thread's count of allocations fell")
-		if slot == noEntry then panic("the read of %{r} did not find its own key")
+		if matched as Count != k then panic("the read of %{r} found another instruction")
 		if made != 0 then panic("probing for %{r} made {made} allocations")
+		if let _ = try cse.lookupAt(f, x: x, reading: reading, v: table.indexWord(0), analysis: analysis) 'distinct'
+			panic("version zero matched a key without a version")
+		end 'distinct'
 	end 'reads'
+	cse.startTable(f)
+	let x = instrOf(f, r: field)
+	let reading = cse.readingOf(f, x: x, analysis: analysis)
+	if let _ = try cse.lookupAt(f, x: x, reading: reading, v: table.vacant, analysis: analysis) 'stale'
+		panic("a new function found a key from the preceding function")
+	end 'stale'
 end 'probing a memory key allocates nothing whatever the process seed'
 
 test 'two reads of one spot give one value only where they move the same bits'
@@ -1807,7 +1817,7 @@ test 'two reads of one spot give one value only where they move the same bits'
 		var cse = memoryLookup(f, analysis: analysis)
 		let x = instrOf(f, r: second)
 		let k = defOf(analysis.flow.defs, r: first)
-		cse.record(f, k: k, reading: cse.readingOf(f, x: f.instrAt(k), analysis: analysis), v: noVersion)
+		cse.record(f, k: k, reading: cse.readingOf(f, x: f.instrAt(k), analysis: analysis), v: table.vacant)
 		// The table compares them only where their hashes meet, so the question is asked of the comparison.
 		let same = cse.answers(f, k: k, x: x, reading: cse.readingOf(f, x: x, analysis: analysis), analysis: analysis)
 		if same == signed then panic("signed {signed}: a read of the byte without its sign answers {same}")

@@ -27,9 +27,6 @@
 // Places are places in a block, or registers' instructions.
 typealias Places = Array with Count
 
-// noCarryPlace is a place in a block that no instruction is at.
-let noCarryPlace = 4294967295 as Count
-
 // The places of a carry instruction's words in its arguments: left, right and the carry or borrow in.
 let carryWordCount = 3 as Count
 
@@ -38,27 +35,26 @@ let carryInPlace = 2 as Count
 export type CarryPairs
 	// paired is how many pairs the pass put side by side, over every function it was given.
 	export var paired as Count
-	// By register: the instruction of the function that defines it, or noCarryPlace.
-	var defAt as Array with Count
+	// By register: the instruction of the function that defines it if any.
+	var defAt as Array with table.IndexWord
 	// The block being arranged: its first instruction, a copy of its instructions and their spans, and by place the
 	// instruction to put before it or after it, whether it moved, whether it is in a pair, and the order the places end in.
 	var first as Count
 	var xs as ir.InstrList
 	var spans as ir.SpanList
-	var before as Array with Count
-	var after as Array with Count
+	var before as Array with table.IndexWord
+	var after as Array with table.IndexWord
 	var moved as Array with bool
 	var inPair as Array with bool
 	var order as Array with Count
 	// By place, over the order: where it is in it, the place of the first pair of the chain it is a link of, whether it
-	// goes above a chain and the next that goes above the same chain, and by place the first and last of those, as chainAppend
-	// links them: a place plus 1.
+	// goes above a chain and the next that goes above the same chain, and by place the first and last of those, as chainAppend links them.
 	var at as Array with Count
-	var chainFirst as Array with Count
+	var chainFirst as Array with table.IndexWord
 	var lifted as Array with bool
-	var nextLifted as Array with Count
-	var firstLifted as Array with Count
-	var lastLifted as Array with Count
+	var nextLifted as Array with table.IndexWord
+	var firstLifted as Array with table.IndexWord
+	var lastLifted as Array with table.IndexWord
 	var arranged as Array with Count
 	var reads as ir.RegList
 	// The outs and the words, by the registers they define, that no pair of their own block took; by word, whether a pair
@@ -120,8 +116,8 @@ export type CarryPairs
 		self.findDefs(f)
 		for i in 0 upto f.debug.count() 'entries'
 			if not f.debugAt(i).definesRegisterValue() then continue 'entries'
-			let made = table.itemAt(defAt, at: ir.regIndex(f.debugAt(i).reg.required()))
-			if made != noCarryPlace then ir.nameBehind(f, i: i, made: made)
+			let made = try self.definition(f.debugAt(i).reg.required()) otherwise continue 'entries'
+			ir.nameBehind(f, i: i, made: made as Count)
 		end 'entries'
 	end 'settleNames'
 
@@ -134,11 +130,10 @@ export type CarryPairs
 		editor.begin(f)
 		var any = false
 		for i in 0 upto loneOuts.count() 'outs'
-			let o = table.itemAt(defAt, at: ir.regIndex(try loneOuts.get(i) otherwise panic("opt: an out past the lone ones")))
-			let j = self.wordAcross(f, o: o, analysis: analysis)
-			if j == noCarryPlace then continue
+			let o = try self.definition(table.itemAt(loneOuts, at: i)) otherwise panic("opt: an out without a definition")
+			let (j, w) = try self.wordAcross(f, o: o as Count, analysis: analysis) otherwise continue 'outs'
 			try taken.set(j, value: true) otherwise panic("opt: a word past the lone ones")
-			self.moveBeside(f, o: o, w: table.itemAt(defAt, at: ir.regIndex(try loneWords.get(j) otherwise panic("opt: a word past the lone ones"))), analysis: analysis)
+			self.moveBeside(f, o: o as Count, w: w as Count, analysis: analysis)
 			any = true
 		end 'outs'
 		if any then editor.finish(f)
@@ -146,24 +141,25 @@ export type CarryPairs
 	end 'pairAcross'
 
 	// wordAcross is the first lone word not yet taken that pairs with the out at instruction o from a block in a line of
-	// dominance with its own, by its place in loneWords, or noCarryPlace. A word above the out gives the out its words, and
+	// dominance with its own, by its place in loneWords. A word above the out gives the out its words, and
 	// a plain add or subtract its carry in as well, which must then be defined above the word.
-	function wordAcross(f ir.IrFunction, o Count, analysis Analysis) returns Count
+	function wordAcross(f ir.IrFunction, o Count, analysis Analysis) returns (Count, InstructionIndex) throws Miss
 		let out = f.instrAt(o)
 		let so = analysis.flow.defs.segAt(ir.regIndex(out.requiredResult()))
-		if not analysis.flow.graph.reachedAt(so) then return noCarryPlace
+		if not analysis.flow.graph.reachedAt(so) then throw Miss.notFound
 		for j in 0 upto loneWords.count() 'words'
 			if table.itemAt(taken, at: j) then continue
-			let w = table.itemAt(defAt, at: ir.regIndex(loneWords.get(j)))
+			let made = try self.definition(table.itemAt(loneWords, at: j)) otherwise panic("opt: a word without a definition")
+			let w = made as Count
 			let word = f.instrAt(w)
 			if not self.wordFor(f, x: word, out: out) then continue
 			let sw = analysis.flow.defs.segAt(ir.regIndex(word.requiredResult()))
 			// A pair of one segment that pairOut left as it is stays: a segment dominates itself, whichever of the two runs first.
 			if sw == so or not analysis.flow.graph.reachedAt(sw) then continue
-			if analysis.flow.graph.dominates(so, b: sw) then return j
-			if analysis.flow.graph.dominates(sw, b: so) and (word.op == ir.Opcode.opCarry or analysis.flow.reaches(self.argOf(f, x: out, index: carryInPlace), seg: sw, key: table.successor(w))) then return j
+			if analysis.flow.graph.dominates(so, b: sw) then return (j, made)
+			if analysis.flow.graph.dominates(sw, b: so) and (word.op == ir.Opcode.opCarry or analysis.flow.reaches(self.argOf(f, x: out, index: carryInPlace), seg: sw, key: table.successor(w))) then return (j, made)
 		end 'words'
-		return noCarryPlace
+		throw Miss.notFound
 	end 'wordAcross'
 
 	// moveBeside moves the later of the out at instruction o and the word at instruction w, in two blocks, up beside the
@@ -188,18 +184,26 @@ export type CarryPairs
 	end 'moveBeside'
 
 	function findDefs(mutates self, f ir.IrFunction)
-		defAt.clear()
-		for _ in 0 upto f.regs.count() 'regs'
-			defAt.push(noCarryPlace)
-		end 'regs'
+		table.resetIndices(defAt, n: f.regs.count())
 		var k = 0 as Count
 		for x in f.instrs 'instrs'
 			if let dst = try ir.instrDef(x) 'defined'
-				try defAt.set(ir.regIndex(dst), value: k) otherwise panic("opt: a register past the function's")
+				try defAt.set(ir.regIndex(dst), value: table.indexWord(k)) otherwise panic("opt: a register past the function's")
 			end 'defined'
 			k = table.successor(k)
 		end 'instrs'
 	end 'findDefs'
+
+	function definition(r ir.Reg) returns InstructionIndex throws Miss
+		return try instructionAt(table.itemAt(defAt, at: ir.regIndex(r))) otherwise throw Miss.notFound
+	end 'definition'
+
+	function localDefinition(r ir.Reg) returns InstructionIndex throws Miss
+		let made = try self.definition(r) otherwise throw Miss.notFound
+		let index = try (made as Count) - first otherwise throw Miss.notFound
+		if index >= xs.count() then throw Miss.notFound
+		return index as InstructionIndex
+	end 'localDefinition'
 
 	// arrangeBlock arranges block b of f, and gives whether it moved any instruction.
 	function arrangeBlock(mutates self, mutates f ir.IrFunction, b Count) returns bool
@@ -218,8 +222,8 @@ export type CarryPairs
 			self.keepLone(n)
 			return false
 		end 'noOuts'
-		resetPlaces(before, n: n, value: noCarryPlace)
-		resetPlaces(after, n: n, value: noCarryPlace)
+		table.resetIndices(before, n: n)
+		table.resetIndices(after, n: n)
 		ir.resetFlags(moved, n: n)
 		var changed = false
 		for o in 0 upto n 'outs'
@@ -229,11 +233,13 @@ export type CarryPairs
 		order.clear()
 		for i in 0 upto n 'place'
 			if table.itemAt(moved, at: i) then continue
-			let ahead = table.itemAt(before, at: i)
-			if ahead != noCarryPlace then order.push(ahead)
+			if let ahead = try instructionAt(table.itemAt(before, at: i)) 'ahead'
+				order.push(ahead as Count)
+			end 'ahead'
 			order.push(i)
-			let behind = table.itemAt(after, at: i)
-			if behind != noCarryPlace then order.push(behind)
+			if let behind = try instructionAt(table.itemAt(after, at: i)) 'behind'
+				order.push(behind as Count)
+			end 'behind'
 		end 'place'
 		if self.liftBetweenLinks(f, n: n) then changed = true
 		if not changed then return false
@@ -256,8 +262,8 @@ export type CarryPairs
 
 	// pairOut finds the word of the out at place o and puts the two side by side, and gives whether it moved either.
 	function pairOut(mutates self, mutates f ir.IrFunction, o Count) returns bool
-		let w = self.wordOf(f, o: o)
-		if w == noCarryPlace then return false
+		let wordIndex = try self.wordOf(f, o: o) otherwise return false
+		let w = wordIndex as Count
 		let out = self.instr(o).clone()
 		let word = self.instr(w).clone()
 		if w > o 'wordAfter'
@@ -272,7 +278,7 @@ export type CarryPairs
 			self.setInstr(w, x: self.carryWord(f, word: word, out: out, words: words))
 			self.setInstr(o, x: outReading(out, words: words))
 			if not adjacent 'apart'
-				try after.set(w, value: o) otherwise panic("opt: a place past the block's")
+				try after.set(w, value: table.indexWord(o)) otherwise panic("opt: a place past the block's")
 				try moved.set(o, value: true) otherwise panic("opt: a place past the block's")
 			end 'apart'
 			self.markPair(w, o: o)
@@ -286,7 +292,7 @@ export type CarryPairs
 	// wordBefore moves the word at place w to just before its out at place o, reading the out's words.
 	function wordBefore(mutates self, mutates f ir.IrFunction, w Count, o Count, word ir.Instr, out ir.Instr)
 		self.setInstr(w, x: self.carryWord(f, word: word, out: out, words: ir.carryArgsStart(out)))
-		try before.set(o, value: w) otherwise panic("opt: a place past the block's")
+		try before.set(o, value: table.indexWord(w)) otherwise panic("opt: a place past the block's")
 		try moved.set(w, value: true) otherwise panic("opt: a place past the block's")
 		self.markPair(w, o: o)
 	end 'wordBefore'
@@ -297,22 +303,28 @@ export type CarryPairs
 		paired = table.successor(paired)
 	end 'markPair'
 
-	// wordOf is the place of the word that pairs with the out at place o, the nearest one not yet in a pair, or noCarryPlace.
-	function wordOf(f ir.IrFunction, o Count) returns Count
+	// Of two equally near words the earlier one wins, leaving the later one for a later out.
+	function wordOf(f ir.IrFunction, o Count) returns InstructionIndex throws Miss
 		let out = self.instr(o)
-		var best = noCarryPlace
-		var bestDistance = noCarryPlace
-		for w in 0 upto xs.count() 'words'
-			if w == o or table.itemAt(inPair, at: w) then continue
-			if not self.wordFor(f, x: self.instr(w), out: out) then continue
-			let distance = w - o if w > o else o - w
-			if distance < bestDistance 'nearer'
-				best = w
-				bestDistance = distance
-			end 'nearer'
+		let n = xs.count()
+		var left = o
+		var right = table.successor(o)
+		while left > 0 or right < n 'words'
+			if left > 0 'earlier'
+				left = left - 1
+				if self.freeWordFor(f, w: left, out: out) then return left as InstructionIndex
+			end 'earlier'
+			if right < n 'later'
+				if self.freeWordFor(f, w: right, out: out) then return right as InstructionIndex
+				right = table.successor(right)
+			end 'later'
 		end 'words'
-		return best
+		throw Miss.notFound
 	end 'wordOf'
+
+	function freeWordFor(f ir.IrFunction, w Count, out ir.Instr) returns bool
+		return not table.itemAt(inPair, at: w) and self.wordFor(f, x: self.instr(w), out: out)
+	end 'freeWordFor'
 
 	// wordFor is whether x gives the word of the three words of the carry or borrow out out.
 	function wordFor(f ir.IrFunction, x ir.Instr, out ir.Instr) returns bool
@@ -361,30 +373,30 @@ export type CarryPairs
 	// liftBetweenLinks moves what stands between the links of each chain of the order above the chain's first pair, where it
 	// can, and gives whether it moved any.
 	function liftBetweenLinks(mutates self, f ir.IrFunction, n Count) returns bool
-		resetPlaces(at, n: n, value: noCarryPlace)
+		table.resetCounts(at, n: n)
 		for p in 0 upto order.count() 'where'
 			try at.set(order.get(p), value: p) otherwise panic("opt: a place past the block's")
 		end 'where'
-		resetPlaces(chainFirst, n: n, value: noCarryPlace)
+		table.resetIndices(chainFirst, n: n)
 		ir.resetFlags(lifted, n: n)
-		resetPlaces(nextLifted, n: n, value: noChain)
-		resetPlaces(firstLifted, n: n, value: noChain)
-		resetPlaces(lastLifted, n: n, value: noChain)
+		table.resetIndices(nextLifted, n: n)
+		table.resetIndices(firstLifted, n: n)
+		table.resetIndices(lastLifted, n: n)
 		var any = false
 		for p in 0 upto order.count() 'links'
 			let w = table.itemAt(order, at: p)
-			let link = self.linkBefore(f, w: w)
-			if link == noCarryPlace then continue
+			let previous = try self.linkBefore(f, w: w) otherwise continue 'links'
+			let link = previous as Count
 			// link is the place of the out before; the chain starts at its word's chain, or at its word.
 			let linkWord = table.itemAt(order, at: table.predecessor(table.itemAt(at, at: link)))
-			var start = table.itemAt(chainFirst, at: linkWord)
-			if start == noCarryPlace then start = linkWord
-			try chainFirst.set(w, value: start) otherwise panic("opt: a place past the block's")
+			let head = try instructionAt(table.itemAt(chainFirst, at: linkWord)) otherwise linkWord as InstructionIndex
+			let start = head as Count
+			try chainFirst.set(w, value: table.indexWord(start)) otherwise panic("opt: a place past the block's")
 			for g in table.successor(table.itemAt(at, at: link)) upto p 'between'
 				let e = table.itemAt(order, at: g)
 				if self.liftable(f, e: e, start: start) 'lift'
 					try lifted.set(e, value: true) otherwise panic("opt: a place past the block's")
-					chainAppend(firstLifted, tail: lastLifted, next: nextLifted, at: start, link: table.successor(e))
+					chainAppend(firstLifted, tail: lastLifted, next: nextLifted, at: start, link: e)
 					any = true
 				end 'lift'
 			end 'between'
@@ -395,9 +407,10 @@ export type CarryPairs
 			let e = order.get(p)
 			if table.itemAt(lifted, at: e) then continue
 			var l = table.itemAt(firstLifted, at: e)
-			while l != noChain 'lifts'
-				arranged.push(l - 1)
-				l = table.itemAt(nextLifted, at: l - 1)
+			while true 'lifts'
+				let movedIndex = try instructionAt(l) otherwise break 'lifts'
+				arranged.push(movedIndex as Count)
+				l = table.itemAt(nextLifted, at: movedIndex as Count)
 			end 'lifts'
 			arranged.push(e)
 		end 'rewrite'
@@ -407,19 +420,23 @@ export type CarryPairs
 	end 'liftBetweenLinks'
 
 	// linkBefore is, where the place w holds a word of a pair whose carry in is the out of a pair earlier in the order, the
-	// place of that out, or noCarryPlace.
-	function linkBefore(f ir.IrFunction, w Count) returns Count
+	// place of that out if the pairs can share the flags.
+	function linkBefore(f ir.IrFunction, w Count) returns InstructionIndex throws Miss
 		let x = self.instr(w)
-		if x.op != ir.Opcode.opCarry or isCarryOut(x) or not table.itemAt(inPair, at: w) then return noCarryPlace
-		let d = table.itemAt(defAt, at: ir.regIndex(self.argOf(f, x: x, index: carryInPlace)))
-		if d == noCarryPlace or d < first or d - first >= xs.count() then return noCarryPlace
-		let o = d - first
-		if not isCarryOut(self.instr(o)) or not table.itemAt(inPair, at: o) then return noCarryPlace
+		if x.op != ir.Opcode.opCarry or isCarryOut(x) or not table.itemAt(inPair, at: w) then throw Miss.notFound
+		let made = try self.localDefinition(self.argOf(f, x: x, index: carryInPlace)) otherwise throw Miss.notFound
+		let o = made as Count
+		if not isCarryOut(self.instr(o)) or not table.itemAt(inPair, at: o) then throw Miss.notFound
 		let q = table.itemAt(at, at: o)
-		if q == 0 or q >= table.itemAt(at, at: w) then return noCarryPlace
+		let p = table.itemAt(at, at: w)
+		if q == 0 or q >= p then throw Miss.notFound
+		// An intervening pair overwrites the flags. Crossing it could also link one lift into two chains.
+		for i in table.successor(q) upto p 'gap'
+			if table.itemAt(inPair, at: table.itemAt(order, at: i)) then throw Miss.notFound
+		end 'gap'
 		let word = table.itemAt(order, at: q - 1)
-		if not table.itemAt(inPair, at: word) or isCarryOut(self.instr(word)) then return noCarryPlace
-		return o
+		if not table.itemAt(inPair, at: word) or isCarryOut(self.instr(word)) then throw Miss.notFound
+		return made
 	end 'linkBefore'
 
 	// liftable is whether the instruction at place e may go above the instruction at place start: a constant, or a pure
@@ -434,10 +451,10 @@ export type CarryPairs
 		let from = table.itemAt(at, at: start)
 		let to = table.itemAt(at, at: e)
 		for r in reads 'reads'
-			let d = table.itemAt(defAt, at: ir.regIndex(r))
-			if d == noCarryPlace or d < first or d - first >= xs.count() then continue
-			let p = table.itemAt(at, at: d - first)
-			if p >= from and p < to and not table.itemAt(lifted, at: d - first) then return false
+			let made = try self.localDefinition(r) otherwise continue 'reads'
+			let d = made as Count
+			let p = table.itemAt(at, at: d)
+			if p >= from and p < to and not table.itemAt(lifted, at: d) then return false
 		end 'reads'
 		return true
 	end 'liftable'
@@ -471,9 +488,8 @@ export type CarryPairs
 
 	// definedBefore is whether the register r is defined before the place p of the block: in another block, or above p.
 	function definedBefore(r ir.Reg, place Count) returns bool
-		let d = table.itemAt(defAt, at: ir.regIndex(r))
-		if d == noCarryPlace or d < first or d - first >= xs.count() then return true
-		return d - first < place
+		let made = try self.localDefinition(r) otherwise return true
+		return (made as Count) < place
 	end 'definedBefore'
 
 	// readBetween is whether an instruction of the block after place from and before place until reads the register r.
@@ -489,18 +505,16 @@ export type CarryPairs
 	// sameWord is whether the registers a and b hold one word: they are one register, or two constants of one value.
 	function sameWord(f ir.IrFunction, a ir.Reg, b ir.Reg) returns bool
 		if a == b then return true
-		let da = table.itemAt(defAt, at: ir.regIndex(a))
-		let db = table.itemAt(defAt, at: ir.regIndex(b))
-		if da == noCarryPlace or db == noCarryPlace then return false
-		let x = f.instrAt(da)
-		let y = f.instrAt(db)
+		let da = try self.definition(a) otherwise return false
+		let db = try self.definition(b) otherwise return false
+		let x = f.instrAt(da as Count)
+		let y = f.instrAt(db as Count)
 		return x.op == ir.Opcode.opConst and y.op == ir.Opcode.opConst and ir.constValue(x) == ir.constValue(y)
 	end 'sameWord'
 
 	function isZero(f ir.IrFunction, r ir.Reg) returns bool
-		let d = table.itemAt(defAt, at: ir.regIndex(r))
-		if d == noCarryPlace then return false
-		let x = f.instrAt(d)
+		let d = try self.definition(r) otherwise return false
+		let x = f.instrAt(d as Count)
 		return x.op == ir.Opcode.opConst and ir.constValue(x) == 0
 	end 'isZero'
 end 'CarryPairs'
@@ -538,10 +552,3 @@ function isCarryOut(x ir.Instr) returns bool
 	let op = ir.carryOp(x)
 	return op == ir.CarryOp.carryCarryOut or op == ir.CarryOp.carryBorrowOut
 end 'isCarryOut'
-
-function resetPlaces(mutates places Array with Count, n Count, value Count)
-	places.clear()
-	for _ in 0 upto n 'places'
-		places.push(value)
-	end 'places'
-end 'resetPlaces'

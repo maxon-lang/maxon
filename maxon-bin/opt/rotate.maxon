@@ -43,9 +43,6 @@ let regions = 3 as Count
 
 let outside = regions
 
-// noLater ends a register's chain of the reads that copies of tests added.
-let noLater = 0 as Count
-
 union RegionParameter
 	unread
 	held(r ir.Reg)
@@ -63,15 +60,15 @@ export type Rotator
 	var counted as Count
 	// Every read of the function, by its place in reads: the segment it is in, and the instruction or, in a block's tail
 	// (its terminator and what was appended before it), the block. byReg lists the reads of each register that the
-	// function had, and laterHead/laterNext chain, place plus 1, those that copies of tests added; a tail that a copy
+	// function had, and laterHead/laterNext chain those that copies of tests added; a tail that a copy
 	// replaced (tailCopied, by block) holds only the reads in its chain.
 	var readSeg as Array with Count
 	var readAt as Array with Count
 	var readInTail as Array with bool
 	var readReg as Array with Count
 	var byReg as table.Csr
-	var laterHead as Array with Count
-	var laterNext as Array with Count
+	var laterHead as Array with table.IndexWord
+	var laterNext as Array with table.IndexWord
 	var tailCopied as Array with bool
 	var found as Array with Count
 	// The dominator tree's preorder: segment s dominates the segments numbered from domFirst[s] up to domEnd[s]; an
@@ -130,7 +127,7 @@ export type Rotator
 		let n = f.regs.count()
 		counted = n
 		ir.resetFlags(readElsewhere, n: n)
-		table.resetCounts(laterHead, n: n)
+		table.resetIndices(laterHead, n: n)
 		ir.resetFlags(tailCopied, n: f.blocks.count())
 		laterNext.clear()
 		readSeg.clear()
@@ -218,8 +215,8 @@ export type Rotator
 			found.push(u)
 		end 'listed'
 		var link = try laterHead.get(r) otherwise panic("laterHead: index out of range")
-		while link != noLater 'later'
-			let u = link - 1
+		while true 'later'
+			let u = try table.readIndex(link) otherwise break 'later'
 			found.push(u)
 			let later = try u - readReg.count() otherwise panic("opt: a later read listed first")
 			link = try laterNext.get(later) otherwise panic("laterNext: index out of range")
@@ -541,7 +538,7 @@ export type Rotator
 			let u = readSeg.count()
 			self.addRead(seg, at: latch, inTail: true)
 			laterNext.push(try laterHead.get(r) otherwise panic("laterHead: index out of range"))
-			try laterHead.set(r, value: table.successor(u)) otherwise panic("laterHead: index out of range")
+			try laterHead.set(r, value: table.indexWord(u)) otherwise panic("laterHead: index out of range")
 		end 'each'
 	end 'listLater'
 

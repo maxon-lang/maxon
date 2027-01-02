@@ -58,12 +58,6 @@
 // instructions, so a probe stays short.
 let smallestCseTable = 64 as Count
 
-// noVersion is the version of what reads no memory, and the parent of a version that no plain store or drop of a register alone made.
-let noVersion = 0 as Count
-
-// noStore is the store of a version whose memory is its parent's.
-let noStore = 0 as Count
-
 // farthestLook is how many stores and drops a read looks back past, which keeps the cost of a read in a long run of them constant.
 let farthestLook = 8 as Count
 
@@ -93,9 +87,6 @@ type Overwritable
 	end 'make'
 end 'Overwritable'
 
-// noEntry is a table slot that holds nothing, and a register with no replacement found yet.
-let noEntry = 0 as Count
-
 let cseLow32Mask = 4294967295 as Count
 
 let cseHalfShift = 32 as Count
@@ -111,15 +102,14 @@ export type Cse
 	export var decided as Count
 	var editor as Editor
 	// By segment: the version of memory it starts and ends with, and of the memory outside the elements of arrays.
-	var entry as Array with Count
-	var exit as Array with Count
-	var outsideEntry as Array with Count
-	var outsideExit as Array with Count
+	var entry as Array with table.IndexWord
+	var exit as Array with table.IndexWord
+	var outsideEntry as Array with table.IndexWord
+	var outsideExit as Array with table.IndexWord
 	var versions as Count
-	// By version: the version that the plain store, or the drop of a register, which made it changed, or noVersion; and that
-	// instruction plus 1, or noStore.
-	var parent as Array with Count
-	var madeBy as Array with Count
+	// Only a plain store or drop links a version to its parent. A removed store leaves a link with no instruction.
+	var parent as Array with table.IndexWord
+	var madeBy as Array with table.IndexWord
 	// The number of the stretch in which nothing allocates, waits or reads what another thread writes: that of the point the walk is at, and
 	// by segment that of its end. A store of what a read gave goes only in the stretch of the read.
 	var calm as Count
@@ -131,12 +121,12 @@ export type Cse
 	// The register each register is read as, and whether any is read as another.
 	var repl as ir.RegList
 	var replaced as bool
-	// The table: by slot, the instruction plus 1 that it holds, the version it read or made, its stretch (calm), and the stamp of the
+	// The table: by slot, the instruction that it holds, the version it read or made, its stretch (calm), and the stamp of the
 	// function that filled it; filled lists the slots in the order they were filled, which the walk empties back to a mark.
-	var slotInstr as Array with Count
-	var slotVersion as Array with Count
+	var slotInstr as Array with table.IndexWord
+	var slotVersion as Array with table.IndexWord
 	var slotCalm as Array with Count
-	var slotStamp as Array with Count
+	var slotStamp as Array with table.IndexWord
 	// A probe must not construct a spot: the process seed decides how many collisions it visits.
 	var keys as Array with Reading
 	var stamp as Count
@@ -150,9 +140,9 @@ export type Cse
 	// By register: whether a constant gives it, and the number it gives.
 	var constant as Array with bool
 	var constantValue as Array with ir.Word
-	// By register: the instruction plus 1 that gives it and folds into its access, or noEntry; and how many times the
+	// By register: the instruction that gives it and folds into its access; and how many times the
 	// function reads it, which that fold asks.
-	var foldedAt as Array with Count
+	var foldedAt as Array with table.IndexWord
 	var reads as Array with Count
 	// By register: what the branches on the path to the segment being walked say of it as a condition; learned lists the
 	// registers they decided, which the walk forgets back to a mark as it leaves the segment that learned them.
@@ -213,52 +203,52 @@ export type Cse
 	// stays reads, hold an equal one that is made before it and read. The fold then removes the unread one, and with it all
 	// that says how the address is made.
 	function nameTwins(mutates self, mutates f ir.IrFunction, analysis Analysis)
-		if not self.holdsFolded(f) then return
+		var pending = try self.nextFoldedAddress(f, start: 0) otherwise return
 		self.countKeptReads(f)
 		// By the hash of what an address computes, the read ones in their order: the first and the last of each, and by instruction the next.
 		var first = table.IntMap.new() as table.IntMap with Count
 		var last = table.IntMap.new() as table.IntMap with Count
-		var next = Array.filled(f.instrs.count(), value: noEntry) as Array with Count
+		var next = Array.filled(f.instrs.count(), value: table.vacant) as Array with table.IndexWord
 		for k in 0 upto f.instrs.count() 'addresses'
 			let x = f.instrAt(k).clone()
 			if x.op != ir.Opcode.opElemAddrAt or editor.isRemoved(k) or table.itemAt(reads, at: ir.regIndex(x.requiredResult())) == 0 then continue 'addresses'
 			let hash = self.computationHash(f, x: x)
 			if let before = try last.get(hash) 'linked'
-				table.setItemAt(next, at: before, value: table.successor(k))
+				table.setItemAt(next, at: before, value: table.indexWord(k))
 			end 'linked' else 'opens'
 				first.insert(hash, value: k)
 			end 'opens'
 			last.insert(hash, value: k)
 		end 'addresses'
-		for i in 0 upto f.debug.count() 'definitions'
-			if not self.holdsFoldedAt(f, i: i) or table.itemAt(reads, at: ir.regIndex(f.debugAt(i).reg.required())) != 0 then continue 'definitions'
-			let k = table.predecessor(table.itemAt(foldedAt, at: ir.regIndex(f.debugAt(i).reg.required())))
-			let hash = self.computationHash(f, x: f.instrAt(k))
-			var at = table.successor(try first.get(hash) otherwise continue 'definitions')
-			while at != noEntry 'twins'
-				let twin = table.predecessor(at)
-				if self.runsBefore(f, first: twin, k: k, analysis: analysis) and self.sameComputation(f, a: f.instrAt(twin), b: f.instrAt(k)) 'named'
-					f.debug.get(i).reg = ir.DebugRegister.held(f.instrAt(twin).requiredResult())
-					break 'twins'
-				end 'named'
-				at = table.itemAt(next, at: twin)
-			end 'twins'
+		while true 'definitions'
+			let (i, folded) = pending
+			self.nameTwin(f, i: i, k: folded as Count, first: first, next: next, analysis: analysis)
+			pending = try self.nextFoldedAddress(f, start: table.successor(i)) otherwise break 'definitions'
 		end 'definitions'
 	end 'nameTwins'
 
-	// holdsFoldedAt is whether entry i of f's debug list gives a binding whose place is lent for its scope an element's address.
-	function holdsFoldedAt(f ir.IrFunction, i Count) returns bool
-		if not f.debugAt(i).definesRegisterValue() or not f.debugAt(f.debugAt(i).binding).lentForScope then return false
-		if not self.isFolded(f.debugAt(i).reg.required()) then return false
-		return f.instrAt(table.predecessor(table.itemAt(foldedAt, at: ir.regIndex(f.debugAt(i).reg.required())))).op == ir.Opcode.opElemAddrAt
-	end 'holdsFoldedAt'
+	function nameTwin(mutates f ir.IrFunction, i Count, k Count, first table.IntMap with Count, next Array with table.IndexWord, analysis Analysis)
+		if table.itemAt(reads, at: ir.regIndex(f.debugAt(i).reg.required())) != 0 then return
+		let hash = self.computationHash(f, x: f.instrAt(k))
+		var twin = try first.get(hash) otherwise return
+		while true 'twins'
+			if self.runsBefore(f, first: twin, k: k, analysis: analysis) and self.sameComputation(f, a: f.instrAt(twin), b: f.instrAt(k)) 'named'
+				(try f.debug.get(i) otherwise panic("opt: a definition past the debug list")).reg = ir.DebugRegister.held(f.instrAt(twin).requiredResult())
+				break 'twins'
+			end 'named'
+			let following = try instructionAt(table.itemAt(next, at: twin)) otherwise break 'twins'
+			twin = following as Count
+		end 'twins'
+	end 'nameTwin'
 
-	function holdsFolded(f ir.IrFunction) returns bool
-		for i in 0 upto f.debug.count() 'entries'
-			if self.holdsFoldedAt(f, i: i) then return true
+	function nextFoldedAddress(f ir.IrFunction, start Count) returns (Count, InstructionIndex) throws Miss
+		for i in start upto f.debug.count() 'entries'
+			if not f.debugAt(i).definesRegisterValue() or not f.debugAt(f.debugAt(i).binding).lentForScope then continue 'entries'
+			let k = try self.foldedInstruction(f.debugAt(i).reg.required()) otherwise continue 'entries'
+			if f.instrAt(k as Count).op == ir.Opcode.opElemAddrAt then return (i, k)
 		end 'entries'
-		return false
-	end 'holdsFolded'
+		throw Miss.notFound
+	end 'nextFoldedAddress'
 
 	// countKeptReads makes reads how many times what the walk leaves of f reads each register.
 	function countKeptReads(mutates self, f ir.IrFunction)
@@ -299,9 +289,9 @@ export type Cse
 	// foldsIntoAccess).
 	function findFolded(mutates self, f ir.IrFunction, analysis Analysis)
 		ir.countReads(f, counts: reads, scratch: regs)
-		table.resetCounts(foldedAt, n: f.regs.count())
+		table.resetIndices(foldedAt, n: f.regs.count())
 		for k in 0 upto f.instrs.count() 'instrs'
-			if foldsIntoAccess(f, flow: analysis.flow, reads: reads, k: k, arch: arch) then table.setItemAt(foldedAt, at: ir.regIndex(f.instrAt(k).requiredResult()), value: table.successor(k))
+			if foldsIntoAccess(f, flow: analysis.flow, reads: reads, k: k, arch: arch) then table.setItemAt(foldedAt, at: ir.regIndex(f.instrAt(k).requiredResult()), value: table.indexWord(k))
 		end 'instrs'
 	end 'findFolded'
 
@@ -322,22 +312,26 @@ export type Cse
 			let bits = ir.bitsOfWord(try constantValue.get(ir.regIndex(r)) otherwise panic("constantValue: index out of range"))
 			return (bits xor (bits shr cseHalfShift) xor cseConstantTag) and cseLow32Mask
 		end 'constant'
-		if self.isFolded(r) then return self.computationHash(f, x: f.instrAt(table.predecessor(table.itemAt(foldedAt, at: ir.regIndex(r)))))
-		return regPart(r)
+		let k = try self.foldedInstruction(r) otherwise return regPart(r)
+		return self.computationHash(f, x: f.instrAt(k as Count))
 	end 'operandPart'
 
+	function foldedInstruction(r ir.Reg) returns InstructionIndex throws Miss
+		let word = try foldedAt.get(ir.regIndex(r)) otherwise throw Miss.notFound
+		return try instructionAt(word)
+	end 'foldedInstruction'
+
 	function isFolded(r ir.Reg) returns bool
-		return ir.regIndex(r) < foldedAt.count() and table.itemAt(foldedAt, at: ir.regIndex(r)) != noEntry
+		return ir.regIndex(r) < foldedAt.count() and table.hasIndex(table.itemAt(foldedAt, at: ir.regIndex(r)))
 	end 'isFolded'
 
 	// sameKeyOperand is whether two operand fields of f are one operand of a key: sameOperand, or two addresses that fold into
 	// their accesses and compute the same thing.
 	function sameKeyOperand(f ir.IrFunction, a ir.Reg, b ir.Reg) returns bool
 		if self.sameOperand(a, b: b) then return true
-		if not self.isFolded(a) or not self.isFolded(b) then return false
-		let x = f.instrAt(table.predecessor(table.itemAt(foldedAt, at: ir.regIndex(a))))
-		let y = f.instrAt(table.predecessor(table.itemAt(foldedAt, at: ir.regIndex(b))))
-		return self.sameComputation(f, a: x, b: y)
+		let x = try self.foldedInstruction(a) otherwise return false
+		let y = try self.foldedInstruction(b) otherwise return false
+		return self.sameComputation(f, a: f.instrAt(x as Count), b: f.instrAt(y as Count))
 	end 'sameKeyOperand'
 
 	// sameComputation is whether two keyed instructions compute the same thing: the same operation on the same operands and
@@ -365,13 +359,13 @@ export type Cse
 
 	// hashOf is the slot an instruction found by reading that sees memory at version v starts its probe at, before the mask: the
 	// process-seeded fold of what it is found by and v.
-	function hashOf(f ir.IrFunction, x ir.Instr, reading Reading, v Count) returns Count
+	function hashOf(f ir.IrFunction, x ir.Instr, reading Reading, v table.IndexWord) returns Count
 		var h = table.WordHash.start()
 		match reading 'reading'
 			computation then self.foldComputation(f, x: x, h: h)
 			memory(spot, moved) then foldSpot(spot, moved: moved, h: h)
 		end 'reading'
-		h.add(v)
+		h.add(v as Count)
 		return h.finish()
 	end 'hashOf'
 
@@ -431,22 +425,22 @@ export type Cse
 	// arrays, which only the writes that are not stores of elements change.
 	function version(mutates self, analysis Analysis, facts LoopFacts)
 		let segs = analysis.flow.segCount()
-		table.resetCounts(entry, n: segs)
-		table.resetCounts(exit, n: segs)
-		table.resetCounts(outsideEntry, n: segs)
-		table.resetCounts(outsideExit, n: segs)
-		versions = noVersion
+		table.resetIndices(entry, n: segs)
+		table.resetIndices(exit, n: segs)
+		table.resetIndices(outsideEntry, n: segs)
+		table.resetIndices(outsideExit, n: segs)
+		versions = 0
 		for i in 0 upto analysis.flow.graph.order.count() 'order'
 			let s = analysis.flow.graph.orderAt(i)
 			let head = facts.headerOfAt(s)
 			let looped = head != ir.noLoop
 			let loopWrites = looped and (try facts.clobbers.get(loopIndex(head)) otherwise panic("LoopFacts.clobbers: an index past the end"))
-			settleVersion(s, entries: entry, exits: exit, versions: versions, loopWrites: loopWrites, writes: facts.clobberAt(s) != noClobber, analysis: analysis, facts: facts)
+			settleVersion(s, entries: entry, exits: exit, versions: versions, loopWrites: loopWrites, writes: table.hasIndex(table.itemAt(facts.lastClobber, at: s)), analysis: analysis, facts: facts)
 			let loopWritesOutside = looped and table.itemAt(facts.clobbersOutside, at: loopIndex(head))
-			settleVersion(s, entries: outsideEntry, exits: outsideExit, versions: versions, loopWrites: loopWritesOutside, writes: table.itemAt(facts.lastOutside, at: s) != noClobber, analysis: analysis, facts: facts)
+			settleVersion(s, entries: outsideEntry, exits: outsideExit, versions: versions, loopWrites: loopWritesOutside, writes: table.hasIndex(table.itemAt(facts.lastOutside, at: s)), analysis: analysis, facts: facts)
 		end 'order'
-		table.resetCounts(parent, n: table.successor(versions))
-		table.resetCounts(madeBy, n: table.successor(versions))
+		table.resetIndices(parent, n: versions)
+		table.resetIndices(madeBy, n: versions)
 		table.resetCounts(calmExit, n: segs)
 		calms = 0
 	end 'version'
@@ -454,16 +448,17 @@ export type Cse
 	// changed is the version of one view of memory after the instruction k, which changes it from the version v: settled, which its
 	// segment ends with, where k is the last that changes the view there, and else a new one. isLinked is whether a read may look past k
 	// (leaves): k is a drop of a register or a plain store, one that goes and leaves the memory as it is among them, which made says.
-	function changed(mutates self, v Count, settled Count, isLast bool, isLinked bool, made Count) returns Count
+	function changed(mutates self, v table.IndexWord, settled table.IndexWord, isLast bool, isLinked bool, made table.IndexWord) returns table.IndexWord
 		var now = settled
 		if not isLast 'new'
-			now = nextVersion(versions)
-			parent.push(noVersion)
-			madeBy.push(noStore)
+			now = table.indexWord(nextVersion(versions))
+			parent.push(table.vacant)
+			madeBy.push(table.vacant)
 		end 'new'
 		if isLinked 'linked'
-			table.setItemAt(parent, at: now, value: v)
-			table.setItemAt(madeBy, at: now, value: made)
+			let index = try table.readIndex(now) otherwise panic("opt: a change without a memory version")
+			table.setItemAt(parent, at: index, value: v)
+			table.setItemAt(madeBy, at: index, value: made)
 		end 'linked'
 		return now
 	end 'changed'
@@ -492,13 +487,14 @@ export type Cse
 			size = size * 2
 		end 'grow'
 		if slotInstr.count() < size 'room'
-			table.resetCounts(slotInstr, n: size)
-			table.resetCounts(slotVersion, n: size)
+			table.resetIndices(slotInstr, n: size)
+			table.resetIndices(slotVersion, n: size)
 			table.resetCounts(slotCalm, n: size)
-			table.resetCounts(slotStamp, n: size)
+			table.resetIndices(slotStamp, n: size)
 			stamp = 0
-		end 'room'
-		stamp = table.successor(stamp)
+		end 'room' else 'reuse'
+			stamp = table.successor(stamp)
+		end 'reuse'
 		mask = table.predecessor(size)
 		filled.clear()
 		while keys.count() < f.instrs.count() 'roomForKeys'
@@ -525,7 +521,7 @@ export type Cse
 				let mark = try marks.pop() otherwise panic("opt: an empty walk")
 				while filled.count() > mark 'empty'
 					let slot = filled.pop()
-					try slotStamp.set(slot, value: 0) otherwise panic("slotStamp: index out of range")
+					try slotStamp.set(slot, value: table.vacant) otherwise panic("slotStamp: index out of range")
 				end 'empty'
 				let learnedMark = try learnedMarks.pop() otherwise panic("opt: an empty walk")
 				while learned.count() > learnedMark 'forget'
@@ -549,12 +545,12 @@ export type Cse
 		self.learnBranch(f, s: s, analysis: analysis)
 		// The check that ended the segment before this one passed here.
 		if let check = try passedCheck(f, flow: analysis.flow, s: s) 'passed'
-			if not editor.isRemoved(check) and keyed(motionOf(f.instrAt(check))) then self.record(f, k: check, reading: Reading.computation, v: noVersion)
+			if not editor.isRemoved(check) and keyed(motionOf(f.instrAt(check))) then self.record(f, k: check, reading: Reading.computation, v: table.vacant)
 		end 'passed'
 		var v = try entry.get(s) otherwise panic("entry: index out of range")
 		var w = try outsideEntry.get(s) otherwise panic("outsideEntry: index out of range")
 		self.startCalm(s, analysis: analysis)
-		let last = facts.clobberAt(s)
+		let last = table.itemAt(facts.lastClobber, at: s)
 		let lastOutside = table.itemAt(facts.lastOutside, at: s)
 		if not self.runsOn(f, s: s, analysis: analysis) then overwritable.clear()
 		lastEntered = s
@@ -569,11 +565,11 @@ export type Cse
 					memory(spot, _) gives (true, spot.beyondElements(f, defs: analysis.flow.defs))
 				end 'reading'
 				let goes = byStore and self.storesBack(f, k: k, reading: reading, v: w if beyond else v, analysis: analysis, facts: facts)
-				let made = noStore if goes else table.successor(k)
+				let made = table.vacant if goes else table.indexWord(k)
 				let isLinked = byStore or opAt(f, k: k) == ir.Opcode.opDrop
-				let isLast = table.successor(k) == last
+				let isLast = table.indexWord(k) == last
 				if isLast or not goes then v = self.changed(v, settled: table.itemAt(exit, at: s), isLast: isLast, isLinked: isLinked, made: made)
-				let isLastOutside = table.successor(k) == lastOutside
+				let isLastOutside = table.indexWord(k) == lastOutside
 				if isLastOutside or (not goes and not storesElement(f, defs: analysis.flow.defs, x: f.instrAt(k))) 'outside'
 					w = self.changed(w, settled: table.itemAt(outsideExit, at: s), isLast: isLastOutside, isLinked: isLinked, made: made)
 				end 'outside'
@@ -594,7 +590,7 @@ export type Cse
 				continue 'instrs'
 			end 'unmerged'
 			let reading = self.readingOf(f, x: f.instrAt(k), analysis: analysis)
-			var seen = noVersion
+			var seen = table.vacant
 			if m == Motion.read 'readVersion'
 				let beyond = match reading 'reading'
 					computation gives readsBeyondElements(f, defs: analysis.flow.defs, x: f.instrAt(k))
@@ -605,10 +601,9 @@ export type Cse
 				// A vector cannot cross a call (E5900), so tie it to the clobber version.
 				seen = v
 			end 'vectorVersion'
-			let earlier = self.lookup(f, x: f.instrAt(k), reading: reading, v: seen, analysis: analysis, facts: facts)
-			if earlier != noEntry 'redundant'
-				let from = table.predecessor(earlier)
-				let into = table.predecessor(table.itemAt(slotInstr, at: from))
+			if let hit = try self.lookup(f, x: f.instrAt(k), reading: reading, v: seen, analysis: analysis, facts: facts) 'redundant'
+				let (from, matched) = hit
+				let into = matched as Count
 				// The next read of the spot finds it here at once. The table has room for one entry an instruction, and k makes no other.
 				if table.itemAt(slotVersion, at: from) != seen then self.put(f, k: into, reading: reading, v: seen, calmed: table.itemAt(slotCalm, at: from))
 				// An untested shift may not stand for a tested one, which gives 0, or the sign, past the proof.
@@ -860,9 +855,8 @@ export type Cse
 		probe.flags = x.flags
 		probe.a = x.b if swapped else x.a
 		probe.b = x.a if swapped else x.b
-		let earlier = self.lookupAt(f, x: probe, reading: Reading.computation, v: noVersion, analysis: analysis)
-		if earlier == noEntry then return Decided.unknown
-		let k = table.predecessor(table.itemAt(slotInstr, at: table.predecessor(earlier)))
+		let (_, matched) = try self.lookupAt(f, x: probe, reading: Reading.computation, v: table.vacant, analysis: analysis) otherwise return Decided.unknown
+		let k = matched as Count
 		let said = table.itemAt(known, at: ir.regIndex(f.instrAt(k).requiredResult()))
 		if said == Decided.unknown then return Decided.unknown
 		pathFact.describe(f.instrAt(k), isConst: constant, values: constantValue)
@@ -896,83 +890,73 @@ export type Cse
 	// storesBack is whether the instruction k, a plain store found by reading that changes memory at version v, stores the number that
 	// its spot holds: what a read of the spot gave, as a call gives back a word that it did not change (ir.WordPlan), or what was stored
 	// there. Atomic, release and raw stores are operations of their own, and stay.
-	function storesBack(f ir.IrFunction, k Count, reading Reading, v Count, analysis Analysis, facts LoopFacts) returns bool
+	function storesBack(f ir.IrFunction, k Count, reading Reading, v table.IndexWord, analysis Analysis, facts LoopFacts) returns bool
 		let stored = storedValue(f.instrAt(k))
 		if f.kindAt(stored) != ir.IrKind.kindScalar then return false
-		let found = self.lookup(f, x: f.instrAt(k), reading: reading, v: v, analysis: analysis, facts: facts)
-		if found == noEntry then return false
-		let from = table.predecessor(found)
-		return table.itemAt(slotCalm, at: from) == calm and spotWord(f.instrAt(table.predecessor(table.itemAt(slotInstr, at: from)))) == stored
+		let (from, matched) = try self.lookup(f, x: f.instrAt(k), reading: reading, v: v, analysis: analysis, facts: facts) otherwise return false
+		return table.itemAt(slotCalm, at: from) == calm and spotWord(f.instrAt(matched as Count)) == stored
 	end 'storesBack'
 
-	// lookup is the slot plus 1 of the table's instruction that gives what x, found by reading, gives of memory at version v, or noEntry:
-	// one that saw or made that version, or an earlier one that only stores and drops which leave the spot alone lie between.
-	function lookup(f ir.IrFunction, x ir.Instr, reading Reading, v Count, analysis Analysis, facts LoopFacts) returns Count
+	// Only stores and drops that leave the spot alone may separate a read from its answer.
+	function lookup(f ir.IrFunction, x ir.Instr, reading Reading, v table.IndexWord, analysis Analysis, facts LoopFacts) returns (Count, InstructionIndex) throws Miss
 		var at = v
-		for _ in 0 to farthestLook 'back'
-			let found = self.lookupAt(f, x: x, reading: reading, v: at, analysis: analysis)
-			if found != noEntry or not self.leaves(f, x: x, reading: reading, v: at, analysis: analysis, facts: facts) then return found
-			at = table.itemAt(parent, at: at)
+		for distance in 0 to farthestLook 'back'
+			if let hit = try self.lookupAt(f, x: x, reading: reading, v: at, analysis: analysis) 'found'
+				return hit
+			end 'found'
+			if distance == farthestLook then break 'back'
+			let version = try table.readIndex(at) otherwise throw Miss.notFound
+			at = table.itemAt(parent, at: version)
+			if not table.hasIndex(at) then break 'back'
+			if not self.leaves(f, x: x, reading: reading, made: table.itemAt(madeBy, at: version), analysis: analysis, facts: facts) then break 'back'
 		end 'back'
-		return noEntry
+		throw Miss.notFound
 	end 'lookup'
 
-	// leaves is whether what x, found by reading, reads of memory at version v is what it reads at the version's parent.
-	function leaves(f ir.IrFunction, x ir.Instr, reading Reading, v Count, analysis Analysis, facts LoopFacts) returns bool
-		if v == noVersion or table.itemAt(parent, at: v) == noVersion then return false
-		let made = table.itemAt(madeBy, at: v)
-		return match reading 'reading'
-			computation gives self.leavesBox(f, x: x, made: made, analysis: analysis)
-			memory(spot, _) gives self.madeApart(f, made: made, x: x, spot: spot, analysis: analysis, facts: facts)
+	function leaves(f ir.IrFunction, x ir.Instr, reading Reading, made table.IndexWord, analysis Analysis, facts LoopFacts) returns bool
+		match reading 'reading'
+			computation then break
+			memory(spot, _) then return self.madeApart(f, made: made, x: x, spot: spot, isBox: false, analysis: analysis, facts: facts)
 		end 'reading'
+		let box = try arrayBoxRead(f, defs: analysis.flow.defs, x: x) otherwise return false
+		return self.madeApart(f, made: made, x: x, spot: box, isBox: true, analysis: analysis, facts: facts)
 	end 'leaves'
 
-	// leavesBox is whether made, the store or the drop plus 1 that made a version, or noStore, leaves alone the box of the array that x
-	// reads.
-	function leavesBox(f ir.IrFunction, x ir.Instr, made Count, analysis Analysis) returns bool
-		let box = try arrayBoxRead(f, defs: analysis.flow.defs, x: x) otherwise return false
-		if made == noStore then return true
-		if isDrop(f, made: made) then return not mayBeFreed(f, defs: analysis.flow.defs, read: x, place: box)
-		return apartInOwnArea(f, defs: analysis.flow.defs, write: self.writtenBy(f, made: made, analysis: analysis), read: box)
-	end 'leavesBox'
-
-	// madeApart is whether made, the store or the drop plus 1 that made a version, or noStore, leaves spot, which x reads or writes, alone.
-	function madeApart(f ir.IrFunction, made Count, x ir.Instr, spot Spot, analysis Analysis, facts LoopFacts) returns bool
-		if made == noStore then return true
-		if isDrop(f, made: made) then return not mayBeFreed(f, defs: analysis.flow.defs, read: x, place: spot)
-		let written = self.writtenBy(f, made: made, analysis: analysis)
-		return not mayTouch(f, defs: analysis.flow.defs, own: facts.own, write: written, read: spot) or apartInOwnArea(f, defs: analysis.flow.defs, write: written, read: spot)
+	function madeApart(f ir.IrFunction, made table.IndexWord, x ir.Instr, spot Spot, isBox bool, analysis Analysis, facts LoopFacts) returns bool
+		let k = try instructionAt(made) otherwise return true
+		if f.instrAt(k as Count).op == ir.Opcode.opDrop then return not mayBeFreed(f, defs: analysis.flow.defs, read: x, place: spot)
+		let written = try spotOf(f, defs: analysis.flow.defs, x: f.instrAt(k as Count)) otherwise panic("opt: a plain store of no spot")
+		if not isBox and not mayTouch(f, defs: analysis.flow.defs, own: facts.own, write: written, read: spot) then return true
+		return apartInOwnArea(f, defs: analysis.flow.defs, write: written, read: spot)
 	end 'madeApart'
 
-	function writtenBy(f ir.IrFunction, made Count, analysis Analysis) returns Spot
-		return try spotOf(f, defs: analysis.flow.defs, x: f.instrAt(table.predecessor(made))) otherwise panic("opt: a plain store of no spot")
-	end 'writtenBy'
-
-	function lookupAt(f ir.IrFunction, x ir.Instr, reading Reading, v Count, analysis Analysis) returns Count
+	function lookupAt(f ir.IrFunction, x ir.Instr, reading Reading, v table.IndexWord, analysis Analysis) returns (Count, InstructionIndex) throws Miss
 		var slot = self.hashOf(f, x: x, reading: reading, v: v) and mask
-		while (try slotStamp.get(slot) otherwise panic("slotStamp: index out of range")) == stamp 'probe'
-			let other = try slotInstr.get(slot) otherwise panic("slotInstr: index out of range")
-			if (try slotVersion.get(slot) otherwise panic("slotVersion: index out of range")) == v and self.answers(f, k: table.predecessor(other), x: x, reading: reading, analysis: analysis) 'hit'
-				return table.successor(slot)
-			end 'hit'
+		let current = table.indexWord(stamp)
+		while table.itemAt(slotStamp, at: slot) == current 'probe'
+			if table.itemAt(slotVersion, at: slot) == v 'version'
+				let k = try instructionAt(table.itemAt(slotInstr, at: slot)) otherwise panic("opt: a stamped slot without an instruction")
+				if self.answers(f, k: k as Count, x: x, reading: reading, analysis: analysis) then return (slot, k)
+			end 'version'
 			slot = table.successor(slot) and mask
 		end 'probe'
-		return noEntry
+		throw Miss.notFound
 	end 'lookupAt'
 
-	function record(mutates self, f ir.IrFunction, k Count, consumes reading Reading, v Count)
+	function record(mutates self, f ir.IrFunction, k Count, consumes reading Reading, v table.IndexWord)
 		self.put(f, k: k, reading: reading, v: v, calmed: calm)
 		table.setItemAt(keys, at: k, value: reading)
 	end 'record'
 
 	// put adds the instruction k, which is found by reading at version v and stands in the stretch calmed.
-	function put(mutates self, f ir.IrFunction, k Count, reading Reading, v Count, calmed Count)
+	function put(mutates self, f ir.IrFunction, k Count, reading Reading, v table.IndexWord, calmed Count)
 		var slot = self.hashOf(f, x: f.instrAt(k), reading: reading, v: v) and mask
-		while (try slotStamp.get(slot) otherwise panic("slotStamp: index out of range")) == stamp 'probe'
+		let current = table.indexWord(stamp)
+		while table.itemAt(slotStamp, at: slot) == current 'probe'
 			slot = table.successor(slot) and mask
 		end 'probe'
-		try slotStamp.set(slot, value: stamp) otherwise panic("slotStamp: index out of range")
-		try slotInstr.set(slot, value: table.successor(k)) otherwise panic("slotInstr: index out of range")
+		try slotStamp.set(slot, value: current) otherwise panic("slotStamp: index out of range")
+		try slotInstr.set(slot, value: table.indexWord(k)) otherwise panic("slotInstr: index out of range")
 		try slotVersion.set(slot, value: v) otherwise panic("slotVersion: index out of range")
 		table.setItemAt(slotCalm, at: slot, value: calmed)
 		filled.push(slot)
@@ -1004,11 +988,6 @@ end 'foldSpot'
 function spotWord(x ir.Instr) returns ir.Reg
 	return storedValue(x) if plainStore(x) else x.requiredResult()
 end 'spotWord'
-
-// isDrop is whether made, the store or the drop plus 1 that made a version, is the drop of a register.
-function isDrop(f ir.IrFunction, made Count) returns bool
-	return f.instrAt(table.predecessor(made)).op == ir.Opcode.opDrop
-end 'isDrop'
 
 // standsAside is whether an operation of the motion m neither writes, calls, allocates nor waits, and reads only what no other thread
 // writes, so that a word read before it is still what its place has after it.
@@ -1074,38 +1053,35 @@ end 'holdOver'
 
 // settleVersion gives segment s the version of one view of memory it starts with, in entries, and ends with, in exits: the
 // one the segments before it agree on, or a new one of versions, and a new one after it where writes says it changes it.
-function settleVersion(s Count, mutates entries Array with Count, mutates exits Array with Count, mutates versions Count, loopWrites bool, writes bool, analysis Analysis, facts LoopFacts)
-	var v = agreedVersion(s, exits: exits, loopWrites: loopWrites, analysis: analysis, facts: facts)
-	if v == noVersion then v = nextVersion(versions)
-	table.setItemAt(entries, at: s, value: v)
+function settleVersion(s Count, mutates entries Array with table.IndexWord, mutates exits Array with table.IndexWord, mutates versions Count, loopWrites bool, writes bool, analysis Analysis, facts LoopFacts)
+	var v = try agreedVersion(s, exits: exits, loopWrites: loopWrites, analysis: analysis, facts: facts) otherwise nextVersion(versions)
+	table.setItemAt(entries, at: s, value: table.indexWord(v))
 	if writes then v = nextVersion(versions)
-	table.setItemAt(exits, at: s, value: v)
+	table.setItemAt(exits, at: s, value: table.indexWord(v))
 end 'settleVersion'
 
 function nextVersion(mutates versions Count) returns Count
+	let index = versions
 	versions = table.successor(versions)
-	return versions
+	return index
 end 'nextVersion'
 
 // agreedVersion is the version that segment s starts with when every predecessor the entry reaches (for a loop's header,
-// every one outside the loop) ends with the same one in exits and loopWrites says the loop it heads leaves it as it is;
-// otherwise it is noVersion, and s starts a new one.
-function agreedVersion(s Count, exits Array with Count, loopWrites bool, analysis Analysis, facts LoopFacts) returns Count
-	if s == 0 or loopWrites then return noVersion
+// every one outside the loop) ends with the same one in exits and loopWrites says the loop it heads leaves it as it is.
+function agreedVersion(s Count, exits Array with table.IndexWord, loopWrites bool, analysis Analysis, facts LoopFacts) returns Count throws Miss
+	if s == 0 or loopWrites then throw Miss.notFound
 	let head = facts.headerOfAt(s)
-	var v = noVersion
+	var v = table.vacant
 	for e in analysis.flow.graph.pred.rowStart(s) upto analysis.flow.graph.pred.rowEnd(s) 'preds'
 		let p = analysis.flow.graph.pred.entryAt(e)
 		if not analysis.flow.graph.reachedAt(p) or (head != ir.noLoop and facts.loops.holds(loopIndex(head), node: p)) 'skip'
 			continue 'preds'
 		end 'skip'
-		if v == noVersion 'first'
-			v = try exits.get(p) otherwise panic("exits: index out of range")
-		end 'first' else if (try exits.get(p) otherwise panic("exits: index out of range")) != v 'differs'
-			return noVersion
-		end 'differs'
+		let incoming = table.itemAt(exits, at: p)
+		if table.hasIndex(v) and v != incoming then throw Miss.notFound
+		v = incoming
 	end 'preds'
-	return v
+	return try table.readIndex(v) otherwise throw Miss.notFound
 end 'agreedVersion'
 
 function regPart(r ir.Reg) returns Count

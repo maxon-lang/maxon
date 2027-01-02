@@ -37,19 +37,13 @@ function expandFunctionWith(mutates f ir.IrFunction, copies ir.IrFunctionList, p
 	e.expandFunction(f, copies: copies, p: p, ms: ms)
 end 'expandFunctionWith'
 
-// copyOf is the place among copies plus 1 of the function g, or noPlace where g is no expanded function.
-function copyOf(copies ir.IrFunctionList, g ast.FuncID) returns Count
+function copiedCallee(f ir.IrFunction, x ir.Instr, copies ir.IrFunctionList) returns Count throws Miss
+	if x.op != ir.Opcode.opCall then throw Miss.notFound
+	let callee = ir.callCallee(f, x: x)
 	for i in 0 upto copies.count() 'each'
-		if copies.get(i).decl == g then return table.successor(i)
+		if copies.get(i).decl == callee then return i
 	end 'each'
-	return noPlace
-end 'copyOf'
-
-// copiedCallee is the place among copies plus 1 of the function that x calls, where x is a call of an expanded function,
-// or noPlace.
-function copiedCallee(f ir.IrFunction, x ir.Instr, copies ir.IrFunctionList) returns Count
-	if x.op != ir.Opcode.opCall then return noPlace
-	return copyOf(copies, g: ir.callCallee(f, x: x))
+	throw Miss.notFound
 end 'copiedCallee'
 
 // LazyEntry is what a use of a lazy parameter in a copy of its callee enters: the caller's code from entry to exit, whose
@@ -157,11 +151,10 @@ end 'Reach'
 // capacity.
 type CallExpander
 	var splicer as Splicer
-	// termHome is, by own block, the added block plus 1 that holds its terminator now, after a copy split it, or noPlace
-	// while the block holds it itself.
-	var termHome as Array with Count
-	// regionOf is, by register, the region plus 1 of the LazyArg that defines it, or noPlace.
-	var regionOf as Array with Count
+	// termHome is, by own block, the added block that holds its terminator if a copy split it.
+	var termHome as Array with table.IndexWord
+	// regionOf is, by register, the region of the LazyArg that defines it.
+	var regionOf as Array with table.IndexWord
 	// wayBacks are the ends of the caller's code that the copies of the function being laid out enter, each wired back once
 	// every block is laid out, since a call in the block it ends moves its terminator.
 	var wayBacks as Array with LazyReturn
@@ -213,9 +206,9 @@ type CallExpander
 	function ownRegions(mutates self, mutates f ir.IrFunction, copies ir.IrFunctionList, p ast.Project, ms ast.ModuleState) returns CallEntries
 		var entered = CallEntries.new()
 		if f.lazyRegions.count() == 0 then return entered
-		table.resetCounts(regionOf, n: f.regs.count())
+		table.resetIndices(regionOf, n: f.regs.count())
 		for k in 0 upto f.instrs.count() 'args'
-			if f.instrs.get(k).op == ir.Opcode.opLazyArg then try regionOf.set(ir.regIndex(f.instrs.get(k).requiredResult()), value: table.successor(ir.lazyArgRegion(f.instrs.get(k)))) otherwise panic("regionOf: index out of range")
+			if f.instrs.get(k).op == ir.Opcode.opLazyArg then try regionOf.set(ir.regIndex(f.instrs.get(k).requiredResult()), value: table.indexWord(ir.lazyArgRegion(f.instrs.get(k)))) otherwise panic("regionOf: index out of range")
 		end 'args'
 		if f.keepsSpans then anchors.begin(f)
 		copyMap.clear()
@@ -224,9 +217,8 @@ type CallExpander
 		while true 'blocks'
 			let b = try live.take(f) otherwise break 'blocks'
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'calls'
-				let callee = copiedCallee(f, x: f.instrAt(k), copies: copies)
-				if callee == noPlace then continue 'calls'
-				let entries = self.useRegions(f, call: f.instrAt(k).clone(), callee: try copies.get(callee - 1) otherwise panic("copies: index out of range"), p: p, ms: ms)
+				let callee = try copiedCallee(f, x: f.instrAt(k), copies: copies) otherwise continue 'calls'
+				let entries = self.useRegions(f, call: f.instrAt(k).clone(), callee: try copies.get(callee) otherwise panic("copies: index out of range"), p: p, ms: ms)
 				if entries.count() > 0 then entered.insert(k, value: entries)
 			end 'calls'
 		end 'blocks'
@@ -248,7 +240,7 @@ type CallExpander
 		for k in 0 upto callee.instrs.count() 'reads'
 			if callee.instrAt(k).op != ir.Opcode.opLazyRead then continue 'reads'
 			let param = lazyUseParam(callee.instrAt(k))
-			var r = self.regionOfParam(f, call: call, param: param)
+			var r = self.argumentRegion(callArg(f, call: call, at: param))
 			if params.contains(param) then r = self.copyRegion(f, r: r)
 			let region = f.lazyRegionAt(r)
 			entries.insert(k, value: LazyEntry.make(region.entry, exit: region.exit, value: CopyName.given(region.value)))
@@ -309,7 +301,7 @@ type CallExpander
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 				if f.instrAt(k).op != ir.Opcode.opLazyArg then continue 'instrs'
 				let arg = f.instrAt(k).requiredResult()
-				let nested = table.predecessor(table.itemAt(regionOf, at: ir.regIndex(arg)))
+				let nested = self.argumentRegion(arg)
 				args.push(arg)
 				regions.push(nested)
 				self.walkRegion(f, r: nested)
@@ -325,7 +317,7 @@ type CallExpander
 		regionOf.resize(f.regs.count())
 		for i in 0 upto args.count() 'args'
 			let arg = args.get(i)
-			table.setItemAt(regionOf, at: ir.regIndex(ir.renamedReg(copyMap.at.names, r: arg)), value: table.successor(sum(first, b: table.successor(i))))
+			table.setItemAt(regionOf, at: ir.regIndex(ir.renamedReg(copyMap.at.names, r: arg)), value: table.indexWord(sum(first, b: table.successor(i))))
 		end 'args'
 		copyMap.forget()
 		return first
@@ -355,16 +347,15 @@ type CallExpander
 
 	// setTerm makes t the terminator of the own block b, wherever its terminator is now.
 	function setTerm(mutates self, mutates f ir.IrFunction, b ir.BlockID, consumes t ir.Term)
-		let home = try termHome.get(ir.blockIndex(b)) otherwise panic("termHome: index out of range")
-		if home == noPlace 'own'
-			ir.replaceTerm(f, b: ir.blockIndex(b), t: t, edges: ir.TermEdges.byTarget, keepSpan: true)
-		end 'own' else 'added'
+		if let home = try table.readIndex(table.itemAt(termHome, at: ir.blockIndex(b))) 'added'
 			// The entries on one edge of b's terminator are anchored in b until the splicer finishes, and name the slots of the
 			// terminator its home holds.
-			let old = (try splicer.added.get(home - 1) otherwise panic("added: index out of range")).term.clone()
+			let old = (try splicer.added.get(home) otherwise panic("added: index out of range")).term.clone()
 			ir.remapEdges(f, b: ir.blockIndex(b), old: old, new: t)
-			(try splicer.added.get(home - 1) otherwise panic("added: index out of range")).term = ir.inPlaceOf(t, old: old)
-		end 'added'
+			(try splicer.added.get(home) otherwise panic("added: index out of range")).term = ir.inPlaceOf(t, old: old)
+		end 'added' else 'own'
+			ir.replaceTerm(f, b: ir.blockIndex(b), t: t, edges: ir.TermEdges.byTarget, keepSpan: true)
+		end 'own'
 	end 'setTerm'
 
 	// rebuild lays f out again with every call of an expanded function replaced by a copy of its callee, as the inliner's
@@ -372,23 +363,26 @@ type CallExpander
 	function rebuild(mutates self, mutates f ir.IrFunction, copies ir.IrFunctionList, entered CallEntries)
 		splicer.begin(f)
 		let ownBlocks = splicer.ownBlocks
-		table.resetCounts(termHome, n: ownBlocks)
+		table.resetIndices(termHome, n: ownBlocks)
 		wayBacks.clear()
 		for b in 0 upto ownBlocks 'blocks'
 			let term = f.blockAt(b).term.clone()
 			splicer.startOwn(f, b: b)
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
-				let callee = copiedCallee(f, x: f.instrAt(k), copies: copies)
 				// A call in a region that nothing reads stays as it is: ir.dropUnreached drops it with its block.
-				if callee != noPlace and (f.lazyRegions.count() == 0 or live.reached(b)) 'copied'
-					self.splice(f, call: f.instrAt(k).clone(), callee: try copies.get(callee - 1) otherwise panic("copies: index out of range"), span: ir.spanAt(f, k: k), at: k, entered: entered)
-				end 'copied' else if f.instrAt(k).op != ir.Opcode.opLazyArg 'kept'
+				if f.lazyRegions.count() == 0 or live.reached(b) 'reached'
+					if let callee = try copiedCallee(f, x: f.instrAt(k), copies: copies) 'copied'
+						self.splice(f, call: f.instrAt(k).clone(), callee: try copies.get(callee) otherwise panic("copies: index out of range"), span: ir.spanAt(f, k: k), at: k, entered: entered)
+						continue 'instrs'
+					end 'copied'
+				end 'reached'
+				if f.instrAt(k).op != ir.Opcode.opLazyArg 'kept'
 					splicer.push(f.instrAt(k).clone(), span: ir.spanAt(f, k: k))
 				end 'kept' else 'arg'
 					splicer.skipOwn()
 				end 'arg'
 			end 'instrs'
-			if splicer.writingAdded then try termHome.set(b, value: table.successor(splicer.writing)) otherwise panic("termHome: index out of range")
+			if splicer.writingAdded then try termHome.set(b, value: table.indexWord(splicer.writing)) otherwise panic("termHome: index out of range")
 			splicer.endBlock(f, t: term)
 		end 'blocks'
 		// An end that no path reaches, after a panic, is noBlock.
@@ -455,13 +449,9 @@ type CallExpander
 		splicer.startResume(f, callee: callee, at: moved)
 	end 'splice'
 
-	// regionOfParam is the region of the argument that call passes for the lazy parameter at param.
-	function regionOfParam(f ir.IrFunction, call ir.Instr, param Count) returns Count
-		let arg = callArg(f, call: call, at: param)
-		let r = try regionOf.get(ir.regIndex(arg)) otherwise panic("regionOf: index out of range")
-		if r == noPlace then panic("opt: a lazy parameter whose argument is no region of the caller")
-		return r - 1
-	end 'regionOfParam'
+	function argumentRegion(arg ir.Reg) returns Count
+		return try table.readIndex(table.itemAt(regionOf, at: ir.regIndex(arg))) otherwise panic("opt: a lazy argument has no region of the caller")
+	end 'argumentRegion'
 end 'CallExpander'
 
 // isLazyUse is whether op reads a lazy parameter or releases what a read made.
@@ -501,8 +491,8 @@ end 'movedBlock'
 // collectCopiedCallees puts in out the places among copies of the expanded functions that f and its bodies call.
 function collectCopiedCallees(f ir.IrFunction, copies ir.IrFunctionList, mutates out Array with Count)
 	for k in 0 upto f.instrs.count() 'calls'
-		let callee = copiedCallee(f, x: f.instrs.get(k), copies: copies)
-		if callee != noPlace then out.push(callee - 1)
+		let callee = try copiedCallee(f, x: f.instrs.get(k), copies: copies) otherwise continue 'calls'
+		out.push(callee)
 	end 'calls'
 	for i in 0 upto f.bodies.count() 'bodies'
 		collectCopiedCallees(f.bodies.get(i), copies: copies, out: out)
@@ -512,7 +502,11 @@ end 'collectCopiedCallees'
 // callsCopy is whether f itself, apart from its bodies, calls an expanded function of copies.
 function callsCopy(f ir.IrFunction, copies ir.IrFunctionList) returns bool
 	for k in 0 upto f.instrs.count() 'calls'
-		if copiedCallee(f, x: f.instrs.get(k), copies: copies) != noPlace then return true
+		if f.instrAt(k).op != ir.Opcode.opCall then continue 'calls'
+		let callee = ir.callCallee(f, x: f.instrAt(k))
+		for candidate in copies 'copies'
+			if candidate.decl == callee then return true
+		end 'copies'
 	end 'calls'
 	return false
 end 'callsCopy'

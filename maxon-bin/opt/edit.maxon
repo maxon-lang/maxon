@@ -53,20 +53,19 @@ function appendArgs(mutates f ir.IrFunction, from Count, count Count)
 	end 'args'
 end 'appendArgs'
 
-// noChain ends a chain, whose links are an index plus 1: of appended instructions, of added blocks, of uses.
-let noChain = 0 as Count
-
-// chainAppend puts link at the end of the chain at, whose first and last links are head[at] and tail[at] and whose next
-// link after each is next[its index].
-function chainAppend(mutates head Array with Count, mutates tail Array with Count, mutates next Array with Count, at Count, link Count)
-	let last = try tail.get(at) otherwise panic("opt: a chain past its list")
-	if last == noChain 'first'
-		try head.set(at, value: link) otherwise panic("opt: a chain past its list")
-	end 'first' else 'more'
-		try next.set(last - 1, value: link) otherwise panic("opt: a link past its list")
-	end 'more'
-	try tail.set(at, value: link) otherwise panic("opt: a chain past its list")
+function chainAppend(mutates head Array with table.IndexWord, mutates tail Array with table.IndexWord, mutates next Array with table.IndexWord, at Count, link Count)
+	let first = table.indexWord(link)
+	chainSplice(head, tail: tail, next: next, at: at, first: first, endLink: first)
 end 'chainAppend'
+
+function chainSplice(mutates head Array with table.IndexWord, mutates tail Array with table.IndexWord, mutates next Array with table.IndexWord, at Count, first table.IndexWord, endLink table.IndexWord)
+	if let last = try table.readIndex(table.itemAt(tail, at: at)) 'more'
+		table.setItemAt(next, at: last, value: first)
+	end 'more' else 'first'
+		table.setItemAt(head, at: at, value: first)
+	end 'first'
+	table.setItemAt(tail, at: at, value: endLink)
+end 'chainSplice'
 
 // ChainPart is what of a chain of added instructions is laid: the words that stand with the way out, or what goes ahead of them.
 enum ChainPart
@@ -78,10 +77,10 @@ export type Editor
 	// By instruction: whether it goes, and the first and last of what replaces it. By appended instruction: the next one
 	// appended to the same block or put in place of the same instruction.
 	var removed as Array with bool
-	var insteadHead as Array with Count
-	var insteadTail as Array with Count
+	var insteadHead as Array with table.IndexWord
+	var insteadTail as Array with table.IndexWord
 	var extras as ir.InstrList
-	var extraNext as Array with Count
+	var extraNext as Array with table.IndexWord
 	// extraSpans is the span of each appended instruction, the one it was made from, and laidSpans the spans write lays out
 	// beside the instructions, of a function that keeps spans; one put in place of another has that one's.
 	var extraSpans as ir.SpanList
@@ -89,10 +88,10 @@ export type Editor
 	var moves as ir.AnchorMoves
 	// By block: the first and last instruction appended to it, and the first block added before it; by added block, the
 	// next one added before the same block.
-	var extraHead as Array with Count
-	var extraTail as Array with Count
-	var addedHead as Array with Count
-	var addedNext as Array with Count
+	var extraHead as Array with table.IndexWord
+	var extraTail as Array with table.IndexWord
+	var addedHead as Array with table.IndexWord
+	var addedNext as Array with table.IndexWord
 	// By place among the function's block parameters, whether it is dropped (dropParam), and whether any is.
 	var isParamDropped as Array with bool
 	var dropsParams as bool
@@ -125,17 +124,17 @@ export type Editor
 	// begin starts the edits of f.
 	export function begin(mutates self, f ir.IrFunction)
 		ir.resetFlags(removed, n: f.instrs.count())
-		table.resetCounts(insteadHead, n: f.instrs.count())
-		table.resetCounts(insteadTail, n: f.instrs.count())
+		table.resetIndices(insteadHead, n: f.instrs.count())
+		table.resetIndices(insteadTail, n: f.instrs.count())
 		extras.clear()
 		extraNext.clear()
 		extraSpans.clear()
 		dropsParams = false
 		original = f.blocks.count()
-		table.resetCounts(extraHead, n: original)
-		table.resetCounts(extraTail, n: original)
-		table.resetCounts(addedHead, n: original)
-		table.resetCounts(addedNext, n: original)
+		table.resetIndices(extraHead, n: original)
+		table.resetIndices(extraTail, n: original)
+		table.resetIndices(addedHead, n: original)
+		table.resetIndices(addedNext, n: original)
 		changed = false
 		keepsShape = true
 		lostEdge = false
@@ -176,9 +175,8 @@ export type Editor
 	export function unprove(mutates self, mutates f ir.IrFunction, k Count)
 		var tested = f.instrAt(k).clone()
 		tested.flags = tested.flags and not ir.flagProven
-		let copy = table.itemAt(insteadTail, at: k)
-		if copy != noChain 'replaced'
-			try extras.set(table.predecessor(copy), value: tested.clone()) otherwise panic("extras: index out of range")
+		if let copy = try instructionAt(table.itemAt(insteadTail, at: k)) 'replaced'
+			try extras.set(copy as Count, value: tested.clone()) otherwise panic("extras: index out of range")
 		end 'replaced'
 		ir.putInstr(f, k: k, x: tested)
 		changed = true
@@ -246,9 +244,11 @@ export type Editor
 	export function appendedEnd(f ir.IrFunction, b Count) returns Count
 		var offset = ir.ownCount(f, b: b)
 		var link = try extraHead.get(b) otherwise panic("extraHead: index out of range")
-		while link != noChain 'extras'
+		while true 'extras'
+			let extra = try instructionAt(link) otherwise break 'extras'
+			let e = extra as Count
 			offset = table.successor(offset)
-			link = try extraNext.get(link - 1) otherwise panic("extraNext: index out of range")
+			link = try extraNext.get(e) otherwise panic("extraNext: index out of range")
 		end 'extras'
 		return offset
 	end 'appendedEnd'
@@ -259,8 +259,9 @@ export type Editor
 			if ir.isCounter(f.instrAt(k)) then return true
 		end 'own'
 		var link = try extraHead.get(b) otherwise panic("extraHead: index out of range")
-		while link != noChain 'extras'
-			let e = link - 1
+		while true 'extras'
+			let extra = try instructionAt(link) otherwise break 'extras'
+			let e = extra as Count
 			if ir.isCounter(try extras.get(e) otherwise panic("extras: index out of range")) then return true
 			link = try extraNext.get(e) otherwise panic("extraNext: index out of range")
 		end 'extras'
@@ -281,8 +282,9 @@ export type Editor
 			offset = table.successor(offset)
 		end 'own'
 		var link = try extraHead.get(from) otherwise panic("extraHead: index out of range")
-		while link != noChain 'extras'
-			let e = link - 1
+		while true 'extras'
+			let extra = try instructionAt(link) otherwise break 'extras'
+			let e = extra as Count
 			if ir.isCounter(try extras.get(e) otherwise panic("extras: index out of range")) 'counter'
 				let x = (try extras.get(e) otherwise panic("extras: index out of range")).clone()
 				self.append(into, x: x, span: try extraSpans.get(e) otherwise panic("extraSpans: index out of range"))
@@ -296,8 +298,9 @@ export type Editor
 	// renameAppended makes the instructions appended to block b read each register as names says.
 	export function renameAppended(mutates self, mutates f ir.IrFunction, b Count, names ir.RegList)
 		var link = try extraHead.get(b) otherwise panic("extraHead: index out of range")
-		while link != noChain 'extras'
-			let e = link - 1
+		while true 'extras'
+			let extra = try instructionAt(link) otherwise break 'extras'
+			let e = extra as Count
 			(try extras.get(e) otherwise panic("extras: index out of range")).renameReads(f.args, names: names)
 			link = try extraNext.get(e) otherwise panic("extraNext: index out of range")
 		end 'extras'
@@ -315,7 +318,7 @@ export type Editor
 	// (ir.lastOfCall). What was put in the place of k or of the last of those words before holds it.
 	export function follow(mutates self, f ir.IrFunction, k Count, consumes x ir.Instr)
 		let last = ir.lastOfCall(f, k: k)
-		if table.itemAt(insteadHead, at: last) == noChain then self.replace(last, x: f.instrAt(last).clone())
+		if not table.hasIndex(table.itemAt(insteadHead, at: last)) then self.replace(last, x: f.instrAt(last).clone())
 		self.replace(last, x: x)
 	end 'follow'
 
@@ -323,9 +326,9 @@ export type Editor
 	function extra(mutates self, consumes x ir.Instr) returns Count
 		let e = extras.count()
 		extras.push(x)
-		extraNext.push(noChain)
+		extraNext.push(table.vacant)
 		changed = true
-		return table.successor(e)
+		return e
 	end 'extra'
 
 	// addBlock adds a block with no instructions, the parameters params[start] on, count of them, the terminator t and the
@@ -338,21 +341,21 @@ export type Editor
 			f.blockParams.push(r)
 		end 'params'
 		f.blocks.push(ir.Block.make(0, endAt: 0, params: first, paramCount: count, term: t, origin: origin))
-		extraHead.push(noChain)
-		extraTail.push(noChain)
-		addedHead.push(noChain)
-		addedNext.push(noChain)
+		extraHead.push(table.vacant)
+		extraTail.push(table.vacant)
+		addedHead.push(table.vacant)
+		addedNext.push(table.vacant)
 		// Blocks added before one block are laid out in the order they were added.
-		let link = table.successor(b)
-		if (try addedHead.get(before) otherwise panic("addedHead: index out of range")) == noChain 'first'
-			try addedHead.set(before, value: link) otherwise panic("addedHead: index out of range")
-		end 'first' else 'more'
-			var at = table.predecessor(try addedHead.get(before) otherwise panic("addedHead: index out of range"))
-			while (try addedNext.get(at) otherwise panic("addedNext: index out of range")) != noChain 'last'
-				at = table.predecessor(try addedNext.get(at) otherwise panic("addedNext: index out of range"))
+		let link = table.indexWord(b)
+		if let head = try indexedBlock(table.itemAt(addedHead, at: before)) 'more'
+			var at = head
+			while true 'last'
+				at = try indexedBlock(table.itemAt(addedNext, at: ir.blockIndex(at))) otherwise break 'last'
 			end 'last'
-			try addedNext.set(at, value: link) otherwise panic("addedNext: index out of range")
-		end 'more'
+			table.setItemAt(addedNext, at: ir.blockIndex(at), value: link)
+		end 'more' else 'first'
+			table.setItemAt(addedHead, at: before, value: link)
+		end 'first'
 		changed = true
 		return b
 	end 'addBlock'
@@ -720,10 +723,11 @@ export type Editor
 		end 'walk'
 	end 'reach'
 
-	function reachChain(mutates self, head Count)
+	function reachChain(mutates self, head table.IndexWord)
 		var link = head
-		while link != noChain 'extras'
-			let e = link - 1
+		while true 'extras'
+			let extra = try instructionAt(link) otherwise break 'extras'
+			let e = extra as Count
 			self.reachTo(ir.failTarget(try extras.get(e) otherwise panic("extras: index out of range")))
 			link = try extraNext.get(e) otherwise panic("extraNext: index out of range")
 		end 'extras'
@@ -748,8 +752,9 @@ export type Editor
 		end 'none'
 		for b in 0 upto original 'blocks'
 			var link = try addedHead.get(b) otherwise panic("addedHead: index out of range")
-			while link != noChain 'added'
-				let a = link - 1
+			while true 'added'
+				let block = try indexedBlock(link) otherwise break 'added'
+				let a = ir.blockIndex(block)
 				self.place(a)
 				link = try addedNext.get(a) otherwise panic("addedNext: index out of range")
 			end 'added'
@@ -791,7 +796,7 @@ export type Editor
 						ir.keepSpan(laidSpans, f: f, k: k)
 					end 'kept'
 					let instead = try insteadHead.get(k) otherwise panic("insteadHead: index out of range")
-					if instead != noChain then _ = self.orderChain(f, head: instead, own: own, replaces: true, k: k, b: b, laying: ChainPart.ahead)
+					_ = self.orderChain(f, head: instead, own: own, replaces: true, k: k, b: b, laying: ChainPart.ahead)
 				end 'instrs'
 				for k in given upto stop 'ahead'
 					_ = self.orderChain(f, head: table.itemAt(insteadHead, at: k), own: own, replaces: true, k: k, b: b, laying: ChainPart.ahead)
@@ -844,11 +849,12 @@ export type Editor
 	// not being laid, and gives whether it passed over any. Each is laid with its span and origin: what replaces instruction k of
 	// block b has the span of k, and what is appended to b its own. One made here, which has no origin, takes that of k where it
 	// replaces k and of b's terminator where it is appended; a copy or a moved instruction keeps its own.
-	function orderChain(mutates self, mutates f ir.IrFunction, head Count, own Count, replaces bool, k Count, b Count, laying ChainPart) returns bool
+	function orderChain(mutates self, mutates f ir.IrFunction, head table.IndexWord, own Count, replaces bool, k Count, b Count, laying ChainPart) returns bool
 		var link = head
 		var passed = false
-		while link != noChain 'extras'
-			let e = link - 1
+		while true 'extras'
+			let extra = try instructionAt(link) otherwise break 'extras'
+			let e = extra as Count
 			link = try extraNext.get(e) otherwise panic("extraNext: index out of range")
 			let added = sum(own, b: e)
 			if ir.standsWithExit(f.instrAt(added).op) != (laying == ChainPart.words) 'other'

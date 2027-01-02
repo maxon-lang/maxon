@@ -615,7 +615,7 @@ end 'hasTransientSplitValue'
 // partSlotAt is the slot of the part at offset of the only box the sweep split.
 function partSlotAt(joins SplitJoins, offset Count) returns Count
 	for s in 0 upto joins.slotClass.count() 'slots'
-		if table.itemAt(joins.slotClass, at: s) != noSplitClass and table.itemAt(joins.slotOffset, at: s) == offset then return s
+		if table.hasIndex(table.itemAt(joins.slotClass, at: s)) and table.itemAt(joins.slotOffset, at: s) == offset then return s
 	end 'slots'
 	panic("no part at offset {offset}")
 end 'partSlotAt'
@@ -732,3 +732,20 @@ end 'a loop that carries null past the drop of a box leaves the box to be made s
 test 'a box that is read behind its drop, before a loop makes it again, stays on the heap where drops end reads'
 	expectKeptBehind(NamedBehind.read)
 end 'a box that is read behind its drop, before a loop makes it again, stays on the heap where drops end reads'
+
+test 'SplitDebug keeps class and phi indices distinct from unresolved and absent values'
+	let last = u32.max as Count
+	let before = table.predecessor(last)
+	var sweep = SplitSweep.new()
+	sweep.phiSeg = [0, 1, 2, 3, 4]
+	sweep.argPhi = [0, 0, 1, 1, 2, 2, 3, 4, 4]
+	sweep.argValue = [heldClass(last), heldPhi(0), heldClass(before), heldPhi(1), heldPhi(0), heldPhi(1), heldPhi(3), heldClass(0), heldAbsent]
+	sweep.resolve()
+	if table.itemAt(sweep.phiValue, at: 0) != heldClass(last) then panic("lost a class on the backedge")
+	if table.itemAt(sweep.phiValue, at: 1) != heldClass(before) then panic("an unresolved class")
+	for p in 2 upto sweep.phiValue.count() 'absent'
+		if sweep.phiValue.get(p) != heldAbsent then panic("a class survived phi {p}")
+	end 'absent'
+	if phiOf(heldPhi(last)) != last then panic("lost a phi index")
+	if phiOf(heldPhi(heldPayload as Count)) != heldPayload as Count then panic("lost the largest phi index")
+end 'SplitDebug keeps class and phi indices distinct from unresolved and absent values'

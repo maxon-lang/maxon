@@ -1,7 +1,7 @@
 // SlotHomes says which registers are parameters of joins that have a slot (ParamSlots), and which blocks end in a store of one.
 type SlotHomes
-	// By register: the slot plus 1, and the block whose parameter it is.
-	var slotOf as Array with Count
+	// By register: the slot, and the block whose parameter it is.
+	var slotOf as Array with table.IndexWord
 	var homeOf as Array with Count
 	// By block, up to the last that ends in such a store: whether it does, so that an edge may not be threaded past it.
 	var holds as Array with bool
@@ -16,12 +16,13 @@ type SlotHomes
 
 	function hasSlot(r ir.Reg) returns bool
 		let at = ir.regIndex(r)
-		return at < slotOf.count() and table.itemAt(slotOf, at: at) != noDefinition
+		return at < slotOf.count() and table.hasIndex(table.itemAt(slotOf, at: at))
 	end 'hasSlot'
 
 	function slotFor(r ir.Reg) returns Count throws Miss
-		if not self.hasSlot(r) then throw Miss.notFound
-		return table.predecessor(table.itemAt(slotOf, at: ir.regIndex(r)))
+		let at = ir.regIndex(r)
+		if at >= slotOf.count() then throw Miss.notFound
+		return try table.readIndex(table.itemAt(slotOf, at: at)) otherwise throw Miss.notFound
 	end 'slotFor'
 
 	// isHome is whether block b is the one whose parameter r, which has a slot, is.
@@ -151,8 +152,7 @@ type SlotReads
 	// boundAgain is whether binding takes another value, or goes out of scope, between where the slot of param, a parameter of
 	// block home, takes a value, at home's start or by a store of a moved edge, and a read of param that the value reaches: past
 	// there the binding is not param's value. A way back into home and a store of the slot each give the binding param again.
-	function boundAgain(mutates self, f ir.IrFunction, binding Count, param ir.Reg, home Count, homed SlotHomes) returns bool
-		let slot = try homed.slotFor(param) otherwise panic("opt: a parameter without a slot")
+	function boundAgain(mutates self, f ir.IrFunction, binding Count, param ir.Reg, slot Count, home Count, homed SlotHomes) returns bool
 		self.findAhead(slot, home: home)
 		if self.changesAhead(f, b: home, binding: binding, param: param, home: home, homed: homed) then return true
 		pending.clear()

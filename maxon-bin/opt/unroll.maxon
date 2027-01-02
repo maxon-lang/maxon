@@ -53,9 +53,6 @@ let maxPeeledInstrs = 256 as Count
 // maxCounterDepth is how deep the operations that compute a loop's test from its counter are followed.
 let maxCounterDepth = 8 as Count
 
-// noUnrollSlot is a register's slot when code after the loop does not read it.
-let noUnrollSlot = 0 as Count
-
 // sizeToCopy is how many instructions of the blocks blocks of f count toward the copies of a loop, a terminator as one: all
 // but the counters (ir.isCounter), what makes an array its own (ir.makesOwned), and what only lends a value (lends). Whether a loop is copied decides whether its values
 // must fit the registers in a loop (E5001), so it must not turn on how many words a lend moves, which are no values that the
@@ -147,10 +144,10 @@ export type Unroller
 	// chained is whether the copies go after the loop's own blocks and in a chain with them, the loop still running (see
 	// splits), where they otherwise go before it.
 	var chained as bool
-	// By register: whether the loop defines it, and, plus 1, the slot that holds it for the code after the loop.
 	var definedIn as Array with Count
 	var definedStamp as Count
-	var slotOf as Array with Count
+	// Before rewrite assigns slots, findOutside uses positions in outside to deduplicate reads.
+	var slotOf as Array with table.IndexWord
 	// outside is the registers the loop defines that code after it reads.
 	var outside as ir.RegList
 	var loadOf as Array with OutsideLoad
@@ -366,12 +363,10 @@ export type Unroller
 		let outsideEnd = sum(outsideAt, b: plan.outsideCount)
 		self.markRegion()
 		self.markDefined(f)
-		table.resetCounts(slotOf, n: f.regs.count())
+		table.resetIndices(slotOf, n: f.regs.count())
 		outside.clear()
 		for i in outsideAt upto outsideEnd 'outside'
-			let r = table.itemAt(planOutside, at: i)
-			outside.push(r)
-			table.setItemAt(slotOf, at: ir.regIndex(r), value: table.successor(noUnrollSlot))
+			outside.push(table.itemAt(planOutside, at: i))
 		end 'outside'
 	end 'restore'
 
@@ -606,7 +601,7 @@ export type Unroller
 	// that read them, and gives whether each is a value that owns nothing, a word or a vector, which a slot may carry.
 	function findOutside(mutates self, f ir.IrFunction) returns bool
 		self.markDefined(f)
-		table.resetCounts(slotOf, n: f.regs.count())
+		table.resetIndices(slotOf, n: f.regs.count())
 		outside.clear()
 		editedInstrs.clear()
 		editedTerms.clear()
@@ -634,10 +629,10 @@ export type Unroller
 			let r = ir.regIndex(reads.get(i))
 			if (try definedIn.get(r) otherwise panic("definedIn: index out of range")) == definedStamp 'defined'
 				read = true
-				if (try slotOf.get(r) otherwise panic("slotOf: index out of range")) == noUnrollSlot 'first'
+				if not table.hasIndex(table.itemAt(slotOf, at: r)) 'first'
 					if ir.owning(f.regAt(r)) then throw Miss.notFound
+					table.setItemAt(slotOf, at: r, value: table.indexWord(outside.count()))
 					outside.push(reads.get(i))
-					try slotOf.set(r, value: table.successor(noUnrollSlot)) otherwise panic("slotOf: index out of range")
 				end 'first'
 			end 'defined'
 		end 'reads'
@@ -658,7 +653,7 @@ export type Unroller
 		for i in 0 upto outside.count() 'slots'
 			let r = ir.regIndex(outside.get(i))
 			let form = f.formAt(outside.get(i))
-			try slotOf.set(r, value: table.successor(f.newFormSlot(form))) otherwise panic("slotOf: index out of range")
+			table.setItemAt(slotOf, at: r, value: table.indexWord(f.newFormSlot(form)))
 		end 'slots'
 		let original = f.blocks.count()
 		let perCopy = regionBlocks.count()
@@ -721,8 +716,8 @@ export type Unroller
 		var laid = 0 as Count
 		for i in 0 upto f.blockAt(b).paramCount 'paramStores'
 			let r = f.blockParam(b, i: i)
-			if (try slotOf.get(ir.regIndex(r)) otherwise panic("slotOf: index out of range")) != noUnrollSlot 'carried'
-				storeCarried(editor, slotOf: slotOf, nb: nb, r: r, at: copyMap.at)
+			if let slot = try table.readIndex(table.itemAt(slotOf, at: ir.regIndex(r))) 'carried'
+				storeCarried(editor, slot: slot, nb: nb, r: r, at: copyMap.at)
 				laid = table.successor(laid)
 			end 'carried'
 		end 'paramStores'
@@ -737,7 +732,7 @@ export type Unroller
 				let r = outside.get(i)
 				let def = defs.instrAt(ir.regIndex(r))
 				if def != ir.noDef and ir.lastOfCall(f, k: def as Count) == k 'here'
-					storeCarried(editor, slotOf: slotOf, nb: nb, r: r, at: copyMap.at)
+					storeCarried(editor, slot: slotIn(slotOf, r: r), nb: nb, r: r, at: copyMap.at)
 					laid = table.successor(laid)
 				end 'here'
 			end 'stores'
@@ -766,8 +761,8 @@ export type Unroller
 			let b = regionBlocks.get(j)
 			for i in 0 upto f.blockAt(b).paramCount 'params'
 				let r = f.blockParam(b, i: i)
-				if (try slotOf.get(ir.regIndex(r)) otherwise panic("slotOf: index out of range")) != noUnrollSlot 'carried'
-					let store = ir.newStoreSlot(slotIn(slotOf, r: r), src: r, borrow: false)
+				if let slot = try table.readIndex(table.itemAt(slotOf, at: ir.regIndex(r))) 'carried'
+					let store = ir.newStoreSlot(slot, src: r, borrow: false)
 					if f.blockAt(b).first == f.blockAt(b).endAt 'empty'
 						editor.append(b, x: store, span: ir.noSpan)
 					end 'empty' else 'before'
@@ -811,7 +806,8 @@ export type Unroller
 			end 'instrs'
 			reads.clear()
 			ir.termReads(f, t: f.blockAt(b).term, out: reads)
-			if self.loadCarried(f, b: b, k: noInstr) 'carriedTerm'
+			let endAt = f.blockAt(b).endAt
+			if self.loadCarried(f, b: b, k: endAt) 'carriedTerm'
 				var t = f.blockAt(b).term.clone()
 				t.renameReads(f.args, cases: f.cases, names: names)
 				ir.replaceTerm(f, b: b, t: t, edges: ir.TermEdges.sameSlots, keepSpan: false)
@@ -843,24 +839,24 @@ export type Unroller
 		end 'entries'
 	end 'nameOutside'
 
-	// loadCarried loads each register of reads that a slot carries into a new register, put in place of instruction k, or
-	// at the end of block b for its terminator (k is noInstr), names it so, and gives whether there was one.
+	// The end position belongs to b's terminator even where it is also the next block's first instruction.
 	function loadCarried(mutates self, mutates f ir.IrFunction, b Count, k Count) returns bool
 		var any = false
 		for i in 0 upto reads.count() 'reads'
 			let r = ir.regIndex(reads.get(i))
-			if r < slotOf.count() and slotOf.get(r) != noUnrollSlot and (try names.get(r) otherwise panic("names: index out of range")) == reads.get(i) 'carried'
-				let v = f.newRegLike(reads.get(i))
-				let load = ir.newLoadSlot(v, slot: slotIn(slotOf, r: reads.get(i)))
-				if k == noInstr 'term'
-					editor.append(b, x: load, span: ir.noSpan)
-				end 'term' else 'instr'
-					editor.replace(k, x: load)
-				end 'instr'
-				try names.set(r, value: v) otherwise panic("names: index out of range")
-				if f.keepsSpans then table.setItemAt(loadOf, at: r, value: OutsideLoad.loaded(b, reg: v))
-				any = true
-			end 'carried'
+			if r >= slotOf.count() then continue 'reads'
+			let slot = try table.readIndex(table.itemAt(slotOf, at: r)) otherwise continue 'reads'
+			if table.itemAt(names, at: r) != reads.get(i) then continue 'reads'
+			let v = f.newRegLike(reads.get(i))
+			let load = ir.newLoadSlot(v, slot: slot)
+			if k == f.blockAt(b).endAt 'term'
+				editor.append(b, x: load, span: ir.noSpan)
+			end 'term' else 'instr'
+				editor.replace(k, x: load)
+			end 'instr'
+			table.setItemAt(names, at: r, value: v)
+			if f.keepsSpans then table.setItemAt(loadOf, at: r, value: OutsideLoad.loaded(b, reg: v))
+			any = true
 		end 'reads'
 		return any
 	end 'loadCarried'
@@ -918,9 +914,6 @@ function claimOne(mutates claimed Array with bool, at Count, claiming bool) retu
 	return not table.itemAt(claimed, at: at)
 end 'claimOne'
 
-// noInstr is the place of a block's terminator among its instructions, for loadCarried.
-let noInstr = 4294967295 as Count
-
 // stampDefined sets to stamp, in marks by register, each register that the first span of blocks define (pushDefined). A
 // register marked with another stamp is not defined, so that a sweep of every register to clear the last marks is never made;
 // scratch is a list to fill.
@@ -936,13 +929,12 @@ function stampDefined(f ir.IrFunction, blocks Array with Count, span Count, muta
 end 'stampDefined'
 
 // storeCarried appends to block nb the store of the copy of r, a register the loop carries, to its slot.
-function storeCarried(mutates editor Editor, slotOf Array with Count, nb Count, r ir.Reg, at ir.Relocation)
-	editor.append(nb, x: ir.newStoreSlot(slotIn(slotOf, r: r), src: ir.renamedReg(at.names, r: r), borrow: false), span: ir.noSpan)
+function storeCarried(mutates editor Editor, slot Count, nb Count, r ir.Reg, at ir.Relocation)
+	editor.append(nb, x: ir.newStoreSlot(slot, src: ir.renamedReg(at.names, r: r), borrow: false), span: ir.noSpan)
 end 'storeCarried'
 
-// slotIn is the slot that slotOf says carries r.
-function slotIn(slotOf Array with Count, r ir.Reg) returns Count
-	return table.predecessor(try slotOf.get(ir.regIndex(r)) otherwise panic("slotOf: index out of range"))
+function slotIn(slotOf Array with table.IndexWord, r ir.Reg) returns Count
+	return try table.readIndex(table.itemAt(slotOf, at: ir.regIndex(r))) otherwise panic("opt: a carried register without a slot")
 end 'slotIn'
 
 // KnownWords are the values that a count of a loop's trips knows of registers outside the loop, by register from a base on:

@@ -37,9 +37,6 @@ let maxForwarded = 8 as Count
 // condition would leave as many places as it has pairs of tests.
 let mostPassed = 32 as Count
 
-// noDefinition is the instruction plus 1, and the block plus 1, of a register that no instruction defines.
-let noDefinition = 0 as Count
-
 // CountersAlong is the block that an edge threaded past another runs through, and where in it the counters of the block it
 // was threaded past start, and those of the side it entered.
 type CountersAlong
@@ -98,22 +95,26 @@ type ParamSlots
 		return params.count() > 0
 	end 'any'
 
+	function makeSlot(mutates self, mutates f ir.IrFunction, param ir.Reg, home Count) returns Count
+		let slot = f.newFormSlot(f.formAt(param))
+		let at = ir.regIndex(param)
+		table.setItemAt(homed.slotOf, at: at, value: table.indexWord(slot))
+		params.push(param)
+		homes.push(home)
+		table.setItemAt(homed.homeOf, at: at, value: home)
+		return slot
+	end 'makeSlot'
+
 	// store has block into store value in the slot of param, a parameter of block home.
 	function store(mutates self, mutates f ir.IrFunction, param ir.Reg, home Count, into Count, value ir.Reg)
 		// The lists by register are made at the first store: most functions have none.
 		if not self.any() 'none'
-			table.resetCounts(homed.slotOf, n: f.regs.count())
+			table.resetIndices(homed.slotOf, n: f.regs.count())
 			table.resetCounts(homed.homeOf, n: f.regs.count())
 		end 'none'
-		let at = ir.regIndex(param)
-		if table.itemAt(homed.slotOf, at: at) == noDefinition 'first'
-			table.setItemAt(homed.slotOf, at: at, value: table.successor(f.newFormSlot(f.formAt(param))))
-			params.push(param)
-			homes.push(home)
-			table.setItemAt(homed.homeOf, at: at, value: home)
-		end 'first'
+		let slot = try homed.slotFor(param) otherwise self.makeSlot(f, param: param, home: home)
 		homed.storeBlocks.push(into)
-		homed.storeSlots.push(table.predecessor(table.itemAt(homed.slotOf, at: at)))
+		homed.storeSlots.push(slot)
 		homed.stored.push(value)
 		if into >= homed.holds.count() then homed.holds.resize(table.successor(into))
 		table.setItemAt(homed.holds, at: into, value: true)
@@ -128,9 +129,9 @@ type ParamSlots
 		ways.index(f, homed: homed)
 		for i in 0 upto f.debug.count() 'joined'
 			if not f.debugAt(i).definesRegisterValue() or f.debugAt(i).edge != ir.noAnchor or f.debugAt(i).offset != 0 then continue 'joined'
-			if not homed.hasSlot(f.debugAt(i).reg.required()) then continue 'joined'
+			let slot = try homed.slotFor(f.debugAt(i).reg.required()) otherwise continue 'joined'
 			if not homed.isHome(f.debugAt(i).block, r: f.debugAt(i).reg.required()) then continue 'joined'
-			if not ways.boundAgain(f, binding: f.debugAt(i).binding, param: f.debugAt(i).reg.required(), home: f.debugAt(i).block, homed: homed) 'kept'
+			if not ways.boundAgain(f, binding: f.debugAt(i).binding, param: f.debugAt(i).reg.required(), slot: slot, home: f.debugAt(i).block, homed: homed) 'kept'
 				heldBindings.push(f.debugAt(i).binding)
 				heldParams.push(f.debugAt(i).reg.required())
 			end 'kept'
@@ -213,7 +214,7 @@ type ParamSlots
 		end 'blocks'
 		editor.finish(f)
 		for i in 0 upto params.count() 'pinned'
-			ssa.keepPart(table.predecessor(table.itemAt(homed.slotOf, at: ir.regIndex(params.get(i)))))
+			ssa.keepPart(try homed.slotFor(params.get(i)) otherwise panic("opt: a parameter without a slot"))
 		end 'pinned'
 		ssa.construct(f)
 		if f.keepsSpans then self.nameParams(f)
@@ -226,7 +227,8 @@ type ParamSlots
 		loaded.clear()
 		for e in homesByBlock.rowStart(b) upto homesByBlock.rowEnd(b) 'homes'
 			let param = try params.get(homesByBlock.entryAt(e)) otherwise panic("opt: a slot past its list")
-			ahead.push(ir.newStoreSlot(table.predecessor(table.itemAt(homed.slotOf, at: ir.regIndex(param))), src: param, borrow: false))
+			let slot = try homed.slotFor(param) otherwise panic("opt: a parameter without a slot")
+			ahead.push(ir.newStoreSlot(slot, src: param, borrow: false))
 		end 'homes'
 		ir.blockReads(f, b: b, out: reads)
 		for e in storesByBlock.rowStart(b) upto storesByBlock.rowEnd(b) 'stores'
@@ -235,13 +237,13 @@ type ParamSlots
 		for i in 0 upto reads.count() 'reads'
 			let r = reads.get(i)
 			let at = ir.regIndex(r)
-			if not homed.hasSlot(r) or ir.renamedReg(names, r: r) != r then continue 'reads'
-			if homed.isHome(b, r: r) then continue 'reads'
+			let slot = try homed.slotFor(r) otherwise continue 'reads'
+			if ir.renamedReg(names, r: r) != r or homed.isHome(b, r: r) then continue 'reads'
 			let value = f.newRegLike(r)
 			names.push(value)
 			try names.set(at, value: value) otherwise panic("opt: a register past the names")
 			loaded.push(r)
-			ahead.push(ir.newLoadSlot(value, slot: table.predecessor(table.itemAt(homed.slotOf, at: at))))
+			ahead.push(ir.newLoadSlot(value, slot: slot))
 		end 'reads'
 		let first = f.blockAt(b).first
 		let endAt = f.blockAt(b).endAt
@@ -330,15 +332,13 @@ export type Threader
 	// losesCounters is a planted defect (CounterPlant.threadedPast).
 	export var losesCounters as bool
 	var editor as Editor
-	// By register: how many times it is read, whether a const defines it and its value, the instruction plus 1 that
-	// defines it and the block plus 1 of that instruction, and the block plus 1 whose parameter it is, with its place among
-	// the block's parameters.
+	// By register, its read count, constant facts, defining instruction and block, and parameter block and position.
 	var reads as Array with Count
 	var isConst as Array with bool
 	var value as ir.WordList
-	var defAt as Array with Count
-	var defBlock as Array with Count
-	var paramOf as Array with Count
+	var defAt as Array with table.IndexWord
+	var defBlock as Array with table.IndexWord
+	var paramOf as Array with table.IndexWord
 	var paramAt as Array with Count
 	// By block: whether it computes the condition of its branch from its parameters and what it holds alone, and whether
 	// it holds nothing but constants nothing reads and jumps on.
@@ -680,8 +680,8 @@ export type Threader
 		let nRegs = f.regs.count()
 		let nBlocks = f.blocks.count()
 		ir.resetFlags(isConst, n: nRegs)
-		table.resetCounts(defAt, n: nRegs)
-		table.resetCounts(defBlock, n: nRegs)
+		table.resetIndices(defAt, n: nRegs)
+		table.resetIndices(defBlock, n: nRegs)
 		f.placeParams(paramOf, placeOf: paramAt)
 		while value.count() < nRegs 'grow'
 			value.push(0)
@@ -692,8 +692,8 @@ export type Threader
 		for b in 0 upto nBlocks 'defs'
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 				if let dst = try ir.instrDef(f.instrAt(k)) 'defines'
-					table.setItemAt(defAt, at: ir.regIndex(dst), value: table.successor(k))
-					table.setItemAt(defBlock, at: ir.regIndex(dst), value: table.successor(b))
+					table.setItemAt(defAt, at: ir.regIndex(dst), value: table.indexWord(k))
+					table.setItemAt(defBlock, at: ir.regIndex(dst), value: table.indexWord(b))
 					if f.instrAt(k).op == ir.Opcode.opConst 'const'
 						table.setItemAt(isConst, at: ir.regIndex(dst), value: true)
 						table.setItemAt(value, at: ir.regIndex(dst), value: ir.constValue(f.instrAt(k)))
@@ -752,8 +752,7 @@ export type Threader
 				let into = try table.itemAt(merges, at: at).target() otherwise continue 'params'
 				// A merge makes into read wherever the parameter was; one that only a block the pass may thread through reads,
 				// which defines it or takes it as its parameter, would be read outside that block, which then could not be.
-				let home = self.homeOf(into)
-				if home == table.successor(b) or (home != noDefinition and self.readOnlyInForwarder(f, b: table.predecessor(home), r: into)) 'inside'
+				if self.excludesMerge(f, b: b, r: into) 'inside'
 					table.setItemAt(merges, at: at, value: ParameterMerge.excluded)
 					continue 'params'
 				end 'inside'
@@ -848,12 +847,11 @@ export type Threader
 
 	// loadsOfOneParameter is whether the registers a and b are loads of one parameter.
 	function loadsOfOneParameter(f ir.IrFunction, a ir.Reg, b ir.Reg) returns bool
-		let at = table.itemAt(defAt, at: ir.regIndex(a))
-		let other = table.itemAt(defAt, at: ir.regIndex(b))
-		if at == noDefinition or other == noDefinition then return false
-		let load = f.instrAt(table.predecessor(at))
+		let at = try instructionAt(table.itemAt(defAt, at: ir.regIndex(a))) otherwise return false
+		let load = f.instrAt(at as Count)
 		if load.op != ir.Opcode.opLoadParam then return false
-		return f.instrAt(table.predecessor(other)).op == ir.Opcode.opLoadParam and f.instrAt(table.predecessor(other)).imm == load.imm
+		let other = try instructionAt(table.itemAt(defAt, at: ir.regIndex(b))) otherwise return false
+		return f.instrAt(other as Count).op == ir.Opcode.opLoadParam and f.instrAt(other as Count).imm == load.imm
 	end 'loadsOfOneParameter'
 
 	// threadsThrough is whether the facts found a block that an edge may be threaded through or whose branch hoist may copy.
@@ -969,16 +967,16 @@ export type Threader
 
 	// definedIn is whether an instruction of block t of f defines r.
 	function definedIn(f ir.IrFunction, t Count, r ir.Reg) returns bool
-		let at = table.itemAt(defAt, at: ir.regIndex(r))
-		return at != noDefinition and table.predecessor(at) >= f.blockAt(t).first and table.predecessor(at) < f.blockAt(t).endAt
+		let at = (try instructionAt(table.itemAt(defAt, at: ir.regIndex(r))) otherwise return false) as Count
+		return at >= f.blockAt(t).first and at < f.blockAt(t).endAt
 	end 'definedIn'
 
-	// homeOf is the block plus 1 whose instruction gives r or whose parameter it is.
-	function homeOf(r ir.Reg) returns Count
-		let param = table.itemAt(paramOf, at: ir.regIndex(r))
-		if param != noDefinition then return param
-		return table.itemAt(defBlock, at: ir.regIndex(r))
-	end 'homeOf'
+	function excludesMerge(mutates self, f ir.IrFunction, b Count, r ir.Reg) returns bool
+		let at = ir.regIndex(r)
+		let param = table.itemAt(paramOf, at: at)
+		let home = try indexedBlock(param if table.hasIndex(param) else table.itemAt(defBlock, at: at)) otherwise return false
+		return ir.blockIndex(home) == b or self.readOnlyInForwarder(f, b: ir.blockIndex(home), r: r)
+	end 'excludesMerge'
 
 	// shared is whether an edge of the terminator being threaded other than e enters target with other arguments than
 	// the count from start of f.args that e would pass: two edges of one branch into one block would need their arguments
@@ -1236,7 +1234,8 @@ export type Threader
 	// onEdge is what the register r of block t is on edge e of the block being threaded: what the edge passes for a
 	// parameter of t, and r itself otherwise.
 	function onEdge(f ir.IrFunction, t Count, e Count, r ir.Reg) returns ir.Reg
-		if table.itemAt(paramOf, at: ir.regIndex(r)) != table.successor(t) then return r
+		let block = try indexedBlock(table.itemAt(paramOf, at: ir.regIndex(r))) otherwise return r
+		if ir.blockIndex(block) != t then return r
 		return f.argAt(sum(editor.edges.argsStartAt(e), b: table.itemAt(paramAt, at: ir.regIndex(r))))
 	end 'onEdge'
 
@@ -1245,9 +1244,8 @@ export type Threader
 	// constant gives is not computed on the edge.
 	function edgeCondition(mutates self, f ir.IrFunction, t Count, e Count) returns bool
 		let c = self.onEdge(f, t: t, e: e, r: ir.branchCond(f.blockAt(t).term))
-		let at = table.itemAt(defAt, at: ir.regIndex(c))
-		if at != noDefinition and f.instrAt(table.predecessor(at)).op == ir.Opcode.opCmp 'compare'
-			let x = f.instrAt(table.predecessor(at))
+		if let at = try comparisonDef(f, defAt: defAt, r: c) 'compare'
+			let x = f.instrAt(at as Count)
 			let left = self.onEdge(f, t: t, e: e, r: ir.cmpLeft(x))
 			let right = self.onEdge(f, t: t, e: e, r: ir.cmpRight(x))
 			if self.computedInside(f, t: t, r: left) or self.computedInside(f, t: t, r: right) then return false
@@ -1319,12 +1317,15 @@ end 'Threader'
 // trueEdge is the place of a branch's true edge among the edges ir.SuccessorVisitor gives, which visits it first.
 let trueEdge = 0 as Count
 
-// describeBranchOn makes c the condition of a branch on r: the comparison that defines r, by defAt (the instruction plus 1
-// that defines each register), or `r != 0`, each operand that isConst says a constant gives as its number in values.
-function describeBranchOn(mutates c Condition, f ir.IrFunction, r ir.Reg, defAt Array with Count, isConst Array with bool, values ir.WordList)
-	let at = table.itemAt(defAt, at: ir.regIndex(r))
-	if at != noDefinition and f.instrAt(table.predecessor(at)).op == ir.Opcode.opCmp 'compare'
-		c.describe(f.instrAt(table.predecessor(at)), isConst: isConst, values: values)
+function comparisonDef(f ir.IrFunction, defAt Array with table.IndexWord, r ir.Reg) returns InstructionIndex throws Miss
+	let at = try instructionAt(table.itemAt(defAt, at: ir.regIndex(r)))
+	if f.instrAt(at as Count).op != ir.Opcode.opCmp then throw Miss.notFound
+	return at
+end 'comparisonDef'
+
+function describeBranchOn(mutates c Condition, f ir.IrFunction, r ir.Reg, defAt Array with table.IndexWord, isConst Array with bool, values ir.WordList)
+	if let at = try comparisonDef(f, defAt: defAt, r: r) 'compare'
+		c.describe(f.instrAt(at as Count), isConst: isConst, values: values)
 		return
 	end 'compare'
 	c.truthOf(r)

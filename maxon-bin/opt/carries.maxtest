@@ -58,6 +58,11 @@ function expectRightAfter(f ir.IrFunction, first ir.Reg, then ir.Reg, label Stri
 	if table.successor(pairsPlace(f, r: first)) != pairsPlace(f, r: then) then panic("{label}: %{then} is not right after %{first}")
 end 'expectRightAfter'
 
+function expectMovedPair(mutates f ir.IrFunction, result ir.Reg, word ir.Reg, out ir.Reg, label String)
+	if not pairsClose(f, r: result) then panic("nothing moved")
+	expectRightAfter(f, first: word, then: out, label: label)
+end 'expectMovedPair'
+
 // pairsBlockOf is the block of f that defines the register r.
 function pairsBlockOf(f ir.IrFunction, r ir.Reg) returns Count
 	let k = pairsPlace(f, r: r)
@@ -161,8 +166,7 @@ test 'a word that is moved down to its out is named behind it, and what it passe
 	let other = ir.declaredLocal(f, name: "other", slot: ir.noBinding)
 	ir.holdIn(f, binding: sum, r: word, block: 0, offset: 3)
 	ir.holdIn(f, binding: other, r: between, block: 0, offset: 4)
-	if not pairsClose(f, r: all) then panic("nothing moved")
-	expectRightAfter(f, first: word, then: out, label: "the word and its out")
+	expectMovedPair(f, result: all, word: word, out: out, label: "the word and its out")
 	table.assertEqStr(debugAnchors(f, binding: other), expected: "{table.successor(pairsPlace(f, r: between))}:%{between} ", label: "the name of what the word passed")
 	table.assertEqStr(debugAnchors(f, binding: sum), expected: "{pairsPlace(f, r: between)}:none {table.successor(pairsPlace(f, r: word))}:%{word} ", label: "the name of the word")
 	var flow = ir.Flow.new()
@@ -210,8 +214,7 @@ test 'a plain sum beside its carry is the word of the pair'
 	let sum = pairsBin(f, op: ir.BinOp.binAdd, left: y, right: x)
 	let raised = pairsBin(f, op: ir.BinOp.binAdd, left: h, right: carry)
 	let result = pairsBin(f, op: ir.BinOp.binXor, left: sum, right: raised)
-	if not pairsClose(f, r: result) then panic("nothing moved")
-	expectRightAfter(f, first: sum, then: carry, label: "the pair")
+	expectMovedPair(f, result: result, word: sum, out: carry, label: "the pair")
 	let word = f.instrAt(pairsPlace(f, r: sum))
 	if word.op != ir.Opcode.opCarry or ir.carryOp(word) != ir.CarryOp.carrySum then panic("the sum is not a carry instruction's word")
 	let kept = f.instrAt(pairsPlace(f, r: raised))
@@ -251,12 +254,94 @@ test 'what stands between links goes above the chain where it can'
 	let total = pairsBin(f, op: ir.BinOp.binXor, left: s0, right: s1)
 	let more = pairsBin(f, op: ir.BinOp.binXor, left: total, right: c1)
 	let result = pairsBin(f, op: ir.BinOp.binXor, left: more, right: stays)
-	if not pairsClose(f, r: result) then panic("nothing moved")
-	expectRightAfter(f, first: s0, then: c0, label: "the first pair")
+	expectMovedPair(f, result: result, word: s0, out: c0, label: "the first pair")
 	expectRightAfter(f, first: s1, then: c1, label: "the second pair")
 	if pairsPlace(f, r: m1) > pairsPlace(f, r: s0) then panic("the masked word between the links stayed between them")
 	if pairsPlace(f, r: stays) < pairsPlace(f, r: c0) then panic("a product of the chain's out went above it")
 end 'what stands between links goes above the chain where it can'
+
+function carryStep(mutates f ir.IrFunction, left ir.Reg, right ir.Reg, carryIn ir.Reg) returns ir.Reg
+	_ = pairsCarry(f, op: ir.CarryOp.carrySum, left: left, right: right, carryIn: carryIn)
+	return pairsCarry(f, op: ir.CarryOp.carryCarryOut, left: left, right: right, carryIn: carryIn)
+end 'carryStep'
+
+function carryInputs(consumes name String) returns (ir.IrFunction, ir.Reg, ir.Reg, ir.Reg)
+	var f = ir.IrFunction.new(0 as ast.FuncID, name: name, paramCount: 2)
+	let a = pairsParam(f, param: 0)
+	let b = pairsParam(f, param: 1)
+	let zero = pairsZero(f)
+	return (f, a, b, zero)
+end 'carryInputs'
+
+function startCarryChain(consumes name String) returns (ir.IrFunction, ir.Reg, ir.Reg, ir.Reg, ir.Reg)
+	var (f, a, b, zero) = carryInputs(name)
+	let out = carryStep(f, left: a, right: b, carryIn: zero)
+	return (f, a, b, zero, out)
+end 'startCarryChain'
+
+test 'interleaved carry chains keep every instruction once'
+	var (f, a, b, zero, left) = startCarryChain("interleaved")
+	let right = carryStep(f, left: b, right: a, carryIn: zero)
+	let mask = pairsBin(f, op: ir.BinOp.binAnd, left: a, right: b)
+	let l = carryStep(f, left: a, right: mask, carryIn: left)
+	let r = carryStep(f, left: b, right: mask, carryIn: right)
+	let result = pairsBin(f, op: ir.BinOp.binXor, left: l, right: r)
+	_ = pairsClose(f, r: result)
+	for i in 0 upto f.regs.count() 'registers'
+		let r = ir.regOf(i)
+		var definitions = 0 as Count
+		for x in f.instrs 'instructions'
+			if ir.definesResult(x, r: r) then definitions = table.successor(definitions)
+		end 'instructions'
+		if definitions != 1 then panic("%{r} has {definitions} definitions")
+	end 'registers'
+end 'interleaved carry chains keep every instruction once'
+
+test 'only the first user of a carry can extend its chain'
+	var (f, a, b, _, shared) = startCarryChain("shared")
+	let first = f.instrs.count()
+	_ = carryStep(f, left: a, right: b, carryIn: shared)
+	let second = f.instrs.count()
+	let result = carryStep(f, left: b, right: a, carryIn: shared)
+	endInOneBlock(f, ret: result)
+	var pairs = CarryPairs.new()
+	var analysis = Analysis.new()
+	_ = pairs.arrange(f, analysis: analysis)
+	let link = try pairs.linkBefore(f, w: first) otherwise panic("missing link to the shared carry")
+	if (link as Count) != pairsPlace(f, r: shared) then panic("the first link reads the wrong carry")
+	if let other = try pairs.linkBefore(f, w: second) 'linked'
+		panic("the second link crosses a carry pair to reach instruction {other}")
+	end 'linked'
+end 'only the first user of a carry can extend its chain'
+
+test 'a carry takes the nearest free word and the earlier one on a tie'
+	var (f, a, b, zero) = carryInputs("nearest")
+	let earlier = pairsBin(f, op: ir.BinOp.binAdd, left: a, right: b)
+	let first = pairsCarry(f, op: ir.CarryOp.carryCarryOut, left: a, right: b, carryIn: zero)
+	_ = pairsBin(f, op: ir.BinOp.binAdd, left: a, right: b)
+	_ = pairsBin(f, op: ir.BinOp.binXor, left: a, right: b)
+	let second = pairsCarry(f, op: ir.CarryOp.carryCarryOut, left: a, right: b, carryIn: zero)
+	let nearer = pairsBin(f, op: ir.BinOp.binAdd, left: a, right: b)
+	let third = pairsCarry(f, op: ir.CarryOp.carryCarryOut, left: a, right: b, carryIn: zero)
+	let free = pairsBin(f, op: ir.BinOp.binAdd, left: a, right: b)
+	expectMovedPair(f, result: third, word: earlier, out: first, label: "the earlier of two equally near words")
+	expectRightAfter(f, first: nearer, then: second, label: "a nearer word after the carry")
+	expectRightAfter(f, first: free, then: third, label: "the word before the carry is taken")
+end 'a carry takes the nearest free word and the earlier one on a tie'
+
+test 'a carry without a matching word has no pair'
+	var (f, a, b, zero) = carryInputs("lone")
+	let out = pairsCarry(f, op: ir.CarryOp.carryCarryOut, left: a, right: b, carryIn: zero)
+	endInOneBlock(f, ret: out)
+	var pairs = CarryPairs.new()
+	var analysis = Analysis.new()
+	if pairs.arrange(f, analysis: analysis) then panic("a lone carry moved")
+	let first = try pairs.definition(a) otherwise panic("the first definition is missing")
+	if first != 0 then panic("the first definition is at {first}")
+	if let word = try pairs.wordOf(f, o: pairsPlace(f, r: out)) 'matched'
+		panic("a lone carry paired with instruction {word}")
+	end 'matched'
+end 'a carry without a matching word has no pair'
 
 // GuardedLimbs is a subtract of two limbs, s minus q, in a function of GuardBlocks whose fifth parameter is the length its guard
 // tests: the borrows, written in its entry, and the differences, written in its body after the guard.

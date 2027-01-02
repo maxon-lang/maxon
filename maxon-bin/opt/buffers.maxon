@@ -28,13 +28,11 @@ export type BufferSplit
 	// ByteAt), and rewrite is what a rule of generic.rules rewrites one to.
 	var accesses as Array with Count
 	var rewrite as Rewrite
-	// The frame box, plus 1, that the address of a String's bytes is written to, or noStringBox: stringBox by register of
-	// the function split, and paramBox by parameter for the registers that read one, by paramOfReg (the parameter plus 1,
-	// or readsNoParam). A register of SSA form holds one String, and so does a parameter, which lowering reads again at each
+	// A register of SSA form holds one String, and so does a parameter, which lowering reads again at each
 	// use, so every address of its bytes holds the same bytes, and one box lets common subexpression elimination merge them.
-	var stringBox as Array with Count
-	var paramBox as Array with Count
-	var paramOfReg as Array with Count
+	var stringBox as Array with table.IndexWord
+	var paramBox as Array with table.IndexWord
+	var paramOfReg as Array with table.IndexWord
 	// The constants of a function with a word write, by register, that are at most a word's bytes: a word write states its
 	// width by one, which the lowering wrote.
 	var widthOfReg as table.IntMap with Count
@@ -123,13 +121,12 @@ export type BufferSplit
 	// where the String holds its bytes in its two words, the frame box of src they are written to.
 	function stringBytes(mutates self, mutates f ir.IrFunction, src ir.Reg) returns ir.Reg
 		let r = ir.regIndex(src)
-		let param = try paramOfReg.get(r) otherwise panic("opt: a String register made by the split")
 		var box as Count
-		if param == readsNoParam 'register'
+		if let param = try table.readIndex(table.itemAt(paramOfReg, at: r)) 'param'
+			box = boxAt(f, boxes: paramBox, at: param)
+		end 'param' else 'register'
 			box = boxAt(f, boxes: stringBox, at: r)
-		end 'register' else 'param'
-			box = boxAt(f, boxes: paramBox, at: table.predecessor(param))
-		end 'param'
+		end 'register'
 		let data = f.newAddress()
 		f.instrs.push(ir.newStrBytes(data, src: src, box: box))
 		return data
@@ -154,13 +151,12 @@ export type BufferSplit
 	function findOperands(mutates self, f ir.IrFunction)
 		stringBox.clear()
 		paramBox.clear()
-		paramOfReg.clear()
-		paramOfReg.resize(f.regs.count())
+		table.resetIndices(paramOfReg, n: f.regs.count())
 		var writesWord = false
 		for k in 0 upto f.instrs.count() 'instrs'
 			let x = f.instrAt(k)
 			if x.op == ir.Opcode.opLoadParam 'param'
-				try paramOfReg.set(ir.regIndex(x.requiredResult()), value: table.successor(ir.loadParamParam(x))) otherwise panic("opt: a register past the function's")
+				try paramOfReg.set(ir.regIndex(x.requiredResult()), value: table.indexWord(ir.loadParamParam(x))) otherwise panic("opt: a register past the function's")
 			end 'param' else if isProvenWordWrite(x) 'write'
 				writesWord = true
 			end 'write'
@@ -187,12 +183,6 @@ export type BufferSplit
 	end 'bytesOf'
 end 'BufferSplit'
 
-// noStringBox is what stringBox and paramBox hold for a String whose bytes have no frame box yet.
-let noStringBox = 0 as Count
-
-// readsNoParam is what paramOfReg holds for a register that reads no parameter.
-let readsNoParam = 0 as Count
-
 // The operands of rt.bytes.writeWord: the byte array, the index of the word's first byte, the word and its width in bytes.
 let wordWriteBoxOperand = 0 as Count
 
@@ -209,12 +199,14 @@ end 'isProvenWordWrite'
 
 // boxAt is the frame box of f, at place at of boxes, that the address of a String's bytes is written to, made the first
 // time it is asked for.
-function boxAt(mutates f ir.IrFunction, mutates boxes Array with Count, at Count) returns Count
+function boxAt(mutates f ir.IrFunction, mutates boxes Array with table.IndexWord, at Count) returns Count
 	if at >= boxes.count() then boxes.resize(table.successor(at))
 	let box = try boxes.get(at) otherwise panic("opt: a frame box past its list")
-	if box != noStringBox then return table.predecessor(box)
+	if let existing = try table.readIndex(box) 'held'
+		return existing
+	end 'held'
 	let made = f.newFrameBox()
-	try boxes.set(at, value: table.successor(made)) otherwise panic("opt: a frame box past its list")
+	try boxes.set(at, value: table.indexWord(made)) otherwise panic("opt: a frame box past its list")
 	return made
 end 'boxAt'
 

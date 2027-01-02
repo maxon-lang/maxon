@@ -2,53 +2,59 @@
 // each with its handler: one that the program makes for its failure alone gives a value that nothing reads, so nothing else
 // in the IR misses it. The order of the operations is not held.
 
-// noHandlerName is the key of a failure block that defines no register at its start.
-let noHandlerName = 0 as Count
-
 type KeptFailures
-	// By the first register that a failure block defines, plus 1: how many operations fail into such a block.
 	var before as Array with Count
 	var after as Array with Count
+	var unnamed as Count
 	// known is how many registers f had at learn. The pass writes updates at the end of a block, a handler's too, whose
 	// registers name no handler: one that defined none before still does not.
 	var known as Count
 
 	static function new() returns KeptFailures
-		return KeptFailures{before: Array.create(0), after: Array.create(0), known: 0}
+		return KeptFailures{before: Array.create(0), after: Array.create(0), unnamed: 0, known: 0}
 	end 'new'
 
 	function learn(mutates self, f ir.IrFunction)
 		known = f.regs.count()
-		countFailures(f, known: known, counts: before)
+		unnamed = countFailures(f, known: known, counts: before)
 	end 'learn'
 
 	function passed(mutates self, f ir.IrFunction) throws VerificationFault
-		countFailures(f, known: known, counts: after)
+		let remaining = countFailures(f, known: known, counts: after)
+		if remaining != unnamed 'unnamed'
+			throw VerificationFault.broken("{remaining} of the {unnamed} operations that fail into the block with no register are left")
+		end 'unnamed'
 		for i in 0 upto before.count() 'handlers'
 			let had = table.itemAt(before, at: i)
 			let has = table.itemAt(after, at: i)
 			if had != has 'lost'
-				let handler = "with no register" if i == noHandlerName else "that starts with %{ir.regOf(table.predecessor(i))}"
-				throw VerificationFault.broken("{has} of the {had} operations that fail into the block {handler} are left")
+				throw VerificationFault.broken("{has} of the {had} operations that fail into the block that starts with %{ir.regOf(i)} are left")
 			end 'lost'
 		end 'handlers'
 	end 'passed'
 end 'KeptFailures'
 
-function countFailures(f ir.IrFunction, known Count, mutates counts Array with Count)
-	table.resetCounts(counts, n: table.successor(f.regs.count()))
+function countFailures(f ir.IrFunction, known Count, mutates counts Array with Count) returns Count
+	table.resetCounts(counts, n: known)
+	var unnamed = 0 as Count
 	for b in 0 upto f.blocks.count() 'blocks'
 		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 			let fail = ir.failTarget(f.instrAt(k))
-			if fail != ir.noBlock then table.countUp(counts, at: handlerName(f, b: ir.blockIndex(fail), known: known))
+			if fail == ir.noBlock then continue 'instrs'
+			if let name = try handlerName(f, b: ir.blockIndex(fail), known: known) 'named'
+				table.countUp(counts, at: ir.regIndex(name))
+			end 'named' else 'unnamed'
+				unnamed = table.successor(unnamed)
+			end 'unnamed'
 		end 'instrs'
 	end 'blocks'
+	return unnamed
 end 'countFailures'
 
-function handlerName(f ir.IrFunction, b Count, known Count) returns Count
+function handlerName(f ir.IrFunction, b Count, known Count) returns ir.Reg throws Miss
 	for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 		let dst = try ir.instrDef(f.instrAt(k)) otherwise continue 'instrs'
-		if ir.regIndex(dst) < known then return table.successor(ir.regIndex(dst))
+		if ir.regIndex(dst) < known then return dst
 	end 'instrs'
-	return noHandlerName
+	throw Miss.notFound
 end 'handlerName'

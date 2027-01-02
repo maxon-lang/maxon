@@ -2,23 +2,17 @@
 // per-field slots, a local bound to its address loses the whole-object pointer and gets one piece debugLocal per distinct
 // byte offset it holds, anchored to the transient field slots that SSA construction then resolves to field registers.
 
-let noSplitClass = 4294967295 as Count
-
-let noSplitPart = 4294967295 as Count
-
-let noAffected = 4294967295 as Count
-
 type SplitDebug
 	var classCount as Count
-	var regClass as Array with Count
+	var regClass as Array with table.IndexWord
 	var partClass as Array with Count
 	var partOffset as Array with Count
 	var partSlot as Array with Count
-	var slotToPart as Array with Count
+	var slotToPart as Array with table.IndexWord
 	var sortedPartOff as Array with Count
 	var sortedPartSlot as Array with Count
 	var partsByClass as table.Csr
-	var affectedIdx as Array with Count
+	var affectedIdx as Array with table.IndexWord
 	var affected as Array with Count
 	var classesByAff as table.Csr
 	var affPieceStart as Array with Count
@@ -38,23 +32,17 @@ type SplitDebug
 
 	function begin(mutates self, f ir.IrFunction, classes Count)
 		classCount = classes
-		fillCounts(regClass, n: f.regs.count(), value: noSplitClass)
-		fillCounts(slotToPart, n: f.slots.count(), value: noSplitPart)
+		table.resetIndices(regClass, n: f.regs.count())
+		table.resetIndices(slotToPart, n: f.slots.count())
 		partClass.clear()
 		partOffset.clear()
 		partSlot.clear()
 	end 'begin'
 
-	function setRegClass(mutates self, r Count, c Count)
-		table.setItemAt(regClass, at: r, value: c)
-	end 'setRegClass'
-
-	function setNumberedRegClasses(mutates self, regNumber Array with Count, kept Array with bool, none Count)
-		for r in 0 upto regNumber.count() 'regs'
-			let n = table.itemAt(regNumber, at: r)
-			if n == none then continue 'regs'
-			let c = try n - none - 1 otherwise panic("opt: a number below its first")
-			if not (try kept.get(c) otherwise panic("kept: index out of range")) then self.setRegClass(r, c: c)
+	function setNumberedRegClasses(mutates self, numbered Array with table.IndexWord, kept Array with bool)
+		for r in 0 upto numbered.count() 'regs'
+			let c = try table.readIndex(table.itemAt(numbered, at: r)) otherwise continue 'regs'
+			if not table.itemAt(kept, at: c) then table.setItemAt(regClass, at: r, value: table.indexWord(c))
 		end 'regs'
 	end 'setNumberedRegClasses'
 
@@ -63,7 +51,7 @@ type SplitDebug
 		partClass.push(c)
 		partOffset.push(offset)
 		partSlot.push(slot)
-		table.setItemAt(slotToPart, at: slot, value: p)
+		table.setItemAt(slotToPart, at: slot, value: table.indexWord(p))
 	end 'addPart'
 
 	function record(mutates self, mutates f ir.IrFunction, mutates ssa Ssa)
@@ -82,13 +70,12 @@ type SplitDebug
 	end 'record'
 
 	function findAffected(mutates self, mutates f ir.IrFunction, origCount Count) returns bool
-		fillCounts(affectedIdx, n: origCount, value: noAffected)
+		table.resetIndices(affectedIdx, n: origCount)
 		affected.clear()
 		scratchKeys.clear()
 		scratchVals.clear()
 		for i in 0 upto origCount 'scan'
-			let c = self.promotedClassAt(f, i: i)
-			if c == noSplitClass then continue 'scan'
+			let c = try self.promotedClassAt(f, i: i) otherwise continue 'scan'
 			let b = f.debugAt(i).binding
 			// An already-split piece holds a pointer field rather than an inline aggregate, and a held word is no local, so end it
 			// instead of nesting pieces.
@@ -96,24 +83,22 @@ type SplitDebug
 				ir.endValue(f, i: i)
 				continue 'scan'
 			end 'drop'
-			if table.itemAt(affectedIdx, at: b) == noAffected 'first'
-				table.setItemAt(affectedIdx, at: b, value: 0)
+			if not table.hasIndex(table.itemAt(affectedIdx, at: b)) 'first'
+				table.setItemAt(affectedIdx, at: b, value: table.indexWord(affected.count()))
 				affected.push(b)
 			end 'first'
+			scratchKeys.push(b)
+			scratchVals.push(c)
 		end 'scan'
 		if affected.count() == 0 then return false
 		affected.sort()
 		for a in 0 upto affected.count() 'number'
-			table.setItemAt(affectedIdx, at: table.itemAt(affected, at: a), value: a)
+			table.setItemAt(affectedIdx, at: table.itemAt(affected, at: a), value: table.indexWord(a))
 		end 'number'
-		for i in 0 upto origCount 'classes'
-			let c = self.promotedClassAt(f, i: i)
-			if c == noSplitClass then continue 'classes'
-			let a = table.itemAt(affectedIdx, at: f.debugAt(i).binding)
-			if a != noAffected 'held'
-				scratchKeys.push(a)
-				scratchVals.push(c)
-			end 'held'
+		for i in 0 upto scratchKeys.count() 'classes'
+			let b = scratchKeys.get(i)
+			let a = try table.readIndex(table.itemAt(affectedIdx, at: b)) otherwise panic("opt: a promoted class without a binding")
+			scratchKeys.set(i, value: a)
 		end 'classes'
 		classesByAff.build(scratchKeys, targets: scratchVals, nodes: affected.count())
 		sortPartOrder(scratchKeys, partClass: partClass, partOffset: partOffset)
@@ -133,10 +118,10 @@ type SplitDebug
 		return true
 	end 'findAffected'
 
-	function promotedClassAt(f ir.IrFunction, i Count) returns Count
-		if f.debugAt(i).kind != ir.DebugKind.debugValue then return noSplitClass
-		let r = try f.debugAt(i).reg.read() otherwise return noSplitClass
-		return table.itemAt(regClass, at: ir.regIndex(r))
+	function promotedClassAt(f ir.IrFunction, i Count) returns Count throws Miss
+		if f.debugAt(i).kind != ir.DebugKind.debugValue then throw Miss.notFound
+		let r = try f.debugAt(i).reg.read() otherwise throw Miss.notFound
+		return try table.readIndex(table.itemAt(regClass, at: ir.regIndex(r))) otherwise throw Miss.notFound
 	end 'promotedClassAt'
 
 	function mintPieces(mutates self, mutates f ir.IrFunction)
@@ -186,7 +171,7 @@ type SplitDebug
 			if not flow.graph.reachedAt(flow.segBaseAt(blk)) then continue 'entries'
 			let atStart = f.debugAt(i).edge == ir.noAnchor and f.debugAt(i).offset == 0
 			if f.debugAt(i).endsScopes() 'scopes'
-				sweep.addEvent(f, flow: flow, i: i, a: noAffected, value: noSplitClass)
+				sweep.addEvent(f, flow: flow, i: i)
 				if atStart 'first'
 					joins.endBlocks.push(blk)
 					joins.endBodies.push(f.debugAt(i).body)
@@ -194,9 +179,12 @@ type SplitDebug
 				end 'first'
 				continue 'entries'
 			end 'scopes'
-			let a = table.itemAt(affectedIdx, at: f.debugAt(i).binding)
-			if a == noAffected then continue 'entries'
-			sweep.addEvent(f, flow: flow, i: i, a: a, value: self.promotedClassAt(f, i: i))
+			let a = try table.readIndex(table.itemAt(affectedIdx, at: f.debugAt(i).binding)) otherwise continue 'entries'
+			table.setItemAt(sweep.eventBinding, at: i, value: table.indexWord(a))
+			if let c = try self.promotedClassAt(f, i: i) 'promoted'
+				table.setItemAt(sweep.eventValue, at: i, value: heldClass(c))
+			end 'promoted'
+			sweep.addEvent(f, flow: flow, i: i)
 			if atStart then joins.ownAtStart.insert(table.pairKey(blk, value: a), value: true)
 		end 'entries'
 		sweep.orderEvents(f, flow: flow, bindings: affected.count())
@@ -209,9 +197,13 @@ type SplitDebug
 		joins.pieceOffset = pieceOff.clone()
 		joins.pieceBinding = pieceBind.clone()
 		for s in 0 upto slotToPart.count() 'slots'
-			let p = table.itemAt(slotToPart, at: s)
-			joins.slotClass.push(noSplitClass if p == noSplitPart else table.itemAt(partClass, at: p))
-			joins.slotOffset.push(0 if p == noSplitPart else table.itemAt(partOffset, at: p))
+			if let p = try table.readIndex(table.itemAt(slotToPart, at: s)) 'part'
+				joins.slotClass.push(table.indexWord(table.itemAt(partClass, at: p)))
+				joins.slotOffset.push(table.itemAt(partOffset, at: p))
+			end 'part' else 'whole'
+				joins.slotClass.push(table.vacant)
+				joins.slotOffset.push(0)
+			end 'whole'
 		end 'slots'
 		joins.indexEnds()
 	end 'describe'
@@ -226,7 +218,7 @@ type SplitDebug
 			let blk = sweep.opBlockAt(op)
 			let code = f.instrAt(k).op
 			let s = ir.instrSlot(f.instrAt(k))
-			let pb = joins.pieceFor(table.itemAt(scratchKeys, at: i), offset: table.itemAt(partOffset, at: table.itemAt(slotToPart, at: s)))
+			let pb = joins.pieceFor(table.itemAt(scratchKeys, at: i), offset: table.itemAt(joins.slotOffset, at: s))
 			let after = table.successor(try k - f.blockAt(blk).first otherwise panic("opt: an instruction before its block"))
 			if code == ir.Opcode.opStoreSlot or code == ir.Opcode.opOwnSlot 'store'
 				emitSplitValue(f, binding: pb, slot: s, block: blk, offset: after, edge: ir.noAnchor)
@@ -249,20 +241,17 @@ type SplitDebug
 			if not f.debugAt(i).anchored() then continue 'entries'
 			scratchKeys.push(i)
 			if f.debugAt(i).endsScopes() or not f.debugAt(i).changesBinding() then continue 'entries'
-			let a = table.itemAt(affectedIdx, at: f.debugAt(i).binding)
-			if a == noAffected then continue 'entries'
+			let a = try table.readIndex(table.itemAt(affectedIdx, at: f.debugAt(i).binding)) otherwise continue 'entries'
 			let blk = f.debugAt(i).block
 			if blk == ir.noAnchor then continue 'entries'
 			let off = f.debugAt(i).offset
 			let edge = f.debugAt(i).edge
-			let c = self.promotedClassAt(f, i: i)
 			let made = f.debug.count()
-			if c != noSplitClass 'promoted'
+			if let c = try self.promotedClassAt(f, i: i) 'promoted'
 				ir.endValue(f, i: i)
 				for k in table.itemAt(affPieceStart, at: a) upto table.itemAt(affPieceStart, at: table.successor(a)) 'pieces'
 					let pb = table.itemAt(pieceBind, at: k)
-					let s = self.slotFor(c, offset: table.itemAt(pieceOff, at: k))
-					if s != ir.noBinding 'present'
+					if let s = try self.slotFor(c, offset: table.itemAt(pieceOff, at: k)) 'present'
 						emitSplitValue(f, binding: pb, slot: s, block: blk, offset: off, edge: edge)
 					end 'present' else 'absent'
 						emitSplitEnd(f, binding: pb, block: blk, offset: off, edge: edge)
@@ -288,8 +277,8 @@ type SplitDebug
 		ir.arrangeDebug(f, source: scratchVals, taken: arranged)
 	end 'rewriteEvents'
 
-	function slotFor(c Count, offset Count) returns Count
-		let idx = try findOffsetIndex(sortedPartOff, lo: partsByClass.rowStart(c), hi: partsByClass.rowEnd(c), target: offset) otherwise return ir.noBinding
+	function slotFor(c Count, offset Count) returns Count throws Miss
+		let idx = try findOffsetIndex(sortedPartOff, lo: partsByClass.rowStart(c), hi: partsByClass.rowEnd(c), target: offset) otherwise throw Miss.notFound
 		return table.itemAt(sortedPartSlot, at: idx)
 	end 'slotFor'
 end 'SplitDebug'

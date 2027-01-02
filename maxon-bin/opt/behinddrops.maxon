@@ -7,7 +7,7 @@
 
 type BehindDrops
 	let reach as DropReach
-	// numberOf is the number of the box that each register names, or 0, and namers the registers of each number.
+	// namers lists the registers of each box. pending holds the register numbers until the rows are built.
 	var numberOf as Array with Count
 	var namers as table.Csr
 	// The parameters that an edge behind the drop passes the dropped box, by register, and those left to follow with the block of each.
@@ -26,29 +26,32 @@ type BehindDrops
 
 	// keepNamed marks in kept each box of f that f names behind a drop of it, unless it made the box again in between. boxOf is the
 	// number of the box that each register is, addressOf of the one that each holds an address of a place in or of, and slotOf of the
-	// one that each slot holds, each plus 1, or 0; slotOf is empty where no slot holds one.
-	function keepNamed(mutates self, f ir.IrFunction, mutates kept Array with bool, boxOf Array with Count, addressOf Array with Count, slotOf Array with Count)
+	// one that each slot holds. slotOf is empty where no slot holds one.
+	function keepNamed(mutates self, f ir.IrFunction, mutates kept Array with bool, boxOf Array with table.IndexWord, addressOf Array with table.IndexWord, slotOf Array with table.IndexWord)
 		match reach 'reach'
 			endsNone then return
 			endsFreed then break
 		end 'reach'
 		numberOf.clear()
+		pending.clear()
 		for r in 0 upto f.regs.count() 'regs'
 			let box = table.itemAt(boxOf, at: r)
-			numberOf.push(box if box != 0 else table.itemAt(addressOf, at: r))
+			let number = try table.readIndex(box) otherwise try table.readIndex(table.itemAt(addressOf, at: r)) otherwise continue 'regs'
+			numberOf.push(number)
+			pending.push(r)
 		end 'regs'
-		namers.buildIndexes(numberOf, nodes: table.successor(kept.count()))
+		namers.build(numberOf, targets: pending, nodes: kept.count())
 		for b in 0 upto f.blocks.count() 'blocks'
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
-				let number = droppedBox(f.instrAt(k), boxOf: boxOf, slotOf: slotOf)
-				if number == 0 or table.itemAt(kept, at: table.predecessor(number)) then continue 'instrs'
-				if self.namesAfter(f, b: b, k: k, number: number, boxOf: boxOf) then table.setItemAt(kept, at: table.predecessor(number), value: true)
+				let number = try droppedBox(f.instrAt(k), boxOf: boxOf, slotOf: slotOf) otherwise continue 'instrs'
+				if table.itemAt(kept, at: number) then continue 'instrs'
+				if self.namesAfter(f, b: b, k: k, number: number, boxOf: boxOf) then table.setItemAt(kept, at: number, value: true)
 			end 'instrs'
 		end 'blocks'
 	end 'keepNamed'
 
 	// namesAfter is whether an instruction behind the one at k of block b of f reads a register that names the box number, dropped there.
-	function namesAfter(mutates self, f ir.IrFunction, b Count, k Count, number Count, boxOf Array with Count) returns bool
+	function namesAfter(mutates self, f ir.IrFunction, b Count, k Count, number Count, boxOf Array with table.IndexWord) returns bool
 		ir.resetFlags(passed, n: f.regs.count())
 		carriers.clear()
 		carrierBlocks.clear()
@@ -64,7 +67,7 @@ type BehindDrops
 
 	// readFrom is whether a path from the instruction from of block b of f reaches one that reads r, before one that makes the box number
 	// again and before r is a parameter that the path enters anew. It adds to carriers each parameter that an edge on the way passes r.
-	function readFrom(mutates self, f ir.IrFunction, r ir.Reg, b Count, from Count, number Count, boxOf Array with Count) returns bool
+	function readFrom(mutates self, f ir.IrFunction, r ir.Reg, b Count, from Count, number Count, boxOf Array with table.IndexWord) returns bool
 		ir.resetFlags(entered, n: f.blocks.count())
 		pending.clear()
 		var at = b
@@ -76,7 +79,7 @@ type BehindDrops
 				reads.clear()
 				ir.instrReads(f, x: x, out: reads)
 				if reads.contains(r) then return true
-				if makesBox(x) and table.itemAt(boxOf, at: ir.regIndex(x.requiredResult())) == number 'again'
+				if makesBox(x) and table.itemAt(boxOf, at: ir.regIndex(x.requiredResult())) == table.indexWord(number) 'again'
 					made = true
 					break 'instrs'
 				end 'again'
@@ -119,11 +122,11 @@ type BehindDrops
 	end 'enter'
 end 'BehindDrops'
 
-// droppedBox is the number that boxOf or slotOf gives the box that x drops, or 0.
-function droppedBox(x ir.Instr, boxOf Array with Count, slotOf Array with Count) returns Count
-	if x.op == ir.Opcode.opDrop then return table.itemAt(boxOf, at: ir.regIndex(ir.dropSrc(x)))
-	if x.op == ir.Opcode.opDropSlot and slotOf.count() > 0 then return table.itemAt(slotOf, at: ir.dropSlotSlot(x))
-	return 0
+// droppedBox is the number that boxOf or slotOf gives the box that x drops.
+function droppedBox(x ir.Instr, boxOf Array with table.IndexWord, slotOf Array with table.IndexWord) returns Count throws Miss
+	if x.op == ir.Opcode.opDrop then return try table.readIndex(table.itemAt(boxOf, at: ir.regIndex(ir.dropSrc(x)))) otherwise throw Miss.notFound
+	if x.op == ir.Opcode.opDropSlot and slotOf.count() > 0 then return try table.readIndex(table.itemAt(slotOf, at: ir.dropSlotSlot(x))) otherwise throw Miss.notFound
+	throw Miss.notFound
 end 'droppedBox'
 
 // makesBox is whether x allocates a box or calls an entry of the runtime that may.

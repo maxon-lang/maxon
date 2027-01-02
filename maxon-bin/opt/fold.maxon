@@ -52,15 +52,15 @@ export type Fold
 	// nor the dominators of an ir.Flow.
 	var defs as ir.Defs
 	// By register: the register it is read as (itself unless it is a copy), whether it holds a known constant and which,
-	// its use list (the items that read it, useItem[e - 1] for a link e), whether the marking found it read, and, plus 1,
+	// its use list (the items that read it), whether the marking found it read, and, plus 1,
 	// the place in blockParams of the parameter it is.
 	var repl as ir.RegList
 	var known as Array with bool
 	var value as ir.WordList
-	var useHead as Array with Count
-	var useTail as Array with Count
+	var useHead as Array with table.IndexWord
+	var useTail as Array with table.IndexWord
 	var useItem as Array with Count
-	var useNext as Array with Count
+	var useNext as Array with table.IndexWord
 	var regLive as Array with bool
 	var paramOf as Array with Count
 	// By instruction, the ones the pass appends included: whether it is gone, its block, whether it is queued and whether
@@ -71,9 +71,9 @@ export type Fold
 	var instrBlock as Array with Count
 	var queuedInstr as Array with bool
 	var liveInstr as Array with bool
-	var chainFirst as Array with Count
-	var chainLast as Array with Count
-	var chainNext as Array with Count
+	var chainFirst as Array with table.IndexWord
+	var chainLast as Array with table.IndexWord
+	var chainNext as Array with table.IndexWord
 	// By block: whether nothing reaches it, how many edges from blocks that are not dead enter it (the entry counts one
 	// more), whether its terminator is queued, its predecessors as built (each once), its new number and whether the final
 	// walk reached it.
@@ -209,9 +209,9 @@ export type Fold
 		ir.resetFlags(dead, n: nInstrs)
 		table.resetCounts(instrBlock, n: nInstrs)
 		ir.resetFlags(queuedInstr, n: nInstrs)
-		table.resetCounts(chainFirst, n: sum(blocks, b: nInstrs))
-		table.resetCounts(chainLast, n: sum(blocks, b: nInstrs))
-		table.resetCounts(chainNext, n: nInstrs)
+		table.resetIndices(chainFirst, n: sum(blocks, b: nInstrs))
+		table.resetIndices(chainLast, n: sum(blocks, b: nInstrs))
+		table.resetIndices(chainNext, n: nInstrs)
 		ir.resetFlags(blockDead, n: blocks)
 		table.resetCounts(livePreds, n: blocks)
 		ir.resetFlags(queuedTerm, n: blocks)
@@ -342,9 +342,9 @@ export type Fold
 	function addUse(mutates self, r ir.Reg, item Count)
 		let i = ir.regIndex(r)
 		put(useItem, at: useCount, v: item)
-		put(useNext, at: useCount, v: noChain)
-		useCount = table.successor(useCount)
+		put(useNext, at: useCount, v: table.vacant)
 		chainAppend(useHead, tail: useTail, next: useNext, at: i, link: useCount)
+		useCount = table.successor(useCount)
 	end 'addUse'
 
 	// dropEdge takes away an edge into target: its parameters may have become trivial, and a block that nothing enters
@@ -419,8 +419,8 @@ export type Fold
 
 	function queueUses(mutates self, r ir.Reg)
 		var link = try useHead.get(ir.regIndex(r)) otherwise panic("useHead: index out of range")
-		while link != noChain 'uses'
-			let at = link - 1
+		while true 'uses'
+			let at = try table.readIndex(link) otherwise break 'uses'
 			let operand = try useItem.get(at) otherwise panic("useItem: index out of range")
 			self.push(operand)
 			link = try useNext.get(at) otherwise panic("useNext: index out of range")
@@ -520,15 +520,12 @@ export type Fold
 		let i = ir.regIndex(r)
 		try repl.set(i, value: root) otherwise panic("repl: index out of range")
 		let j = ir.regIndex(root)
-		if (try useHead.get(i) otherwise panic("useHead: index out of range")) != noChain 'splice'
-			if (try useTail.get(j) otherwise panic("useTail: index out of range")) == noChain 'empty'
-				try useHead.set(j, value: try useHead.get(i) otherwise panic("useHead: index out of range")) otherwise panic("useHead: index out of range")
-			end 'empty' else 'append'
-				try useNext.set(table.predecessor(try useTail.get(j) otherwise panic("useTail: index out of range")), value: try useHead.get(i) otherwise panic("useHead: index out of range")) otherwise panic("useNext: index out of range")
-			end 'append'
-			try useTail.set(j, value: try useTail.get(i) otherwise panic("useTail: index out of range")) otherwise panic("useTail: index out of range")
-			try useHead.set(i, value: noChain) otherwise panic("useHead: index out of range")
-			try useTail.set(i, value: noChain) otherwise panic("useTail: index out of range")
+		let first = table.itemAt(useHead, at: i)
+		if table.hasIndex(first) 'splice'
+			let last = table.itemAt(useTail, at: i)
+			chainSplice(useHead, tail: useTail, next: useNext, at: j, first: first, endLink: last)
+			try useHead.set(i, value: table.vacant) otherwise panic("useHead: index out of range")
+			try useTail.set(i, value: table.vacant) otherwise panic("useTail: index out of range")
 		end 'splice'
 	end 'copyOf'
 
@@ -990,8 +987,9 @@ export type Fold
 
 	function killChain(mutates self, anchor Count)
 		var link = try chainFirst.get(anchor) otherwise panic("chainFirst: index out of range")
-		while link != noChain 'chain'
-			let j = link - 1
+		while true 'chain'
+			let instruction = try instructionAt(link) otherwise break 'chain'
+			let j = instruction as Count
 			try dead.set(j, value: true) otherwise panic("dead: index out of range")
 			self.killChain(anchorOf(j))
 			link = try chainNext.get(j) otherwise panic("chainNext: index out of range")
@@ -1051,8 +1049,8 @@ export type Fold
 		ir.resetFlags(known, n: regCount)
 		value.clear()
 		value.resize(regCount)
-		table.resetCounts(useHead, n: regCount)
-		table.resetCounts(useTail, n: regCount)
+		table.resetIndices(useHead, n: regCount)
+		table.resetIndices(useTail, n: regCount)
 		table.resetCounts(paramOf, n: regCount)
 		ir.resetFlags(defs.defined, n: regCount)
 		ir.resetIndexes(defs.instr, n: regCount)
@@ -1067,8 +1065,8 @@ export type Fold
 			put(repl, at: r, v: ir.regOf(r))
 			put(known, at: r, v: false)
 			put(value, at: r, v: 0)
-			put(useHead, at: r, v: noChain)
-			put(useTail, at: r, v: noChain)
+			put(useHead, at: r, v: table.vacant)
+			put(useTail, at: r, v: table.vacant)
 			put(paramOf, at: r, v: 0)
 			put(defs.defined, at: r, v: false)
 			put(defs.instr, at: r, v: ir.noDef)
@@ -1090,12 +1088,12 @@ export type Fold
 		put(dead, at: j, v: false)
 		put(instrBlock, at: j, v: b)
 		put(queuedInstr, at: j, v: false)
-		put(chainFirst, at: anchorOf(j), v: noChain)
-		put(chainLast, at: anchorOf(j), v: noChain)
-		put(chainNext, at: j, v: noChain)
+		put(chainFirst, at: anchorOf(j), v: table.vacant)
+		put(chainLast, at: anchorOf(j), v: table.vacant)
+		put(chainNext, at: j, v: table.vacant)
 		try defs.defined.set(r, value: true) otherwise panic("Defs.defined: an index past the end")
 		try defs.instr.set(r, value: ir.indexOf(j)) otherwise panic("Defs.instr: an index past the end")
-		chainAppend(chainFirst, tail: chainLast, next: chainNext, at: anchor, link: table.successor(j))
+		chainAppend(chainFirst, tail: chainLast, next: chainNext, at: anchor, link: j)
 		return j
 	end 'insert'
 
@@ -1211,8 +1209,8 @@ export type Fold
 	// loseReaders loses what the instructions that read r write, and the parameters that an edge binds to it.
 	function loseReaders(mutates self, f ir.IrFunction, r ir.Reg)
 		var link = table.itemAt(useHead, at: ir.regIndex(r))
-		while link != noChain 'uses'
-			let at = table.predecessor(link)
+		while true 'uses'
+			let at = try table.readIndex(link) otherwise break 'uses'
 			link = table.itemAt(useNext, at: at)
 			let index = table.itemAt(useItem, at: at) / itemKinds
 			let kind = table.itemAt(useItem, at: at) mod itemKinds
@@ -1323,8 +1321,8 @@ export type Fold
 	// a terminator replaced. Each is read again, so only a live reader counts.
 	function readOnlyByBranch(mutates self, f ir.IrFunction, r ir.Reg, b Count) returns bool
 		var link = try useHead.get(ir.regIndex(r)) otherwise panic("useHead: index out of range")
-		while link != noChain 'uses'
-			let at = link - 1
+		while true 'uses'
+			let at = try table.readIndex(link) otherwise break 'uses'
 			let it = try useItem.get(at) otherwise panic("useItem: index out of range")
 			let index = it / itemKinds
 			let kind = it mod itemKinds
@@ -1488,8 +1486,9 @@ export type Fold
 
 	function chainInto(mutates self, anchor Count)
 		var link = try chainFirst.get(anchor) otherwise panic("chainFirst: index out of range")
-		while link != noChain 'chain'
-			let j = link - 1
+		while true 'chain'
+			let instruction = try instructionAt(link) otherwise break 'chain'
+			let j = instruction as Count
 			self.chainInto(anchorOf(j))
 			self.ordered(j)
 			link = try chainNext.get(j) otherwise panic("chainNext: index out of range")

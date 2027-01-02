@@ -19,19 +19,16 @@
 // and each drop of a field leaves its slot empty, so a box made again in a loop sees no value the last pass left. An
 // allocation writes every field before any read, so a class's next box never reads what its last one left.
 
-// noBox is what boxOfReg holds for a register that is no allocation's box.
-let noBox = 0 as Count
-
 type BoxSlots
 	// noSlots is empty: no slot holds a box here.
-	let noSlots as Array with Count
+	let noSlots as Array with table.IndexWord
 	// By class of BoxJoins: whether its boxes are kept on the heap.
 	var kept as Array with bool
-	// By register: the class, plus 1, of the boxes whose address it is, or noBox.
-	var boxOfReg as Array with Count
-	// By register: the class, plus 1, of whose field a fieldaddr gives the address, or noBox, and that field's offset; such
+	// By register: the class of the boxes whose address it is.
+	var boxOfReg as Array with table.IndexWord
+	// By register: the class of whose field a fieldaddr gives the address, and that field's offset; such
 	// an address that only moveats and takeats read is a move out of the field.
-	var addrBox as Array with Count
+	var addrBox as Array with table.IndexWord
 	var addrOffset as Array with Count
 	var edges as ir.SuccessorVisitor
 	// The fields of the classes that are read, written or dropped.
@@ -62,11 +59,11 @@ type BoxSlots
 		return any
 	end 'choose'
 
-	// sharers is, by register, the number of the class that it is of, of those that choose found, or noBox.
-	function sharers() returns Array with Count
+	// sharers is, by register, the number of the class that it is of, of those that choose found.
+	function sharers() returns Array with table.IndexWord
 		var out = boxOfReg.clone()
 		for r in 0 upto out.count() 'regs'
-			if not self.madeSlots(table.itemAt(boxOfReg, at: r)) then table.setItemAt(out, at: r, value: noBox)
+			if not self.madeSlots(table.itemAt(boxOfReg, at: r)) then table.setItemAt(out, at: r, value: table.vacant)
 		end 'regs'
 		return out
 	end 'sharers'
@@ -90,24 +87,21 @@ type BoxSlots
 				end 'promoted'
 			end 'address' else if isFieldAccess(x) 'field'
 				let (obj, offset, _) = fieldAccess(x)
-				let box = table.itemAt(boxOfReg, at: ir.regIndex(obj))
-				if self.madeSlots(box) then ir.putInstr(f, k: k, x: inSlot(x, slot: parts.slotFor(table.predecessor(box), at: offset)))
+				let box = try promotedHolder(table.itemAt(boxOfReg, at: ir.regIndex(obj)), kept: kept) otherwise continue 'rewrite'
+				ir.putInstr(f, k: k, x: inSlot(x, slot: parts.slotFor(box, at: offset)))
 			end 'field' else if x.op == ir.Opcode.opDrop 'drop'
-				let box = table.itemAt(boxOfReg, at: ir.regIndex(ir.dropSrc(x)))
-				if self.madeSlots(box) 'promoted'
-					self.dropFields(f, k: k, holder: table.predecessor(box), ty: ir.dropTy(f, x: x), p: p, tt: tt)
-				end 'promoted'
+				let box = try promotedHolder(table.itemAt(boxOfReg, at: ir.regIndex(ir.dropSrc(x))), kept: kept) otherwise continue 'rewrite'
+				self.dropFields(f, k: k, holder: box, ty: ir.dropTy(f, x: x), p: p, tt: tt)
 			end 'drop' else 'other'
 				let moved = try ir.movedOutOf(x) otherwise continue 'rewrite'
 				let r = ir.regIndex(moved)
-				let box = table.itemAt(addrBox, at: r)
-				if not self.madeSlots(box) then continue 'rewrite'
-				let slot = parts.slotFor(table.predecessor(box), at: table.itemAt(addrOffset, at: r))
+				let box = try promotedHolder(table.itemAt(addrBox, at: r), kept: kept) otherwise continue 'rewrite'
+				let slot = parts.slotFor(box, at: table.itemAt(addrOffset, at: r))
 				ir.putInstr(f, k: k, x: ir.newMoveSlot(x.requiredResult(), slot: slot, vacant: false))
 			end 'other'
 		end 'rewrite'
 		editor.finish(f)
-		if f.keepsSpans then parts.describe(f, split: split, ssa: ssa, numbered: boxOfReg, none: noBox, kept: kept)
+		if f.keepsSpans then parts.describe(f, split: split, ssa: ssa, numbered: boxOfReg, kept: kept)
 	end 'promote'
 
 	// findBoxes finds the classes of the boxes that f allocates (BoxJoins), and gives whether it allocates any. A class
@@ -125,8 +119,8 @@ type BoxSlots
 		addrOffset.clear()
 		for r in 0 upto f.regs.count() 'regs'
 			let c = joins.classOf(r)
-			boxOfReg.push(table.successor(c) if joins.allFresh(c) else noBox)
-			addrBox.push(noBox)
+			boxOfReg.push(table.indexWord(c) if joins.allFresh(c) else table.vacant)
+			addrBox.push(table.vacant)
 			addrOffset.push(0)
 		end 'regs'
 		return true
@@ -152,16 +146,15 @@ type BoxSlots
 				self.useAccess(f, x: x)
 			end 'field' else if x.op == ir.Opcode.opDrop 'drop'
 				self.useDrop(ir.dropSrc(x), ty: ir.dropTy(f, x: x), p: p, tt: tt, addressBytes: f.addressBytes)
-			end 'drop' else if x.op == ir.Opcode.opFieldAddr and (try addrBox.get(ir.regIndex(x.requiredResult())) otherwise panic("addrBox: index out of range")) != noBox 'address'
+			end 'drop' else if x.op == ir.Opcode.opFieldAddr and table.hasIndex(table.itemAt(addrBox, at: ir.regIndex(x.requiredResult()))) 'address'
 				continue 'instrs'
 			end 'address' else if x.op != ir.Opcode.opAlloc 'other'
 				if let moved = try ir.movedOutOf(x) 'moved'
 					let addr = ir.regIndex(moved)
-					let found = try addrBox.get(addr) otherwise panic("addrBox: index out of range")
-					if found != noBox 'field'
+					if let found = try table.readIndex(table.itemAt(addrBox, at: addr)) 'field'
 						let offset = try addrOffset.get(addr) otherwise panic("addrOffset: index out of range")
 						let form = f.formAt(x.requiredResult())
-						self.usePart(table.predecessor(found), offset: offset, moved: x.placed() if ir.hasPlace(x.op) else ir.rawForm(form, addressBytes: f.addressBytes), form: form)
+						self.usePart(found, offset: offset, moved: x.placed() if ir.hasPlace(x.op) else ir.rawForm(form, addressBytes: f.addressBytes), form: form)
 						if x.op == ir.Opcode.opTakeAt then self.keepRead(ir.takeAtSrc(x))
 						continue 'instrs'
 					end 'field'
@@ -187,7 +180,7 @@ type BoxSlots
 			for e in 0 upto edges.out.count() 'edges'
 				for j in 0 upto edges.argsCountAt(e) 'args'
 					let arg = edges.argAt(f, e: e, j: j)
-					keepNumbered(kept, number: table.itemAt(addrBox, at: ir.regIndex(arg)), none: noBox)
+					keepNumbered(kept, number: table.itemAt(addrBox, at: ir.regIndex(arg)))
 				end 'args'
 			end 'edges'
 		end 'terms'
@@ -197,18 +190,17 @@ type BoxSlots
 	// more than drop its fields and give the box back.
 	function useDrop(mutates self, obj ir.Reg, ty ast.TypeID, p ast.Project, tt ast.TypeSlot, addressBytes Count)
 		self.keepAddress(obj)
-		let box = try boxOfReg.get(ir.regIndex(obj)) otherwise panic("boxOfReg: index out of range")
-		if box == noBox then return
+		let box = try table.readIndex(table.itemAt(boxOfReg, at: ir.regIndex(obj))) otherwise return
 		dropOffsets.clear()
 		dropTypes.clear()
 		if not ir.recordDrops(p, tt: tt, t: ty, offsets: dropOffsets, types: dropTypes) 'more'
-			try kept.set(box - 1, value: true) otherwise panic("kept: index out of range")
+			try kept.set(box, value: true) otherwise panic("kept: index out of range")
 			return
 		end 'more'
 		for i in 0 upto dropOffsets.count() 'fields'
 			let offset = try dropOffsets.get(i) otherwise panic("dropOffsets: index out of range")
 			let form = droppedForm(tt, reads: p.types, t: try dropTypes.get(i) otherwise panic("dropTypes: index out of range"))
-			self.usePart(box - 1, offset: offset, moved: ir.rawForm(form, addressBytes: addressBytes), form: form)
+			self.usePart(box, offset: offset, moved: ir.rawForm(form, addressBytes: addressBytes), form: form)
 		end 'fields'
 	end 'useDrop'
 
@@ -216,10 +208,9 @@ type BoxSlots
 	function useAccess(mutates self, f ir.IrFunction, x ir.Instr)
 		let (obj, _, _) = fieldAccess(x)
 		self.keepAddress(obj)
-		let box = table.itemAt(boxOfReg, at: ir.regIndex(obj))
-		if box != noBox and not self.isKept(box - 1) 'box'
+		if let box = try promotedHolder(table.itemAt(boxOfReg, at: ir.regIndex(obj)), kept: kept) 'box'
 			let borrows = x.op == ir.Opcode.opStoreField and ir.storeFieldBorrow(x)
-			if borrows or not parts.addAccess(box - 1, f: f, x: x) then table.setItemAt(kept, at: box - 1, value: true)
+			if borrows or not parts.addAccess(box, f: f, x: x) then table.setItemAt(kept, at: box, value: true)
 		end 'box'
 		if let given = try fieldSource(x) 'store'
 			self.keepRead(given)
@@ -229,12 +220,8 @@ type BoxSlots
 	// usePart records a move or a drop of the field at offset bytes into the box x, which is moved as moved says and out of or into
 	// a register made as form.
 	function usePart(mutates self, x Count, offset Count, moved ir.Placed, form ir.RegForm)
-		if not self.isKept(x) and not parts.add(x, at: offset, moved: moved, made: form) then table.setItemAt(kept, at: x, value: true)
+		if not table.itemAt(kept, at: x) and not parts.add(x, at: offset, moved: moved, made: form) then table.setItemAt(kept, at: x, value: true)
 	end 'usePart'
-
-	function isKept(box Count) returns bool
-		return table.itemAt(kept, at: box)
-	end 'isKept'
 
 	// keepScratch keeps each register in scratch (keepRead).
 	function keepScratch(mutates self)
@@ -246,7 +233,7 @@ type BoxSlots
 
 	// keepRead keeps the box whose address r is, which something reads as a value.
 	function keepRead(mutates self, r ir.Reg)
-		keepNumbered(kept, number: table.itemAt(boxOfReg, at: ir.regIndex(r)), none: noBox)
+		keepNumbered(kept, number: table.itemAt(boxOfReg, at: ir.regIndex(r)))
 		self.keepAddress(r)
 	end 'keepRead'
 
@@ -254,23 +241,23 @@ type BoxSlots
 	// value is moved out of: the words of a record held in place among the box's, whose fields a load or a store reaches
 	// through it.
 	function keepAddress(mutates self, r ir.Reg)
-		keepNumbered(kept, number: table.itemAt(addrBox, at: ir.regIndex(r)), none: noBox)
+		keepNumbered(kept, number: table.itemAt(addrBox, at: ir.regIndex(r)))
 	end 'keepAddress'
 
-	function madeSlots(box Count) returns bool
-		return box != noBox and not table.itemAt(kept, at: table.predecessor(box))
+	function madeSlots(box table.IndexWord) returns bool
+		let holder = try table.readIndex(box) otherwise return false
+		return not table.itemAt(kept, at: holder)
 	end 'madeSlots'
 
 	// debugSlot is the slot of the promoted field that is offset past r, the address of a field or of its box, as ir.nameSlots
 	// takes it: no slot is a field that nothing reads or writes.
 	function debugSlot(r ir.Reg, offset Count) returns Count
 		let at = ir.regIndex(r)
-		let address = table.itemAt(addrBox, at: at)
-		let field = self.madeSlots(address)
-		let number = address if field else table.itemAt(boxOfReg, at: at)
-		if not field and not self.madeSlots(number) then return ir.notInSlot
-		let box = table.predecessor(number)
-		return parts.debugSlot(box, at: sum(offset, b: table.itemAt(addrOffset, at: at) if field else 0))
+		if let field = try promotedHolder(table.itemAt(addrBox, at: at), kept: kept) 'field'
+			return parts.debugSlot(field, at: sum(offset, b: table.itemAt(addrOffset, at: at)))
+		end 'field'
+		let box = try promotedHolder(table.itemAt(boxOfReg, at: at), kept: kept) otherwise return ir.notInSlot
+		return parts.debugSlot(box, at: offset)
 	end 'debugSlot'
 
 	function dropFields(mutates self, mutates f ir.IrFunction, k Count, holder Count, ty ast.TypeID, p ast.Project, tt ast.TypeSlot)
@@ -298,7 +285,13 @@ function droppedForm(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns
 	end 'form'
 end 'droppedForm'
 
-// keepNumbered keeps the box or the frame area that number names: they count from one past none, which names nothing.
-function keepNumbered(mutates kept Array with bool, number Count, none Count)
-	if number != none then table.setItemAt(kept, at: try number - none - 1 otherwise panic("opt: a number below its first"), value: true)
+function keepNumbered(mutates kept Array with bool, number table.IndexWord)
+	let holder = try table.readIndex(number) otherwise return
+	table.setItemAt(kept, at: holder, value: true)
 end 'keepNumbered'
+
+function promotedHolder(number table.IndexWord, kept Array with bool) returns Count throws Miss
+	let holder = try table.readIndex(number) otherwise throw Miss.notFound
+	if table.itemAt(kept, at: holder) then throw Miss.notFound
+	return holder
+end 'promotedHolder'

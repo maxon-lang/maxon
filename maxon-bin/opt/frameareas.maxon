@@ -18,9 +18,6 @@
 // value or the wipe of a frame buffer. Each FrameArea instruction is left as it is, for the fold to remove where nothing
 // reads it, and frameboxes.maxon drops the boxes that nothing names.
 
-// noArea is what areaOfReg holds for a register that is no frame area's address.
-let noArea = 0 as Count
-
 union AreaFill
 	local
 	byCall(at Count, address ir.Reg)
@@ -41,12 +38,12 @@ type FrameAreas
 	var areaBytes as Array with Count
 	var kept as Array with bool
 	var filledBy as Array with AreaFill
-	// By register: the area, plus 1, whose address it is, or noArea.
-	var areaOfReg as Array with Count
+	// By register: the area whose address it is.
+	var areaOfReg as Array with table.IndexWord
 	// By register: whether an instruction or a terminator reads it.
 	var isRead as Array with bool
-	// By frame box: the area, plus 1, that takes it, or noArea; and whether a string's bytes or an interface value use it.
-	var boxArea as Array with Count
+	// By frame box: the area that takes it; and whether a string's bytes or an interface value use it.
+	var boxArea as Array with table.IndexWord
 	var boxForeign as Array with bool
 	// The parts of the areas that are read or written.
 	var parts as Parts
@@ -76,11 +73,10 @@ type FrameAreas
 		for a in 0 upto areaBox.count() 'slots'
 			if table.itemAt(kept, at: a) then continue 'slots'
 			// An area's slots are made in the order of its parts, whichever was met first.
-			var next = parts.startOf(a)
-			while next != noPart 'parts'
-				let part = next - 1
+			var part = try parts.startOf(a) otherwise continue 'slots'
+			while true 'parts'
 				parts.makeSlot(f, part: part, ssa: ssa)
-				next = parts.nextOf(part)
+				part = try parts.nextOf(part) otherwise break 'parts'
 			end 'parts'
 		end 'slots'
 		if f.keepsSpans then ir.nameSlots(f, ends: true, slotOf: function(r ir.Reg, offset Count) gives self.debugSlot(r, offset: offset))
@@ -94,7 +90,7 @@ type FrameAreas
 		// Behind the rewrite, which would take these reads for accesses, and ahead of the debug info, which follows every store
 		// of a part.
 		self.fill(f)
-		if f.keepsSpans then parts.describe(f, split: split, ssa: ssa, numbered: areaOfReg, none: noArea, kept: kept)
+		if f.keepsSpans then parts.describe(f, split: split, ssa: ssa, numbered: areaOfReg, kept: kept)
 		return true
 	end 'promote'
 
@@ -108,13 +104,12 @@ type FrameAreas
 			// A local of the result, which nothing but the debug info reads, is read through memory. Its value is ended, as
 			// keeping the area would have the debug info choose the code.
 			if ir.hasResult(f.instrAt(call)) then endValuesOf(f, r: f.instrAt(call).requiredResult())
-			var next = parts.startOf(a)
-			while next != noPart 'parts'
-				let part = next - 1
+			var part = try parts.startOf(a) otherwise continue 'areas'
+			while true 'parts'
 				let word = f.newFormReg(parts.formAt(part))
 				edit.follow(f, k: call, x: ir.newLoadField(word, obj: address, offset: parts.offsetAt(part), place: table.itemAt(partPlaced, at: part)))
 				edit.follow(f, k: call, x: ir.newStoreSlot(parts.slotAt(part), src: word, borrow: true))
-				next = parts.nextOf(part)
+				part = try parts.nextOf(part) otherwise break 'parts'
 			end 'parts'
 		end 'areas'
 		edit.finish(f)
@@ -128,7 +123,7 @@ type FrameAreas
 			if table.itemAt(kept, at: a) then continue 'areas'
 			let (call, _) = try table.itemAt(filledBy, at: a).source() otherwise continue 'areas'
 			let x = f.instrAt(call)
-			if parts.startOf(a) == noPart or ir.hasResult(x) and table.itemAt(isRead, at: ir.regIndex(x.requiredResult())) 'whole'
+			if not parts.hasParts(a) or ir.hasResult(x) and table.itemAt(isRead, at: ir.regIndex(x.requiredResult())) 'whole'
 				table.setItemAt(kept, at: a, value: true)
 				continue 'areas'
 			end 'whole'
@@ -169,28 +164,20 @@ type FrameAreas
 		areaBytes.clear()
 		kept.clear()
 		filledBy.clear()
-		areaOfReg.clear()
-		isRead.clear()
-		boxArea.clear()
-		boxForeign.clear()
 		var found = false
 		for k in 0 upto f.instrs.count() 'scan'
 			found = found or f.instrs.get(k).op == ir.Opcode.opFrameArea
 		end 'scan'
 		if not found then return false
-		for _ in 0 upto f.regs.count() 'regs'
-			areaOfReg.push(noArea)
-			isRead.push(false)
-		end 'regs'
-		for _ in 0 upto f.frameBoxes 'boxes'
-			boxArea.push(noArea)
-			boxForeign.push(false)
-		end 'boxes'
+		table.resetIndices(areaOfReg, n: f.regs.count())
+		ir.resetFlags(isRead, n: f.regs.count())
+		table.resetIndices(boxArea, n: f.frameBoxes)
+		ir.resetFlags(boxForeign, n: f.frameBoxes)
 		for k in 0 upto f.instrs.count() 'instrs'
 			let x = f.instrAt(k)
 			if x.op == ir.Opcode.opFrameArea 'area'
 				let area = self.areaOf(ir.frameAreaBox(x), bytes: ir.frameAreaBytes(x))
-				try areaOfReg.set(ir.regIndex(x.requiredResult()), value: table.successor(area)) otherwise panic("areaOfReg: index out of range")
+				try areaOfReg.set(ir.regIndex(x.requiredResult()), value: table.indexWord(area)) otherwise panic("areaOfReg: index out of range")
 			end 'area' else 'other'
 				let (first, count) = try ir.instrFrameBoxes(f, x: x) otherwise continue 'instrs'
 				for b in first upto areaSum(first, b: count) 'boxes'
@@ -204,12 +191,12 @@ type FrameAreas
 			for b in first upto areaSum(first, b: ir.frameBoxesOf(try areaBytes.get(a) otherwise panic("areaBytes: index out of range"))) 'boxes'
 				if (try boxForeign.get(b) otherwise panic("boxForeign: index out of range")) 'foreign'
 					try kept.set(a, value: true) otherwise panic("kept: index out of range")
-				end 'foreign' else if (try boxArea.get(b) otherwise panic("boxArea: index out of range")) == noArea 'free'
-					try boxArea.set(b, value: table.successor(a)) otherwise panic("boxArea: index out of range")
-				end 'free' else 'shared'
-					try kept.set(a, value: true) otherwise panic("kept: index out of range")
-					try kept.set(table.predecessor(try boxArea.get(b) otherwise panic("boxArea: index out of range")), value: true) otherwise panic("kept: index out of range")
-				end 'shared'
+				end 'foreign' else if let other = try table.readIndex(table.itemAt(boxArea, at: b)) 'shared'
+					table.setItemAt(kept, at: a, value: true)
+					table.setItemAt(kept, at: other, value: true)
+				end 'shared' else 'free'
+					table.setItemAt(boxArea, at: b, value: table.indexWord(a))
+				end 'free'
 			end 'boxes'
 		end 'claims'
 		return true
@@ -259,9 +246,7 @@ type FrameAreas
 	// useAccess records the access x of a part of f, where the address is an area's.
 	function useAccess(mutates self, f ir.IrFunction, x ir.Instr)
 		let (obj, offset, _) = fieldAccess(x)
-		let area = table.itemAt(areaOfReg, at: ir.regIndex(obj))
-		if area != noArea and not table.itemAt(kept, at: area - 1) 'area'
-			let a = area - 1
+		if let a = try self.promotedArea(obj) 'area'
 			let inside = areaSum(offset, b: ir.placedBytes(x.placed())) <= table.itemAt(areaBytes, at: a)
 			if not inside or not parts.addAccess(a, f: f, x: x) then table.setItemAt(kept, at: a, value: true)
 			if parts.count() > partPlaced.count() then partPlaced.push(x.placed())
@@ -276,9 +261,7 @@ type FrameAreas
 	function noteFilled(mutates self, k Count)
 		for i in 0 upto reads.count() 'reads'
 			let r = table.itemAt(reads, at: i)
-			let area = table.itemAt(areaOfReg, at: ir.regIndex(r))
-			if area == noArea then continue 'reads'
-			let a = area - 1
+			let a = try table.readIndex(table.itemAt(areaOfReg, at: ir.regIndex(r))) otherwise continue 'reads'
 			match table.itemAt(filledBy, at: a) 'claim'
 				local then table.setItemAt(filledBy, at: a, value: AreaFill.byCall(k, address: r))
 				byCall then table.setItemAt(kept, at: a, value: true)
@@ -303,14 +286,12 @@ type FrameAreas
 
 	// keepRead keeps the area whose address r is, which something reads as a value.
 	function keepRead(mutates self, r ir.Reg)
-		keepNumbered(kept, number: table.itemAt(areaOfReg, at: ir.regIndex(r)), none: noArea)
+		keepNumbered(kept, number: table.itemAt(areaOfReg, at: ir.regIndex(r)))
 	end 'keepRead'
 
 	// promotedArea is the area whose address obj is, where it is made slots.
 	function promotedArea(obj ir.Reg) returns Count throws Miss
-		let area = try areaOfReg.get(ir.regIndex(obj)) otherwise panic("areaOfReg: index out of range")
-		if area == noArea or table.itemAt(kept, at: area - 1) then throw Miss.notFound
-		return area - 1
+		return try promotedHolder(table.itemAt(areaOfReg, at: ir.regIndex(obj)), kept: kept) otherwise throw Miss.notFound
 	end 'promotedArea'
 end 'FrameAreas'
 

@@ -6,9 +6,6 @@
 // against one by one (writesInto). Where the drops of registers end reads (DropReach), such a drop counts as an instruction that may write
 // memory outside the elements of arrays. Every part is linear in the segments and the instructions, or in the sum of the loops' sizes for the members.
 
-// noClobber is a segment's lastClobber when no instruction of it may write memory.
-let noClobber = 0 as Count
-
 // A place written both directly and through a tagged word counts as mixed.
 union BoxWrites implements Cloneable
 	none
@@ -54,24 +51,23 @@ export type LoopFacts
 	export var headerOf as Array with ir.Index
 	// clobbers is whether each loop holds an instruction that may write memory.
 	export var clobbers as Array with bool
-	// lastClobber is, by segment, the index of its last instruction that may write memory plus 1, or noClobber.
-	export var lastClobber as Array with Count
+	// lastClobber is, by segment, the index of its last instruction that may write memory.
+	export var lastClobber as Array with table.IndexWord
 	// clobbersOutside and lastOutside are clobbers and lastClobber of the instructions that may write memory outside the
 	// elements of arrays.
 	export var clobbersOutside as Array with bool
-	export var lastOutside as Array with Count
+	export var lastOutside as Array with table.IndexWord
 	// calls is whether each loop holds an instruction that makes a call.
 	export var calls as Array with bool
 	var boxWrites as Array with BoxWrites
 	// An OwnAt may replace the array held at the place.
 	var owns as Array with bool
 	// untold is whether each loop holds a clobber other than a plain store, or more plain stores than mostLoopStores. Of any other loop,
-	// storeFirst is the link plus 1 of one of its plain stores, or noChain: storeAt is the store of a link, and storeNext the link plus 1
-	// after it.
+	// storeFirst and storeNext link its plain stores in storeAt.
 	var untold as Array with bool
 	var storeCount as Array with Count
-	var storeFirst as Array with Count
-	var storeNext as Array with Count
+	var storeFirst as Array with table.IndexWord
+	var storeNext as Array with table.IndexWord
 	var storeAt as Array with Count
 	// The self stores of the function.
 	var own as SelfStores
@@ -95,15 +91,15 @@ export type LoopFacts
 		for l in 0 upto loops.loopCount() 'heads'
 			try headerOf.set(loops.headerAt(l), value: ir.indexOf(l)) otherwise panic("headerOf: index out of range")
 		end 'heads'
-		table.resetCounts(lastClobber, n: segs)
+		table.resetIndices(lastClobber, n: segs)
 		ir.resetFlags(clobbers, n: loops.loopCount())
-		table.resetCounts(lastOutside, n: segs)
+		table.resetIndices(lastOutside, n: segs)
 		ir.resetFlags(clobbersOutside, n: loops.loopCount())
 		ir.resetFlags(calls, n: loops.loopCount())
 		ir.resetFlags(owns, n: loops.loopCount())
 		ir.resetFlags(untold, n: loops.loopCount())
 		table.resetCounts(storeCount, n: loops.loopCount())
-		table.resetCounts(storeFirst, n: loops.loopCount())
+		table.resetIndices(storeFirst, n: loops.loopCount())
 		storeNext.clear()
 		storeAt.clear()
 		own.find(f, defs: flow.defs)
@@ -125,16 +121,16 @@ export type LoopFacts
 						state = wider
 					end 'change'
 					self.noteWrite(k, plain: plainStore(f.instrAt(k)), s: s)
-					try lastClobber.set(s, value: table.successor(k)) otherwise panic("lastClobber: index out of range")
-					if not storesElement(f, defs: flow.defs, x: f.instrAt(k)) then try lastOutside.set(s, value: table.successor(k)) otherwise panic("lastOutside: index out of range")
+					try lastClobber.set(s, value: table.indexWord(k)) otherwise panic("lastClobber: index out of range")
+					if not storesElement(f, defs: flow.defs, x: f.instrAt(k)) then try lastOutside.set(s, value: table.indexWord(k)) otherwise panic("lastOutside: index out of range")
 				end 'clobber'
 			end 'instrs'
 			if flow.graph.reachedAt(s) 'marks'
-				if table.itemAt(lastClobber, at: s) != noClobber 'writes'
+				if table.hasIndex(table.itemAt(lastClobber, at: s)) 'writes'
 					markLoops(loops, s: s, marks: clobbers)
 					self.markPlaces(f, defs: flow.defs, s: s, state: state)
 				end 'writes'
-				if (try lastOutside.get(s) otherwise panic("lastOutside: index out of range")) != noClobber then markLoops(loops, s: s, marks: clobbersOutside)
+				if table.hasIndex(table.itemAt(lastOutside, at: s)) then markLoops(loops, s: s, marks: clobbersOutside)
 				if hasCall then markLoops(loops, s: s, marks: calls)
 				if owned then markLoops(loops, s: s, marks: owns)
 			end 'marks'
@@ -152,8 +148,9 @@ export type LoopFacts
 			let held = table.itemAt(storeCount, at: at)
 			if plain and held < mostLoopStores 'told'
 				storeNext.push(table.itemAt(storeFirst, at: at))
+				let index = storeAt.count()
 				storeAt.push(k)
-				table.setItemAt(storeFirst, at: at, value: storeAt.count())
+				table.setItemAt(storeFirst, at: at, value: table.indexWord(index))
 				table.setItemAt(storeCount, at: at, value: table.successor(held))
 			end 'told' else 'untold'
 				table.setItemAt(untold, at: at, value: true)
@@ -216,15 +213,10 @@ export type LoopFacts
 		return true
 	end 'isInnermost'
 
-	// clobberAt is the index plus 1 of the last instruction of segment s that may write memory, or noClobber.
-	export function clobberAt(s Count) returns Count
-		return table.itemAt(lastClobber, at: s)
-	end 'clobberAt'
-
 	// writesByStores is whether a loop writes memory by a few plain stores alone, so that a read is held against each of them.
 	function writesByStores() returns bool
 		for l in 0 upto loops.loopCount() 'loops'
-			if not table.itemAt(untold, at: l) and table.itemAt(storeFirst, at: l) != noChain then return true
+			if not table.itemAt(untold, at: l) and table.hasIndex(table.itemAt(storeFirst, at: l)) then return true
 		end 'loops'
 		return false
 	end 'writesByStores'
@@ -250,8 +242,8 @@ export type LoopFacts
 	function writesInto(l Count, f ir.IrFunction, defs ir.Defs, read Spot) returns bool
 		if table.itemAt(untold, at: l) then return true
 		var link = table.itemAt(storeFirst, at: l)
-		while link != noChain 'stores'
-			let i = table.predecessor(link)
+		while true 'stores'
+			let i = try table.readIndex(link) otherwise break 'stores'
 			let written = try spotOf(f, defs: defs, x: f.instrAt(table.itemAt(storeAt, at: i))) otherwise panic("opt: a plain store of no spot")
 			if mayTouch(f, defs: defs, own: own, write: written, read: read) then return true
 			link = table.itemAt(storeNext, at: i)

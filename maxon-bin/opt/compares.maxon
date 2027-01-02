@@ -8,12 +8,6 @@
 // longer. A comparison reads registers alone, so nothing can change what it reads on the way, but a managed value may be
 // dropped or moved by then, so a comparison of one stays.
 
-// noComparison is a register that no comparison and no constant defines.
-let noComparison = 0 as Count
-
-// noReader is the block plus 1 past the last branch that reads a register.
-let noReader = 0 as Count
-
 // maxHeldWalks is the most walks of its graph that a function's comparisons take, in the order of its blocks, to find what is
 // held past their branches, so that the pass takes time linear in the function: a comparison that needs one more stays a
 // truth.
@@ -30,22 +24,22 @@ type CompareSinking
 	// sunk is how many copies the pass wrote, over every function it was given.
 	var sunk as Count
 	var editor as Editor
-	// By register: how many times it is read, how many branches read it as their condition, and the instruction plus 1 that
+	// By register: how many times it is read, how many branches read it as their condition, and the instruction that
 	// defines it where that is a comparison or a constant.
 	var reads as Array with Count
 	var branches as Array with Count
-	var defAt as Array with Count
-	// By instruction: the block plus 1 of a comparison or a constant.
+	var defAt as Array with table.IndexWord
+	// By instruction: the block of a comparison or a constant.
 	var blockOf as Array with Count
 	var regs as ir.RegList
 	// By register, the block that gives it, once homesKnown, which the first walk for a held register finds.
 	var homes as Array with Count
 	var homesKnown as bool
 	var walk as Reach
-	// The branches that read each register as their condition: by register the block plus 1 of the first, and by block that
+	// The branches that read each register as their condition: by register the block of the first, and by block that
 	// of the next.
-	var firstReader as Array with Count
-	var nextReader as Array with Count
+	var firstReader as Array with table.IndexWord
+	var nextReader as Array with table.IndexWord
 	var heldness as Array with Heldness
 	// walks is how many walks of its graph this function's comparisons have taken (maxHeldWalks).
 	var walks as Count
@@ -66,9 +60,7 @@ type CompareSinking
 		for b in 0 upto f.blocks.count() 'blocks'
 			if f.blockAt(b).term.kind != ir.TermKind.termBranch then continue 'blocks'
 			let cond = ir.branchCond(f.blockAt(b).term)
-			let at = table.itemAt(defAt, at: ir.regIndex(cond))
-			if at == noComparison then continue 'blocks'
-			let k = table.predecessor(at)
+			let k = (try instructionAt(table.itemAt(defAt, at: ir.regIndex(cond))) otherwise continue 'blocks') as Count
 			if not self.sinks(f, k: k, b: b) then continue 'blocks'
 			self.copy(f, k: k, b: b)
 			if editor.isRemoved(k) then continue 'blocks'
@@ -87,10 +79,10 @@ type CompareSinking
 	function index(mutates self, f ir.IrFunction)
 		ir.countReads(f, counts: reads, scratch: regs)
 		table.resetCounts(branches, n: f.regs.count())
-		table.resetCounts(defAt, n: f.regs.count())
+		table.resetIndices(defAt, n: f.regs.count())
 		table.resetCounts(blockOf, n: f.instrs.count())
-		table.resetCounts(firstReader, n: f.regs.count())
-		table.resetCounts(nextReader, n: f.blocks.count())
+		table.resetIndices(firstReader, n: f.regs.count())
+		table.resetIndices(nextReader, n: f.blocks.count())
 		heldness.clear()
 		heldness.resize(f.regs.count())
 		homesKnown = false
@@ -99,15 +91,15 @@ type CompareSinking
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 				let op = f.instrAt(k).op
 				if op == ir.Opcode.opCmp or op == ir.Opcode.opConst 'kept'
-					table.setItemAt(defAt, at: ir.regIndex(f.instrAt(k).requiredResult()), value: table.successor(k))
-					table.setItemAt(blockOf, at: k, value: table.successor(b))
+					table.setItemAt(defAt, at: ir.regIndex(f.instrAt(k).requiredResult()), value: table.indexWord(k))
+					table.setItemAt(blockOf, at: k, value: b)
 				end 'kept'
 			end 'instrs'
 			if f.blockAt(b).term.kind == ir.TermKind.termBranch 'branch'
 				let cond = ir.regIndex(ir.branchCond(f.blockAt(b).term))
 				table.countUp(branches, at: cond)
 				table.setItemAt(nextReader, at: b, value: table.itemAt(firstReader, at: cond))
-				table.setItemAt(firstReader, at: cond, value: table.successor(b))
+				table.setItemAt(firstReader, at: cond, value: table.indexWord(b))
 			end 'branch'
 		end 'blocks'
 	end 'index'
@@ -125,7 +117,7 @@ type CompareSinking
 		let read = table.itemAt(reads, at: r)
 		if read != table.itemAt(branches, at: r) then return false
 		if not self.isWord(f, r: ir.cmpLeft(x)) or not self.isWord(f, r: ir.cmpRight(x)) then return false
-		let own = table.itemAt(blockOf, at: k) == table.successor(b)
+		let own = table.itemAt(blockOf, at: k) == b
 		let after = table.successor(k)
 		if read == 1 and own and ir.allPassedOver(f, first: after, endAt: f.blockAt(b).endAt) then return false
 		if self.isConstant(f, r: ir.cmpLeft(x)) or self.isConstant(f, r: ir.cmpRight(x)) then return true
@@ -141,8 +133,8 @@ type CompareSinking
 		if table.itemAt(heldness, at: r) == Heldness.unasked 'ask'
 			var reader = table.itemAt(firstReader, at: r)
 			var all = true
-			while all and reader != noReader 'readers'
-				let b = table.predecessor(reader)
+			while all 'readers'
+				let b = ir.blockIndex(try indexedBlock(reader) otherwise break 'readers')
 				all = self.heldPast(f, r: ir.cmpLeft(x), b: b) and self.heldPast(f, r: ir.cmpRight(x), b: b)
 				reader = table.itemAt(nextReader, at: b)
 			end 'readers'
@@ -198,10 +190,16 @@ type CompareSinking
 		return f.regAt(ir.regIndex(r)) == ir.IrKind.kindScalar
 	end 'isWord'
 
-	// isConstant is whether a constant gives r.
+	function constantFor(f ir.IrFunction, r ir.Reg) returns ir.Word throws Miss
+		let k = try instructionAt(table.itemAt(defAt, at: ir.regIndex(r))) otherwise throw Miss.notFound
+		let x = f.instrAt(k as Count)
+		if x.op != ir.Opcode.opConst then throw Miss.notFound
+		return ir.constValue(x)
+	end 'constantFor'
+
 	function isConstant(f ir.IrFunction, r ir.Reg) returns bool
-		let at = table.itemAt(defAt, at: ir.regIndex(r))
-		return at != noComparison and f.instrAt(table.predecessor(at)).op == ir.Opcode.opConst
+		_ = try self.constantFor(f, r: r) otherwise return false
+		return true
 	end 'isConstant'
 
 	// copy ends block b in a branch on a copy of the comparison k, made at its end with constants of its own, so that no
@@ -220,8 +218,7 @@ type CompareSinking
 	// operand is what the copy at the end of block b reads for the operand r: a constant of its own, or r, which it holds
 	// longer than the program did and which the copy is one more reader of: r may be a comparison, which stays while a copy reads it.
 	function operand(mutates self, mutates f ir.IrFunction, r ir.Reg, b Count) returns ir.Reg
-		if self.isConstant(f, r: r) 'constant'
-			let value = ir.constValue(f.instrAt(table.predecessor(table.itemAt(defAt, at: ir.regIndex(r)))))
+		if let value = try self.constantFor(f, r: r) 'constant'
 			let form = f.formAt(r)
 			return editor.appendConst(f, b: b, v: value, form: form)
 		end 'constant'
@@ -235,8 +232,9 @@ type CompareSinking
 	function dropOperand(mutates self, r ir.Reg)
 		let i = ir.regIndex(r)
 		table.setItemAt(reads, at: i, value: table.predecessor(table.itemAt(reads, at: i)))
-		let at = table.itemAt(defAt, at: i)
-		if table.itemAt(reads, at: i) == 0 and at != noComparison then editor.remove(table.predecessor(at))
+		if table.itemAt(reads, at: i) != 0 then return
+		let k = try instructionAt(table.itemAt(defAt, at: i)) otherwise return
+		editor.remove(k as Count)
 	end 'dropOperand'
 end 'CompareSinking'
 

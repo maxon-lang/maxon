@@ -10,8 +10,17 @@ let unsaid = 4294967295 as Count
 
 let firstUnknown = 4294967296 as Count
 
-// noBody is what Namesakes.settled holds where a body's namesakes may be out of date.
-let noBody = 4294967295 as Count
+union SettledBody
+	stale
+	current(body Count)
+
+	function matches(body Count) returns bool
+		return match self 'state'
+			stale gives false
+			current(at) gives at == body
+		end 'state'
+	end 'matches'
+end 'SettledBody'
 
 type Namesakes
 	// Whether the function has any on a promoted slot; the rest is unset where it has none.
@@ -30,11 +39,10 @@ type Namesakes
 	// By slot, how many joins that values of it meet at with none known the walk has come to. Another way to such a join may
 	// have given a namesake a value that the way from the entry did not, so its value is unknown anew past each.
 	var meetings as Array with Count
-	// The body whose namesakes, and those of the bodies around it, have the values their slots have here, or noBody.
-	var settled as Count
+	var settled as SettledBody
 
 	static function new() returns Namesakes
-		return Namesakes{any: false, around: Array.create(0), firstOf: Array.create(0), nextOf: Array.create(0), said: Array.create(0), undoBinding: Array.create(0), undoSaid: Array.create(0), heights: Array.create(0), meetings: Array.create(0), settled: noBody}
+		return Namesakes{any: false, around: Array.create(0), firstOf: Array.create(0), nextOf: Array.create(0), said: Array.create(0), undoBinding: Array.create(0), undoSaid: Array.create(0), heights: Array.create(0), meetings: Array.create(0), settled: SettledBody.stale}
 	end 'new'
 
 	// begin finds the namesakes f has on the slots flagged in promotable, whose first names names holds.
@@ -62,13 +70,13 @@ type Namesakes
 		undoSaid.clear()
 		heights.clear()
 		table.resetCounts(meetings, n: f.slots.count())
-		settled = noBody
+		settled = SettledBody.stale
 	end 'ready'
 
 	// enter starts a segment of the walk of the dominator tree, which leave ends.
 	function enter(mutates self)
 		heights.push(undoBinding.count())
-		settled = noBody
+		settled = SettledBody.stale
 	end 'enter'
 
 	function leave(mutates self)
@@ -105,8 +113,8 @@ type Namesakes
 	function show(mutates self, mutates f ir.IrFunction, held Array with SlotContent, unassigned Unassigned, span ir.Word, b Count, offset Count)
 		if span == ir.noSpan then return
 		var body = ir.spanSite(f.origins, s: span)
-		if body == settled then return
-		settled = body
+		if settled.matches(body) then return
+		settled = SettledBody.current(body)
 		var inside = true
 		while inside 'bodies'
 			var i = table.itemAt(firstOf, at: body)

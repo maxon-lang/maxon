@@ -54,12 +54,6 @@ let maxFailReachSegments = 32 as Count
 // mostPlantSteps is the most values that the planted defect follows a box back through.
 let mostPlantSteps = 8 as Count
 
-// noTarget is an instruction's target when no loop moved it.
-let noTarget = 0 as Count
-
-// noMove is an instruction's lastAt when it goes to no preheader.
-let noMove = 0 as Count
-
 // arrayItself is the key of a carried place that holds the array itself: every case's key is above it.
 let arrayItself = 0 as Count
 
@@ -106,16 +100,16 @@ export type Licm
 	// By register: the loop plus 1 whose preheader reads the header of the box it holds, or 0.
 	var witness as Array with Count
 	// By instruction: the segment it runs first in for the must-run test (runsFrom of the loop it last left), the loop
-	// plus 1 that it last left, and its place plus 1 in order when it left that one.
+	// that it last left, and its place in order when it left that one.
 	var runsAt as Array with Count
-	var target as Array with Count
-	var lastAt as Array with Count
+	var target as Array with table.IndexWord
+	var lastAt as Array with table.IndexWord
 	// The instructions in the order they moved, an instruction again each time it leaves another loop.
 	var order as Array with Count
 	// Only moves still at this loop need another look. Placement uses the full order independently.
-	var leftFirst as Array with Count
-	var leftLast as Array with Count
-	var leftNext as Array with Count
+	var leftFirst as Array with table.IndexWord
+	var leftLast as Array with table.IndexWord
+	var leftNext as Array with table.IndexWord
 	// By loop: whether anything left it, and the preheader it goes to.
 	var anyLeft as Array with bool
 	var preheader as Array with Count
@@ -136,9 +130,9 @@ export type Licm
 	var guardArgsStart as Array with Count
 	var guardArgsCount as Array with Count
 	// The blocks that the failure of a check or a guard that moved reaches: each link's loop, and the block's next link, from
-	// failFirst[block] (plus 1, or noChain).
-	var failFirst as Array with Count
-	var failNext as Array with Count
+	// failFirst[block].
+	var failFirst as Array with table.IndexWord
+	var failNext as Array with table.IndexWord
 	var failLoop as Array with Count
 	var constants as Array with Count
 	// By instruction that moved: how many guards of the loop it last left moved before it, which is the block of that
@@ -191,8 +185,8 @@ export type Licm
 			if analysis.flow.defs.definedAt(r) then try home.set(r, value: analysis.flow.defs.segAt(r)) otherwise panic("home: index out of range")
 		end 'regs'
 		table.resetCounts(runsAt, n: f.instrs.count())
-		table.resetCounts(target, n: f.instrs.count())
-		table.resetCounts(lastAt, n: f.instrs.count())
+		table.resetIndices(target, n: f.instrs.count())
+		table.resetIndices(lastAt, n: f.instrs.count())
 		for s in 0 upto analysis.flow.segCount() 'segs'
 			for i in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
 				try runsAt.set(i, value: s) otherwise panic("runsAt: index out of range")
@@ -200,8 +194,8 @@ export type Licm
 		end 'segs'
 		order.clear()
 		leftNext.clear()
-		table.resetCounts(leftFirst, n: facts.loops.loopCount())
-		table.resetCounts(leftLast, n: facts.loops.loopCount())
+		table.resetIndices(leftFirst, n: facts.loops.loopCount())
+		table.resetIndices(leftLast, n: facts.loops.loopCount())
 		ir.resetFlags(anyLeft, n: facts.loops.loopCount())
 		table.resetCounts(preheader, n: facts.loops.loopCount())
 		table.resetCounts(walked, n: f.blocks.count())
@@ -216,7 +210,7 @@ export type Licm
 		guardContTrue.clear()
 		guardArgsStart.clear()
 		guardArgsCount.clear()
-		table.resetCounts(failFirst, n: f.blocks.count())
+		table.resetIndices(failFirst, n: f.blocks.count())
 		failNext.clear()
 		failLoop.clear()
 		table.resetCounts(chainOf, n: f.instrs.count())
@@ -282,7 +276,7 @@ export type Licm
 				self.fromInner(f, inner: loopIndex(inner), l: l, analysis: analysis, facts: facts)
 			end 'innerHeader'
 			for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
-				if (try target.get(k) otherwise panic("target: index out of range")) == noTarget 'inPlace'
+				if not table.hasIndex(table.itemAt(target, at: k)) 'inPlace'
 					_ = self.consider(f, x: f.instrAt(k), k: k, l: l, inPrefix: false, stored: false, analysis: analysis, facts: facts)
 				end 'inPlace'
 			end 'instrs'
@@ -291,20 +285,19 @@ export type Licm
 
 	// fromInner considers again, for loop l, what left its inner loop inner and went no further.
 	function fromInner(mutates self, f ir.IrFunction, inner Count, l Count, analysis Analysis, facts LoopFacts)
-		let mark = table.successor(inner)
+		let mark = table.indexWord(inner)
 		var link = table.itemAt(leftFirst, at: inner)
-		if link == noChain then return
-		table.setItemAt(leftFirst, at: inner, value: noChain)
-		table.setItemAt(leftLast, at: inner, value: noChain)
-		while link != noChain 'moved'
-			let i = link - 1
+		table.setItemAt(leftFirst, at: inner, value: table.vacant)
+		table.setItemAt(leftLast, at: inner, value: table.vacant)
+		while true 'moved'
+			let i = try table.readIndex(link) otherwise break 'moved'
 			let here = link
 			link = table.itemAt(leftNext, at: i)
 			let k = table.itemAt(order, at: i)
 			if table.itemAt(target, at: k) != mark or table.itemAt(lastAt, at: k) != here then continue 'moved'
 			if self.consider(f, x: f.instrAt(k), k: k, l: l, inPrefix: false, stored: false, analysis: analysis, facts: facts) then continue 'moved'
-			table.setItemAt(leftNext, at: i, value: noChain)
-			chainAppend(leftFirst, tail: leftLast, next: leftNext, at: inner, link: here)
+			table.setItemAt(leftNext, at: i, value: table.vacant)
+			chainAppend(leftFirst, tail: leftLast, next: leftNext, at: inner, link: i)
 		end 'moved'
 	end 'fromInner'
 
@@ -434,13 +427,14 @@ export type Licm
 			runsFrom = table.successor(try runsAt.get(k) otherwise panic("runsAt: index out of range"))
 		end 'fails'
 		let mark = table.successor(l)
-		try target.set(k, value: mark) otherwise panic("target: index out of range")
+		try target.set(k, value: table.indexWord(l)) otherwise panic("target: index out of range")
 		try chainOf.set(k, value: chain) otherwise panic("chainOf: index out of range")
 		try runsAt.set(k, value: runsFrom) otherwise panic("runsAt: index out of range")
+		let position = order.count()
 		order.push(k)
-		leftNext.push(noChain)
-		chainAppend(leftFirst, tail: leftLast, next: leftNext, at: l, link: order.count())
-		try lastAt.set(k, value: order.count()) otherwise panic("lastAt: index out of range")
+		leftNext.push(table.vacant)
+		chainAppend(leftFirst, tail: leftLast, next: leftNext, at: l, link: position)
+		try lastAt.set(k, value: table.indexWord(position)) otherwise panic("lastAt: index out of range")
 		try anyLeft.set(l, value: true) otherwise panic("anyLeft: index out of range")
 		hoisted = table.successor(hoisted)
 		if let box = try boxRead(x) 'header'
@@ -459,7 +453,7 @@ export type Licm
 	// loop that writes by appends, a read of a buffer names the box that the loop was entered with, and moves past them (consider).
 	// An append's box is a new value each turn (Own), so the clobber question alone would move no read of an array that grows.
 	function readEnteringBoxes(mutates self, mutates f ir.IrFunction, analysis Analysis, facts LoopFacts)
-		var blockOf = Array.create(0) as Array with Count
+		var blockOf = Array.create(0) as Array with table.IndexWord
 		var placeOf = Array.create(0) as Array with Count
 		f.placeParams(blockOf, placeOf: placeOf)
 		for l in 0 upto facts.loops.loopCount() 'loops'
@@ -478,7 +472,8 @@ export type Licm
 						end 'entered'
 						let at = analysis.flow.defs.instrAt(ir.regIndex(box))
 						if at == ir.noDef 'param'
-							box = try self.passedIn(f, r: box, l: l, block: table.itemAt(blockOf, at: ir.regIndex(box)), place: table.itemAt(placeOf, at: ir.regIndex(box)), analysis: analysis, facts: facts) otherwise break 'steps'
+							let block = try indexedBlock(table.itemAt(blockOf, at: ir.regIndex(box))) otherwise break 'steps'
+							box = try self.passedIn(f, r: box, l: l, block: block, place: table.itemAt(placeOf, at: ir.regIndex(box)), analysis: analysis, facts: facts) otherwise break 'steps'
 						end 'param' else if ir.makesOwned(f.instrAt(at as Count)) 'owned'
 							box = ir.ownedArray(f.instrAt(at as Count))
 						end 'owned' else 'other'
@@ -492,9 +487,8 @@ export type Licm
 
 	// passedIn is an argument that an edge passes to the parameter r, at place of the block that blockOf says: for the header of
 	// loop l, the one of an edge from outside the loop.
-	function passedIn(f ir.IrFunction, r ir.Reg, l Count, block Count, place Count, analysis Analysis, facts LoopFacts) returns ir.Reg throws Miss
-		if block == 0 then throw Miss.notFound
-		let b = table.predecessor(block)
+	function passedIn(f ir.IrFunction, r ir.Reg, l Count, block ir.BlockID, place Count, analysis Analysis, facts LoopFacts) returns ir.Reg throws Miss
+		let b = ir.blockIndex(block)
 		let s = analysis.flow.segBaseAt(b)
 		let heads = s == facts.loops.headerAt(l)
 		var edges = ir.SuccessorVisitor.new()
@@ -617,10 +611,13 @@ export type Licm
 		for i in 0 upto stack.count() 'reached'
 			let b = analysis.flow.segBlockAt(stack.get(i))
 			let first = table.itemAt(failFirst, at: b)
-			if first != noChain and table.itemAt(failLoop, at: table.predecessor(first)) == l then continue 'reached'
+			if let previous = try table.readIndex(first) 'listed'
+				if table.itemAt(failLoop, at: previous) == l then continue 'reached'
+			end 'listed'
+			let index = failLoop.count()
 			failNext.push(first)
 			failLoop.push(l)
-			table.setItemAt(failFirst, at: b, value: failLoop.count())
+			table.setItemAt(failFirst, at: b, value: table.indexWord(index))
 		end 'reached'
 	end 'failureMoved'
 
@@ -634,8 +631,8 @@ export type Licm
 			let r = ir.regIndex(f.debugAt(e).reg.required())
 			if table.itemAt(constants, at: r) != ir.notConstant or not analysis.flow.defs.definedAt(r) then continue 'entries'
 			var link = table.itemAt(failFirst, at: f.debugAt(e).block)
-			while link != noChain 'loops'
-				let i = table.predecessor(link)
+			while true 'loops'
+				let i = try table.readIndex(link) otherwise break 'loops'
 				link = table.itemAt(failNext, at: i)
 				if facts.loops.holds(table.itemAt(failLoop, at: i), node: analysis.flow.defs.segAt(r)) 'unset'
 					ir.endValue(f, i: e)
@@ -674,8 +671,8 @@ export type Licm
 		self.dropDeadLoads(f)
 		for i in 0 upto order.count() 'order'
 			let k = try order.get(i) otherwise panic("order: index out of range")
-			if (try lastAt.get(k) otherwise panic("lastAt: index out of range")) == table.successor(i) 'last'
-				let l = table.predecessor(try target.get(k) otherwise panic("target: index out of range"))
+			if table.itemAt(lastAt, at: k) == table.indexWord(i) 'last'
+				let l = try table.readIndex(table.itemAt(target, at: k)) otherwise panic("opt: a move without a target")
 				self.move(f, k: k, l: l, analysis: analysis, facts: facts)
 			end 'last'
 		end 'order'
@@ -883,7 +880,7 @@ export type Licm
 	function dropDeadLoads(mutates self, mutates f ir.IrFunction)
 		for i in 0 upto carryDead.count() 'loads'
 			let k = table.itemAt(carryDead, at: i)
-			try lastAt.set(k, value: noMove) otherwise panic("lastAt: index out of range")
+			try lastAt.set(k, value: table.vacant) otherwise panic("lastAt: index out of range")
 			editor.remove(k)
 			endValuesOf(f, r: f.instrAt(k).requiredResult())
 		end 'loads'
