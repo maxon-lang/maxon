@@ -64,6 +64,7 @@ function expectHanded(label String, steps String, want String, result String = "
 	var trial = HandedTrial.of(result, steps: steps)
 	var f = trial.fn.b.clone().finish()
 	if keepsRules then trial.holds(f, label: "{label}, before the pass")
+	trial.isAlikeWithoutDebug(f.clone(), label: label)
 	_ = trial.handOver(f)
 	table.assertEqStr(leftText(f), expected: want, label: label)
 	if not keepsRules then return
@@ -415,6 +416,26 @@ type HandedTrial
 		ast.giveBack(p, ms: ms)
 		return any
 	end 'handOver'
+
+	// isAlikeWithoutDebug holds the code that the pass leaves of f to what it leaves of it without its debug info.
+	function isAlikeWithoutDebug(mutates self, consumes f ir.IrFunction, label String)
+		var described = f
+		var without = described.clone()
+		without.debug.clear()
+		without.edgeEntries.clear()
+		_ = self.handOver(described)
+		_ = self.handOver(without)
+		described.debug.clear()
+		described.edgeEntries.clear()
+		table.assertEqStr(self.textOf(described), expected: self.textOf(without), label: "{label}, with and without debug info")
+	end 'isAlikeWithoutDebug'
+
+	function textOf(mutates self, f ir.IrFunction) returns String
+		let ms = ast.lendProject(p)
+		let text = ir.irText(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f)
+		ast.giveBack(p, ms: ms)
+		return text
+	end 'textOf'
 
 	function holds(f ir.IrFunction, label String)
 		ir.expectVerified(label, p: p, f: f, optimized: false)
@@ -883,8 +904,7 @@ test 'A3: an arm names a place that is made behind the branch itself, so that no
 	expectNames("arms of a value that is made in the place behind them", result: "holder", steps: twoArms("area d 32; number k; store d 0 k; {around}"), want: "- | own call | own call | own")
 	expectNames("arms of one that is begun before the ways part", result: "holder", steps: twoArms(around, before: "area d 32; number k; store d 0 k; "), want: "own | own call | own call | -")
 	expectNames("a word of the join that is read before the place is made", steps: twoArms("load n p 0; area d 24; copy p d; takes d; takes n; ret"), want: "- | area call | area call | area area call call own")
-	expectNames("a local that the debugger shows ahead of the code's own name", result: "holder", steps: twoArms("area d 32; copy p d 8; local y d; number k; store d 0 k; own o; copy d o 0 0,8,16,24; ret o"), want: "- | own call | own call | own own")
-	expectNames("a local that the debugger alone shows there", steps: twoArms("local x p; {kept}"), want: "area | area call | area call | area call own")
+	expectNames("a local that the debugger shows there", steps: twoArms("local x p; {kept}"), want: "- | area call | area call | area call own")
 end 'A3: an arm names a place that is made behind the branch itself, so that no address of it stands in front of that or lives across it'
 
 test 'A3: a place that is named or stored to where an arm is made, or behind the join, keeps the copy'
@@ -1002,21 +1022,25 @@ test 'a local in a place has its value up to where something else may change it,
 end 'a local in a place has its value up to where something else may change it, on each way from the call, and no further'
 
 test 'a local that holds a join has the place behind it, and one that holds an arm up to where another arm is made or the join is'
-	expectHanded("the join", steps: twoArms("local x p; own o; copy p o; ret o"), want: "call(own) call(own) x=own")
-	expectHanded("the join, for a field of an area made behind it", result: "holder", steps: twoArms("local x p; own o; copy p o 8; number n; store o 0 n; ret o"), want: "call(own+8) call(own+8) x=own+8 set0")
-	expectHanded("the join, where an arm stores beside it", result: "holder", steps: twoArms("local x p; own o; copy p o 8; ret o", first: "area a 24; call v a; own q; number n; store q 0 n"), want: "call(own+8) set0 call(own+8) x=own+8")
-	expectHanded("the join, where an arm was stored before the ways part", steps: twoArms("local x p; {joinReturned}", before: "area v 24; number n; store v 0 n; store v 8 n; store v 16 n; ", first: "number m"), want: "set0 set8 set16 call(own) x=own")
+	expectHanded("the join", steps: twoArms("local x p; own o; copy p o; ret o"), want: "call(own) call(own) x=? x=own")
+	expectHanded("the join, for a field of an area made behind it", result: "holder", steps: twoArms("local x p; own o; copy p o 8; number n; store o 0 n; ret o"), want: "call(own+8) call(own+8) x=? x=own+8 set0")
+	expectHanded("the join, where an arm stores beside it", result: "holder", steps: twoArms("local x p; own o; copy p o 8; ret o", first: "area a 24; call v a; own q; number n; store q 0 n"), want: "call(own+8) set0 call(own+8) x=? x=own+8")
+	expectHanded("the join, where an arm was stored before the ways part", steps: twoArms("local x p; {joinReturned}", before: "area v 24; number n; store v 0 n; store v 8 n; store v 16 n; ", first: "number m"), want: "set0 set8 set16 call(own) x=? x=own")
 	expectHanded("an arm that a way leaves with a byte changed", steps: twoArms(joinReturned, first: "area a 24; call v a; local x v; if 4 5; block 4; own q; number n; store q 8 n; ret q; block 5"), want: "call(own) x=own call(own) x=? set8")
 	expectHanded("an arm that a way leaves with another value", steps: twoArms(joinReturned, first: "area a 24; call v a; local x v; if 4 5; block 4; area c 24; call y c; own q; copy y q; ret q; block 5"), want: "call(own) x=own call(own) x=? call(own)")
 	expectHanded("an arm", steps: twoArms(joinReturned, first: "area a 24; call v a; local x v; number n; takes n"), want: "call(own) x=own call(word) call(own)")
 	expectHanded("an arm made before the ways part", steps: twoArms("number m; takes m; {joinReturned}", before: "area a 24; call v a; local x v; ", first: "number n"), want: "call(own) x=own x=? call(own) x=? call(word)")
-	expectHanded("one that is given the arm and then the join", steps: twoArms("local x p; number m; takes m; {joinReturned}", before: "area a 24; call v a; local x v; ", first: "number n"), want: "call(own) x=own x=? call(own) x=own call(word)")
+	expectHanded("one that is given the arm and then the join", steps: twoArms("local x p; number m; takes m; {joinReturned}", before: "area a 24; call v a; local x v; ", first: "number n"), want: "call(own) x=own x=? call(own) x=? call(word) x=own")
 	expectHanded("an arm that a store changes within", steps: twoArms(joinReturned, second: "area w 24; area c 24; call v c; local x v; copy v w; local y w; number n; takes n; store w 8 n"), want: "call(own) call(own) x=own y=own call(word) x=? set8")
-	expectHanded("a join whose place is stored to behind the copy", steps: twoArms("local x p; own o; copy p o; number n; takes n; store o 8 n; ret o"), want: "call(own) call(own) x=own call(word) x=? set8")
+	expectHanded("a join whose place is stored to behind the copy", steps: twoArms("local x p; own o; copy p o; number n; takes n; store o 8 n; ret o"), want: "call(own) call(own) x=? x=own call(word) x=? set8")
 	expectHanded("an arm made before the ways part, up to the copy of one that is kept", steps: twoArms(joinReturned, before: "{lentBefore}area b 24; call w b; local x w; ", first: "number n", second: "number m; takes m"), want: "{lentLeft} call(own) x=own x=? {copied} call(word) x=?")
 	expectHanded("the same where that has a block of its own", steps: "{lentBefore}area b 24; call w b; local x w; if 2 1 v v; block 1 q; number n; takes n; to 2 w; block 2 p; {joinReturned}", want: "{lentLeft} call(own) x=own call(word) x=? {copied} x=?")
-	expectHanded("an arm that is kept, and the join", steps: twoArms("local y p; own o; copy p o; number m; takes m; ret o", before: "{lentBefore}local x v; ", first: "number n"), want: "{lentLeft} x=word {copied} call(own) y=own call(word)")
+	expectHanded("an arm that is kept, and the join", steps: twoArms("local y p; own o; copy p o; number m; takes m; ret o", before: "{lentBefore}local x v; ", first: "number n"), want: "{lentLeft} x=word {copied} call(own) y=? y=own call(word)")
 	expectHanded("what an arm that is made before the ways part is made of", steps: twoArms("number m; takes m; {joinReturned}", before: "area c 24; call x c; local x x; area v 24; copy x v; ", first: "number n"), want: "call(own) x=own x=? call(own) x=? call(word)")
+	expectHanded("a join whose local another value is given to in front of the place", steps: twoArms("local x p; number m; local x m; takes m; own o; copy p o; ret o"), want: "call(own) call(own) x=? x=word call(word)")
+	expectHanded("the join, for a place that another block names", steps: twoArms("local x p; to 4; block 4; own o; copy p o; ret o"), want: "call(own) call(own) x=?")
+	expectHanded("the join, for a field of a place that is named before the ways part", result: "holder", steps: twoArms("local x p; copy p o 8; number n; takes n; ret o", before: "own o; "), want: "call(own+8) call(own+8) x=own+8 call(word)")
+	expectHanded("a value that only arms make a part of, before its place is named", result: "holder", steps: twoArms("area d 32; copy p d 8; local y d; number k; store d 0 k; own o; copy d o 0 0,8,16,24; ret o"), want: "call(own+8) call(own+8) y=? set0 y=own")
 end 'a local that holds a join has the place behind it, and one that holds an arm up to where another arm is made or the join is'
 
 // expectLent holds the locals of the function that the steps build whose address the debugger may make again, once the pass ran, to want.

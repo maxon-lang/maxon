@@ -5502,7 +5502,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   first write, and one that held what the arms of a value made from where they meet. Past that the local has no value, and one that held a word of the copy has none, but where the word is read once more: that
   load, of the place now, keeps its statement and what it defines. A local has no value either where nothing reads its area and the value
   is kept nowhere. The address of a part of the place is read by the call alone, or by nothing where stores write the value, in which case no
-  code is selected for it, so its register ends there: a local that lies in such places and nowhere
+  code is selected for it, so its register ends there. It is made whether a local lies there or not, as the pass makes the same instructions and
+  registers with debug info and without, and a local that is given the value before the place is given its address has it from there on: a local that lies in such places and nowhere
   else says that its place is its own for its scope (`DebugEntry.lentForScope`), and the debugger makes the address again from that of
   the whole, which the function goes on using. One that shares its name with a local of a scope around or inside it does not, since
   one would be shown for the other. No debug entry keeps a copy or a register, so the code is the same with debug info and without. When `BoxSlots`
