@@ -2649,6 +2649,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-02 15:47:26 | 0946b982 | Separate machine registers from missing operands | 533390 | 9145 | 9326 | 7012 | 23230400 | 1553.8 | 1575.3 | eric-pc x64-windows | Cached +6.8% since 0a53bf7c, Lint +6.4% since 817e4670, Instructions +2.59% since a6e5f010 | 4775 | 129244 | 6.4 | 1.9 | 3.9 | 28525 | — | 259320698049 (index 89.729895, a6e5f010) |
 | 2027-01-02 16:07:41 | 902f450d | A var takes each name and part of a brand from the first store that brands it | 533629 | 9197 | 9100 | 6877 | 23237696 | 1553.5 | 1573.3 | eric-pc x64-windows | Cached +7.6% since 0a53bf7c, Peak MB +3.5% since 10187c16, Lint +7.5% since 817e4670, Instructions +2.98% since a6e5f010 | 4813 | 129244 | 1.5 | 1.6 | 0.3 | 28826 | — | 259265999768 (index 90.069305, a6e5f010) |
 | 2027-01-02 16:22:53 | aebd4e6d | A head gives what it writes however it is written, and once whatever stage asks | 533984 | 9797 | 9603 | 7941 | 23252992 | 1545.8 | 1566.6 | eric-pc x64-windows | busy machine | 4771 | 129244 | 9.3 | 1.6 | 0.3 | 29198 | — | 258561318216 (index 89.286592, a6e5f010) |
+| 2027-01-02 16:45:35 | 0abc306a | Separate missing places from backend indices | 534102 | 10119 | 10146 | 7605 | 23252800 | 1543.9 | 1566.0 | eric-pc x64-windows | busy machine | 4887 | 129244 | 6.2 | 2.9 | 1.7 | 44957 | — | 259753268452 (index 89.593403, a6e5f010) |
 
 ## Accepted rises
 
@@ -4500,6 +4501,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-02 15:47:26 | 0946b982 | eric-pc x64-windows | 6 | 52541846 | 10814.2 | 19578 | 1312.7 | 1.997 | 2.50 | 1.89 | — | 36659399 | 1.999 |
 | 2027-01-02 16:07:41 | 902f450d | eric-pc x64-windows | 6 | 52523247 | 10816.3 | 19234 | 1313.1 | 1.997 | 2.18 | 1.84 | — | 36641682 | 1.999 |
 | 2027-01-02 16:22:53 | aebd4e6d | eric-pc x64-windows | 6 | 52560901 | 10818.1 | 19406 | 1312.6 | 1.997 | 2.25 | 1.86 | — | 36677083 | 1.999 |
+| 2027-01-02 16:45:35 | 0abc306a | eric-pc x64-windows | 6 | 53122747 | 10715.9 | 18937 | 1319.4 | 1.997 | 2.19 | 1.84 | — | 36677083 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
