@@ -771,9 +771,17 @@ function awaitExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	let operand = ast.awaitExprE(ms.tree(), id: e)
 	let mark = o.inFlight.count()
 	noteStartEnded(o, p: p, ms: ms, at: e, promise: operand, s: s)
-	let out = consume(o, p: p, ms: ms, e: operand, dest: OwnDest.of(OwnDestKind.destAwait), s: s)
+	var out = consume(o, p: p, ms: ms, e: operand, dest: OwnDest.of(OwnDestKind.destAwait), s: s)
 	// The await has the promise by now, so its failure drops nothing of it.
 	land(o, mark: mark)
+	// Only an await guarantees that a collector ran. A cancel can end its promise before the coroutine starts.
+	let started = o.c.typing.startsEnded.getOr(e as Count, fallback: operand)
+	let call = startedAt(o.c, ms: ms, e: started)
+	if call != 0 and ast.collectsPromises(ownCall(o, node: call).intrinsic) 'collected'
+		let receiver = ast.callReceiver(ms.tree(), e: call, kind: ownCall(o, node: call).kind)
+		let path = pathOf(o, p: p, ms: ms, e: receiver)
+		out = emptiedAt(o.listsStamped, s: out, path: path)
+	end 'collected'
 	if ast.promiseError(ms.types, reads: p.types, t: ownType(o, node: operand)) != ast.noType and not o.c.typing.sureAwaits.has(e as Count) 'fails'
 		failure(o, p: p, ms: ms, e: e, s: out)
 	end 'fails'

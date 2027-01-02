@@ -191,6 +191,8 @@
   can register as the waiter of each promise. `FallibleAwaitable` is the stronger bound for promises whose work
   can throw. Both collections offer `awaitAnySuccess` under that bound, preserving failed outcomes and throwing
   `PromiseError.noSuccess` if the collection is empty or every held promise failed.
+  Both also offer `awaitAll` to take results in index order and `awaitAllSettled` to take each success or
+  failure of fallible work. Each empties the collection, skipping vacant slots.
 - **`String` implements `Stringable`.** maxon's `String` is `Hashable`, `Equatable`, `Iterable` and `Cloneable` only; here
   the library also declares it `Stringable` (`stdlib/core/String.maxon`), so a function bounded by `Stringable` accepts
   text.

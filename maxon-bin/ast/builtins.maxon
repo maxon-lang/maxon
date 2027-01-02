@@ -6,6 +6,10 @@ export typealias FuncIDMap = table.StringMap with FuncID
 
 export typealias TypeIDMap = table.StringMap with TypeID
 
+export function collectsPromises(op Intrinsic) returns bool
+	return op == Intrinsic.intrArrayAwaitAll or op == Intrinsic.intrArrayAwaitAllSettled
+end 'collectsPromises'
+
 function registerStdAlias(mutates tt TypeSlot, reads TypeTable, mutates std ParsedModule, mutates typeMap TypeIDMap, consumes name String, consumes range TargetRange) returns TypeID
 	let tid = internIntRange(tt, reads: reads, aliasName: name.clone(), range: range, inferred: false)
 	declareStdAlias(tt, std: std, typeMap: typeMap, name: name, t: tid, number: "")
@@ -101,17 +105,21 @@ function addStdTypeParam(mutates tt TypeSlot, reads TypeTable, mutates std Parse
 	return tid
 end 'addStdTypeParam'
 
-function registerPrimType(mutates tt TypeSlot, reads TypeTable, mutates std ParsedModule, mutates typeMap TypeIDMap, kind TypeKind, consumes name String, paramNames StringList) returns TypeID
+function builtinTypeParams(paramNames StringList) returns TypeParamList
 	var tps = TypeParamList.create(0)
 	for pn in paramNames 'eachP'
 		var tp = TypeParam.make(0 as NodeID)
 		tp.name = pn.clone()
 		tps.push(tp)
 	end 'eachP'
+	return tps
+end 'builtinTypeParams'
+
+function registerPrimType(mutates tt TypeSlot, reads TypeTable, mutates std ParsedModule, mutates typeMap TypeIDMap, kind TypeKind, consumes name String, paramNames StringList) returns TypeID
 	var td = TypeDecl.make(0 as NodeID)
 	td.visibility = builtinVisibility
 	td.name = name.clone()
-	td.typeParams = tps
+	td.typeParams = builtinTypeParams(paramNames)
 	let tid = registerStdType(tt, std: std, typeMap: typeMap, e: TypeEntry.make(kind, name: name), decl: Decl.typeDecl(td))
 	addStdTypeParams(tt, reads: reads, std: std, owner: tid, names: paramNames)
 	// What a coroutine gives, a value or an error, may hold a borrow: its promise is tied to what the call was lent, and an await gives
@@ -171,6 +179,7 @@ function registerUnionType(mutates tt TypeSlot, reads TypeTable, mutates std Par
 	var ud = UnionDecl.make(0 as NodeID)
 	ud.visibility = builtinVisibility
 	ud.name = name.clone()
+	ud.typeParams = builtinTypeParams(paramNames)
 	let tid = registerStdType(tt, std: std, typeMap: typeMap, e: TypeEntry.make(TypeKind.unionTy, name: name), decl: Decl.unionDecl(ud))
 	addStdTypeParams(tt, reads: reads, std: std, owner: tid, names: paramNames)
 	return tid

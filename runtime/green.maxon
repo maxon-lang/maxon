@@ -237,6 +237,13 @@ end 'goyield'
 // words are aligned, and greenFinished, cancelled and noGreen are no tagged address.
 let selectorTag = 1 as Count
 
+// Only a promise carries the second tag bit. Cancellation must wake even a counted selector immediately.
+let groupTag = 3 as Count
+
+let groupAll = 0x8000000000000000 as Count
+
+let groupCountMask = 0x7FFFFFFFFFFFFFFF as Count
+
 let selectorExpired = 2 as Count
 
 // noneFinished is what completedIn gives when no promise of the array has finished: no index, since an array's length
@@ -249,6 +256,25 @@ let onePromise = 0 as Count
 function isSelector(waiter __Address) returns bool
 	return waiter != __Raw.addressFromBits(greenFinished) and (__Raw.addressBits(waiter) and selectorTag) != 0
 end 'isSelector'
+
+// Go's WaitGroup.Add (sync/waitgroup.go) wakes on the last decrement. A success can also decide
+// a selection. Capture it before the exchange, after which the owner can free the promise.
+function publishPromise(context __Address, promise __Address, finishingStrand __Address, lazy groups bool, lazy succeeded bool)
+	let counted = groups
+	let success = counted and succeeded
+	let waiter = __Raw.atomicExchangeAddress(promise, offset: greenWaiterOffset, value: __Raw.addressFromBits(greenFinished))
+	if counted and (__Raw.addressBits(waiter) and groupTag) == groupTag 'counted'
+		let selector = __Raw.displaceBack(waiter, bytes: groupTag)
+		let left = __Raw.atomicAddAt(selector, offset: selectorRemainingOffset, value: stepDown)
+		if (left and groupCountMask) == 1 or (success and (left and groupAll) == 0) 'wake'
+			wakeWaiter(context, waiter: __Raw.displace(selector, bytes: selectorTag))
+		end 'wake' else 'pending'
+			releaseSelector(selector)
+		end 'pending'
+		return
+	end 'counted'
+	wakeWaiter(context, waiter: waiter, finishingStrand: finishingStrand)
+end 'publishPromise'
 
 // wakeWaiter is what a finish does for the waiter it exchanged greenFinished for, and a cancel for the selector it exchanged
 // cancelled for (asyncCancel). Go's waitq.dequeue (chan.go) claims g.selectDone. A wake here can outlive the park,
@@ -286,7 +312,7 @@ end 'releaseSelector'
 	// wait is (awaitsWaitReason, awaitsAnyWaitReason or dropsWaitReason), and its subject is the promise of an await or a drop
 	// and the selector of an awaitAny, whose array lists the promises in the order the report of a deadlock names them.
 	function selectPromises(g Count, array Count, promise Count, cancellable bool, reason Count, deadline Count = eventNoDeadline) returns bool
-		let selector = selectRegistered(g, array: array, promise: promise, cancellable: cancellable, reason: reason, deadline: deadline, successOnly: false)
+		let selector = selectRegistered(g, array: array, promise: promise, cancellable: cancellable, reason: reason, deadline: deadline, counted: false, all: false)
 		var expired = false
 		if deadline != eventNoDeadline 'clear'
 			// The timer borrows our reference until the clear has taken its lock.
@@ -297,11 +323,11 @@ end 'releaseSelector'
 		return expired
 	end 'selectPromises'
 
-	// Go's selectgo (select.go) registers under channel locks. A promise can finish during registration, so a
-	// success or the last failure found there must claim the wake. Expansion keeps these checks out of ordinary waits.
-	function selectRegistered(g Count, array Count, promise Count, cancellable bool, reason Count, deadline Count, lazy successOnly bool) returns __Address
-		let skipFailures = successOnly
-		let selector = allocUncounted(selectorBytes)
+	// Go's selectgo (select.go) registers under channel locks. Here a finish can race registration,
+	// so the count includes registration itself until all holes and completed cases have been removed.
+	function selectRegistered(g Count, array Count, promise Count, cancellable bool, reason Count, deadline Count, lazy counted bool, all bool) returns __Address
+		let group = counted
+		let selector = allocUncounted(groupSelectorBytes if group else selectorBytes)
 		__Raw.storeWord(__Raw.addressBits(selector), offset: selectorGreenOffset, value: g)
 		__Raw.storeWord(__Raw.addressBits(selector), offset: selectorDoneOffset, value: unset)
 		__Raw.storeWord(__Raw.addressBits(selector), offset: selectorRefsOffset, value: 1)
@@ -313,31 +339,55 @@ end 'releaseSelector'
 		end 'timed'
 		var early = cancellable and not registerSelector(g, offset: greenCancelOffset, tagged: tagged, ended: cancelled)
 		let n = awaitedCount(__Raw.addressFromBits(array))
-		var registered = false
+		var registered = 0 as Count
+		if group 'reserve'
+			let initial = __Raw.wrappingAdd(n, right: 1)
+			__Raw.storeWordAt(selector, offset: selectorRemainingOffset, value: (initial or groupAll) if all else initial)
+			_ = __Raw.atomicAddAt(selector, offset: selectorRefsOffset, value: n)
+		end 'reserve'
 		for i in 0 upto n 'register'
-			if early then break 'register'
+			// A collector trusts a zero count even if cancellation arrived before registration.
+			if early and not all then break 'register'
 			let p = awaitedAt(__Raw.addressFromBits(array), promise: __Raw.addressFromBits(promise), index: i)
 			if p == __Raw.nullAddress() then continue 'register'
 			if __Raw.loadWord(__Raw.addressBits(p), offset: greenKindOffset) == greenBehaviour then panic("a green thread that is not awaited is awaited")
-			early = not registerSelector(__Raw.addressBits(p), offset: greenWaiterOffset, tagged: tagged, ended: greenFinished)
-			if skipFailures 'outcome'
-				if early 'finished'
-					early = asyncError(__Raw.addressBits(p)) == 0
-				end 'finished' else 'pending'
-					registered = true
-				end 'pending'
-			end 'outcome'
+			if group 'counted'
+				let was = __Raw.compareExchangeAt(p, offset: greenWaiterOffset, expected: noGreen, desired: __Raw.wrappingAdd(__Raw.addressBits(selector), right: groupTag))
+				if was == noGreen 'pending'
+					registered = __Raw.wrappingAdd(registered, right: 1)
+				end 'pending' else if was == greenFinished 'finished'
+					early = early or (not all and asyncError(__Raw.addressBits(p)) == 0)
+				end 'finished' else 'busy'
+					panic("an await registers in a word that another waiter holds")
+				end 'busy'
+			end 'counted' else 'ordinary'
+				early = not registerSelector(__Raw.addressBits(p), offset: greenWaiterOffset, tagged: tagged, ended: greenFinished)
+			end 'ordinary'
 		end 'register'
-		if skipFailures and not registered then early = true
+		if group 'enrolled'
+			let unused = __Raw.wrappingSub(n, right: registered)
+			if unused != 0 then _ = __Raw.atomicAddAt(selector, offset: selectorRefsOffset, value: __Raw.wrappingSub(0, right: unused))
+			let finished = __Raw.wrappingAdd(unused, right: 1)
+			let left = __Raw.atomicAddAt(selector, offset: selectorRemainingOffset, value: __Raw.wrappingSub(0, right: finished))
+			early = early or (left and groupCountMask) == finished
+		end 'enrolled'
 		if not early or __Raw.compareExchange(__Raw.addressBits(selector), offset: selectorDoneOffset, expected: unset, desired: set) != unset 'wait'
 			schedTraceBlock(traceGoBlockRecv if array == onePromise else traceGoBlockSelect)
 			let subject = __Raw.addressFromBits(promise) if array == onePromise else selector
 			park(__Raw.addressFromBits(__Raw.threadContext()), reason: reason, subject: subject)
 		end 'wait'
-		for i in 0 upto n 'deregister'
-			let p = awaitedAt(__Raw.addressFromBits(array), promise: __Raw.addressFromBits(promise), index: i)
-			if p != __Raw.nullAddress() then deregisterSelector(__Raw.addressBits(p), offset: greenWaiterOffset, tagged: tagged)
-		end 'deregister'
+		if not group or (__Raw.loadAcquireAt(selector, offset: selectorRemainingOffset) and groupCountMask) != 0 'outstanding'
+			for i in 0 upto n 'deregister'
+				let p = awaitedAt(__Raw.addressFromBits(array), promise: __Raw.addressFromBits(promise), index: i)
+				if p == __Raw.nullAddress() then continue 'deregister'
+				if group 'counted'
+					let mark = __Raw.wrappingAdd(__Raw.addressBits(selector), right: groupTag)
+					if __Raw.compareExchangeAt(p, offset: greenWaiterOffset, expected: mark, desired: noGreen) == mark then releaseSelector(selector)
+				end 'counted' else 'ordinary'
+					deregisterSelector(__Raw.addressBits(p), offset: greenWaiterOffset, tagged: tagged)
+				end 'ordinary'
+			end 'deregister'
+		end 'outstanding'
 		if cancellable then deregisterSelector(g, offset: greenCancelOffset, tagged: tagged)
 		return selector
 	end 'selectRegistered'
@@ -976,6 +1026,14 @@ end 'taggedOffset'
 // the last of its strand to finish, so no member sees the order. The program's frames have all returned, so no return of theirs is still
 // changed (stopAtReturn): one would be a frame left without returning, and its word is the next green thread's stack.
 function finished(context __Address, g __Address)
+	finishGreen(context, g: g, groups: true)
+end 'finished'
+
+function finishedPlain(context __Address, g __Address)
+	finishGreen(context, g: g, groups: false)
+end 'finishedPlain'
+
+function finishGreen(context __Address, g __Address, lazy groups bool)
 	if __Raw.loadAddress(g, offset: greenReturnSlotOffset) != __Raw.nullAddress() then panic("a green thread finished with a changed return on its stack")
 	let scheduler = __Raw.loadAddress(context, offset: contextSchedulerOffset)
 	let proc = __Raw.loadAddress(context, offset: contextProcOffset)
@@ -990,12 +1048,11 @@ function finished(context __Address, g __Address)
 	if __Raw.loadWordAt(g, offset: greenKindOffset) == greenBehaviour 'behaviour'
 		putFreeGreen(scheduler, proc: proc, g: g)
 	end 'behaviour' else 'awaited'
-		let waiter = __Raw.atomicExchangeAddress(g, offset: greenWaiterOffset, value: __Raw.addressFromBits(greenFinished))
-		wakeWaiter(context, waiter: waiter, finishingStrand: root if root != g else __Raw.nullAddress())
+		publishPromise(context, promise: g, finishingStrand: root if root != g else __Raw.nullAddress(), groups: groups, succeeded: __Raw.loadWordAt(g, offset: greenErrorOffset) == 0)
 	end 'awaited'
 	if root != __Raw.nullAddress() and root != g then strandRelease(context, root: root, g: g)
 	stepLive(context, change: stepDown)
-end 'finished'
+end 'finishGreen'
 
 #if not os(Wasi)
 	// schedPin is Scheduler.pinToMachine, Go's LockOSThread: the running green thread is pinned to the thread that runs it, one

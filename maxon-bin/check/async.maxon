@@ -353,3 +353,50 @@ function checkAwait(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	end 'throws'
 	return ast.promiseResult(ms.types, reads: p.types, t: t)
 end 'checkAwait'
+
+// The drain is a real generic call. Its instance and the collector's park both have to be reachable.
+function collectSlots(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, receiver ast.TypeID, content ast.TypeID, method ast.FuncID, name String, mutates errs diag.ErrorList) returns ast.TypeID
+	let drain = try ownMethod(p, ms: ms, t: content, name: slotsDrain) otherwise return ast.failedType
+	let drained = callMethod(c, p: p, ms: ms, call: call, receiver: receiver, content: content, method: drain, name: name, errs: errs)
+	if drained == ast.failedType then return drained
+	var info = c.typing.thawedCall(call)
+	info.intrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).intrinsic
+	let result = collectedType(c, p: p, ms: ms, call: call, info: info, errs: errs)
+	if result == ast.failedType then return result
+	noteCallee(c, p: p, ms: ms, callee: method, args: info.typeArgs.clone(), at: call)
+	c.typing.calls.insert(call as Count, value: freeze(info))
+	return result
+end 'collectSlots'
+
+function collectedType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, mutates info ast.CallInfo, mutates errs diag.ErrorList) returns ast.TypeID
+	let promise = info.typeArgAt(0)
+	if not typeHasKind(p, ms: ms, t: promise, kind: ast.TypeKind.builtinPromise) 'element'
+		failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "'{calleeText(ms.tree(), call: call)}' needs a known result and error type: use elements of type 'Promise with T' or 'Promise with (T, E)' in place of '{nameOfType(p, ms: ms, t: promise)}'", errs: errs)
+		return ast.failedType
+	end 'element'
+	let result = ast.promiseResult(ms.types, reads: p.types, t: promise)
+	let failure = ast.promiseError(ms.types, reads: p.types, t: promise)
+	let hasResult = result != p.builtins.voidTy
+	if info.intrinsic == ast.Intrinsic.intrArrayAwaitAllSettled 'settled'
+		if failure == ast.noType 'infallible'
+			return failWith(nodeError(c, p: p, ms: ms, node: call, code: diag.errBoundNotMet, msg: "'awaitAllSettled' requires fallible promises, but '{nameOfType(p, ms: ms, t: promise)}' cannot fail: use 'awaitAll()'"), errs: errs)
+		end 'infallible'
+		let origin = p.builtins.promiseOutcomeOrigin if hasResult else p.builtins.promiseCompletionOrigin
+		var args = ast.TypeIDList.create(0)
+		if hasResult then args.push(result)
+		args.push(failure)
+		let outcome = ast.instantiateType(ms.types, reads: p.types, origin: origin, args: args)
+		return ast.arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: outcome)
+	end 'settled'
+	if failure != ast.noType 'fallible'
+		for part in ast.TypeIDList from [result, failure] 'parts'
+			if part == p.builtins.voidTy then continue 'parts'
+			if ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.droppable, t: part).missing 'linear'
+				return failWith(nodeError(c, p: p, ms: ms, node: call, code: diag.errBoundNotMet, msg: "'awaitAll' may discard '{nameOfType(p, ms: ms, t: part)}' on failure and requires it to be Droppable: use 'awaitAllSettled()' to keep every outcome"), errs: errs)
+			end 'linear'
+		end 'parts'
+		info.failure = failure
+	end 'fallible'
+	if not hasResult then return p.builtins.voidTy
+	return ast.arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: result)
+end 'collectedType'

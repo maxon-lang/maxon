@@ -483,6 +483,8 @@ export enum Intrinsic
 	intrPromiseCancel
 	intrReplyAnswer
 	intrReplyLater
+	intrArrayAwaitAll
+	intrArrayAwaitAllSettled
 	intrPromiseIsComplete
 	intrPromiseWait
 	intrPromiseRequestCancel
@@ -1593,6 +1595,8 @@ export function intrinsicJudgedAtCall(op Intrinsic) returns bool
 	if op == Intrinsic.intrServicePost then return true
 	if op == Intrinsic.intrServiceNotifyStopped then return true
 	if op == Intrinsic.intrServiceOwnerStop then return true
+	if op == Intrinsic.intrArrayAwaitAll then return true
+	if op == Intrinsic.intrArrayAwaitAllSettled then return true
 	if op == Intrinsic.intrBuiltinsAwaitAny then return true
 	if op == Intrinsic.intrFloatToBits then return true
 	if op == Intrinsic.intrUcdByteAt then return true
@@ -1817,7 +1821,7 @@ end 'systemMissesEntries'
 // entry that the runtime of some system has no implementation of, a miss for any other intrinsic.
 export function intrinsicEntryName(op Intrinsic) returns String throws Miss
 	if op == Intrinsic.intrArrayAwaitAny then return "AsyncAwaitAny"
-	if op == Intrinsic.intrArrayAwaitAnySuccess then return "AsyncAwaitAnySuccess"
+	if op == Intrinsic.intrArrayAwaitAnySuccess then return "AsyncAwaitGroup"
 	if op == Intrinsic.intrProcessId then return "OsProcessId"
 	if op == Intrinsic.intrSchedulerProcessorCount then return "OsProcessorCount"
 	if op == Intrinsic.intrSchedulerYield then return "Yield"
@@ -1838,6 +1842,8 @@ export function intrinsicEntryName(op Intrinsic) returns String throws Miss
 	if op == Intrinsic.intrPromiseCancel then return "AsyncCancel"
 	if op == Intrinsic.intrReplyAnswer then return "ReplyAnswer"
 	if op == Intrinsic.intrReplyLater then return "ReplyDefer"
+	if op == Intrinsic.intrArrayAwaitAll then return "AsyncAwaitGroup"
+	if op == Intrinsic.intrArrayAwaitAllSettled then return "AsyncAwaitGroup"
 	if op == Intrinsic.intrPromiseIsComplete then return "AsyncComplete"
 	if op == Intrinsic.intrPromiseWait then return "AsyncWaitFor"
 	if op == Intrinsic.intrPromiseRequestCancel then return "AsyncRequestCancel"
@@ -2223,7 +2229,7 @@ export function entryNamedMissingOn(name String, system TargetSystem) returns bo
 	if name == "AsyncCancel" then return system == TargetSystem.wasi
 	if name == "AsyncRequestCancel" then return system == TargetSystem.wasi
 	if name == "AsyncAwaitAny" then return system == TargetSystem.wasi
-	if name == "AsyncAwaitAnySuccess" then return system == TargetSystem.wasi
+	if name == "AsyncAwaitGroup" then return system == TargetSystem.wasi
 	if name == "AsyncCancelled" then return system == TargetSystem.wasi
 	if name == "AsyncComplete" then return system == TargetSystem.wasi
 	if name == "AsyncHandle" then return system == TargetSystem.wasi
@@ -2744,7 +2750,7 @@ export function entryNamedSymbol(name String) returns String
 	if name == "AsyncCancel" then return "rt.async.cancel"
 	if name == "AsyncRequestCancel" then return "rt.async.requestCancel"
 	if name == "AsyncAwaitAny" then return "rt.async.awaitAny"
-	if name == "AsyncAwaitAnySuccess" then return "rt.async.awaitAnySuccess"
+	if name == "AsyncAwaitGroup" then return "rt.async.awaitGroup"
 	if name == "AsyncCancelled" then return "rt.async.cancelled"
 	if name == "AsyncComplete" then return "rt.async.complete"
 	if name == "AsyncHandle" then return "rt.async.handle"
@@ -3375,6 +3381,8 @@ export function intrinsicRequires(op Intrinsic) returns Precondition
 		intrPromiseCancel or
 		intrReplyAnswer or
 		intrReplyLater or
+		intrArrayAwaitAll or
+		intrArrayAwaitAllSettled or
 		intrPromiseIsComplete or
 		intrPromiseWait or
 		intrPromiseRequestCancel or
@@ -4863,7 +4871,9 @@ export function intrinsicCountEffect(op Intrinsic) returns CountEffect
 		intrArraySwapRemove or
 		intrArrayPop or
 		intrArrayClear or
-		intrArrayTruncate gives CountEffect.countShrink
+		intrArrayTruncate or
+		intrArrayAwaitAll or
+		intrArrayAwaitAllSettled gives CountEffect.countShrink
 		intrArrayRemoveProven or
 		intrArraySwapRemoveProven or
 		intrArrayPopProven gives CountEffect.countShrinkOne
@@ -5118,6 +5128,8 @@ export function intrinsicMeasure(op Intrinsic) returns MeasureKind
 		intrPromiseCancel or
 		intrReplyAnswer or
 		intrReplyLater or
+		intrArrayAwaitAll or
+		intrArrayAwaitAllSettled or
 		intrPromiseIsComplete or
 		intrPromiseWait or
 		intrPromiseRequestCancel or
@@ -5950,6 +5962,8 @@ export function intrinsicWidth(op Intrinsic) returns Count
 		intrPromiseCancel or
 		intrReplyAnswer or
 		intrReplyLater or
+		intrArrayAwaitAll or
+		intrArrayAwaitAllSettled or
 		intrPromiseIsComplete or
 		intrPromiseWait or
 		intrPromiseRequestCancel or
@@ -7291,6 +7305,8 @@ export function intrinsicWaiting(op Intrinsic) returns Waiting
 		intrSchedulerYield or
 		intrServiceOwnerStop or
 		intrPromiseCancel or
+		intrArrayAwaitAll or
+		intrArrayAwaitAllSettled or
 		intrPromiseWait or
 		intrSleep or
 		intrBuiltinsAwaitAny or
@@ -8482,6 +8498,8 @@ function helpForBuiltin(b Builtins, entry FuncEntry, owner TypeID) returns Strin
 	if entry.intrinsic == Intrinsic.intrReplyAnswer and owner == b.replyOrigin and entry.name == "answer" then return "Consumes the deferred reply and delivers value to the waiting sender without blocking. Drops value if the sender discarded the reply."
 	if entry.intrinsic == Intrinsic.intrArrayAwaitAny and owner == b.arrayOrigin and entry.name == "awaitAny" then return "Waits for a promise to finish and returns the first completed index without consuming any promise. Skips empty slots and panics if the array holds no promise."
 	if entry.intrinsic == Intrinsic.intrArrayAwaitAnySuccess and owner == b.arrayOrigin and entry.name == "awaitAnySuccess" then return "Waits for a success and returns the lowest successful index found on the scan. Keeps every promise and throws `PromiseError.noSuccess` if the array is empty or every promise fails."
+	if entry.intrinsic == Intrinsic.intrArrayAwaitAll and owner == b.arrayOrigin and entry.name == "awaitAll" then return "Consumes every promise in input order. Returns an array of results for work that returns a value. Throws the first error in input order after all work finishes. Fallible work requires Droppable results and errors."
+	if entry.intrinsic == Intrinsic.intrArrayAwaitAllSettled and owner == b.arrayOrigin and entry.name == "awaitAllSettled" then return "Consumes every fallible promise and returns an array of PromiseOutcome values in input order, or PromiseCompletion values for work with no result."
 	if entry.intrinsic == Intrinsic.intrPromiseIsComplete and owner == b.promiseOrigin and entry.name == "isComplete" then return "Returns whether the promise has finished without waiting or consuming it."
 	if entry.intrinsic == Intrinsic.intrPromiseWait and owner == b.promiseOrigin and entry.name == "wait" then return "Returns true when the promise finishes, including failure, or false if the deadline expires first. Keeps the promise and its loans. Expiry leaves the work running."
 	if entry.intrinsic == Intrinsic.intrPromiseRequestCancel and owner == b.promiseOrigin and entry.name == "requestCancel" then return "Asks a coroutine to finish early without waiting or consuming its promise. Awaiting still gives the coroutine's result."
@@ -8682,6 +8700,13 @@ function declareBuiltinTypesPart0(mutates tt TypeSlot, reads TypeTable, mutates 
 	b.debugStreamTy = registerPrimType(tt, reads: reads, std: std, typeMap: typeMap, kind: TypeKind.record, name: "__DebugStream", paramNames: StringList.create(0))
 	b.waitDeadlineTy = registerUnionType(tt, reads: reads, std: std, typeMap: typeMap, name: "WaitDeadline", paramNames: StringList.create(0))
 	b.fileCreatedTimeTy = registerUnionType(tt, reads: reads, std: std, typeMap: typeMap, name: "FileCreatedTime", paramNames: StringList.create(0))
+	var names20 = StringList.create(0)
+	names20.push("T")
+	names20.push("E")
+	b.promiseOutcomeOrigin = registerUnionType(tt, reads: reads, std: std, typeMap: typeMap, name: "PromiseOutcome", paramNames: names20)
+	var names21 = StringList.create(0)
+	names21.push("E")
+	b.promiseCompletionOrigin = registerUnionType(tt, reads: reads, std: std, typeMap: typeMap, name: "PromiseCompletion", paramNames: names21)
 	tt.openEntry(b.schedulerCountersTy).addField("steals", ty: b.schedulerEventCountTy, isVar: false, exported: true)
 	tt.openEntry(b.schedulerCountersTy).addField("retakes", ty: b.schedulerEventCountTy, isVar: false, exported: true)
 	tt.openEntry(b.schedulerCountersTy).addField("maxActiveWorkers", ty: b.schedulerEventCountTy, isVar: false, exported: true)
@@ -8707,10 +8732,10 @@ function declareBuiltinTypesPart0(mutates tt TypeSlot, reads TypeTable, mutates 
 	tt.openEntry(b.utf16ViewTy).addField("text", ty: b.stringTy, isVar: false, exported: false)
 	tt.openEntry(b.utf16IteratorTy).addField("text", ty: b.stringTy, isVar: false, exported: false)
 	tt.openEntry(b.utf16IteratorTy).addField("position", ty: b.countTy, isVar: true, exported: false)
-	let p20 = typeParamOf(tt, reads: reads, t: b.keyRangeOrigin, index: 0)
-	tt.openEntry(b.keyRangeOrigin).addField("start", ty: p20, isVar: false, exported: false)
-	let p21 = typeParamOf(tt, reads: reads, t: b.keyRangeOrigin, index: 0)
-	tt.openEntry(b.keyRangeOrigin).addField("endExclusive", ty: p21, isVar: false, exported: false)
+	let p22 = typeParamOf(tt, reads: reads, t: b.keyRangeOrigin, index: 0)
+	tt.openEntry(b.keyRangeOrigin).addField("start", ty: p22, isVar: false, exported: false)
+	let p23 = typeParamOf(tt, reads: reads, t: b.keyRangeOrigin, index: 0)
+	tt.openEntry(b.keyRangeOrigin).addField("endExclusive", ty: p23, isVar: false, exported: false)
 	tt.openEntry(b.timestampTy).addField("seconds", ty: b.unixSecondsTy, isVar: false, exported: true)
 	tt.openEntry(b.timestampTy).addField("nanos", ty: b.nanosOfSecondTy, isVar: false, exported: true)
 	tt.openEntry(b.fileInfoTy).addField("size", ty: b.fileSizeTy, isVar: false, exported: true)
@@ -8720,251 +8745,264 @@ function declareBuiltinTypesPart0(mutates tt TypeSlot, reads TypeTable, mutates 
 	tt.openEntry(b.fileInfoTy).addField("isDirectory", ty: b.boolTy, isVar: false, exported: true)
 	tt.openEntry(b.fileInfoTy).addField("isReadOnly", ty: b.boolTy, isVar: false, exported: true)
 	addUnionCase(tt, reads: reads, owner: b.waitDeadlineTy, name: "none", payload: CaseFieldList.create(0))
-	var payload22 = CaseFieldList.create(0)
-	payload22.push(CaseFieldInfo.make("timeoutMs", ty: b.waitDeadlineMsTy))
-	addUnionCase(tt, reads: reads, owner: b.waitDeadlineTy, name: "within", payload: payload22)
-	var payload23 = CaseFieldList.create(0)
-	payload23.push(CaseFieldInfo.make("value", ty: b.timestampTy))
-	addUnionCase(tt, reads: reads, owner: b.fileCreatedTimeTy, name: "time", payload: payload23)
+	var payload24 = CaseFieldList.create(0)
+	payload24.push(CaseFieldInfo.make("timeoutMs", ty: b.waitDeadlineMsTy))
+	addUnionCase(tt, reads: reads, owner: b.waitDeadlineTy, name: "within", payload: payload24)
+	var payload25 = CaseFieldList.create(0)
+	payload25.push(CaseFieldInfo.make("value", ty: b.timestampTy))
+	addUnionCase(tt, reads: reads, owner: b.fileCreatedTimeTy, name: "time", payload: payload25)
 	addUnionCase(tt, reads: reads, owner: b.fileCreatedTimeTy, name: "notReported", payload: CaseFieldList.create(0))
-	var names24 = StringList.create(0)
-	names24.push("noSuccess")
-	b.promiseErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "PromiseError", cases: names24)
-	var names25 = StringList.create(0)
-	names25.push("overflow")
-	names25.push("divisionByZero")
-	names25.push("negativeShift")
-	b.arithmeticErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "ArithmeticError", cases: names25)
-	var names26 = StringList.create(0)
-	names26.push("indexOutOfBounds")
-	names26.push("emptySlot")
-	b.arrayErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "ArrayError", cases: names26)
-	var names27 = StringList.create(0)
-	names27.push("indexOutOfBounds")
-	names27.push("emptySlot")
-	names27.push("sliceOutOfBounds")
-	names27.push("invalidLength")
-	names27.push("invalidCapacity")
-	names27.push("shiftOutOfBounds")
-	names27.push("invalidByteRange")
-	names27.push("invalidAllocation")
-	b.managedMemoryErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "__ManagedMemoryError", cases: names27)
+	let p26 = typeParamOf(tt, reads: reads, t: b.promiseOutcomeOrigin, index: 0)
+	var payload27 = CaseFieldList.create(0)
+	payload27.push(CaseFieldInfo.make("value", ty: p26))
+	addUnionCase(tt, reads: reads, owner: b.promiseOutcomeOrigin, name: "success", payload: payload27)
+	let p28 = typeParamOf(tt, reads: reads, t: b.promiseOutcomeOrigin, index: 1)
+	var payload29 = CaseFieldList.create(0)
+	payload29.push(CaseFieldInfo.make("error", ty: p28))
+	addUnionCase(tt, reads: reads, owner: b.promiseOutcomeOrigin, name: "failure", payload: payload29)
+	addUnionCase(tt, reads: reads, owner: b.promiseCompletionOrigin, name: "success", payload: CaseFieldList.create(0))
+	let p30 = typeParamOf(tt, reads: reads, t: b.promiseCompletionOrigin, index: 0)
+	var payload31 = CaseFieldList.create(0)
+	payload31.push(CaseFieldInfo.make("error", ty: p30))
+	addUnionCase(tt, reads: reads, owner: b.promiseCompletionOrigin, name: "failure", payload: payload31)
+	var names32 = StringList.create(0)
+	names32.push("noSuccess")
+	b.promiseErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "PromiseError", cases: names32)
 end 'declareBuiltinTypesPart0'
 
 // declareBuiltinTypesPart1 is part 1 of the rows of declareBuiltinTypes (partLines).
 function declareBuiltinTypesPart1(mutates tt TypeSlot, reads TypeTable, mutates std ParsedModule, mutates b Builtins, mutates typeMap TypeIDMap)
-	var names28 = StringList.create(0)
-	names28.push("invalidCharacter")
-	names28.push("notFileURL")
-	names28.push("malformedURL")
-	names28.push("noParent")
-	b.filePathErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "FilePathError", cases: names28)
-	var names29 = StringList.create(0)
-	names29.push("failed")
-	names29.push("notFound")
-	names29.push("accessDenied")
-	names29.push("alreadyExists")
-	names29.push("busy")
-	names29.push("partialFileLeft")
-	b.fileWriteErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "FileWriteError", cases: names29)
-	var names30 = StringList.create(0)
-	names30.push("notFound")
-	names30.push("accessDenied")
-	names30.push("openFailed")
-	names30.push("readFailed")
-	names30.push("writeFailed")
-	names30.push("sizeFailed")
-	names30.push("deleteFailed")
-	names30.push("statFailed")
-	names30.push("invalidStatBuffer")
-	names30.push("invalidStatIndex")
-	names30.push("closed")
-	names30.push("alreadyExists")
-	names30.push("busy")
-	b.managedFileErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "__ManagedFileError", cases: names30)
-	var names31 = StringList.create(0)
-	names31.push("bufferOutOfBounds")
-	names31.push("resolveFailed")
-	names31.push("connectFailed")
-	names31.push("sendFailed")
-	names31.push("recvFailed")
-	names31.push("connectionClosed")
-	names31.push("closed")
-	names31.push("timedOut")
-	b.managedSocketErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "__ManagedSocketError", cases: names31)
-	var names32 = StringList.create(0)
-	names32.push("resolveFailed")
-	names32.push("bindFailed")
-	names32.push("acceptFailed")
-	names32.push("addressFailed")
-	names32.push("closed")
-	names32.push("acceptRetriable")
-	b.managedListenerErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "__ManagedListenerError", cases: names32)
 	var names33 = StringList.create(0)
-	names33.push("notFound")
-	names33.push("accessDenied")
-	names33.push("openSearchFailed")
-	names33.push("nextFailed")
-	names33.push("iteratorInvalid")
-	names33.push("createFailed")
-	names33.push("currentPathFailed")
-	names33.push("closed")
-	names33.push("deleteFailed")
-	names33.push("deleteNotEmpty")
-	names33.push("resolveFailed")
-	b.managedDirectoryErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "__ManagedDirectoryError", cases: names33)
+	names33.push("overflow")
+	names33.push("divisionByZero")
+	names33.push("negativeShift")
+	b.arithmeticErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "ArithmeticError", cases: names33)
 	var names34 = StringList.create(0)
-	names34.push("notFound")
-	names34.push("accessDenied")
-	names34.push("alreadyExists")
-	names34.push("notEmpty")
-	names34.push("busy")
-	names34.push("otherKind")
-	names34.push("unsupported")
-	names34.push("notPermitted")
-	names34.push("invalidName")
-	names34.push("failed")
-	b.heldDirectoryErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "__HeldDirectoryError", cases: names34)
+	names34.push("indexOutOfBounds")
+	names34.push("emptySlot")
+	b.arrayErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "ArrayError", cases: names34)
 	var names35 = StringList.create(0)
-	names35.push("normal")
-	names35.push("executable")
-	b.filePermissionTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "FilePermission", cases: names35)
+	names35.push("indexOutOfBounds")
+	names35.push("emptySlot")
+	names35.push("sliceOutOfBounds")
+	names35.push("invalidLength")
+	names35.push("invalidCapacity")
+	names35.push("shiftOutOfBounds")
+	names35.push("invalidByteRange")
+	names35.push("invalidAllocation")
+	b.managedMemoryErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "__ManagedMemoryError", cases: names35)
 	var names36 = StringList.create(0)
-	names36.push("serviceStopped")
-	names36.push("cancelled")
-	b.sendErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "SendError", cases: names36)
+	names36.push("invalidCharacter")
+	names36.push("notFileURL")
+	names36.push("malformedURL")
+	names36.push("noParent")
+	b.filePathErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "FilePathError", cases: names36)
 	var names37 = StringList.create(0)
-	names37.push("serviceStopped")
-	names37.push("cancelled")
+	names37.push("failed")
+	names37.push("notFound")
+	names37.push("accessDenied")
+	names37.push("alreadyExists")
 	names37.push("busy")
-	b.sendBusyErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "SendBusyError", cases: names37)
+	names37.push("partialFileLeft")
+	b.fileWriteErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "FileWriteError", cases: names37)
 	var names38 = StringList.create(0)
-	names38.push("failed")
 	names38.push("notFound")
 	names38.push("accessDenied")
-	names38.push("busy")
+	names38.push("openFailed")
+	names38.push("readFailed")
+	names38.push("writeFailed")
+	names38.push("sizeFailed")
+	names38.push("deleteFailed")
+	names38.push("statFailed")
+	names38.push("invalidStatBuffer")
+	names38.push("invalidStatIndex")
+	names38.push("closed")
 	names38.push("alreadyExists")
-	b.fileRenameErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "FileRenameError", cases: names38)
+	names38.push("busy")
+	b.managedFileErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "__ManagedFileError", cases: names38)
 	var names39 = StringList.create(0)
-	names39.push("notFound")
-	names39.push("accessDenied")
-	names39.push("busy")
-	names39.push("failed")
-	b.fileAccessErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "FileAccessError", cases: names39)
+	names39.push("bufferOutOfBounds")
+	names39.push("resolveFailed")
+	names39.push("connectFailed")
+	names39.push("sendFailed")
+	names39.push("recvFailed")
+	names39.push("connectionClosed")
+	names39.push("closed")
+	names39.push("timedOut")
+	b.managedSocketErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "__ManagedSocketError", cases: names39)
 	var names40 = StringList.create(0)
-	names40.push("notFound")
-	names40.push("accessDenied")
-	names40.push("busy")
-	names40.push("isLink")
-	names40.push("isDirectory")
-	names40.push("failed")
-	b.fileDeleteErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "FileDeleteError", cases: names40)
+	names40.push("resolveFailed")
+	names40.push("bindFailed")
+	names40.push("acceptFailed")
+	names40.push("addressFailed")
+	names40.push("closed")
+	names40.push("acceptRetriable")
+	b.managedListenerErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "__ManagedListenerError", cases: names40)
 	var names41 = StringList.create(0)
 	names41.push("notFound")
 	names41.push("accessDenied")
-	names41.push("alreadyExists")
-	names41.push("isDirectory")
-	names41.push("otherVolume")
-	names41.push("unsupported")
-	names41.push("notPermitted")
-	names41.push("failed")
-	b.fileHardLinkErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "FileHardLinkError", cases: names41)
+	names41.push("openSearchFailed")
+	names41.push("nextFailed")
+	names41.push("iteratorInvalid")
+	names41.push("createFailed")
+	names41.push("currentPathFailed")
+	names41.push("closed")
+	names41.push("deleteFailed")
+	names41.push("deleteNotEmpty")
+	names41.push("resolveFailed")
+	b.managedDirectoryErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "__ManagedDirectoryError", cases: names41)
 	var names42 = StringList.create(0)
 	names42.push("notFound")
 	names42.push("accessDenied")
-	names42.push("notALink")
+	names42.push("alreadyExists")
+	names42.push("notEmpty")
 	names42.push("busy")
+	names42.push("otherKind")
+	names42.push("unsupported")
+	names42.push("notPermitted")
+	names42.push("invalidName")
 	names42.push("failed")
-	b.linkErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "LinkError", cases: names42)
+	b.heldDirectoryErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "__HeldDirectoryError", cases: names42)
 	var names43 = StringList.create(0)
-	names43.push("notFound")
-	names43.push("accessDenied")
-	names43.push("listFailed")
-	b.directoryListErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "DirectoryListError", cases: names43)
+	names43.push("normal")
+	names43.push("executable")
+	b.filePermissionTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "FilePermission", cases: names43)
 	var names44 = StringList.create(0)
-	names44.push("notFound")
-	names44.push("notEmpty")
-	names44.push("deleteFailed")
-	names44.push("busy")
-	names44.push("isLink")
-	names44.push("notADirectory")
-	b.directoryDeleteErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "DirectoryDeleteError", cases: names44)
+	names44.push("serviceStopped")
+	names44.push("cancelled")
+	b.sendErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "SendError", cases: names44)
 	var names45 = StringList.create(0)
-	names45.push("pathUnavailable")
-	names45.push("variableUnset")
-	names45.push("environmentUnreadable")
-	b.processIntrospectionErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "ProcessIntrospectionError", cases: names45)
+	names45.push("serviceStopped")
+	names45.push("cancelled")
+	names45.push("busy")
+	b.sendBusyErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "SendBusyError", cases: names45)
 	var names46 = StringList.create(0)
-	names46.push("executableNotFound")
-	names46.push("spawnFailed")
+	names46.push("failed")
+	names46.push("notFound")
+	names46.push("accessDenied")
 	names46.push("busy")
-	names46.push("ioFailed")
-	names46.push("timeout")
-	names46.push("treeNotEnded")
-	names46.push("detachRefused")
-	names46.push("inputTooLarge")
-	names46.push("statusLost")
-	names46.push("outputHeld")
-	names46.push("foundRelativeToWorkingDirectory")
-	b.subprocessErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "SubprocessError", cases: names46)
+	names46.push("alreadyExists")
+	b.fileRenameErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "FileRenameError", cases: names46)
 	var names47 = StringList.create(0)
-	names47.push("spawnFailed")
-	names47.push("statusLost")
-	names47.push("treeNotEnded")
-	b.runProcessErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "RunProcessError", cases: names47)
+	names47.push("notFound")
+	names47.push("accessDenied")
+	names47.push("busy")
+	names47.push("failed")
+	b.fileAccessErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "FileAccessError", cases: names47)
+	var names48 = StringList.create(0)
+	names48.push("notFound")
+	names48.push("accessDenied")
+	names48.push("busy")
+	names48.push("isLink")
+	names48.push("isDirectory")
+	names48.push("failed")
+	b.fileDeleteErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "FileDeleteError", cases: names48)
+	var names49 = StringList.create(0)
+	names49.push("notFound")
+	names49.push("accessDenied")
+	names49.push("alreadyExists")
+	names49.push("isDirectory")
+	names49.push("otherVolume")
+	names49.push("unsupported")
+	names49.push("notPermitted")
+	names49.push("failed")
+	b.fileHardLinkErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "FileHardLinkError", cases: names49)
+	var names50 = StringList.create(0)
+	names50.push("notFound")
+	names50.push("accessDenied")
+	names50.push("notALink")
+	names50.push("busy")
+	names50.push("failed")
+	b.linkErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "LinkError", cases: names50)
+	var names51 = StringList.create(0)
+	names51.push("notFound")
+	names51.push("accessDenied")
+	names51.push("listFailed")
+	b.directoryListErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "DirectoryListError", cases: names51)
+	var names52 = StringList.create(0)
+	names52.push("notFound")
+	names52.push("notEmpty")
+	names52.push("deleteFailed")
+	names52.push("busy")
+	names52.push("isLink")
+	names52.push("notADirectory")
+	b.directoryDeleteErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "DirectoryDeleteError", cases: names52)
+	var names53 = StringList.create(0)
+	names53.push("pathUnavailable")
+	names53.push("variableUnset")
+	names53.push("environmentUnreadable")
+	b.processIntrospectionErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "ProcessIntrospectionError", cases: names53)
 end 'declareBuiltinTypesPart1'
 
 // declareBuiltinTypesPart2 is part 2 of the rows of declareBuiltinTypes (partLines).
 function declareBuiltinTypesPart2(mutates tt TypeSlot, reads TypeTable, mutates std ParsedModule, mutates b Builtins, mutates typeMap TypeIDMap)
-	var names48 = StringList.create(0)
-	names48.push("open")
-	names48.push("atEof")
-	names48.push("readFailed")
-	names48.push("noSuchChild")
-	names48.push("held")
-	b.subprocessStreamStateTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "__SubprocessStreamState", cases: names48)
-	var names49 = StringList.create(0)
-	names49.push("unreadable")
-	names49.push("unwritable")
-	names49.push("outOfBounds")
-	b.debuggeeErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "DebuggeeError", cases: names49)
-	var names50 = StringList.create(0)
-	names50.push("handled")
-	names50.push("unhandled")
-	b.debugDispositionTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "DebugDisposition", cases: names50)
-	var names51 = StringList.create(0)
-	names51.push("notAscii")
-	b.characterErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "CharacterError", cases: names51)
-	var names52 = StringList.create(0)
-	names52.push("notFound")
-	names52.push("invalidIndex")
-	b.stringErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "StringError", cases: names52)
-	var names53 = StringList.create(0)
-	names53.push("exhausted")
-	names53.push("atStart")
-	b.iterationErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "IterationError", cases: names53)
 	var names54 = StringList.create(0)
-	names54.push("otherType")
-	b.castErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "CastError", cases: names54)
+	names54.push("executableNotFound")
+	names54.push("spawnFailed")
+	names54.push("busy")
+	names54.push("ioFailed")
+	names54.push("timeout")
+	names54.push("treeNotEnded")
+	names54.push("detachRefused")
+	names54.push("inputTooLarge")
+	names54.push("statusLost")
+	names54.push("outputHeld")
+	names54.push("foundRelativeToWorkingDirectory")
+	b.subprocessErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "SubprocessError", cases: names54)
 	var names55 = StringList.create(0)
-	names55.push("noSuchRawValue")
-	names55.push("noSuchCaseName")
-	b.enumLookupErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "__EnumLookupError", cases: names55)
+	names55.push("spawnFailed")
+	names55.push("statusLost")
+	names55.push("treeNotEnded")
+	b.runProcessErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "RunProcessError", cases: names55)
+	var names56 = StringList.create(0)
+	names56.push("open")
+	names56.push("atEof")
+	names56.push("readFailed")
+	names56.push("noSuchChild")
+	names56.push("held")
+	b.subprocessStreamStateTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "__SubprocessStreamState", cases: names56)
+	var names57 = StringList.create(0)
+	names57.push("unreadable")
+	names57.push("unwritable")
+	names57.push("outOfBounds")
+	b.debuggeeErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "DebuggeeError", cases: names57)
+	var names58 = StringList.create(0)
+	names58.push("handled")
+	names58.push("unhandled")
+	b.debugDispositionTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "DebugDisposition", cases: names58)
+	var names59 = StringList.create(0)
+	names59.push("notAscii")
+	b.characterErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "CharacterError", cases: names59)
+	var names60 = StringList.create(0)
+	names60.push("notFound")
+	names60.push("invalidIndex")
+	b.stringErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "StringError", cases: names60)
+	var names61 = StringList.create(0)
+	names61.push("exhausted")
+	names61.push("atStart")
+	b.iterationErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "IterationError", cases: names61)
+	var names62 = StringList.create(0)
+	names62.push("otherType")
+	b.castErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "CastError", cases: names62)
+	var names63 = StringList.create(0)
+	names63.push("noSuchRawValue")
+	names63.push("noSuchCaseName")
+	b.enumLookupErrorTy = registerEnumType(tt, reads: reads, std: std, typeMap: typeMap, name: "__EnumLookupError", cases: names63)
 	b.copyableTy = registerInterfaceType(tt, reads: reads, std: std, typeMap: typeMap, name: "Copyable")
 	b.droppableTy = registerInterfaceType(tt, reads: reads, std: std, typeMap: typeMap, name: "Droppable")
 	b.awaitableTy = registerInterfaceType(tt, reads: reads, std: std, typeMap: typeMap, name: "Awaitable")
 	b.fallibleAwaitableTy = registerInterfaceType(tt, reads: reads, std: std, typeMap: typeMap, name: "FallibleAwaitable")
 	b.errorTy = registerInterfaceType(tt, reads: reads, std: std, typeMap: typeMap, name: "Error")
 	b.initableFromStringLiteralTy = registerInterfaceType(tt, reads: reads, std: std, typeMap: typeMap, name: "InitableFromStringLiteral")
-	let ty56 = instantiateType(tt, reads: reads, origin: b.arrayOrigin, args: TypeIDList from [b.byteTy])
-	b.byteArrayBrand = registerStdInstanceAlias(std, typeMap: typeMap, name: "ByteArray", ty: ty56)
-	let ty57 = instantiateType(tt, reads: reads, origin: b.arrayOrigin, args: TypeIDList from [b.byteTy])
-	let ty58 = instantiateType(tt, reads: reads, origin: b.arrayOrigin, args: TypeIDList from [ty57])
-	_ = registerStdInstanceAlias(std, typeMap: typeMap, name: "ByteArrays", ty: ty58)
-	let ty59 = instantiateType(tt, reads: reads, origin: b.arrayOrigin, args: TypeIDList from [b.stringTy])
-	b.stringArrayBrand = registerStdInstanceAlias(std, typeMap: typeMap, name: "StringArray", ty: ty59)
-	let ty60 = instantiateType(tt, reads: reads, origin: b.arrayOrigin, args: TypeIDList from [b.fullRangeIntTy])
-	_ = registerStdInstanceAlias(std, typeMap: typeMap, name: "FullRangeIntArray", ty: ty60)
+	let ty64 = instantiateType(tt, reads: reads, origin: b.arrayOrigin, args: TypeIDList from [b.byteTy])
+	b.byteArrayBrand = registerStdInstanceAlias(std, typeMap: typeMap, name: "ByteArray", ty: ty64)
+	let ty65 = instantiateType(tt, reads: reads, origin: b.arrayOrigin, args: TypeIDList from [b.byteTy])
+	let ty66 = instantiateType(tt, reads: reads, origin: b.arrayOrigin, args: TypeIDList from [ty65])
+	_ = registerStdInstanceAlias(std, typeMap: typeMap, name: "ByteArrays", ty: ty66)
+	let ty67 = instantiateType(tt, reads: reads, origin: b.arrayOrigin, args: TypeIDList from [b.stringTy])
+	b.stringArrayBrand = registerStdInstanceAlias(std, typeMap: typeMap, name: "StringArray", ty: ty67)
+	let ty68 = instantiateType(tt, reads: reads, origin: b.arrayOrigin, args: TypeIDList from [b.fullRangeIntTy])
+	_ = registerStdInstanceAlias(std, typeMap: typeMap, name: "FullRangeIntArray", ty: ty68)
 	_ = registerStdInstanceAlias(std, typeMap: typeMap, name: "OrderedWord", ty: b.word64Ty)
 end 'declareBuiltinTypesPart2'
 
@@ -9237,6 +9275,8 @@ function declareArrayMethodsPart1(mutates tt TypeSlot, reads TypeTable, mutates 
 	ft.openEntry(f118).mark(FuncMark.errorType(b.promiseErrorTy))
 	let p119 = typeParamOf(tt, reads: reads, t: b.arrayOrigin, index: 0)
 	ft.openEntry(f118).mark(FuncMark.bound(ParamBound.make(p119, ifaceTy: b.fallibleAwaitableTy)))
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.arrayOrigin, op: Intrinsic.intrArrayAwaitAll, name: "awaitAll", isStatic: false, selfConv: Convention.convMutates, ret: b.voidTy, params: ParamSpecList.create(0), listed: true)
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.arrayOrigin, op: Intrinsic.intrArrayAwaitAllSettled, name: "awaitAllSettled", isStatic: false, selfConv: Convention.convMutates, ret: b.voidTy, params: ParamSpecList.create(0), listed: true)
 end 'declareArrayMethodsPart1'
 
 function declareArrayViewMethods(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)

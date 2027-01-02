@@ -64,6 +64,7 @@ function validateLibrary(mutates c Checker, p ast.Project, mutates ms ast.Module
 			services then requireLibraryServices(c, p: p, ms: ms, errs: errs)
 			core then requireLibraryKeys(c, p: p, ms: ms, errs: errs)
 			testing then requireTestFailure(c, p: p, ms: ms, errs: errs)
+			slots then requireSlotsDrain(c, p: p, ms: ms, errs: errs)
 			map or
 			set or
 			list or
@@ -73,6 +74,31 @@ function validateLibrary(mutates c Checker, p ast.Project, mutates ms ast.Module
 		return
 	end 'modules'
 end 'validateLibrary'
+
+let slotsDrain = "drain"
+
+function validLibraryType(p ast.Project, ms ast.ModuleState, row ast.LibraryDecl) returns ast.TypeID throws ast.Miss
+	let tid = try ast.libraryType(p, ms: ms, row: row)
+	if ast.typeEntry(ms.types, reads: p.types, t: tid).hasRefusal() then throw ast.Miss.notFound
+	return tid
+end 'validLibraryType'
+
+function requireSlotsDrain(c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
+	let row = ast.LibraryDecl.slots
+	let tid = try validLibraryType(p, ms: ms, row: row) otherwise return
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: tid)
+	let element = entry.typeParamAt(0)
+	let method = try entry.findMethod(slotsDrain) otherwise 'missing'
+		let off = libraryOffset(c, p: p, ms: ms, ref: entry.decl)
+		libraryFail(c, p: p, off: off, code: diag.errUnknownFunction, msg: "the compiler requires '{row.written()}.{slotsDrain}' to collect promises", errs: errs)
+		return
+	end 'missing'
+	let ret = ast.arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: element)
+	let fn = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)
+	if fn.refused then return
+	if ast.visibilityOf(fn.visibility) == ast.Visibility.everyone and fn.hasReceiver and fn.selfConv == ast.Convention.convMutates and fn.params.isEmpty() and fn.generics.count() == row.arity() and returnsOwned(fn, ret: ret) then return
+	libraryMismatch(c, p: p, ms: ms, ref: ast.typeEntry(ms.types, reads: p.types, t: tid).decl, msg: "the compiler requires '{row.written()}' to declare 'public function {slotsDrain}(mutates self) returns Array with T' to collect promises", errs: errs)
+end 'requireSlotsDrain'
 
 function requireTestFailure(c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
 	let row = ast.LibraryDecl.testFailure
@@ -96,9 +122,8 @@ function requireLibraryKeys(c Checker, p ast.Project, ms ast.ModuleState, mutate
 end 'requireLibraryKeys'
 
 function requireKeySignature(c Checker, p ast.Project, ms ast.ModuleState, row ast.LibraryDecl, member String, ret ast.TypeID, mutates errs diag.ErrorList)
-	let tid = try ast.libraryType(p, ms: ms, row: row) otherwise return
+	let tid = try validLibraryType(p, ms: ms, row: row) otherwise return
 	let entry = ast.typeEntry(ms.types, reads: p.types, t: tid)
-	if entry.hasRefusal() then return
 	let off = libraryOffset(c, p: p, ms: ms, ref: entry.decl)
 	if let place = try entry.findSig(member) 'signature'
 		let fn = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: entry.sigAt(place).func)
@@ -129,8 +154,7 @@ function requireConstructors(c Checker, p ast.Project, mutates ms ast.ModuleStat
 end 'requireConstructors'
 
 function requireConstructor(c Checker, p ast.Project, mutates ms ast.ModuleState, row ast.LibraryDecl, mutates errs diag.ErrorList)
-	let tid = try ast.libraryType(p, ms: ms, row: row) otherwise return
-	if ast.typeEntry(ms.types, reads: p.types, t: tid).hasRefusal() then return
+	let tid = try validLibraryType(p, ms: ms, row: row) otherwise return
 	let member = LanguageMember.rangeCreate if row.module() == ast.LibraryModule.range else LanguageMember.literalInit
 	let off = libraryOffset(c, p: p, ms: ms, ref: ast.typeEntry(ms.types, reads: p.types, t: tid).decl)
 	if let f = try ast.typeEntry(ms.types, reads: p.types, t: tid).findMethod(member.written()) 'constructor'

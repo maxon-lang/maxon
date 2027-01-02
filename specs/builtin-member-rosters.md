@@ -210,7 +210,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/builtin-member-rosters/error.an-array-roster-names-what-the-library-gives-it.maxon:8:4: Unsupported: `Array` member 'frobnicate' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAny/awaitAnySuccess/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
+error E2015: specs/builtin-member-rosters/error.an-array-roster-names-what-the-library-gives-it.maxon:8:4: Unsupported: `Array` member 'frobnicate' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAll/awaitAllSettled/awaitAny/awaitAnySuccess/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: error.an-array-roster-names-managed-to-the-library-tiers -->
@@ -228,7 +228,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/builtin-member-rosters/error.an-array-roster-names-managed-to-the-library-tiers.maxon:8:4: Unsupported: `Array` member 'frobnicate' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAny/awaitAnySuccess/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/managed/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
+error E2015: specs/builtin-member-rosters/error.an-array-roster-names-managed-to-the-library-tiers.maxon:8:4: Unsupported: `Array` member 'frobnicate' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAll/awaitAllSettled/awaitAny/awaitAnySuccess/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/managed/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: error.a-roster-names-the-librarys-array-with-its-module-beside-the-programs-own -->
@@ -251,7 +251,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/builtin-member-rosters/error.a-roster-names-the-librarys-array-with-its-module-beside-the-programs-own.maxon:12:5: Unsupported: `stdlib.Array` member 'frobnicate' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAny/awaitAnySuccess/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
+error E2015: specs/builtin-member-rosters/error.a-roster-names-the-librarys-array-with-its-module-beside-the-programs-own.maxon:12:5: Unsupported: `stdlib.Array` member 'frobnicate' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAll/awaitAllSettled/awaitAny/awaitAnySuccess/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: error.a-buffer-member-roster-leaves-out-the-members-its-rows-refuse -->

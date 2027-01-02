@@ -82,7 +82,8 @@ or passed to a `let` parameter of the view's type. To keep its elements beyond t
 ### Writing
 
 The [Array mutation methods](/docs/stdlib/builtins/#array) include `set`, `push`, `append`, `pop`, `insert`,
-`remove`, `swapRemove`, `dropEmpty` and `clear`. For an array of promises, each of `awaitAny` and `awaitAnySuccess` requires a `var`
+`remove`, `swapRemove`, `dropEmpty` and `clear`. For an array of promises, each of
+`awaitAny`, `awaitAnySuccess`, `awaitAll` and `awaitAllSettled` requires a `var`
 array or a `mutates` parameter or receiver because each promise can have only one waiter.
 
 | Member | Description |
@@ -122,6 +123,20 @@ array is E3106. Use `growFilled` for a `Copyable` element and `truncate` for a `
 | Member | Returns | Throws | Description |
 |---|---|---|---|
 | `awaitAnySuccess(mutates self)` | `ElementIndex` | [`PromiseError`](#promiseerror) | On an array of promises that can fail, waits for a success and gives the lowest successful index seen on the scan. All outcomes stay in the array. The element type must meet `FallibleAwaitable`. |
+
+### Collecting every promise
+
+For work returning `T` and throwing `E`, the [collectors](/docs/language/async/#collecting-every-promise)
+take every promise, leaving the array empty. Cancellation asks all pending jobs to stop and the wait continues
+until each has finished.
+
+| Member | Returns | Throws | Description |
+|---|---|---|---|
+| `awaitAll(mutates self)` | `Array with T` or nothing for void | `E` for fallible work only | Gives results in input order, or throws the lowest indexed failure after every job finishes. Fallible work requires droppable results and errors. |
+| `awaitAllSettled(mutates self)` | `Array with PromiseOutcome with (T, E)` or `Array with PromiseCompletion with E` for void | — | Gives every outcome in input order. Requires work that can throw. |
+
+`PromiseOutcome with (T, E)` holds `success(value T)` or `failure(error E)`.
+`PromiseCompletion with E` holds `success` or `failure(error E)`.
 
 ### PromiseError
 
@@ -446,6 +461,8 @@ true 3
 | `get(at ElementIndex)` | `borrowed T` | `SlotError` | Lends the value at `at`, which stays in its slot; `empty` where the slot holds none, `outOfRange` past the last slot. |
 | `awaitAny(mutates self)` | `ElementIndex` | — | Waits for a promise to finish and gives its slot's index. As with `Array.awaitAny`, only one coroutine can wait on the collection at a time. Each promise remains in its slot, including the winner. Empty slots are skipped. The call panics if all slots are empty. `T` is `Awaitable`. |
 | `awaitAnySuccess(mutates self)` | `ElementIndex` | [`PromiseError`](#promiseerror) | Waits for a success and gives the lowest successful slot index seen on the scan. Skips empty slots and failures, leaving each outcome in place. Throws `noSuccess` if every slot is empty or every held promise failed. `T` is `FallibleAwaitable`. |
+| `awaitAll(mutates self)` | Array of results or nothing for void | Work's error if fallible | As for [Array](#collecting-every-promise), taking occupied slots in increasing index order. Skips empty slots and leaves every slot empty without changing the size. |
+| `awaitAllSettled(mutates self)` | Array of `PromiseOutcome` or `PromiseCompletion` | — | As for [Array](#collecting-every-promise), returning one outcome per occupied slot in increasing index order. Skips empty slots and leaves every slot empty without changing the size. |
 | `dropEmpty(consumes self)` | — | — | Ends the slots, none of which may hold a value, so slots of values that cannot be dropped end; slots that hold one panic. |
 | `drain(mutates self)` | `Array with T` | — | Moves every value out, in the order of their slots, and leaves every slot empty. |
 

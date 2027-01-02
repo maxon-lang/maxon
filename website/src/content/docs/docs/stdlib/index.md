@@ -217,6 +217,7 @@ A program reaches the same facilities through the library:
 | Whether a promise has finished; the first of several | `p.isComplete()`, `promises.awaitAny()` |
 | Waiting for one promise while keeping its outcome | [`p.wait(deadline)`](/docs/language/async/#waiting-for-one-promise) |
 | Waiting for a successful promise | [`promises.awaitAnySuccess()`](/docs/language/async/#waiting-for-a-success) |
+| Collecting every promise | [`promises.awaitAll()` and `promises.awaitAllSettled()`](/docs/language/async/#collecting-every-promise) |
 | Asking a coroutine to end early, its promise still awaited | [`p.requestCancel()`](/docs/language/async/#cancellation-and-dropped-promises) |
 | Driving another process | [Debuggee](/docs/stdlib/io/#debuggee) |
 | Where the program's own CPU time goes | [CpuProfile](/docs/stdlib/io/#cpuprofile) |

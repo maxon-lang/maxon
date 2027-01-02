@@ -179,9 +179,9 @@ end 'waitForStrand'
 
 	let promiseNoSuccess = 0 as Count
 
-	// Go's selectgo (select.go) consumes its winning case. Promises keep their outcomes, so the wake
-	// only prompts a scan in slot order, including when a failure won it.
-	function asyncAwaitAnySuccess(array Count, errorAddress __Address) returns Count
+	// Go's selectgo (select.go) consumes its winning case. Promises keep their outcomes, so a
+	// success wake prompts a scan in slot order. A collector takes the outcomes itself after the last finish.
+	function asyncAwaitGroup(array Count, all bool, errorAddress __Address) returns Count
 		let g = greenCurrent()
 		var cascaded = false
 		while true 'wait'
@@ -189,25 +189,35 @@ end 'waitForStrand'
 			for i in 0 upto awaitedCount(__Raw.addressFromBits(array)) 'scan'
 				let p = awaitedAt(__Raw.addressFromBits(array), promise: __Raw.nullAddress(), index: i)
 				if p == __Raw.nullAddress() then continue 'scan'
-				if not asyncComplete(__Raw.addressBits(p)) 'unfinished'
+				if __Raw.loadAcquireAt(p, offset: greenWaiterOffset) != greenFinished 'unfinished'
 					pending = true
-				end 'unfinished' else if asyncError(__Raw.addressBits(p)) == 0 'success'
+					if all then break 'scan'
+				end 'unfinished' else if not all and asyncError(__Raw.addressBits(p)) == 0 'success'
 					succeed(errorAddress)
 					return i
 				end 'success'
 			end 'scan'
 			if not pending 'exhausted'
-				failWith(errorAddress, errorCase: promiseNoSuccess)
+				if all 'complete'
+					succeed(errorAddress)
+				end 'complete' else 'failed'
+					failWith(errorAddress, errorCase: promiseNoSuccess)
+				end 'failed'
 				return 0
 			end 'exhausted'
 			if not cascaded and isCancelled(g) 'cascade'
 				cancelAwaited(array, promise: noGreen)
 				cascaded = true
 			end 'cascade'
-			let selector = selectRegistered(__Raw.addressBits(g), array: array, promise: noGreen, cancellable: not cascaded, reason: awaitsAnyWaitReason, deadline: eventNoDeadline, successOnly: true)
+			let selector = selectRegistered(__Raw.addressBits(g), array: array, promise: noGreen, cancellable: not cascaded, reason: awaitsAllWaitReason if all else awaitsAnyWaitReason, deadline: eventNoDeadline, counted: true, all: all)
+			let complete = all and __Raw.loadAcquireAt(selector, offset: selectorRemainingOffset) == groupAll
 			releaseSelector(selector)
+			if complete 'collected'
+				succeed(errorAddress)
+				return 0
+			end 'collected'
 		end 'wait'
-	end 'asyncAwaitAnySuccess'
+	end 'asyncAwaitGroup'
 
 	// holdsPromise is whether any slot of an array an awaitAny waits on holds a promise, as completedIn and selectPromises read it.
 	function holdsPromise(array Count) returns bool
@@ -240,8 +250,7 @@ end 'waitForStrand'
 		end 'wait'
 	end 'awaitPromises'
 
-	// cancelAwaited asks each coroutine among the promises an await or an awaitAny waits on to end early (asyncRequestCancel): the
-	// await that waits still takes what each gives.
+	// The waiter still owns each outcome, so cancellation must let even an unstarted coroutine run.
 	function cancelAwaited(array Count, promise Count)
 		for i in 0 upto awaitedCount(__Raw.addressFromBits(array)) 'each'
 			let p = awaitedAt(__Raw.addressFromBits(array), promise: __Raw.addressFromBits(promise), index: i)
@@ -329,8 +338,8 @@ let cancelled = 1 as Count
 
 // cancelWaits marks the green thread g cancelled: a sleep or a wait on an event entry it is in ends at once, as do the ones it
 // makes after, and so do its wait in quiesce and its wait at a send to a service that slows it (cancelSendWait), whose
-// send then fails, as do its later sends that would be slowed (serviceReserve); and its wait in an await or an awaitAny,
-// whose selector the exchange takes from the cancel word, wakes for it to ask what it waits on to end early (awaitPromises). It
+// send then fails, as do its later sends that would be slowed (serviceReserve); and its wait on promises,
+// whose selector the exchange takes from the cancel word, wakes for it to ask what it waits on to end early (cancelAwaited). It
 // says whether g was not cancelled before.
 function cancelWaits(context __Address, g __Address) returns bool
 	let waiter = __Raw.atomicExchangeAddress(g, offset: greenCancelOffset, value: __Raw.addressFromBits(cancelled))

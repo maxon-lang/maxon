@@ -1,0 +1,45 @@
+// unsupported-targets: wasm32-wasi
+//> done
+//> caught first
+//> first
+//> ok
+//> second
+enum Failure implements Error
+	first
+	second
+end 'Failure'
+
+function check(reject bool, reason Failure) throws Failure
+	if reject then throw reason
+end 'check'
+
+function finish()
+	print("done\n")
+end 'finish'
+
+function main() returns ExitCode
+	var work = [async finish()]
+	work.awaitAll()
+	work.awaitAll()
+	var high = async check(true, reason: Failure.second)
+	if not high.wait(WaitDeadline.none) then panic("the unbounded wait expired")
+	var checks = [async check(true, reason: Failure.first), high]
+	try checks.awaitAll() otherwise (e) 'failed'
+		print("caught {e.name}\n")
+	end 'failed'
+	if checks.count() != 0 then panic("a failed collection left promises behind")
+	checks.push(async check(false, reason: Failure.first))
+	try checks.awaitAll() otherwise panic("the check succeeded")
+	checks.push(async check(true, reason: Failure.first))
+	checks.push(async check(false, reason: Failure.second))
+	checks.push(async check(true, reason: Failure.second))
+	let completions = checks.awaitAllSettled()
+	for completion in completions 'each'
+		match completion 'completion'
+			success then print("ok\n")
+			failure(e) then print("{e.name}\n")
+		end 'completion'
+	end 'each'
+	if checks.count() != 0 then panic("settled checks left promises behind")
+	return 0
+end 'main'

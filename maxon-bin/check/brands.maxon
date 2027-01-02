@@ -450,6 +450,11 @@ function recordUseBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, e 
 	var used as MemberTake
 	if k == ast.NodeKind.callExpr 'call'
 		let slot = try c.typing.calls.find(e as Count) otherwise return
+		if ast.collectsPromises(c.typing.calls.valueAt(slot).intrinsic) 'collect'
+			let brand = collectedBrand(c, p: p, ms: ms, call: e, info: c.typing.calls.valueAt(slot))
+			notePartBrand(ms, node: e, index: usedPart, branding: brand)
+			return
+		end 'collect'
 		let kind = c.typing.calls.valueAt(slot).kind
 		if kind != ast.CallKind.callBound and not kind.runsItsFunction() then return
 		let fn = try calledFunc(c, call: e) otherwise return
@@ -473,6 +478,19 @@ function recordUseBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, e 
 	let composed = composedSeenBrand(p, ms: ms, t: used.ty, declared: used.declared, through: used.owner)
 	notePartBrand(ms, node: e, index: usedPart, branding: composed)
 end 'recordUseBrand'
+
+function collectedBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, info ast.CallInfo) returns ast.Branding
+	let promise = partBrandAt(c, p: p, ms: ms, b: receiverBrand(c, p: p, ms: ms, call: call), index: 0)
+	if not promise.isBranded() then return ast.Branding.unbranded
+	var element = partBrandAt(c, p: p, ms: ms, b: promise, index: promisedPart)
+	if info.intrinsic == ast.Intrinsic.intrArrayAwaitAllSettled 'settled'
+		var parts = ast.BrandColumn.create(0)
+		if ast.promiseResult(ms.types, reads: p.types, t: info.typeArgAt(0)) != p.builtins.voidTy then parts.push(element)
+		parts.push(partBrandAt(c, p: p, ms: ms, b: promise, index: failedPart))
+		element = argumentsBrand(ms, parts: parts)
+	end 'settled'
+	return argumentsBrand(ms, parts: ast.BrandColumn from [element])
+end 'collectedBrand'
 
 // usedPart and wholePart are places beside the parts of a node's (ModuleTables.partBrands): the brand a use composed at a
 // call or a read, which for a bare name of a field is that of the field, and that of the whole of a tuple or an instance written there, or named by a typealias declared there.
@@ -647,6 +665,10 @@ function thrownBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, sourc
 	if k == ast.NodeKind.awaitExpr then return partBrandAt(c, p: p, ms: ms, b: brandOf(c, p: p, ms: ms, e: ast.awaitExprE(ms.tree(), id: source)), index: failedPart)
 	if k != ast.NodeKind.callExpr then return ast.Branding.unbranded
 	let slot = try c.typing.calls.find(source as Count) otherwise return ast.Branding.unbranded
+	if c.typing.calls.valueAt(slot).intrinsic == ast.Intrinsic.intrArrayAwaitAll 'collect'
+		let promise = partBrandAt(c, p: p, ms: ms, b: receiverBrand(c, p: p, ms: ms, call: source), index: 0)
+		return partBrandAt(c, p: p, ms: ms, b: promise, index: failedPart)
+	end 'collect'
 	let kind = c.typing.calls.valueAt(slot).kind
 	// The failure of a send gives back arguments whose types the instance of the handle binds.
 	if kind == ast.CallKind.callSend then return calleeThrough(c, p: p, ms: ms, call: source).brand.clone()
@@ -1072,6 +1094,7 @@ end 'typeNameBrand'
 // callTake), and the typealias at the head of the construction of a case.
 function callBrand(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns ast.Branding
 	let slot = try c.typing.calls.find(call as Count) otherwise return ast.Branding.unbranded
+	if ast.collectsPromises(c.typing.calls.valueAt(slot).intrinsic) then return ast.Branding.unbranded
 	let kind = c.typing.calls.valueAt(slot).kind
 	if kind == ast.CallKind.callCopy then return receiverBrand(c, p: p, ms: ms, call: call)
 	if kind == ast.CallKind.callSend then return madePromiseBrand(p, ms: ms, node: call)

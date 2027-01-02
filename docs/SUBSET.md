@@ -4218,6 +4218,10 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   both `Array` and `Slots`. It skips holes and failed promises, returning the lowest successful index found on
   a scan, or waiting while any promise can succeed. Empty and all-failed collections throw `PromiseError.noSuccess`.
   The call leaves every promise in place, with its value or error.
+- **`awaitAll()` and `awaitAllSettled()`** take every promise from a writable array or `Slots` in index order,
+  skipping empty slots. Both wait for every completion. The first gives results or throws the lowest indexed
+  error, requiring droppable results and errors for fallible work. The second accepts only fallible work and
+  preserves every outcome, including linear values. See [Collecting Every Promise](LANGUAGE_REFERENCE.md#collecting-every-promise).
 - `get(i)`, `first()` and `last()` of an array of promises lend the element, as every element read does ("A read of an
   element lends it" in "Where it differs from Maxon" in DIFFERENCES.md), and a promise leaves the array only by a door that removes it ("A
   promise leaves an array only by a door that removes it"), where maxon takes it out of its slot at run time.

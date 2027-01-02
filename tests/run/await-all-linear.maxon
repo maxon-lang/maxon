@@ -1,0 +1,75 @@
+// unsupported-targets: wasm32-wasi
+//> taken token 2
+//> slots 3
+//> collected token 1
+//> collected token 3
+//> success token 4
+//> failure token 5
+//> success token 6
+//> completed
+//> failure token 7
+type Token
+	var label as String
+
+	static function make(id Count) returns Self
+		return Self{label: "token {id}"}
+	end 'make'
+
+	function close(destructs self, how String)
+		print("{how} {self.label}\n")
+	end 'close'
+end 'Token'
+
+union Denied implements Error
+	returned(item Token)
+end 'Denied'
+
+function issue(id Count) returns Token throws Denied
+	let item = Token.make(id)
+	if id == 5 then throw Denied.returned(item)
+	return item
+end 'issue'
+
+function check(denied bool) throws Denied
+	if denied then throw Denied.returned(Token.make(7))
+end 'check'
+
+function failed(consumes reason Denied)
+	match consumes reason 'reason'
+		returned(item) then item.close("failure")
+	end 'reason'
+end 'failed'
+
+function main() returns ExitCode
+	var slots = Slots.from([async Token.make(1), async Token.make(2), async Token.make(3)])
+	let middle = try slots.take(1) otherwise panic("the middle slot is filled")
+	(await middle).close("taken")
+	var tokens = slots.awaitAll()
+	print("slots {slots.count()}\n")
+	slots.dropEmpty()
+	for item in tokens.drain() 'items'
+		item.close("collected")
+	end 'items'
+	tokens.dropEmpty()
+	var requests = [async issue(4), async issue(5), async issue(6)]
+	var outcomes = requests.awaitAllSettled() as Array with PromiseOutcome with (Token, Denied)
+	requests.dropEmpty()
+	for outcome in outcomes.drain() 'outcomes'
+		match consumes outcome 'outcome'
+			success(item) then item.close("success")
+			failure(reason) then failed(reason)
+		end 'outcome'
+	end 'outcomes'
+	outcomes.dropEmpty()
+	var checks = Slots.from([async check(false), async check(true)])
+	var completions = checks.awaitAllSettled() as Array with PromiseCompletion with Denied
+	checks.dropEmpty()
+	for completion in completions.drain() 'completions'
+		match consumes completion 'completion'
+			success then print("completed\n")
+			failure(reason) then failed(reason)
+		end 'completion'
+	end 'completions'
+	completions.dropEmpty()
+	return 0
+end 'main'

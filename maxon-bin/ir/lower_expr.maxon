@@ -1263,7 +1263,8 @@ function callOn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c 
 	if kind == ast.CallKind.callBound and target != ast.noFunc and not lendsByAddressAt(l, p: p, ms: ms, node: node) 'bound'
 		loads = lendsByAddressIn(p, ms: ms, f: target)
 	end 'bound'
-	let dst = LoweredValue.value(newAddress(l)) if loads else callResult(l, p: p, ms: ms, node: node)
+	let drains = drainsForAwait(p, ms: ms, info: c.info(p))
+	let dst = LoweredValue.value(newAddress(l)) if loads else (LoweredValue.value(newReg(l, kind: IrKind.kindManaged)) if drains else callResult(l, p: p, ms: ms, node: node))
 	if iface != ast.noType 'witness'
 		noteWitnessed(l, ms: ms, node: node)
 	end 'witness' else 'direct'
@@ -1287,6 +1288,12 @@ function callOn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c 
 		continueUnlessThrown(l, p: p, ms: ms, err: err.required(), t: errTy, at: c.node)
 	end 'throwing'
 	popArgs(l, n: base)
+	if drains 'promises'
+		let ty = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).retTy
+		let box = arrayOf(l, p: p, ms: ms, site: siteOf(l, p: p, node: node), t: ty)
+		let settled = c.info(p).intrinsic == ast.Intrinsic.intrArrayAwaitAllSettled
+		return collectPromises(l, p: p, ms: ms, at: node, box: box, arr: dst.required(), drained: true, settled: settled)
+	end 'promises'
 	if loads then return lentValueAt(l, p: p, ms: ms, addr: dst.required(), t: exprType(p, module: l.module, node: node))
 	return dst.expression(l)
 end 'callOn'

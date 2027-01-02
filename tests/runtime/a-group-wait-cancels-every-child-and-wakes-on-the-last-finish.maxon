@@ -1,0 +1,70 @@
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// model-target: x64-windows
+//> both children saw cancellation before starting and the collector waited for the last reply
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	waitForGroup(scheduler, cancelledBeforeRegistration: false)
+	waitForGroup(scheduler, cancelledBeforeRegistration: true)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	print("both children saw cancellation before starting and the collector waited for the last reply\n")
+	return 0
+end 'main'
+
+function waitForGroup(scheduler __Address, cancelledBeforeRegistration bool)
+	let first = asyncNew(__Raw.codeAddress("cancelledChild"))
+	let second = asyncNew(__Raw.codeAddress("cancelledChild"))
+	let ready = replyNew(noService, body: noBehaviour)
+	let last = replyNew(noService, body: noBehaviour)
+	replyGive(__Raw.addressFromBits(ready), value: set, error: noError)
+	let array = arrayApart(5, bytes: 5 * wordBytes, zeroed: true)
+	let slots = collectionData(array)
+	__Raw.storeWordAt(slots, offset: 0, value: first)
+	__Raw.storeWordAt(slots, offset: wordBytes, value: ready)
+	__Raw.storeWordAt(slots, offset: 3 * wordBytes, value: second)
+	__Raw.storeWordAt(slots, offset: 4 * wordBytes, value: last)
+	let waiter = greenSpawn(__Raw.codeAddress("collectGroup"))
+	greenSetArgument(waiter, index: 0, value: __Raw.addressBits(array))
+	if cancelledBeforeRegistration then asyncRequestCancel(waiter)
+	greenReady(__Raw.addressFromBits(waiter))
+	awaitParked(waiter)
+	if not cancelledBeforeRegistration 'during'
+		asyncRequestCancel(waiter)
+		awaitParked(waiter)
+	end 'during'
+	if not isCancelled(__Raw.addressFromBits(first)) or not isCancelled(__Raw.addressFromBits(second)) then panic("the collector did not cancel both children")
+	holdGreen(scheduler, g: waiter, held: true)
+	// Each child publishes its finish before handing the strand to the next member.
+	asyncStart(second)
+	asyncStart(first)
+	greenYield()
+	if not asyncComplete(first) or not asyncComplete(second) then panic("the children did not finish before the reply")
+	if not waitsInPark(waiter) then panic("a collector ran with a reply outstanding")
+	if __Raw.loadWord(waiter, offset: greenParkReasonOffset) != awaitsAllWaitReason then panic("the collector reported the wrong wait")
+	if waitTargetCursor(__Raw.addressFromBits(waiter), from: 0) != 4 then panic("the collector lost its last reply")
+	replyGive(__Raw.addressFromBits(last), value: 0, error: replyStoppedError)
+	awaitGreenHeld(waiter)
+	holdGreen(scheduler, g: waiter, held: false)
+	greenWait(waiter)
+	if asyncError(waiter) != noError or greenTake(waiter) != 0 then panic("a collector failed")
+	if asyncTake(first) != set or asyncTake(second) != set then panic("a child missed cancellation")
+	if asyncError(last) != replyStoppedError or asyncTake(last) != 0 or asyncTake(ready) != set then panic("a reply was lost")
+	freeCollection(array)
+end 'waitForGroup'
+
+function collectGroup(g Count) returns Count
+	let array = greenArgument(g, index: 0)
+	if isCancelled(__Raw.addressFromBits(g)) 'raced'
+		// Cancellation arriving between the scan and registration cannot look like a finished group.
+		let selector = selectRegistered(g, array: array, promise: noGreen, cancellable: true, reason: awaitsAllWaitReason, deadline: eventNoDeadline, counted: true, all: true)
+		if __Raw.loadAcquireAt(selector, offset: selectorRemainingOffset) == groupAll then panic("a cancellation completed a group")
+		releaseSelector(selector)
+	end 'raced'
+	return asyncAwaitGroup(array, all: true, errorAddress: __Raw.displace(__Raw.addressFromBits(g), bytes: greenErrorOffset))
+end 'collectGroup'
+
+function cancelledChild(g Count) returns Count
+	return set if isCancelled(__Raw.addressFromBits(g)) else unset
+end 'cancelledChild'

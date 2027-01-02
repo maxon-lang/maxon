@@ -204,5 +204,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: specs/await-any-success/bounds.wasi-rejects-selection.maxon:6:15: 'jobs.awaitAnySuccess' lowers to the runtime entry 'rt.async.awaitAnySuccess', which has no wasm32-wasi implementation
+error E3104: specs/await-any-success/bounds.wasi-rejects-selection.maxon:6:15: 'jobs.awaitAnySuccess' lowers to the runtime entry 'rt.async.awaitGroup', which has no wasm32-wasi implementation
 ```

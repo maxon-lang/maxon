@@ -437,6 +437,46 @@ Cancellation of the waiter asks the pending coroutines to end early, as for `awa
 In generic code, `where T implements FallibleAwaitable` admits exactly the promises that can fail.
 It also permits `awaitAny()`. A bound of `Awaitable` alone admits promises that always succeed.
 
+## Collecting Every Promise
+
+Call `awaitAll()` on a writable array of promises to wait for every job and take its result. The results
+follow input order, even when the jobs finish in a different order. The array ends empty. On `Slots`,
+the call skips empty slots and collects in increasing slot order. All slots end empty and the size stays
+the same. An empty collection gives an empty array. For jobs that return nothing, the call returns nothing.
+
+```maxon
+function item(n ExitCode) returns ExitCode
+	Scheduler.yield()
+	return n
+end 'item'
+
+function main() returns ExitCode
+	var items = [async item(3), async item(1), async item(2)]
+	let values = items.awaitAll()
+	for (i, value) in values.enumerated() 'items'
+		if i != 0 then print(" ")
+		print("{value}")
+	end 'items'
+	let again = items.awaitAll()
+	print("\n{items.count()} {again.count()}\n")
+	return 0
+end 'main'
+```
+
+This prints `3 1 2` and then `0 0`. For work that can throw, use `try items.awaitAll()`. Even after
+a failure the call waits for every job, takes every promise and throws the error at the lowest failed
+index. Successful values and other errors are dropped, so both the result and the error must be `Droppable`.
+
+Use `items.awaitAllSettled()` to keep every outcome, including linear values. It accepts only work that
+can throw and never throws itself. For jobs returning `T` and throwing `E`, each element of the result
+is a `PromiseOutcome with (T, E)`, either `success(value)` or `failure(error)`. For jobs returning
+nothing it is a `PromiseCompletion with E`, either `success` or `failure(error)`.
+
+Both calls forward a cancellation request to all pending jobs together and still collect every outcome.
+The checker knows that a local or field is empty when collection returns or throws. If you start the
+collector with `async`, await its promise to establish this. Cancelling it can prevent it from starting.
+In generic code, spell out the promise type so the result and error types are known.
+
 ## Waiting for One Promise
 
 `Promise.wait(mutates self, deadline WaitDeadline) returns bool` waits for completion. Use a `var` or another

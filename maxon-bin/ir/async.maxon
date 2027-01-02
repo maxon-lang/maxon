@@ -146,11 +146,17 @@ function awaitSettled(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let promise = lowerExpr(l, p: p, ms: ms, e: operand)
 	// The await consumes the promise, so no failure after it drops it.
 	popPending(l, n: mark)
-	let outcome = awaitOutcome(l, p: p, ms: ms, at: e, promise: promise, node: operand)
-	settleStart(l, p: p, ms: ms, at: e, promise: operand)
+	let outcome = settlePromise(l, p: p, ms: ms, at: e, operand: operand, promise: promise)
 	if outcome.err.canThrow() and not p.typingAt(l.mi).sureAwaits.has(e as Count) then continueUnlessThrown(l, p: p, ms: ms, err: outcome.err.required(), t: outcome.errTy, at: e)
 	return outcome
 end 'awaitSettled'
+
+function settlePromise(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, at ast.NodeID, operand ast.NodeID, promise Reg) returns AwaitOutcome
+	let t = appliedTypeOf(l, p: p, ms: ms, node: operand)
+	let outcome = awaitOutcome(l, p: p, ms: ms, at: at, promise: promise, t: t)
+	settleStart(l, p: p, ms: ms, at: at, promise: operand)
+	return outcome
+end 'settlePromise'
 
 // A place borrowed from the coroutine (ast.awaitedLend) has no drop in the caller.
 type AwaitOutcome
@@ -165,12 +171,10 @@ type AwaitOutcome
 	end 'make'
 end 'AwaitOutcome'
 
-// awaitOutcome waits for the coroutine of promise, the value of node, which the await or the cancel at at ends, and reads what
-// it gave: a borrowed place, or its address (awaitsAddress), as the call without async would give it, and any other value in the holder that the promise kept.
-function awaitOutcome(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, at ast.NodeID, promise Reg, node ast.NodeID) returns AwaitOutcome
+// A borrowed place comes back as the call without async would give it. Every other result stays in its promise's holder.
+function awaitOutcome(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, at ast.NodeID, promise Reg, t ast.TypeID, finished bool = false) returns AwaitOutcome
 	let site = siteOf(l, p: p, node: at)
 	let lends = ast.awaitedLend(p.typingAt(l.mi), at: at) != 0
-	let t = appliedTypeOf(l, p: p, ms: ms, node: node)
 	let result = ast.promiseResult(ms.types, reads: p.types, t: t)
 	let errTy = ast.promiseError(ms.types, reads: p.types, t: t)
 	var dst = LoweredValue.nothing
@@ -182,7 +186,7 @@ function awaitOutcome(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	var err = CallError.none
 	var take = Rt.rtAsyncAwait
 	if errTy != ast.noType 'throws'
-		entryVoid(l, p: p, site: site, symbol: Rt.rtAsyncWait, args: argsOf1(promise))
+		if not finished then entryVoid(l, p: p, site: site, symbol: Rt.rtAsyncWait, args: argsOf1(promise))
 		let errKind = errorWordKind(l, p: p, ms: ms, t: errTy)
 		err = CallError.raised(entry(l, p: p, site: site, symbol: Rt.rtAsyncError, kind: errKind, args: argsOf1(promise)))
 		take = Rt.rtAsyncTake
@@ -214,10 +218,122 @@ end 'lowerPromiseWait'
 function lowerPromiseCancel(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let site = siteOf(l, p: p, node: c.node)
 	entryVoid(l, p: p, site: site, symbol: Rt.rtAsyncCancel, args: argsOf1(recv))
-	let outcome = awaitOutcome(l, p: p, ms: ms, at: c.node, promise: recv, node: c.receiver)
-	settleStart(l, p: p, ms: ms, at: c.node, promise: c.receiver)
+	let outcome = settlePromise(l, p: p, ms: ms, at: c.node, operand: c.receiver, promise: recv)
+	discardOutcome(l, p: p, ms: ms, outcome: outcome)
+	return konst(l, value: 0 as Word)
+end 'lowerPromiseCancel'
+
+function discardOutcome(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, outcome AwaitOutcome)
 	let owned = not outcome.lends and outcome.dst.hasValue() and holderOwns(l, p: p, ms: ms, t: outcome.result)
 	let drops = outcomeDrops(l, p: p, ms: ms, owned: owned, resultTy: outcome.result, err: outcome.err, errTy: outcome.errTy)
 	dropOutcome(l, p: p, ms: ms, dst: outcome.dst, err: outcome.err, drops: drops)
-	return konst(l, value: 0 as Word)
-end 'lowerPromiseCancel'
+end 'discardOutcome'
+
+function lowerArrayAwaitAnySuccess(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let all = flag(l, on: false)
+	let dst = LoweredValue.value(newReg(l, kind: IrKind.kindScalar))
+	return failing(l, p: p, ms: ms, c: c, dst: dst, symbol: Rt.rtAsyncAwaitGroup, args: argsOf2(recv, b: all))
+end 'lowerArrayAwaitAnySuccess'
+
+// On Slots the recorded function is drain, whose instance the collector needs before it can run in place.
+function drainsForAwait(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns bool
+	return ast.collectsPromises(info.intrinsic) and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic == ast.Intrinsic.intrNone
+end 'drainsForAwait'
+
+function lowerArrayAwaitAll(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList, settled bool) returns Reg
+	let box = arrayOfCall(l, p: p, ms: ms, c: c)
+	return collectPromises(l, p: p, ms: ms, at: c.node, box: box, arr: recv, drained: false, settled: settled)
+end 'lowerArrayAwaitAll'
+
+union Collected
+	nothing
+	values(box ArrayBox, arr Reg)
+
+	function result(mutates l Lowerer) returns Reg
+		return match self 'collected'
+			nothing gives konst(l, value: 0 as Word)
+			values(_, arr) gives arr
+		end 'collected'
+	end 'result'
+end 'Collected'
+
+function collectPromises(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, at ast.NodeID, box ArrayBox, arr Reg, drained bool, settled bool) returns Reg
+	let all = flag(l, on: true)
+	let index = LoweredValue.value(newReg(l, kind: IrKind.kindScalar))
+	// Waiting for all always succeeds, even when no promise is held.
+	_ = entryWithError(l, p: p, site: box.site, dst: index, symbol: Rt.rtAsyncAwaitGroup, args: argsOf2(arr, b: all))
+	let count = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
+	let result = appliedTypeOf(l, p: p, ms: ms, node: at)
+	var into = Collected.nothing
+	if result != p.builtins.voidTy 'values'
+		let output = arrayOf(l, p: p, ms: ms, site: box.site, t: result)
+		let values = arrayNewWith(l, p: p, ms: ms, box: output, count: count)
+		into = Collected.values(output, arr: values)
+	end 'values'
+	let loop = countedLoopBegin(l, limit: count)
+	let outcome = takeFinished(l, p: p, ms: ms, at: at, box: box, arr: arr, loop: loop)
+	if not settled and outcome.err.canThrow() 'throws'
+		let error = outcome.err.required()
+		let raised = hasFailed(l, err: error)
+		let ok = whenBegin(l, cond: raised)
+		stepSlot(l, slot: loop.index)
+		let top = l.b.newBlock()
+		goTo(l, target: top)
+		let rest = countedLoopOver(l, index: loop.index, bound: loop.bound)
+		let later = takeFinished(l, p: p, ms: ms, at: at, box: box, arr: arr, loop: rest)
+		discardOutcome(l, p: p, ms: ms, outcome: later)
+		countedLoopEnd(l, loop: rest)
+		endCollection(l, p: p, ms: ms, box: box, arr: arr, drained: drained)
+		match into 'partial'
+			nothing then break
+			values(output, values) then dropValue(l, p: p, ms: ms, v: values, t: output.ty)
+		end 'partial'
+		let stub = thrownFailure(l, p: p, ms: ms, err: error, t: outcome.errTy, at: at)
+		l.b.terminate(l.cur, t: newJump(stub))
+		l.cur = ok
+	end 'throws'
+	match into 'collect'
+		nothing then break
+		values(output, values) then pushOutcome(l, p: p, ms: ms, box: output, arr: values, outcome: outcome, settled: settled)
+	end 'collect'
+	countedLoopEnd(l, loop: loop)
+	endCollection(l, p: p, ms: ms, box: box, arr: arr, drained: drained)
+	return into.result(l)
+end 'collectPromises'
+
+function takeFinished(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, at ast.NodeID, box ArrayBox, arr Reg, loop CountedLoop) returns AwaitOutcome
+	let i = countedLoopIndex(l, loop: loop)
+	let promise = arrayMoveOut(l, p: p, ms: ms, box: box, arr: arr, index: i, slot: SlotMove.everyFilled)
+	return awaitOutcome(l, p: p, ms: ms, at: at, promise: promise, t: arrayElem(p, ms: ms, box: box), finished: true)
+end 'takeFinished'
+
+function endCollection(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, drained bool)
+	let zero = konst(l, value: 0 as Word)
+	entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayShrink, args: argsOf2(arr, b: zero))
+	if drained then dropValue(l, p: p, ms: ms, v: arr, t: box.ty)
+end 'endCollection'
+
+function pushOutcome(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, outcome AwaitOutcome, settled bool)
+	if not settled 'result'
+		let v = awaited(l, p: p, ms: ms, dst: outcome.dst, t: outcome.result)
+		arrayPush(l, p: p, ms: ms, box: box, arr: arr, v: v)
+		return
+	end 'result'
+	let t = arrayElem(p, ms: ms, box: box)
+	let origin = ast.originOf(ms.types, reads: p.types, t: t)
+	let failure = try ast.typeEntry(ms.types, reads: p.types, t: origin).findCase("failure") otherwise panic("ir: missing promise failure")
+	let success = try ast.typeEntry(ms.types, reads: p.types, t: origin).findCase("success") otherwise panic("ir: missing promise success")
+	let err = outcome.err.required()
+	let paths = FailurePaths.split(l, err: err)
+	let drop = errorDropType(l, p: p, ms: ms, t: outcome.errTy)
+	let bias = errorBias(p, tt: ms.types, t: outcome.errTy)
+	let value = caughtValue(l, p: p, ms: ms, err: err, errDrop: drop, bias: bias)
+	let failed = caseValueOf(l, p: p, ms: ms, t: t, caseIndex: failure, payloads: argsOf1(value))
+	arrayPush(l, p: p, ms: ms, box: box, arr: arr, v: failed)
+	paths.toReturned(l)
+	// The promise and the union hold a wide payload in the same kind of box.
+	let payloads = argsOf1(outcome.dst.required()) if outcome.dst.hasValue() else RegList.create(0)
+	let returned = caseValueOf(l, p: p, ms: ms, t: t, caseIndex: success, payloads: payloads)
+	arrayPush(l, p: p, ms: ms, box: box, arr: arr, v: returned)
+	paths.toJoin(l)
+end 'pushOutcome'

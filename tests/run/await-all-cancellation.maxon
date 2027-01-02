@@ -1,0 +1,97 @@
+// unsupported-targets: wasm32-wasi
+// with: waiters
+// with: latches
+// with: lockkeepers
+//> all 0 1 2 3
+//> settled 0 1 2 3
+let backlog = 100 as Count
+
+let lockName = "await-all.lock"
+
+service Busy has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function hold()
+		for _ in 0 upto backlog 'fill'
+			try self.handle.tick() otherwise panic("the service is running")
+		end 'fill'
+		lockLetGo(takenLock(lockName, kind: FileLockKind.exclusive))
+	end 'hold'
+
+	export function tick()
+		return
+	end 'tick'
+end 'Busy'
+
+// The first pending child can finish only after both later sends have been cancelled.
+function child(id Count, busy Busy.handle, first Latch.handle, second Latch.handle) returns Count throws SendError
+	if id == 0 then return id
+	if id == 1 'barrier'
+		await first.stopped()
+		await second.stopped()
+		return id
+	end 'barrier'
+	try busy.tick() otherwise (e) 'refused'
+		if e != SendError.cancelled then throw e
+		if id == 2 then first.requestStop()
+		if id == 3 then second.requestStop()
+		return id
+	end 'refused'
+	panic("the service resumed before cancellation")
+end 'child'
+
+typealias Children = Array with Promise with (Count, SendError)
+
+function collect(busy Busy.handle, first Latch.handle, second Latch.handle, settle bool)
+	var children = Children.create(0)
+	for id in 0 upto 4 'start'
+		children.push(async child(id, busy: busy.clone(), first: first.clone(), second: second.clone()))
+	end 'start'
+	if settle 'settle'
+		let outcomes = children.awaitAllSettled()
+		print("settled")
+		for outcome in outcomes 'each'
+			match outcome 'check'
+				success(value) then print(" {value}")
+				failure(e) then panic("unexpected error {e.name}")
+			end 'check'
+		end 'each'
+	end 'settle' else 'all'
+		let values = try children.awaitAll() otherwise panic("the children handled cancellation")
+		print("all")
+		for value in values 'each'
+			print(" {value}")
+		end 'each'
+	end 'all'
+	print("\n")
+	if children.count() != 0 then panic("the collector left a promise behind")
+end 'collect'
+
+function cancelGroup(busy Busy.handle, settle bool)
+	let first = spawn Latch.create()
+	let second = spawn Latch.create()
+	let collector = async collect(busy, first: first.handle, second: second.handle, settle: settle)
+	_ = Scheduler.quiesce()
+	if collector.isComplete() then panic("the sends should be parked")
+	collector.requestCancel()
+	_ = Scheduler.quiesce()
+	if not collector.isComplete() then panic("cancellation did not reach both senders")
+	await collector
+	first.stop()
+	second.stop()
+end 'cancelGroup'
+
+function main() returns ExitCode
+	let lock = takenLock(lockName, kind: FileLockKind.exclusive)
+	let busy = spawn Busy.create()
+	try busy.hold() otherwise panic("the service is running")
+	_ = Scheduler.quiesce()
+	cancelGroup(busy.handle, settle: false)
+	cancelGroup(busy.handle, settle: true)
+	lockLetGo(lock)
+	busy.stop()
+	deleteFiles([lockName.clone()])
+	return 0
+end 'main'

@@ -10117,7 +10117,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   wait-for chain from it, which is the line of each parked thread of the report of a deadlock (`waitchain.maxon`): the
   thread's name, the function it starts in as the table of wait names spells it (`ir.waitName`: a message by its handler
   `Asker.ask`, a coroutine by its function, main by `main`), and what it waits on, read of the reason and the subject its park
-  recorded (`ParkKind`, `parkThread`): `awaits <target>`, `awaits any of <target>, <target>` in the array's order,
+  recorded (`ParkKind`, `parkThread`): `awaits <target>`, `awaits any of <target>, <target>` or
+  `awaits all of <target>, <target>` in the array's order,
   `drops and waits for <target>`, `joins <target>, ...` and, for a reason that takes no promise, the reason's own words
   (`sleeps`, `is slowed at a send`, `waits in quiesce for every other green thread to idle`, `waits for a socket to be ready`,
   `waits for the lock of the file <path>, which this program holds`, `waits for a signal on an interrupt watch`, `waits for the
@@ -14278,7 +14279,7 @@ Every wait of a green thread goes through one door, `park(context, reason, subje
 records): `parkGreen` stores the reason, a `waitReason` row of `maxon-bin/backend/abi.tsv`, and the subject, the one word the
 reason says what it names, in the green thread's record (`greenParkReasonOffset`, `greenParkSubjectOffset`) before the
 scheduler marks it waiting, and nothing clears them: they are read of a green thread whose status is `greenWaiting` and of
-none else. The subject is the awaited record for `awaits` and `drops`, the selector for `awaitsAny` (whose
+none else. The subject is the awaited record for `awaits` and `drops`, the selector for `awaitsAny` and `awaitsAll` (whose
 `selectorArrayOffset` word holds the array in its order), the loop's job for `joins`, the mutex, the receiver of a slowed
 send, the strand's root, the turn for `logRecord`, and for `semaphore` the record its caller names, and `noParkSubject` where the reason names nothing. A reply's cell (`rt.reply.new`) holds the
 record of the service its message goes to and the code address of its behaviour (`bodyaddr` of the behaviour's body, which
@@ -14289,7 +14290,7 @@ The wait-for chain of a deadlock (`runtime/waitchain.maxon`, written by `deadloc
 listing, as Go's `checkdead` ends the program through its fatal door and `tracebackothers` gives each goroutine's `waitreason`) has a
 line for each green thread that waits, in the order of a depth-first walk from main's green thread and then from each green
 thread it did not reach, the least id first. A line is the thread's name (`greenWaitNameRow`; for a service's thread the behaviour
-it runs now), the text of its reason (`waitReasonText`) and, for `awaits`, `awaits any of`, `drops` and `joins`, its targets in
+it runs now), the text of its reason (`waitReasonText`) and, for `awaits`, `awaits any of`, `awaits all of`, `drops` and `joins`, its targets in
 order, the first eight and then `, and N more` (every one is still walked): a coroutine by its name, a reply by
 `a reply of <the behaviour that answers it>` and a stop by `the stop of <the service's type>`, each followed by the
 behaviour that holds the service where it is not the one the reply waits for (`, which T.put holds`), or `, which its muted
@@ -14670,12 +14671,19 @@ across a preemption, a blocking call handed off, timers and a completion of the 
   a pending coroutine to stop once and the wait keeps its original monotonic deadline. After taking the strand
   back and clearing the registrations, the waiter checks for a finish even when the timer claimed the wake.
 
-  `rt.async.awaitAnySuccess` scans in slot order, reading an error only after the promise publishes its finish.
-  The first success gives its index. With no success and no pending promise the call throws `PromiseError.noSuccess`.
-  The selector registers on pending promises in the original array. If registration finds a success or runs
-  out of pending promises, it claims the wake or waits for the wake already claimed. Every wake prompts a
-  fresh scan, so a failure can wake the waiter without deciding the result. Cancellation reaches the children
-  once. The deadlock report follows only pending promises because a failed reply's service may already be gone.
+  `rt.async.awaitGroup` waits for every promise for `awaitAll` and `awaitAllSettled`. For `awaitAnySuccess`
+  it scans in slot order, reading an error only after the promise publishes its finish. The first success
+  gives its index. With no success and no pending promise the call throws `PromiseError.noSuccess`.
+
+  A group selector counts outstanding promises like Go's `WaitGroup.Add`. It starts with one count per
+  slot and one for registration, then removes holes, finished promises and the registration together.
+  A finish captures success before publishing the outcome, since the owner can free the promise immediately
+  afterwards. The last decrement, a success for `awaitAnySuccess` or cancellation can claim the wake.
+  Intermediate failures leave the other registrations in place. A success wait scans again on waking.
+  Cancellation reaches all pending children in one pass and the waiter continues to wait for their outcomes.
+  The deadlock report follows only pending promises because a finished reply's service may already be gone.
+  Where no live call reaches `rt.async.awaitGroup`, the link selects `finishedPlain` and `replyGivePlain`,
+  which publish a finish without checking for a count.
 
 - **The parallel loop's fork-join** (`runtime/parallel.maxon`, `parallelRun`, which the language's parallel loop lowers to,
   see "The parallel loop" in SUBSET.md). A loop of `count` indices is cut into chunks of consecutive indices, at most

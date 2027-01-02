@@ -155,6 +155,33 @@ function selectionChild(mutates vm Vm, arr Count) returns Count
 	return row
 end 'selectionChild'
 
+test 'counted waits stay parked until the last required completion'
+	for mode in [SelectionMode.everyCompletion, SelectionMode.anySuccess] 'modes'
+		var vm = promiseWaiter()
+		let t = vm.cur
+		let arr = vm.h.newArray(0)
+		let first = selectionChild(vm, arr: arr)
+		let last = selectionChild(vm, arr: arr)
+		match selectPromise(vm, arr: arr, mode: mode) 'initial'
+			empty then panic("missed a pending group")
+			finished(index) then panic("premature selection of {index}")
+			parked then break
+		end 'initial'
+		if mode == SelectionMode.anySuccess then table.setItemAt(vm.promises.errN, at: first, value: 1)
+		finishPromise(vm, row: first)
+		if not vm.threadAt(t).parked or vm.promises.waiterAt(last) != t then panic("woke before the last completion")
+		table.setItemAt(vm.promises.errN, at: last, value: 1)
+		finishPromise(vm, row: last)
+		if vm.threadAt(t).parked or vm.threadAt(t).pendingPromises != 0 then panic("the last completion left a group pending")
+		let collected = match selectPromise(vm, arr: arr, mode: mode) 'final'
+			empty gives false
+			finished(index) gives index == 0
+			parked gives panic("waited again after the last completion")
+		end 'final'
+		if collected != (mode == SelectionMode.everyCompletion) then panic("wrong group outcome")
+	end 'modes'
+end 'counted waits stay parked until the last required completion'
+
 test 'awaitAnySuccess registers and forwards cancellation only to pending children'
 	var vm = promiseWaiter()
 	let t = vm.cur
@@ -169,7 +196,7 @@ test 'awaitAnySuccess registers and forwards cancellation only to pending childr
 	for cancel in [false, true] 'scans'
 		if cancel then endCoroutineWaits(vm, row: outer)
 		if vm.threadAt(t).parked then panic("the cancelled selector did not wake")
-		match selectPromise(vm, arr: arr, successOnly: true) 'pending'
+		match selectPromise(vm, arr: arr, mode: SelectionMode.anySuccess) 'pending'
 			empty then panic("pending promises counted as failures")
 			finished(index) then panic("selected {index} before a success")
 			parked then break
@@ -184,7 +211,7 @@ test 'awaitAnySuccess registers and forwards cancellation only to pending childr
 	end 'scans'
 	finishPromise(vm, row: winner)
 	if vm.threadAt(t).parked then panic("a success did not wake the selector")
-	let selected = match selectPromise(vm, arr: arr, successOnly: true) 'resumed'
+	let selected = match selectPromise(vm, arr: arr, mode: SelectionMode.anySuccess) 'resumed'
 		empty or
 		parked gives panic("lost a success after cancellation")
 		finished(index) gives index
@@ -212,13 +239,14 @@ test 'awaitAnySuccess leaves scalar and boxed errors and the winning value for i
 	var main = Net.over(Fn.main(p))
 	let arr = main.b.newArray()
 	let args = ir.regs1(arr)
-	_ = main.entry(ir.Rt.rtAsyncAwaitAnySuccess, args: args, kind: ir.IrKind.kindScalar)
+	let group = ir.regs2(arr, b: main.b.konst(0))
+	_ = main.entry(ir.Rt.rtAsyncAwaitGroup, args: group, kind: ir.IrKind.kindScalar)
 	main.reportError()
 	for target in [third.decl, second.decl, first.decl] 'children'
 		let promise = startAsync(main.b, target: target, args: ir.RegList.create(0))
 		main.b.insertFront(arr, v: promise)
 	end 'children'
-	let index = main.entry(ir.Rt.rtAsyncAwaitAnySuccess, args: args, kind: ir.IrKind.kindScalar)
+	let index = main.entry(ir.Rt.rtAsyncAwaitGroup, args: group, kind: ir.IrKind.kindScalar)
 	main.report(index)
 	for (i, kind) in [ir.IrKind.kindScalar, ir.IrKind.kindManaged, ir.IrKind.kindScalar].enumerated() 'outcomes'
 		let promise = main.b.runtime(ir.Rt.rtArrayPop, kind: ir.IrKind.kindManaged, args: args)
@@ -226,7 +254,7 @@ test 'awaitAnySuccess leaves scalar and boxed errors and the winning value for i
 		let taken = main.b.runtime(ir.Rt.rtAsyncTake, kind: ir.IrKind.kindScalar, args: ir.regs1(promise))
 		if i == 0 'winner'
 			main.b.writeAnswer(taken)
-			_ = main.entry(ir.Rt.rtAsyncAwaitAnySuccess, args: args, kind: ir.IrKind.kindScalar)
+			_ = main.entry(ir.Rt.rtAsyncAwaitGroup, args: group, kind: ir.IrKind.kindScalar)
 			main.reportError()
 		end 'winner' else if kind == ir.IrKind.kindManaged 'boxed'
 			let field = main.b.loadField(error)

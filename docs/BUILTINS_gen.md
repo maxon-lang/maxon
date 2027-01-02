@@ -85,6 +85,10 @@ A colon marks an argument label. Pass arguments without a colon by position.
 
 - `mutates Array.awaitAnySuccess() returns ElementIndex throws PromiseError where Element implements FallibleAwaitable` Waits for a success and returns the lowest successful index found on the scan. Keeps every promise and throws `PromiseError.noSuccess` if the array is empty or every promise fails.
 
+- `mutates Array.awaitAll()` Consumes every promise in input order. Returns an array of results for work that returns a value. Throws the first error in input order after all work finishes. Fallible work requires Droppable results and errors.
+
+- `mutates Array.awaitAllSettled()` Consumes every fallible promise and returns an array of PromiseOutcome values in input order, or PromiseCompletion values for work with no result.
+
 ## ArrayView
 
 - `ArrayView.count() returns Count` Returns the number of elements in the view.

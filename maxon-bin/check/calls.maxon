@@ -150,8 +150,10 @@ function recordedThrows(p ast.Project, ms ast.ModuleState, typing ast.Typing, e 
 	return true
 end 'recordedThrows'
 
-// callTargetName is the name of the function that a call that throws runs.
+// A Slots collector keeps the signature of drain for lowering, but its intrinsic names the method the caller wrote.
 function callTargetName(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns String
+	if info.intrinsic == ast.Intrinsic.intrArrayAwaitAll then return "awaitAll"
+	if info.intrinsic == ast.Intrinsic.intrArrayAwaitAllSettled then return "awaitAllSettled"
 	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.signature()).name.clone()
 end 'callTargetName'
 
@@ -1340,6 +1342,13 @@ function callOnValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			absent then break
 		end 'why'
 	end 'unfound'
+	if isLibraryType(p, ms: ms, t: content, row: ast.LibraryDecl.slots) 'slots'
+		if let method = try ownMethod(p, ms: ms, t: p.builtins.arrayOrigin, name: name) 'array'
+			if ast.collectsPromises(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).intrinsic) 'collect'
+				return collectSlots(c, p: p, ms: ms, call: call, receiver: receiver, content: content, method: method, name: name, errs: errs)
+			end 'collect'
+		end 'array'
+	end 'slots'
 	var fix = diag.Fix.none()
 	if name == "append" and content == p.builtins.stringTy 'stringAppend'
 		fix = stringAppendFix(ms.tree(), call: call)
@@ -1808,6 +1817,11 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	bindCallArguments(p, ms: ms, info: info, args: args.clone())
 	info.intrinsic = intrinsic
 	info.ordered = ordered.clone()
+	var result = ast.substituteType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).retTy, params: generics, args: args)
+	if ast.collectsPromises(intrinsic) 'collect'
+		result = collectedType(c, p: p, ms: ms, call: call, info: info, errs: errs)
+		if result == ast.failedType then return result
+	end 'collect'
 	if refusesKept(c, p: p, ms: ms, info: info, errs: errs) then return ast.failedType
 	c.typing.calls.insert(call as Count, value: freeze(info))
 	if intrinsic == ast.Intrinsic.intrNone 'user'
@@ -1821,7 +1835,7 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	end 'pending' else if not bindOrdered(c, p: p, ms: ms, call: call, callee: callee, specs: specs, ordered: ordered, argsChecked: true, arguments: Arguments.parameters, errs: errs) 'bound'
 		return ast.failedType
 	end 'bound'
-	return ast.substituteType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).retTy, params: generics, args: args)
+	return result
 end 'callGeneric'
 
 // unnamedParams are the type parameters of the generic type owner that the signature of f, one of its statics, never names: a

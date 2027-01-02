@@ -408,9 +408,8 @@ type OwnState
 	var lentTo as Count
 	var lentFrom as Count
 	var lends as Count
-	// emptied are the arrays that a walk of a drain left empty and nothing has used since, each a local or a field of one,
-	// in the order of pathBefore: such an array holds no element to drop, so it is dropped though its elements cannot be. A
-	// use of another field beside it leaves it so, and whatever may give it an element ends it (unemptied).
+	// A collection that a drain or collector left empty holds no element to drop, even for linear elements.
+	// These paths stay in pathBefore order until a use of an overlapping place invalidates them (unemptied).
 	var emptied as frozen with AccessPaths
 	// A refused transfer gives its local nothing to drop. Unlike a drain, a read leaves this true until a write.
 	var refused as frozen with ast.LocalIDList
@@ -434,7 +433,7 @@ type OwnState
 		return out
 	end 'unreachable'
 
-	// isEmptied is whether the place is an array that a drain left empty.
+	// isEmptied is whether the place is a collection known to hold no elements.
 	function isEmptied(path AccessPath) returns bool
 		if not path.isPlace() then return false
 		let at = emptiedSlot(emptied, path: path)
@@ -536,11 +535,10 @@ function whole(mutates tree OwnFactTree, mutates stamped Count, consumes s OwnSt
 	return out
 end 'whole'
 
-// emptiedAt is the state where the drain of the place path has left it empty.
+// Only a local or its fields have a stable identity across uses. Two evaluations of an index can name different elements.
 function emptiedAt(mutates stamped Count, consumes s OwnState, path AccessPath) returns OwnState
 	var out = s
-	if out.dead or out.isEmptied(path) then return out
-	if not onlyFields(path) then panic("ownership: an emptied place that is not a local or fields of one")
+	if out.dead or not path.isPlace() or not onlyFields(path) or out.isEmptied(path) then return out
 	let at = emptiedSlot(out.emptied, path: path)
 	var emptied = thaw(out.emptied)
 	emptied.insert(at, value: path.clone())

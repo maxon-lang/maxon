@@ -1,0 +1,75 @@
+// unsupported-targets: wasm32-wasi
+// native-only: heapCounts
+//> balanced
+type Parcel is noncopyable
+	export var id as Count
+	export var label as String
+	export var contents as Array with String
+
+	static function pack(id Count) returns Self
+		return Self{id: id, label: "parcel {id}", contents: ["contents of parcel {id}"]}
+	end 'pack'
+end 'Parcel'
+
+union Refusal implements Error
+	rejected(parcel Parcel)
+end 'Refusal'
+
+function send(id Count, reject bool) returns Parcel throws Refusal
+	let parcel = Parcel.pack(id)
+	if reject then throw Refusal.rejected(parcel)
+	return parcel
+end 'send'
+
+function verify(parcel Parcel, id Count)
+	if parcel.id != id or parcel.label != "parcel {id}" then panic("wrong parcel")
+	let content = try parcel.contents.get(0) otherwise panic("the parcel is empty")
+	if content != "contents of parcel {id}" then panic("wrong contents")
+end 'verify'
+
+function verifyRejection(reason Refusal, id Count)
+	match reason 'reason'
+		rejected(parcel) then verify(parcel, id: id)
+	end 'reason'
+end 'verifyRejection'
+
+function round()
+	// The failure at the higher index is already visible before the lower one starts.
+	var high = async send(4, reject: true)
+	if not high.wait(WaitDeadline.none) then panic("the unbounded wait expired")
+	var jobs = [async send(1, reject: false), async send(2, reject: true), async send(3, reject: false), high]
+	if let _ = try jobs.awaitAll() 'delivered'
+		panic("two deliveries failed")
+	end 'delivered' else (e) 'failed'
+		verifyRejection(e, id: 2)
+	end 'failed'
+	if jobs.count() != 0 then panic("a failed collection left promises behind")
+	jobs.push(async send(5, reject: false))
+	jobs.push(async send(6, reject: false))
+	let delivered = try jobs.awaitAll() otherwise panic("both deliveries succeeded")
+	if delivered.count() != 2 then panic("missing delivery")
+	verify(delivered.get(0), id: 5)
+	verify(delivered.get(1), id: 6)
+	jobs.push(async send(7, reject: true))
+	jobs.push(async send(8, reject: false))
+	let outcomes = jobs.awaitAllSettled()
+	if outcomes.count() != 2 then panic("missing outcome")
+	match outcomes.get(0) 'rejection'
+		success(_) then panic("expected rejection")
+		failure(reason) then verifyRejection(reason, id: 7)
+	end 'rejection'
+	match outcomes.get(1) 'delivery'
+		success(parcel) then verify(parcel, id: 8)
+		failure(_) then panic("expected delivery")
+	end 'delivery'
+end 'round'
+
+function main() returns ExitCode
+	round()
+	let before = HeapStats.allocationsLive()
+	round()
+	let after = HeapStats.allocationsLive()
+	if before != after then panic("held {after} allocations where {before} were live")
+	print("balanced\n")
+	return 0
+end 'main'

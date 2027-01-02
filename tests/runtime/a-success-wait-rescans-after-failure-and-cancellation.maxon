@@ -27,19 +27,23 @@ function waitForSuccess(scheduler __Address, firstError Count, cancel bool)
 	greenSetArgument(waiter, index: 0, value: __Raw.addressBits(array))
 	greenReady(__Raw.addressFromBits(waiter))
 	awaitParked(waiter)
+	holdGreen(scheduler, g: waiter, held: true)
 	replyGive(__Raw.addressFromBits(failed), value: 0, error: replyStoppedError)
-	awaitParked(waiter)
+	if not waitsInPark(waiter) then panic("an intermediate failure woke the success wait")
 	if waitTargetCursor(__Raw.addressFromBits(waiter), from: 0) != 1 then panic("the wait still named a failed reply")
 	if cancel 'cascade'
+		holdGreen(scheduler, g: waiter, held: false)
 		asyncRequestCancel(waiter)
 		awaitParked(waiter)
 		if not isCancelled(__Raw.addressFromBits(child)) then panic("the waiter left the child running")
+		holdGreen(scheduler, g: waiter, held: true)
+		replyGive(__Raw.addressFromBits(first), value: set, error: firstError)
+		if not waitsInPark(waiter) then panic("a failure woke the waiter with one child pending")
 	end 'cascade'
-	// The child claims the wake. The earlier slot finishes before the waiter can scan again.
-	holdGreen(scheduler, g: waiter, held: true)
+	// The child claims the wake. On success the earlier slot finishes before the waiter can scan again.
 	greenReady(__Raw.addressFromBits(child))
 	awaitGreenHeld(waiter)
-	replyGive(__Raw.addressFromBits(first), value: set, error: firstError)
+	if not cancel then replyGive(__Raw.addressFromBits(first), value: set, error: firstError)
 	holdGreen(scheduler, g: waiter, held: false)
 	greenWait(waiter)
 	let failure = asyncError(waiter)
@@ -47,7 +51,7 @@ function waitForSuccess(scheduler __Address, firstError Count, cancel bool)
 	if cancel 'exhausted'
 		if failure != promiseNoSuccess + 1 then panic("the wait did not throw noSuccess")
 		// A last failure between the scan and registration leaves no promise to wake a park.
-		let selector = selectRegistered(__Raw.addressBits(greenCurrent()), array: __Raw.addressBits(array), promise: noGreen, cancellable: true, reason: awaitsAnyWaitReason, deadline: eventNoDeadline, successOnly: true)
+		let selector = selectRegistered(__Raw.addressBits(greenCurrent()), array: __Raw.addressBits(array), promise: noGreen, cancellable: true, reason: awaitsAnyWaitReason, deadline: eventNoDeadline, counted: true, all: false)
 		releaseSelector(selector)
 	end 'exhausted' else 'success'
 		let expected = 1 if firstError == noError else 2
@@ -60,7 +64,7 @@ function waitForSuccess(scheduler __Address, firstError Count, cancel bool)
 end 'waitForSuccess'
 
 function chooseSuccess(g Count) returns Count
-	return asyncAwaitAnySuccess(greenArgument(g, index: 0), errorAddress: __Raw.displace(__Raw.addressFromBits(g), bytes: greenErrorOffset))
+	return asyncAwaitGroup(greenArgument(g, index: 0), all: false, errorAddress: __Raw.displace(__Raw.addressFromBits(g), bytes: greenErrorOffset))
 end 'chooseSuccess'
 
 function finishChild(g Count) returns Count

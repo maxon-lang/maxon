@@ -1,0 +1,61 @@
+// unsupported-targets: wasm32-wasi
+// with: waiters
+// with: latches
+//> caught serviceStopped
+//> slots 4
+//> answer 2
+//> failed serviceStopped
+//> answer 1
+function gather(low Latch.handle, high Latch.handle, failing Latch.handle, settle bool)
+	var replies = [try low.until(2) otherwise panic("the low latch is running")]
+	replies.push(try high.until(0) otherwise panic("the high latch is running"))
+	replies.push(try failing.until(1) otherwise panic("the failing latch is running"))
+	replies.push(try high.until(1) otherwise panic("the high latch is running"))
+	var slots = Slots.from(replies)
+	let extra = try slots.take(1) otherwise panic("the second slot is filled")
+	_ = try await extra otherwise panic("the high latch is running")
+	if settle 'settle'
+		let outcomes = slots.awaitAllSettled()
+		for outcome in outcomes 'each'
+			match outcome 'outcome'
+				success(value) then print("answer {value}\n")
+				failure(e) then print("failed {e.name}\n")
+			end 'outcome'
+		end 'each'
+	end 'settle' else 'all'
+		if let _ = try slots.awaitAll() 'answered'
+			panic("a stopped service left an unanswered reply")
+		end 'answered' else (e) 'stopped'
+			print("caught {e.name}\n")
+		end 'stopped'
+		print("slots {slots.count()}\n")
+	end 'all'
+	let empty = slots.awaitAllSettled()
+	if empty.count() != 0 or slots.count() != 4 then panic("the slots did not keep their holes")
+	slots.dropEmpty()
+end 'gather'
+
+function run(settle bool)
+	let low = spawn Latch.create()
+	let high = spawn Latch.create()
+	let failing = spawn Latch.create()
+	let waiter = async gather(low.handle, high: high.handle, failing: failing.handle, settle: settle)
+	_ = Scheduler.quiesce()
+	failing.stop()
+	_ = Scheduler.quiesce()
+	if waiter.isComplete() then panic("a failure ended the wait")
+	try low.arrived() otherwise panic("the low latch is running")
+	try low.arrived() otherwise panic("the low latch is running")
+	_ = Scheduler.quiesce()
+	if waiter.isComplete() then panic("the suffix is still held")
+	try high.arrived() otherwise panic("the high latch is running")
+	await waiter
+	low.stop()
+	high.stop()
+end 'run'
+
+function main() returns ExitCode
+	run(false)
+	run(true)
+	return 0
+end 'main'
