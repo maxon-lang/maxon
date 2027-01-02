@@ -121,6 +121,20 @@ end 'SourceAddress'
 
 typealias SourceAddresses = Array with SourceAddress
 
+// AwaitedName is a local that was given the value of the source numbered number before the place of that has its address, which it is known by
+// from there on unless something was said of the local by then. ends is how many ends of scopes were met before it.
+type AwaitedName
+	let binding as Count
+	let number as Count
+	let ends as Count
+
+	static function make(binding Count, number Count, ends Count) returns AwaitedName
+		return AwaitedName{binding: binding, number: number, ends: ends}
+	end 'make'
+end 'AwaitedName'
+
+typealias AwaitedNames = Array with AwaitedName
+
 // ArmStep is what an arm of a join does at a user: it begins or ends there, or is one that is kept, whose copy is put there.
 enum ArmStep
 	begins
@@ -143,16 +157,18 @@ let otherMark = 0 as Count
 // WayMarks is, by cell, the marks made on the way to a segment, where a walk takes the segments in an order that has each one right before all
 // that it dominates: a mark holds in these and nowhere else, so the last mark of a cell that holds is the last one made on every path.
 type WayMarks
-	// By cell: its last mark. By mark: what it says, the segment it was made in, and the mark of its cell before it.
+	// By cell: its last mark. By mark: what it says, the segment it was made in, the mark of its cell before it, and the one that a look at those
+	// before it comes to, past any that were passed over (passOver).
 	var last as PlaceList
 	var says as PlaceList
 	var home as PlaceList
 	var before as PlaceList
+	var onward as PlaceList
 	// looks is how many marks were made and read, which a test holds to linear growth.
 	var looks as Count
 
 	static function new() returns WayMarks
-		return WayMarks{last: PlaceList.create(0), says: PlaceList.create(0), home: PlaceList.create(0), before: PlaceList.create(0), looks: 0}
+		return WayMarks{last: PlaceList.create(0), says: PlaceList.create(0), home: PlaceList.create(0), before: PlaceList.create(0), onward: PlaceList.create(0), looks: 0}
 	end 'new'
 
 	function begin(mutates self, cells Count)
@@ -160,6 +176,7 @@ type WayMarks
 		says.clear()
 		home.clear()
 		before.clear()
+		onward.clear()
 	end 'begin'
 
 	// lastOf is the last mark of cell that holds in the segment s, where the walk is, or noMark. One that holds there no longer holds nowhere
@@ -167,7 +184,8 @@ type WayMarks
 	function lastOf(mutates self, cell Count, graph ir.Graph, s Count) returns Count
 		var at = table.itemAt(last, at: cell)
 		while at != noMark and not graph.dominates(table.itemAt(home, at: table.predecessor(at)), b: s) 'past'
-			at = self.markBefore(at)
+			at = table.itemAt(before, at: table.predecessor(at))
+			looks = table.successor(looks)
 		end 'past'
 		table.setItemAt(last, at: cell, value: at)
 		looks = table.successor(looks)
@@ -175,16 +193,27 @@ type WayMarks
 	end 'lastOf'
 
 	function mark(mutates self, cell Count, what Count, graph ir.Graph, s Count)
-		let under = self.lastOf(cell, graph: graph, s: s)
-		before.push(under)
+		self.markPast(cell, what: what, under: self.lastOf(cell, graph: graph, s: s), s: s)
+	end 'mark'
+
+	function markPast(mutates self, cell Count, what Count, under Count, s Count)
+		before.push(table.itemAt(last, at: cell))
+		onward.push(under)
 		says.push(what)
 		home.push(s)
 		table.setItemAt(last, at: cell, value: says.count())
-	end 'mark'
+	end 'markPast'
+
+	// passOver has the last mark of cell in s say what the one at says, or that it is of none where at is noMark, and no look from there come to
+	// those in between.
+	function passOver(mutates self, cell Count, at Count, s Count)
+		let under = noMark if at == noMark else self.markBefore(at)
+		self.markPast(cell, what: otherMark if at == noMark else self.saysAt(at), under: under, s: s)
+	end 'passOver'
 
 	function markBefore(mutates self, at Count) returns Count
 		looks = table.successor(looks)
-		return table.itemAt(before, at: table.predecessor(at))
+		return table.itemAt(onward, at: table.predecessor(at))
 	end 'markBefore'
 
 	function saysAt(at Count) returns Count
@@ -240,13 +269,15 @@ type HandOver
 	var readBytes as PlaceList
 	// The arms that are kept of the trees of joins whose others are made, those of one join behind one another. By user: those that its edges pass,
 	// as a chain; and by source, whether it is the join that the copied ones of such a tree are passed to, whether it is one all of whose arms are
-	// kept, and, by the outermost join, where the copy of them stands, as the block plus 1.
+	// kept, and, by the outermost join, where the copy of them stands, as the block plus 1, and
+	// whether the debug info was said what goes in front of that.
 	var kept as KeptArms
 	var keepsArms as Array with bool
 	var isAllKept as Array with bool
 	var firstKept as PlaceList
 	var nextKept as PlaceList
 	var copiedIn as PlaceList
+	var endsCopied as Array with bool
 	// By byte of a source: how many loads that stay read it, the copy that loads it, plus 1, or 0, the first store to it, likewise, and whether
 	// a call writes it.
 	var readBy as PlaceList
@@ -292,7 +323,8 @@ type HandOver
 	var written as PlaceList
 	// The ranges of bytes that arms are made in, each of one place, from one byte on and so long, kept once. Each has a cell behind those of the
 	// destinations (rangeOf, by source), which is marked with every byte in it, so that an arm asks for one cell instead of each byte. By cell:
-	// those that start at it, as a chain, and those that it lies in.
+	// those that start at it, as a chain, and those that it lies in. Right behind it is one that the debug info alone marks (partsIn): what the arms
+	// there are made of. ranges is how many cells that are.
 	var ranges as Count
 	var rangeOf as PlaceList
 	var firstRange as PlaceList
@@ -348,11 +380,17 @@ type HandOver
 	var timesGiven as PlaceList
 	var givenBy as PlaceList
 	var isElsewhere as Array with bool
+	// The locals that are given a value ahead of its address, as a chain by the user that they are named in front of, and the ends of scopes met. The
+	// cell of such a local says its place among them, past the numbers of the sources.
+	var awaited as AwaitedNames
+	var firstAwaited as PlaceList
+	var nextAwaited as PlaceList
+	var scopeEnds as PlaceList
 	var editor as Editor
 	var joinNames as ir.JoinNames
 
 	static function new() returns HandOver
-		return HandOver{ways: Ways.new(), usersOf: table.Csr.new(), readAt: PlaceList.create(0), userAt: PlaceList.create(0), reads: ir.RegList.create(0), isArea: Array.create(0), isCarried: Array.create(0), passedOn: PlaceList.create(0), boxNames: PlaceList.create(0), holdsOwn: Array.create(0), own: 0, ownIsUsed: false, ownStoresTo: PlaceList.create(0), isStrayed: Array.create(0), work: PlaceList.create(0), sourceOf: PlaceList.create(0), givenTo: PlaceList.create(0), bytesAt: PlaceList.create(0), arms: Arms.new(), passedBy: PlaceList.create(0), outermostOf: PlaceList.create(0), joinBytes: PlaceList.create(0), readBytes: PlaceList.create(0), kept: KeptArms.create(0), keepsArms: Array.create(0), isAllKept: Array.create(0), firstKept: PlaceList.create(0), nextKept: PlaceList.create(0), copiedIn: PlaceList.create(0), readBy: PlaceList.create(0), copiedBy: PlaceList.create(0), writtenBy: PlaceList.create(0), isCalled: Array.create(0), isDropped: Array.create(0), isDropping: false, isIdle: Array.create(0), users: PlaceList.create(0), readers: PlaceList.create(0), loads: PlaceList.create(0), stores: PlaceList.create(0), usesSeen: 0, inPlace: ir.PartsInPlace.new(), handed: HandedList.create(0), handedOf: PlaceList.create(0), beginsAt: PlaceList.create(0), partOf: PlaceList.create(0), firstEnd: PlaceList.create(0), nextEnd: PlaceList.create(0), inTurn: PlaceList.create(0), treeOf: ToucherList.create(0), homes: PlaceList.create(0), homeOf: PlaceList.create(0), armsOf: ToucherList.create(0), cellOf: PlaceList.create(0), heldBytes: PlaceList.create(0), cells: 0, written: PlaceList.create(0), ranges: 0, rangeOf: PlaceList.create(0), firstRange: PlaceList.create(0), nextRange: PlaceList.create(0), rangeBytes: PlaceList.create(0), rangesAt: table.Csr.new(), isSpoiled: Array.create(0), isBarred: Array.create(0), refusesJoin: false, marks: WayMarks.new(), firstFrom: PlaceList.create(0), lastFrom: PlaceList.create(0), nextFrom: PlaceList.create(0), topOf: PlaceList.create(0), pastOf: PlaceList.create(0), storedAs: PlaceList.create(0), armNames: 0, namedWith: PlaceList.create(0), aheadOf: PlaceList.create(0), aheadAt: PlaceList.create(0), address: Array.create(0), addressAt: PlaceList.create(0), firstNamed: PlaceList.create(0), lastNamed: PlaceList.create(0), nextNamed: PlaceList.create(0), isGone: Array.create(0), isMoved: Array.create(0), isLacking: Array.create(0), addressOf: PlaceList.create(0), isLost: Array.create(0), changesAt: table.Csr.new(), changedAt: PlaceList.create(0), changes: PlaceList.create(0), lastGiven: PlaceList.create(0), givenBefore: PlaceList.create(0), timesGiven: PlaceList.create(0), givenBy: PlaceList.create(0), isElsewhere: Array.create(0), editor: Editor.new(), joinNames: ir.JoinNames.new()}
+		return HandOver{ways: Ways.new(), usersOf: table.Csr.new(), readAt: PlaceList.create(0), userAt: PlaceList.create(0), reads: ir.RegList.create(0), isArea: Array.create(0), isCarried: Array.create(0), passedOn: PlaceList.create(0), boxNames: PlaceList.create(0), holdsOwn: Array.create(0), own: 0, ownIsUsed: false, ownStoresTo: PlaceList.create(0), isStrayed: Array.create(0), work: PlaceList.create(0), sourceOf: PlaceList.create(0), givenTo: PlaceList.create(0), bytesAt: PlaceList.create(0), arms: Arms.new(), passedBy: PlaceList.create(0), outermostOf: PlaceList.create(0), joinBytes: PlaceList.create(0), readBytes: PlaceList.create(0), kept: KeptArms.create(0), keepsArms: Array.create(0), isAllKept: Array.create(0), firstKept: PlaceList.create(0), nextKept: PlaceList.create(0), copiedIn: PlaceList.create(0), endsCopied: Array.create(0), readBy: PlaceList.create(0), copiedBy: PlaceList.create(0), writtenBy: PlaceList.create(0), isCalled: Array.create(0), isDropped: Array.create(0), isDropping: false, isIdle: Array.create(0), users: PlaceList.create(0), readers: PlaceList.create(0), loads: PlaceList.create(0), stores: PlaceList.create(0), usesSeen: 0, inPlace: ir.PartsInPlace.new(), handed: HandedList.create(0), handedOf: PlaceList.create(0), beginsAt: PlaceList.create(0), partOf: PlaceList.create(0), firstEnd: PlaceList.create(0), nextEnd: PlaceList.create(0), inTurn: PlaceList.create(0), treeOf: ToucherList.create(0), homes: PlaceList.create(0), homeOf: PlaceList.create(0), armsOf: ToucherList.create(0), cellOf: PlaceList.create(0), heldBytes: PlaceList.create(0), cells: 0, written: PlaceList.create(0), ranges: 0, rangeOf: PlaceList.create(0), firstRange: PlaceList.create(0), nextRange: PlaceList.create(0), rangeBytes: PlaceList.create(0), rangesAt: table.Csr.new(), isSpoiled: Array.create(0), isBarred: Array.create(0), refusesJoin: false, marks: WayMarks.new(), firstFrom: PlaceList.create(0), lastFrom: PlaceList.create(0), nextFrom: PlaceList.create(0), topOf: PlaceList.create(0), pastOf: PlaceList.create(0), storedAs: PlaceList.create(0), armNames: 0, namedWith: PlaceList.create(0), aheadOf: PlaceList.create(0), aheadAt: PlaceList.create(0), address: Array.create(0), addressAt: PlaceList.create(0), firstNamed: PlaceList.create(0), lastNamed: PlaceList.create(0), nextNamed: PlaceList.create(0), isGone: Array.create(0), isMoved: Array.create(0), isLacking: Array.create(0), addressOf: PlaceList.create(0), isLost: Array.create(0), changesAt: table.Csr.new(), changedAt: PlaceList.create(0), changes: PlaceList.create(0), lastGiven: PlaceList.create(0), givenBefore: PlaceList.create(0), timesGiven: PlaceList.create(0), givenBy: PlaceList.create(0), isElsewhere: Array.create(0), awaited: AwaitedNames.create(0), firstAwaited: PlaceList.create(0), nextAwaited: PlaceList.create(0), scopeEnds: PlaceList.create(0), editor: Editor.new(), joinNames: ir.JoinNames.new()}
 	end 'new'
 
 	// find finds the sources of f, and of none of the bodies in it, and is whether there is anything to change.
@@ -798,8 +836,7 @@ type HandOver
 			let b = arms.blockOf(join)
 			var makes = false
 			for edge in arms.edges.into.rowStart(b) upto arms.edges.into.rowEnd(b) 'arms'
-				_ = try self.madeArm(f, join: join, number: number, at: edge) otherwise continue 'arms'
-				makes = true
+				if self.isMadeArm(f, join: join, number: number, at: edge) then makes = true
 			end 'arms'
 			table.setItemAt(isAllKept, at: table.predecessor(number), value: not makes)
 		end 'inwardsFirst'
@@ -811,11 +848,9 @@ type HandOver
 			let isWithin = table.itemAt(isAllKept, at: table.predecessor(number))
 			let b = arms.blockOf(join)
 			for edge in arms.edges.into.rowStart(b) upto arms.edges.into.rowEnd(b) 'arms'
-				_ = try self.madeArm(f, join: join, number: number, at: edge) otherwise 'notMade'
-					passed.push(KeptArm.make(arms.armAt(f, join: join, at: edge), leaves: sum(f.instrs.count(), b: arms.leftAt(edge)), join: number, tree: tree, isWithin: isWithin))
-					if not isWithin then table.setItemAt(at, at: table.predecessor(tree), value: table.itemAt(at, at: table.predecessor(tree)).with(number))
-					continue 'arms'
-				end 'notMade'
+				if self.isMadeArm(f, join: join, number: number, at: edge) then continue 'arms'
+				passed.push(KeptArm.make(arms.armAt(f, join: join, at: edge), leaves: sum(f.instrs.count(), b: arms.leftAt(edge)), join: number, tree: tree, isWithin: isWithin))
+				if not isWithin then table.setItemAt(at, at: table.predecessor(tree), value: table.itemAt(at, at: table.predecessor(tree)).with(number))
 			end 'arms'
 		end 'joins'
 		ir.resetFlags(keepsArms, n: handed.count())
@@ -857,15 +892,17 @@ type HandOver
 		end 'outwards'
 	end 'isStraight'
 
-	// madeArm is the source that the edge at the place at of arms.edges.into passes join, which is numbered number. It misses where the arm is kept: it
-	// is no source that is found as an arm of the join, or a join all of whose arms are kept.
+	// madeArm is the source that the edge at the place at of arms.edges.into passes join, which is numbered number. It misses where the arm is kept.
 	function madeArm(f ir.IrFunction, join Count, number Count, at Count) returns Handed throws Miss
-		let source = table.itemAt(sourceOf, at: ir.regIndex(arms.armAt(f, join: join, at: at)))
-		if source == 0 then throw Miss.notFound
-		let made = self.foundAt(try self.numberOf(table.predecessor(source)))
-		if not made.isArmOf(number) or (made.isJoin and table.itemAt(isAllKept, at: table.predecessor(table.itemAt(handedOf, at: made.area)))) then throw Miss.notFound
-		return made
+		if not self.isMadeArm(f, join: join, number: number, at: at) then throw Miss.notFound
+		return self.foundAt(try self.numberOf(try self.sourceAt(arms.armAt(f, join: join, at: at))))
 	end 'madeArm'
+
+	// isMadeArm is whether that arm is not kept: it is a source that is found as an arm of the join, and no join all of whose arms are kept.
+	function isMadeArm(f ir.IrFunction, join Count, number Count, at Count) returns bool
+		let made = try self.numberOf(try self.sourceAt(arms.armAt(f, join: join, at: at))) otherwise return false
+		return self.foundAt(made).isArmOf(number) and not table.itemAt(isAllKept, at: table.predecessor(made))
+	end 'isMadeArm'
 
 	// numberOf is the number of the source found whose area is area.
 	function numberOf(area Count) returns Count throws Miss
@@ -1182,14 +1219,23 @@ type HandOver
 				table.setItemAt(firstRange, at: first, value: range)
 				for b in 0 upto found.bytes 'bytes'
 					bytes.push(sum(first, b: b))
-					of.push(sum(cells, b: table.predecessor(range)))
+					of.push(self.rangeCell(range))
 				end 'bytes'
 			end 'new'
-			table.setItemAt(rangeOf, at: table.predecessor(number), value: sum(cells, b: table.predecessor(range)))
+			table.setItemAt(rangeOf, at: table.predecessor(number), value: self.rangeCell(range))
 		end 'arms'
-		ranges = rangeBytes.count()
+		ranges = try self.rangeCell(table.successor(rangeBytes.count())) - cells otherwise panic("opt: ranges in front of the bytes")
 		rangesAt.build(bytes, targets: of, nodes: cells)
 	end 'findRanges'
+
+	// rangeCell is the cell of the range numbered range, and partsIn the one behind that, which says what was made in the arms of the range at cell.
+	function rangeCell(range Count) returns Count
+		return sum(cells, b: sum(table.predecessor(range), b: table.predecessor(range)))
+	end 'rangeCell'
+
+	function partsIn(cell Count) returns Count
+		return table.successor(cell)
+	end 'partsIn'
 
 	// markByte marks the cell of a destination, and each range that its byte lies in.
 	function markByte(mutates self, cell Count, what Count, s Count)
@@ -1805,6 +1851,7 @@ type HandOver
 	// copyKept copies the arms that are kept of each join to the place of its whole.
 	function copyKept(mutates self, mutates f ir.IrFunction)
 		table.resetCounts(copiedIn, n: handed.count())
+		ir.resetFlags(endsCopied, n: handed.count())
 		var first = 0 as Count
 		while first < kept.count() 'joins'
 			var past = table.successor(first)
@@ -1885,6 +1932,10 @@ type HandOver
 		let entries = f.debug.count()
 		self.findRanges(true)
 		marks.begin(sum(sum(sum(cells, b: ranges), b: handed.count()), b: entries))
+		awaited.clear()
+		nextAwaited.clear()
+		scopeEnds.clear()
+		table.resetCounts(firstAwaited, n: ways.segmentOf.count())
 		for i in 0 upto ways.downwards.count() 'users'
 			let user = table.itemAt(ways.downwards, at: i)
 			self.follow(f, user: user)
@@ -2059,34 +2110,68 @@ type HandOver
 		for at in changesAt.rowStart(user) upto changesAt.rowEnd(user) 'changes'
 			let e = changesAt.entryAt(at)
 			let binding = f.debugAt(e).binding
-			if binding == ir.noBinding then continue 'changes'
+			if binding == ir.noBinding 'scopes'
+				scopeEnds.push(e)
+				continue 'changes'
+			end 'scopes'
 			let number = table.itemAt(addressOf, at: ir.regIndex(f.debugAt(e).reg)) if f.debugAt(e).holdsRegister() else otherMark
 			// What one of several edges into a block gives a local, another may not give it.
 			let isJoined = f.debugAt(e).edge != ir.noAnchor and ways.flow.graph.pred.rowLength(s) != 1
 			let isHeld = number != otherMark and not isJoined and marks.isOf(self.heldCell(number), number: number, graph: ways.flow.graph, s: s) and ways.isOneWay(self.foundAt(number).first, last: user)
-			let isShown = isHeld and self.show(f, number: number, at: at, user: user)
-			marks.mark(self.bindingCell(binding), what: number if isShown else otherMark, graph: ways.flow.graph, s: s)
+			if not isHeld 'another'
+				marks.mark(self.bindingCell(binding), what: otherMark, graph: ways.flow.graph, s: s)
+				continue 'changes'
+			end 'another'
+			let place = try self.shownAt(number, user: user) otherwise 'later'
+				marks.mark(self.bindingCell(binding), what: otherMark, graph: ways.flow.graph, s: s)
+				ir.endValue(f, i: e)
+				self.nameLater(number, binding: binding, user: user)
+				continue 'changes'
+			end 'later'
+			marks.mark(self.bindingCell(binding), what: number, graph: ways.flow.graph, s: s)
+			(try f.debug.get(e) otherwise panic("opt: a definition past the debug list")).reg = place
 		end 'changes'
+		self.nameAwaited(f, user: user)
 	end 'follow'
 
-	// show gives the definition at the place at of changesAt, in front of user, the register of the place that the source found numbered number is in,
-	// and is whether there is one. Where the place is given its address further on, the definition stands behind that.
-	function show(mutates self, mutates f ir.IrFunction, number Count, at Count, user Count) returns bool
-		let e = changesAt.entryAt(at)
-		if let place = try self.shownAt(number, user: user) 'named'
-			(try f.debug.get(e) otherwise panic("opt: a definition past the debug list")).reg = place
-			return true
-		end 'named'
+	// nameLater has binding, given in front of user the value of the source numbered number, named behind the instruction that gives the place its
+	// address, if that comes on the way straight on.
+	function nameLater(mutates self, number Count, binding Count, user Count)
+		let s = table.itemAt(ways.segmentOf, at: user)
 		let made = self.defOf(self.topAt(number).into)
-		let binding = f.debugAt(e).binding
-		ir.endValue(f, i: e)
-		if table.itemAt(ways.segmentOf, at: made) != table.itemAt(ways.segmentOf, at: user) or self.isChanged(f, at: at, user: user, made: made) then return false
+		if table.itemAt(ways.segmentOf, at: made) != s or table.itemAt(ways.rankOf, at: made) < table.itemAt(ways.rankOf, at: user) then return
 		let next = table.itemAt(ways.downwards, at: table.successor(table.itemAt(ways.rankOf, at: made)))
-		let place = try self.shownAt(number, user: next) otherwise return false
-		let b = ways.flow.segBlockAt(table.itemAt(ways.segmentOf, at: made))
-		f.debug.push(ir.DebugEntry.value(binding, reg: place, block: b, offset: try made + 1 - f.blockAt(b).first otherwise panic("opt: an instruction before its block")))
-		return true
-	end 'show'
+		nextAwaited.push(table.itemAt(firstAwaited, at: next))
+		awaited.push(AwaitedName.make(binding, number: number, ends: scopeEnds.count()))
+		table.setItemAt(firstAwaited, at: next, value: awaited.count())
+		marks.mark(self.bindingCell(binding), what: sum(handed.count(), b: awaited.count()), graph: ways.flow.graph, s: s)
+	end 'nameLater'
+
+	// nameAwaited gives the locals that wait for it the address of the place in front of user.
+	function nameAwaited(mutates self, mutates f ir.IrFunction, user Count)
+		let s = table.itemAt(ways.segmentOf, at: user)
+		let b = ways.flow.segBlockAt(s)
+		let past = user if user < f.instrs.count() else f.blockAt(b).endAt
+		var link = table.itemAt(firstAwaited, at: user)
+		while link != noChain 'awaited'
+			let name = table.itemAt(awaited, at: table.predecessor(link)).clone()
+			let waits = sum(handed.count(), b: link)
+			link = table.itemAt(nextAwaited, at: table.predecessor(link))
+			let cell = self.bindingCell(name.binding)
+			if not marks.isOf(cell, number: waits, graph: ways.flow.graph, s: s) or self.isOutOfScope(f, name: name) then continue 'awaited'
+			let place = try self.shownAt(name.number, user: user) otherwise continue 'awaited'
+			f.debug.push(ir.DebugEntry.value(name.binding, reg: place, block: b, offset: try past - f.blockAt(b).first otherwise panic("opt: an instruction before its block")))
+			marks.mark(cell, what: name.number, graph: ways.flow.graph, s: s)
+		end 'awaited'
+	end 'nameAwaited'
+
+	// isOutOfScope is whether a scope ended since name waits that its local is of.
+	function isOutOfScope(f ir.IrFunction, name AwaitedName) returns bool
+		for i in name.ends upto scopeEnds.count() 'ends'
+			if f.debugAt(table.itemAt(scopeEnds, at: i)).endsScopeOf(f.debugAt(name.binding)) then return true
+		end 'ends'
+		return false
+	end 'isOutOfScope'
 
 	// shownAt is the register that holds in front of user the address of what the source found numbered number is made in: what starts where the
 	// destination does is known by that one's, which the function goes on using.
@@ -2103,21 +2188,6 @@ type HandOver
 		if ahead == 0 or not self.isBehind(user, made: table.predecessor(ahead)) then throw Miss.notFound
 		return ir.regOf(table.predecessor(table.itemAt(aheadOf, at: sharing)))
 	end 'shownAt'
-
-	// isChanged is whether anything but the definition at the place at of changesAt, in front of user, says by the user behind made what its binding
-	// holds, or ends the scope of that.
-	function isChanged(f ir.IrFunction, at Count, user Count, made Count) returns bool
-		let binding = f.debugAt(changesAt.entryAt(at)).binding
-		for i in table.itemAt(ways.rankOf, at: user) upto sum(table.itemAt(ways.rankOf, at: made), b: 2) 'between'
-			let k = table.itemAt(ways.downwards, at: i)
-			for other in changesAt.rowStart(k) upto changesAt.rowEnd(k) 'changes'
-				if other <= at then continue 'changes'
-				let entry = f.debugAt(changesAt.entryAt(other))
-				if entry.binding == binding or (entry.binding == ir.noBinding and entry.endsScopeOf(f.debugAt(binding))) then return true
-			end 'changes'
-		end 'between'
-		return false
-	end 'isChanged'
 
 	// endArms ends, where a join is that the sources found have arms of, what lies in its place by then is known as: one arm that was made before
 	// the ways part may have been left for another.
@@ -2138,23 +2208,31 @@ type HandOver
 			let arm = self.keptArm(link)
 			let tree = arm.tree
 			link = table.itemAt(nextKept, at: table.predecessor(link))
-			if arm.isWithin or not self.foundAt(tree).stands then continue 'kept'
+			// What a block holds that several edges enter is what each of them has, so the first says it.
+			if arm.isWithin or not self.foundAt(tree).stands or table.itemAt(endsCopied, at: table.predecessor(tree)) then continue 'kept'
+			table.setItemAt(endsCopied, at: table.predecessor(tree), value: true)
 			let into = table.predecessor(table.itemAt(copiedIn, at: table.predecessor(tree)))
 			self.endMadeFor(f, join: tree, s: table.itemAt(ways.segmentOf, at: user), block: into, offset: ir.ownCount(f, b: into), goesOn: false)
 		end 'kept'
 	end 'endCopied'
 
 	// endMadeFor ends, at offset of block, the values of the locals that hold what was made in the place of the join numbered join since that
-	// began, as they are known in the segment s (endValues).
+	// began, arms and what those are made of, as they are known in the segment s (endValues).
 	function endMadeFor(mutates self, mutates f ir.IrFunction, join Count, s Count, block Count, offset Count, goesOn bool)
-		var at = marks.lastOf(table.itemAt(rangeOf, at: table.predecessor(join)), graph: ways.flow.graph, s: s)
-		while at != noMark and marks.saysAt(at) != otherMark and marks.saysAt(at) != join 'made'
-			self.endValues(f, number: marks.saysAt(at), s: s, block: block, offset: offset, goesOn: goesOn)
-			at = marks.markBefore(at)
-		end 'made'
+		let range = table.itemAt(rangeOf, at: table.predecessor(join))
+		for cell in [range, self.partsIn(range)] 'cells'
+			let first = marks.lastOf(cell, graph: ways.flow.graph, s: s)
+			var at = first
+			while at != noMark and marks.saysAt(at) != otherMark and marks.saysAt(at) != join 'made'
+				self.endValues(f, number: marks.saysAt(at), s: s, block: block, offset: offset, goesOn: goesOn)
+				at = marks.markBefore(at)
+			end 'made'
+			if goesOn and at != first then marks.passOver(cell, at: at, s: s)
+		end 'cells'
 	end 'endMadeFor'
 
-	// startHeld says that the source found numbered number is made from here on, over what was held in its bytes by one that is not under way.
+	// startHeld says that the source found numbered number is made from here on, over what was held in its bytes by one that is not under way. What a
+	// join is made for is known by both cells of its range, where what is made for it begins (endMadeFor).
 	function startHeld(mutates self, mutates f ir.IrFunction, number Count)
 		let found = self.foundAt(number)
 		let top = self.topAt(number)
@@ -2162,6 +2240,7 @@ type HandOver
 		if found.isArm() 'arm'
 			let range = table.itemAt(rangeOf, at: table.predecessor(number))
 			self.endBefore(f, cell: range, number: number)
+			self.endBefore(f, cell: self.partsIn(range), number: number)
 			marks.mark(range, what: number, graph: ways.flow.graph, s: s)
 		end 'arm' else 'whole'
 			self.findWritten(found, into: top.into, base: table.itemAt(pastOf, at: table.predecessor(number)))
@@ -2170,28 +2249,37 @@ type HandOver
 				self.endBefore(f, cell: cell, number: number)
 				for at in rangesAt.rowStart(cell) upto rangesAt.rowEnd(cell) 'ranges'
 					let range = rangesAt.entryAt(at)
-					if marks.isOf(range, number: number, graph: ways.flow.graph, s: s) then continue 'ranges'
 					self.endBefore(f, cell: range, number: number)
-					marks.mark(range, what: number, graph: ways.flow.graph, s: s)
+					if not marks.isOf(self.partsIn(range), number: number, graph: ways.flow.graph, s: s) then marks.mark(self.partsIn(range), what: number, graph: ways.flow.graph, s: s)
 				end 'ranges'
 				marks.mark(cell, what: number, graph: ways.flow.graph, s: s)
 			end 'bytes'
 		end 'whole'
+		if found.isJoin 'join'
+			let range = table.itemAt(rangeOf, at: table.predecessor(number))
+			for cell in [range, self.partsIn(range)] 'cells'
+				if not marks.isOf(cell, number: number, graph: ways.flow.graph, s: s) then marks.mark(cell, what: number, graph: ways.flow.graph, s: s)
+			end 'cells'
+		end 'join'
 		marks.mark(table.itemAt(cellOf, at: self.standsFor(top.into)), what: number, graph: ways.flow.graph, s: s)
 		marks.mark(self.heldCell(number), what: number, graph: ways.flow.graph, s: s)
 	end 'startHeld'
 
 	// endBefore ends, where the source found numbered number begins, what the sources that wrote cell last are known to have left there, but for
-	// those that it is made in: the join that it comes to in the end, if it is an arm, and one whose way it begins on.
+	// those that it is made in: the join that it comes to in the end, if it is an arm, and one whose way it begins on. What is ended is passed over
+	// from then on, so that each is ended once on a way down the dominators, however many were made in one place.
 	function endBefore(mutates self, mutates f ir.IrFunction, cell Count, number Count)
 		let user = self.foundAt(number).from
-		var at = marks.lastOf(cell, graph: ways.flow.graph, s: table.itemAt(ways.segmentOf, at: user))
+		let s = table.itemAt(ways.segmentOf, at: user)
+		let first = marks.lastOf(cell, graph: ways.flow.graph, s: s)
+		var at = first
 		while at != noMark and marks.saysAt(at) != otherMark 'held'
 			let says = marks.saysAt(at)
-			if ways.runsAhead(user, b: self.lastOfFound(says)) or table.itemAt(treeOf, at: table.predecessor(number)).isOf(says) then return
+			if ways.runsAhead(user, b: self.lastOfFound(says)) or table.itemAt(treeOf, at: table.predecessor(number)).isOf(says) then break 'held'
 			self.endShown(f, number: says, user: user)
 			at = marks.markBefore(at)
 		end 'held'
+		if at != first then marks.passOver(cell, at: at, s: s)
 	end 'endBefore'
 
 	// endWithin ends, before user, a store to the area of a source that now goes to its place, what others that were made in the source before held of
@@ -2234,6 +2322,7 @@ type HandOver
 				self.endHeld(f, cell: cell, user: user)
 				for at in rangesAt.rowStart(cell) upto rangesAt.rowEnd(cell) 'ranges'
 					self.endHeld(f, cell: rangesAt.entryAt(at), user: user)
+					self.endHeld(f, cell: self.partsIn(rangesAt.entryAt(at)), user: user)
 				end 'ranges'
 				self.markByte(cell, what: otherMark, s: table.itemAt(ways.segmentOf, at: user))
 			end 'cells'
@@ -2242,11 +2331,14 @@ type HandOver
 
 	// endHeld ends, before user, what the sources that wrote cell last are known to have left in their places.
 	function endHeld(mutates self, mutates f ir.IrFunction, cell Count, user Count)
-		var at = marks.lastOf(cell, graph: ways.flow.graph, s: table.itemAt(ways.segmentOf, at: user))
+		let s = table.itemAt(ways.segmentOf, at: user)
+		let first = marks.lastOf(cell, graph: ways.flow.graph, s: s)
+		var at = first
 		while at != noMark and marks.saysAt(at) != otherMark 'held'
 			self.endShown(f, number: marks.saysAt(at), user: user)
 			at = marks.markBefore(at)
 		end 'held'
+		if at != first then marks.passOver(cell, at: at, s: s)
 	end 'endHeld'
 
 	// endShown ends, before user, the values of the locals that hold the place of the source found numbered number. One that is given such places

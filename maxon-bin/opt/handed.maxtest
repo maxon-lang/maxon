@@ -1068,6 +1068,7 @@ test 'a local that holds a join has the place behind it, and one that holds an a
 	expectHanded("the join, for a place that another block names", steps: twoArms("local x p; to 4; block 4; own o; copy p o; ret o"), want: "call(own) call(own) x=?")
 	expectHanded("the join, for a field of a place that is named before the ways part", result: "holder", steps: twoArms("local x p; copy p o 8; number n; takes n; ret o", before: "own o; "), want: "call(own+8) call(own+8) x=own+8 call(word)")
 	expectHanded("a value that only arms make a part of, before its place is named", result: "holder", steps: twoArms("area d 32; copy p d 8; local y d; number k; store d 0 k; own o; copy d o 0 0,8,16,24; ret o"), want: "call(own+8) call(own+8) y=? set0 y=own")
+	expectHanded("two values that an arm is made of, beside each other", result: "double", steps: "area v 48; area c 24; call x c; local f x; copy x v; area e 24; call y e; local g y; copy y v 24; if 1 2; block 1; number n; takes n; to 3 v; block 2; area w 48; number k; store w 0 k; store w 8 k; store w 16 k; store w 24 k; store w 32 k; store w 40 k; to 3 w; block 3 p; own o; copy p o 0 0,8,16,24,32,40; ret o", want: "call(own+0) f=own call(own+24) g=own+24 call(word) g=? f=? set0 set8 set16 set24 set32 set40 g=? f=?")
 end 'a local that holds a join has the place behind it, and one that holds an arm up to where another arm is made or the join is'
 
 test 'a local has no value where a word that nothing reads is not stored, and has one where a call wrote it all the same'
@@ -1207,12 +1208,13 @@ function halfOf(n HandedCalls) returns HandedCalls
 	return (n / 2) as HandedCalls
 end 'halfOf'
 
-// armsOfOneJoin are the steps of a choice of n calls by a chain of branches, the first as early as the chain where isFirstEarly.
-function armsOfOneJoin(n HandedCalls, isFirstEarly bool) returns String
+// armsOfOneJoin are the steps of a choice of n calls by a chain of branches, the first as early as the chain where isFirstEarly,
+// with the steps behind in front of the copy.
+function armsOfOneJoin(n HandedCalls, isFirstEarly bool, behind String = "") returns String
 	let last = try (n - 1) as HandedCalls otherwise panic("opt: no call to choose")
 	let first = "area a 24; call v0 a; "
 	let others = stepsOf(last, made: function(i) gives "if {i * 2 + 1} {i * 2 + 2}; block {i * 2 + 1}; {"number m; " if isFirstEarly and i == 0 else "area a 24; call v{i} a; "}to {n * 2 - 1} v{i}; block {i * 2 + 2}")
-	return "{first if isFirstEarly else ""}number n; {others}; area e 24; call w e; to {n * 2 - 1} w; block {n * 2 - 1} p; {joinReturned}"
+	return "{first if isFirstEarly else ""}number n; {others}; area e 24; call w e; to {n * 2 - 1} w; block {n * 2 - 1} p; {behind}{joinReturned}"
 end 'armsOfOneJoin'
 
 // armsWithin are the steps of a choice of n calls each of which but the last stands beside a choice of the others.
@@ -1239,13 +1241,23 @@ test 'the work for the arms of joins grows as their number, however many one joi
 	expectSteady("many arms of one join", shaped: function(n) gives armsOfOneJoin(n, isFirstEarly: false))
 	expectSteady("many arms of one join, one of them made before the ways part", shaped: function(n) gives armsOfOneJoin(n, isFirstEarly: true))
 	expectSteady("arms in arms", shaped: armsWithin)
+	expectSteady("many arms, and as many locals that hold the join before its place is named", shaped: function(n) gives armsOfOneJoin(n, isFirstEarly: false, behind: "{stepsOf(n, made: function(i) gives "local held{i} p")}; "))
 	expectSteady("many arms of one join, and as many that are kept", shaped: armsKept)
 	expectSteady("many joins with an arm that is kept, for the parts of one area", shaped: joinsKeeping)
 	expectSteady("many joins, for the parts of one area", shaped: function(n) gives callsInTurn(halfOf(n), part: function(i) gives "if {i * 3 + 1} {i * 3 + 2}; block {i * 3 + 1}; area a 24; call v a; to {i * 3 + 3} v; block {i * 3 + 2}; area e 24; call w e; to {i * 3 + 3} w; block {i * 3 + 3} p; copy p d {i * 24}", before: "area d {n * 12}", after: "takes d; ret"))
 end 'the work for the arms of joins grows as their number, however many one join has and however deep they lie in one another'
 
+// returnsInTurn are the steps of n values, each of which a local holds while the next is made, and of which a branch behind it returns each, by
+// itself or, where isChosen, as an arm beside a value of its own.
+function returnsInTurn(n HandedCalls, isChosen bool) returns String
+	if not isChosen then return callsInTurn(n, part: function(i) gives "area a 24; call v a; local held{i} v; if {i * 2 + 1} {i * 2 + 2}; block {i * 2 + 1}; own o; copy v o; ret o; block {i * 2 + 2}")
+	return callsInTurn(halfOf(n), part: function(i) gives "area a 24; call v a; local held{i} v; if {i * 5 + 1} {i * 5 + 5}; block {i * 5 + 1}; if {i * 5 + 2} {i * 5 + 3}; block {i * 5 + 2}; number m; to {i * 5 + 4} v; block {i * 5 + 3}; area b 24; call w b; local other{i} w; to {i * 5 + 4} w; block {i * 5 + 4} p; own o; copy p o; ret o; block {i * 5 + 5}")
+end 'returnsInTurn'
+
 test 'the work for the calls of a function grows as their number, however many share a destination, a way or a chain of branches'
 	expectSteady("a return behind each of many branches", shaped: function(n) gives callsInTurn(n, part: function(i) gives "if {i * 2 + 1} {i * 2 + 2}; block {i * 2 + 1}; area a 24; call v a; local held v; own o; copy v o; ret o; block {i * 2 + 2}"))
+	expectSteady("many values, each returned on a way that leaves", shaped: function(n) gives returnsInTurn(n, isChosen: false))
+	expectSteady("many values, each returned on such a way where another is not chosen", shaped: function(n) gives returnsInTurn(n, isChosen: true))
 	expectSteady("many parts of one result", shaped: partsOfOneResult)
 	expectSteady("one area read and given to a call over and over", shaped: callsOfOneArea)
 	expectSteady("many boxes", shaped: function(n) gives callsInTurn(n, part: function(i) gives "box d; area a 24; call v a; local held{i} v; copy v d 16"))
