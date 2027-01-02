@@ -478,9 +478,11 @@ end 'forms'
   compare is given up only where one of them is written, or may be, however many others the code relates before or after
   (`check.Comparisons`). A branch that can never run is checked
   like any other, as if nobody knew that it never runs: the test holds there, beside the first of these that it does not
-  contradict (`check.rangePastTest`). All that was known but how the two places that the test compares lie to each other, one
-  of them leaving the other's group where they were a constant apart. All comparisons, the places tested starting from their
-  types. Neither. So with
+  contradict (`check.rangePastTest`). All that was known but how the two places that the test compares lie to each other, the
+  one declared later leaving the other's group where they were a constant apart. All comparisons, the places tested starting
+  from their types. Where each of these leaves the test no value, no value meets it by itself: all that was known holds,
+  without the test, and the counter of a loop lies at or above its start, and below its bound where that leaves it a value.
+  So with
   `let level = 0 as Count`, `if level > 2 then print("{xs.get(i)}")` is proven where `i < xs.count()` is known, and is `E3057` where it
   is not. The same holds of the bounds of a loop that never runs and of the pattern of an arm that none
   takes; code past a loop without an end keeps what the loop's top knows. Such code changes nothing of what is known where a path

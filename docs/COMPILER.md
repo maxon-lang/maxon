@@ -813,7 +813,9 @@ its own: it writes bare only an operation that it proves, writes a `try` only ar
 the rest. It writes a test that no run can meet as any other. Where it knows that no run comes, and the test is one comparison
 of two places that contradicts only how those two lie to each other, and it knows all that the checker does of them, it takes
 for known all it knew but that, with the test; a counted loop that no run enters takes what it knew but how its two ends lie.
-Elsewhere there it takes only the types and the last comparison of the test. It writes bare what is so known, leaves out
+Where the test is one comparison that no value of the types meets, it takes for known all it knew, without the test, and
+in a counted loop from a place up to itself all it knew, with the counter at or above that place. Elsewhere there it takes
+only the types and the last comparison of the test. It writes bare what is so known, leaves out
 everything else and breaks no rule there. One kind of statement writes such a test after the guards that make it one, of new names, and reads
 in its branch what else is known of them. Its
 rules of refusal are those of `RelatedBreak` (`maxon-bin/dev/fuzz/compareranges.maxon`).

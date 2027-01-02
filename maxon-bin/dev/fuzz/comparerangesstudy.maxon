@@ -92,7 +92,8 @@ type RelatedStudy
 
 	// entered is what is known past a test of the condition, which made after of before: after itself, or, where no run
 	// comes that way, what is known but how its places compare, with the test, where the test is one comparison that
-	// contradicts nothing else (RelatedKnown.spares). Elsewhere there it is what the types and the last atom say: the checker
+	// contradicts nothing else (RelatedKnown.spares). Where the test is one comparison that no value of its types meets, it is
+	// all that was known before, without the test. Elsewhere there it is what the types and the last atom say: the checker
 	// keeps more by rules of its own, which the walk does not follow.
 	function entered(fn RelatedFunction, before RelatedKnown, consumes after RelatedKnown, condition RelatedCondition, truth bool) returns RelatedKnown
 		if not before.isDead() and not after.impossible then return after
@@ -105,7 +106,13 @@ type RelatedStudy
 		if let atom = try lastTested(condition, truth: truth) 'one'
 			told.assumeAtom(atom)
 		end 'one'
-		return RelatedKnown.unreached(fn.places) if told.impossible else told
+		if not told.impossible then return told
+		if isSoleTest(condition) 'alone'
+			var kept = before.copied()
+			kept.die()
+			return kept
+		end 'alone'
+		return RelatedKnown.unreached(fn.places)
 	end 'entered'
 
 	// displaced is what is known past a test of the atom that no run meets and that spares all but how its places compare.
@@ -333,27 +340,31 @@ type RelatedStudy
 		let bounded = not changed.contains(index) and isUnchanged(first, changed: changed) and isUnchanged(past, changed: changed)
 		var inside = start.copied()
 		if bounded then boundIndex(inside, index: index, first: first, past: past)
-		if start.isDead() or inside.impossible 'never'
-			inside = deadInside(fn, start: start, bounded: bounded, first: first, past: past)
-			if bounded then boundIndex(inside, index: index, first: first, past: past)
-			if inside.impossible then inside = RelatedKnown.unreached(fn.places)
-		end 'never'
+		if start.isDead() or inside.impossible then inside = deadInside(fn, start: start, index: index, bounded: bounded, first: first, past: past)
 		known = self.walkEach(fn, loop: loop, head: start, inside: inside)
 	end 'stepCounted'
 
-	// deadInside is what is known in the body of a counted loop that no run comes into, before its index is bounded. A loop
-	// that runs says that its start lies below its bound.
-	function deadInside(fn RelatedFunction, start RelatedKnown, bounded bool, first RelatedOperand, past RelatedOperand) returns RelatedKnown
+	// deadInside is what is known in the body of a counted loop that no run comes into. One from a place up to itself, which
+	// no value meets, keeps all that is known before it, with its index at or above the start. Of another, a loop that runs
+	// says that its start lies below its bound.
+	function deadInside(fn RelatedFunction, start RelatedKnown, index Count, bounded bool, first RelatedOperand, past RelatedOperand) returns RelatedKnown
+		if bounded and isOnePlace(first, past: past) 'empty'
+			var kept = start.copied()
+			kept.die()
+			boundFrom(kept, index: index, first: first)
+			return kept
+		end 'empty'
+		var inside = RelatedKnown.unreached(fn.places)
 		if bounded and not start.isDead() 'bounded'
 			if start.spares(RelatedAtom.make(first.clone(), relation: RelatedRelation.below, right: past.clone())) 'spares'
 				let x = try first.namedPlace() otherwise panic("fuzz: a run from no place")
 				let y = try past.namedPlace() otherwise panic("fuzz: a run to no place")
-				var told = start.withoutComparison(x, y: y)
-				told.die()
-				return told
+				inside = start.withoutComparison(x, y: y)
+				inside.die()
 			end 'spares'
 		end 'bounded'
-		return RelatedKnown.unreached(fn.places)
+		if bounded then boundIndex(inside, index: index, first: first, past: past)
+		return RelatedKnown.unreached(fn.places) if inside.impossible else inside
 	end 'deadInside'
 
 	function stepElements(mutates self, fn RelatedFunction, loop RelatedLoop, index Count, head RelatedKnown, mutates known RelatedKnown)
@@ -403,17 +414,31 @@ function isUnchanged(operand RelatedOperand, changed project.CountList) returns 
 	end 'operand'
 end 'isUnchanged'
 
-// boundIndex records that the index of a `for` is at least what it starts from and below what it stops at. The bounds of
-// the loop narrow nothing of the names that they are, which only lie so far from the index.
-function boundIndex(mutates inside RelatedKnown, index Count, first RelatedOperand, past RelatedOperand)
-	let top = inside.highOfOperand(past)
-	var most = relatedUnbounded
-	if top < relatedUnbounded then most = relatedDifference(top, less: 1)
-	inside.clip(index, least: inside.lowOfOperand(first), most: most)
+// isOnePlace is whether a `for` starts and stops at one place.
+function isOnePlace(first RelatedOperand, past RelatedOperand) returns bool
+	let x = try first.namedPlace() otherwise return false
+	let y = try past.namedPlace() otherwise return false
+	return x == y
+end 'isOnePlace'
+
+// boundFrom records that the index of a `for` is at least what it starts from.
+function boundFrom(mutates inside RelatedKnown, index Count, first RelatedOperand)
+	inside.clip(index, least: inside.lowOfOperand(first), most: inside.highOf(index))
 	inside.contradiction(index)
 	if let start = try first.namedPlace() 'from'
 		inside.relate(index, y: start, gap: 0)
 	end 'from'
+end 'boundFrom'
+
+// boundIndex records that the index of a `for` is at least what it starts from and below what it stops at. The bounds of
+// the loop narrow nothing of the names that they are, which only lie so far from the index.
+function boundIndex(mutates inside RelatedKnown, index Count, first RelatedOperand, past RelatedOperand)
+	let top = inside.highOfOperand(past)
+	boundFrom(inside, index: index, first: first)
+	var most = relatedUnbounded
+	if top < relatedUnbounded then most = relatedDifference(top, less: 1)
+	inside.clip(index, least: inside.lowOf(index), most: most)
+	inside.contradiction(index)
 	if let stop = try past.namedPlace() 'to'
 		inside.relate(stop, y: index, gap: 1)
 	end 'to'

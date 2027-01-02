@@ -174,12 +174,8 @@ function cuttingGap(gap ast.I128) returns ast.I128
 	return ast.I128.zero() if isEndless(gap) else gap.clone()
 end 'cuttingGap'
 
-// GapTable is how far each group of the state where two paths met lies above each other one, as far as both paths knew. A join of paths
-// that moved many places has nearly as many such gaps as pairs, few of which follow from others, so it writes them all down at once:
-// a search reads a row, where each join and each write would go through every relation again. States share it, and none changes it.
-type GapTable
-	// made is a number that no other table of the function has.
-	export var made as Count
+// GapBody is what a join writes of a table.
+type GapBody
 	// ids is by index the group that the table is of, a gap where it is of none. A state may hold another there by now, of which the
 	// table says nothing.
 	export var ids as GroupNames
@@ -188,20 +184,74 @@ type GapTable
 	// rising is the groups in an order where each comes after those that lie below it (Leads).
 	export var rising as LoopIndexes
 
-	static function make(made Count, consumes ids GroupNames, consumes gaps GapList, consumes rising LoopIndexes) returns GapTable
-		return GapTable{made: made, ids: ids, gaps: gaps, rising: rising}
+	static function make(consumes ids GroupNames, consumes gaps GapList, consumes rising LoopIndexes) returns GapBody
+		return GapBody{ids: ids, gaps: gaps, rising: rising}
+	end 'make'
+end 'GapBody'
+
+// GapCut is the gap of one cell of a table that is not what its body says.
+type GapCut
+	export var at as Count
+	export var gap as ast.I128
+
+	static function make(at Count, consumes gap ast.I128) returns GapCut
+		return GapCut{at: at, gap: gap}
+	end 'make'
+end 'GapCut'
+
+typealias GapCuts = Array with GapCut
+
+// GapTable is how far each group of the state where two paths met lies above each other one, as far as both paths knew. A join of paths
+// that moved many places has nearly as many such gaps as pairs, few of which follow from others, so it writes them all down at once:
+// a search reads a row, where each join and each write would go through every relation again. States share it, and none changes it.
+type GapTable
+	// made is a number that no other table of the function has.
+	export var made as Count
+	// body is shared with every table that cuts made of it: a copy of it for each would take memory as the square of its groups.
+	export var body as frozen with GapBody
+	// cuts are the cells that are not what body says, in the order of their places.
+	export var cuts as GapCuts
+
+	static function make(made Count, consumes body frozen with GapBody, consumes cuts GapCuts) returns GapTable
+		return GapTable{made: made, body: body, cuts: cuts}
 	end 'make'
 
 	// isOf is whether the table is of the group group, which a state holds at at.
 	function isOf(at Count, group Group) returns bool
-		if at >= ids.count() then return false
-		let named = try table.itemAt(ids, at: at).number() otherwise return false
+		if at >= body.ids.count() then return false
+		let named = try table.itemAt(body.ids, at: at).number() otherwise return false
 		return named == (try group.id.number() otherwise return false)
 	end 'isOf'
 
+	function cellOf(hi Count, lo Count) returns Count
+		return try hi * body.ids.count() + lo otherwise panic("comparisons: a gap past the table")
+	end 'cellOf'
+
+	// cutAt is where in cuts the cell is, or would go, and whether it is there.
+	function cutAt(cell Count) returns (Count, bool)
+		let (at, found) = cuts.binarySearchBy(function(cut GapCut) gives cut.at.compare(cell))
+		return (at as Count, found)
+	end 'cutAt'
+
 	function gapOf(hi Count, lo Count) returns borrowed ast.I128
-		return table.itemAt(gaps, at: try hi * ids.count() + lo otherwise panic("comparisons: a gap past the table"))
+		let cell = self.cellOf(hi, lo: lo)
+		if not cuts.isEmpty() 'cut'
+			let (at, found) = self.cutAt(cell)
+			if found then return table.itemAt(cuts, at: at).gap
+		end 'cut'
+		return table.itemAt(body.gaps, at: cell)
 	end 'gapOf'
+
+	// cut has cuts say that hi lies gap above lo.
+	function cut(mutates self, hi Count, lo Count, consumes gap ast.I128)
+		let cell = self.cellOf(hi, lo: lo)
+		let (at, found) = self.cutAt(cell)
+		if found 'again'
+			table.setItemAt(cuts, at: at, value: GapCut.make(cell, gap: gap))
+			return
+		end 'again'
+		cuts.insert(at, value: GapCut.make(cell, gap: gap))
+	end 'cut'
 end 'GapTable'
 
 // GapTables is the table of a state, or none.
@@ -1262,13 +1312,13 @@ type Comparisons
 		var out = GroupGaps.at(group, groups: groupCount, searched: 0 as Count)
 		if not self.isTabled(group) then return out
 		let tabled = table.itemAt(tables, at: 0)
-		for to in 0 upto tabled.ids.count() 'row'
+		for to in 0 upto tabled.body.ids.count() 'row'
 			let gap = tabled.gapOf(group if down else to, lo: to if down else group)
 			if gap.eq(noGap) or not self.isTabled(to) then continue 'row'
 			table.setItemAt(out.reached, at: to, value: true)
 			table.setItemAt(out.gaps, at: to, value: gap.clone())
 		end 'row'
-		out.steps = tabled.ids.count()
+		out.steps = tabled.body.ids.count()
 		return out
 	end 'rowFrom'
 
@@ -1276,10 +1326,10 @@ type Comparisons
 		var starts = LoopIndexes.create(0)
 		if tables.isEmpty() then return self.leadsFrom(starts)
 		let tabled = table.itemAt(tables, at: 0)
-		for group in tabled.rising 'tabled'
+		for group in tabled.body.rising 'tabled'
 			if group < groupCount then starts.push(group)
 		end 'tabled'
-		for group in tabled.ids.count() upto groupCount 'past'
+		for group in tabled.body.ids.count() upto groupCount 'past'
 			starts.push(group)
 		end 'past'
 		return self.leadsFrom(starts)
@@ -1347,7 +1397,7 @@ type Comparisons
 		if not self.isTabled(from) then return
 		let tabled = table.itemAt(tables, at: 0)
 		let so = table.itemAt(gaps.gaps, at: from).clone()
-		for to in 0 upto tabled.ids.count() 'row'
+		for to in 0 upto tabled.body.ids.count() 'row'
 			let gap = tabled.gapOf(from if down else to, lo: to if down else from)
 			gaps.steps = table.successor(gaps.steps)
 			if gap.eq(noGap) or not self.isTabled(to) then continue 'row'
@@ -1529,7 +1579,7 @@ type Comparisons
 		end 'relations'
 		if self.isTabled(spot.group) 'tabled'
 			let tabled = table.itemAt(tables, at: 0)
-			for other in 0 upto tabled.ids.count() 'row'
+			for other in 0 upto tabled.body.ids.count() 'row'
 				if other == spot.group or not self.isTabled(other) then continue 'row'
 				let down = tabled.gapOf(spot.group, lo: other)
 				if not down.eq(noGap) then copied.push(Relation.make(made, lo: other, gap: down.clone()))
@@ -1546,24 +1596,23 @@ type Comparisons
 	// other groups give, which leaves it closed, as a search takes a row of it to be.
 	function untable(mutates self, a Count, b Count, mutates store CompareStore)
 		if not self.isTabled(a) or not self.isTabled(b) then return
-		let tabled = table.itemAt(tables, at: 0)
+		let tabled = share(table.itemAt(tables, at: 0))
 		let down = self.gapThrough(tabled, hi: a, lo: b)
 		let up = self.gapThrough(tabled, hi: b, lo: a)
 		if down.eq(tabled.gapOf(a, lo: b)) and up.eq(tabled.gapOf(b, lo: a)) then return
 		self.writes(store)
-		let ids = tabled.ids.clone()
-		let rising = tabled.rising.clone()
-		var gaps = tabled.gaps.clone()
-		table.setItemAt(gaps, at: try a * ids.count() + b otherwise panic("comparisons: a gap past the table"), value: down)
-		table.setItemAt(gaps, at: try b * ids.count() + a otherwise panic("comparisons: a gap past the table"), value: up)
 		let made = self.newId()
-		try tables.set(0, value: freeze(GapTable.make(made, ids: ids, gaps: gaps, rising: rising))) otherwise panic("comparisons: a table that is not held")
+		var own = GapTable.make(made, body: share(tabled.body), cuts: tabled.cuts.clone())
+		own.cut(a, lo: b, gap: down)
+		own.cut(b, lo: a, gap: up)
+		steps = try steps + own.cuts.count() otherwise panic("comparisons: more steps than a count holds")
+		try tables.set(0, value: freeze(own)) otherwise panic("comparisons: a table that is not held")
 	end 'untable'
 
 	// gapThrough is the farthest that a chain of two of the table's gaps, by way of a third group, puts hi above lo, or noGap.
 	function gapThrough(tabled GapTable, hi Count, lo Count) returns ast.I128
 		var out = noGap.clone()
-		for by in 0 upto tabled.ids.count() 'through'
+		for by in 0 upto tabled.body.ids.count() 'through'
 			if by == hi or by == lo or not self.isTabled(by) then continue 'through'
 			let first = tabled.gapOf(hi, lo: by)
 			let second = tabled.gapOf(by, lo: lo)
@@ -1960,7 +2009,7 @@ type Comparisons
 			end 'groups'
 		end 'reaching'
 		let made = self.newId()
-		tables.push(freeze(GapTable.make(made, ids: ids, gaps: gaps, rising: rising)))
+		tables.push(freeze(GapTable.make(made, body: freeze(GapBody.make(ids, gaps: gaps, rising: rising)), cuts: GapCuts.create(0))))
 	end 'takeTable'
 
 	// joinChunk adds what both paths know of a run of locals. The joined state shares the chunk of a where each local lies at a group that

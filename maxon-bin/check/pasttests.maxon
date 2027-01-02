@@ -15,17 +15,22 @@ union PastTest
 end 'PastTest'
 
 // rangePastTest is the state past from and the test, which no value meets from there: the first, by what it keeps of from
-// (PastKnows), that the test does not contradict, with the test. Where no value meets the test by itself, it is the state that
-// knows the types of the places tested and not the test.
-function rangePastTest(mutates r Ranges, p ast.Project, ms ast.ModuleState, from Count, tested TestedPlaces, test PastTest) returns Count
-	var st = from
+// (PastKnows), that the test does not contradict, with the test. Where no value meets the test by itself, whatever is forgotten,
+// nothing is, and the test is left out.
+function rangePastTest(mutates r Ranges, p ast.Project, ms ast.ModuleState, from Count, mutates tested TestedPlaces, test PastTest) returns Count
+	orderByDeclaration(r, tested: tested)
 	for knows in [PastKnows.allButCompared, PastKnows.comparisons, PastKnows.types] 'ways'
 		let past = r.states.pastTest(from, tested: tested, knows: knows)
-		st = past
+		var st = past
 		if rangeAddPast(r, p: p, ms: ms, st: st, from: past, knows: knows, test: test) then return st
-		st = past
 	end 'ways'
-	return st
+	let past = r.states.pastEnd(from)
+	match test 'test'
+		counted(s, counter, runs, _, bound, start) then return rangeCounterPast(r, p: p, ms: ms, s: s, from: past, counter: counter, runs: runs, bound: bound, start: start)
+		part(_, _, _) then return past
+		clause(_) then return past
+		matched(_, _, _) then return past
+	end 'test'
 end 'rangePastTest'
 
 // rangeAddPast gives st what is known where the test holds in from, and is whether some value meets it there.
@@ -38,3 +43,55 @@ function rangeAddPast(mutates r Ranges, p ast.Project, ms ast.ModuleState, mutat
 	end 'test'
 	return not ruledOut(r, st: st, from: from)
 end 'rangeAddPast'
+
+// rangeCounterPast is from, which no path reaches, with the counter of the for loop s at or above its start, and below its bound where
+// the start leaves that some value. The counter's span in from is its type's.
+function rangeCounterPast(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, from Count, counter Place, runs Span, bound FollowedOffset, start FollowedOffset) returns Count
+	let above = Span.make(runs.lo.clone(), hi: r.states.spanAt(from, slot: counter.root).hi.clone())
+	let started = try rangeCount(r, p: p, ms: ms, s: s, from: from, counter: counter, v: above, bound: FollowedOffset.unfollowed, start: start) otherwise return from
+	return try rangeCount(r, p: p, ms: ms, s: s, from: started, counter: counter, v: runs, bound: bound, start: FollowedOffset.unfollowed) otherwise started
+end 'rangeCounterPast'
+
+// orderByDeclaration puts of each two places that the test compares the one declared later second, which is the one that leaves a
+// group that holds both (Comparisons.forgetBetween): so the side of the test that it stands on decides nothing.
+function orderByDeclaration(r Ranges, mutates tested TestedPlaces)
+	var ordered = ComparedList.create(0)
+	for pair in tested.compared 'pairs'
+		let swapped = declaredFirst(r, a: pair.y, b: pair.x)
+		ordered.push(ComparedPlaces.make(pair.y.clone() if swapped else pair.x.clone(), y: pair.x.clone() if swapped else pair.y.clone()))
+	end 'pairs'
+	tested.compared = ordered
+end 'orderByDeclaration'
+
+// declaredFirst is whether the place a counts as declared before the place b. A place is declared with its local,
+// and a count with its collection. Of two in one local, the one of fewer steps comes first, and then the first step where they
+// differ decides: an element at an index that no local holds last, a field by its place among its type's and an element by the
+// declaration of the local that holds its index.
+function declaredFirst(r Ranges, a Place, b Place) returns bool
+	let x = declarationOf(r, slot: a.root)
+	let y = declarationOf(r, slot: b.root)
+	if x != y then return x < y
+	if a.depth != b.depth then return a.depth < b.depth
+	for i in 0 upto a.depth as Count 'steps'
+		if a.stepAt(i) != b.stepAt(i) then return b.stepAt(i) == PlaceStep.someElement
+		let m = stepDeclaration(r, place: a, at: i)
+		let n = stepDeclaration(r, place: b, at: i)
+		if m != n then return m < n
+	end 'steps'
+	return b.counted
+end 'declaredFirst'
+
+function stepDeclaration(r Ranges, place Place, at Count) returns Count
+	return match place.stepAt(at) 'step'
+		field gives place.fieldAt(at)
+		element gives declarationOf(r, slot: place.fieldAt(at))
+		someElement gives 0
+	end 'step'
+end 'stepDeclaration'
+
+// declarationOf orders what has a slot by when it was declared: the locals, as the check declared them, and after them the values
+// of arguments, which no code names.
+function declarationOf(r Ranges, slot Count) returns Count
+	if slot < r.slots then return localAt(r, slot: slot) as Count
+	return try r.typing.nextLocal() as Count + slot otherwise panic("ranges: a slot past every local")
+end 'declarationOf'

@@ -271,8 +271,13 @@ there is no run-time range panic for an operation a program wrote.
 - A branch that can never run is checked like any other. Under `let level = 0 as Count`, the code of `if level > 2` is judged as if
   the value of `level` were not known: what was tested before it still holds there unless the test contradicts it, and the test
   itself holds. So after `if a > b then return 0`, the code of `if a > b` knows that `a > b`, and no longer that `a <= b`.
+  Of two compared values that are known to lie a constant apart, as `let z = b` and `let a = b + 1` make them, the one
+  declared later is no longer known where it lies, whichever side of the test names it: a count is declared with its
+  collection, and of two fields of one record the later is the one its type declares later.
   Where what the test contradicts is more than how its two values compare, as a bound of one of them, or several comparisons only
   together, the tested values are known by their types, and, where that is not enough, their comparisons are not known either.
+  A test that no value of its types meets, as `b > b` or a loop `for i in b upto b`, is left out instead: everything known
+  before it still holds there, and such a loop's counter is at least its start.
   Arithmetic, a cast, an access of a collection or a call with a `requires` clause that nothing proves there needs a guard or a
   `try` as anywhere else.
 - What follows, in its block, a call that never comes back, or an `if` with `else`, a `match` or a `try` block that ends on every

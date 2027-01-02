@@ -1403,7 +1403,8 @@ type RelatedWriter
 	end 'advance'
 
 	// contradiction writes a test that no run can meet for how two names compare, of names that more is known of, which
-	// its branch reads. The names are new, so that nothing but what is written here is known of them.
+	// its branch reads: a test of one name above another, or, half the time, a loop from the name up to itself, which no value
+	// meets by itself. The names are new, so that nothing but what is written here is known of them.
 	function contradiction(mutates self)
 		let tested = self.freshName()
 		let bound = self.freshName()
@@ -1417,15 +1418,34 @@ type RelatedWriter
 		if self.even() then self.leaveWhere(RelatedAtom.make(at.clone(), relation: RelatedRelation.atLeast, right: RelatedOperand.place(self.sizeOf(list))))
 		let met = RelatedAtom.make(at.clone(), relation: RelatedRelation.above, right: RelatedOperand.place(bound))
 		self.leaveWhere(met.clone())
+		if self.even() 'empty'
+			let index = self.addHeld(self.namer.fresh("i"), bounded: self.typedBounded(at))
+			let label = self.namer.fresh("l")
+			self.loops.push(label.clone())
+			self.indexes.push(index)
+			let outer = self.open()
+			self.probeSlot(RelatedInner.none, outer: self.readDifference(RelatedOperand.place(index), right: at.clone()))
+			self.readTested(at.clone(), least: least, third: third, list: list)
+			let body = self.close(outer)
+			_ = try self.indexes.pop() otherwise panic("fuzz: an index that was pushed")
+			_ = try self.loops.pop() otherwise panic("fuzz: a loop that was pushed")
+			self.addLoop(label, form: RelatedLoopForm.counted(index, first: at.clone(), past: at), body: body, invariant: RelatedAtoms.create(0))
+			return
+		end 'empty'
 		let outer = self.open()
-		self.probeSlot(RelatedInner.none, outer: self.readDifference(at.clone(), right: least))
-		self.probeSlot(RelatedInner.none, outer: self.readDifference(at.clone(), right: RelatedOperand.place(third)))
-		self.probeSlot(RelatedInner.none, outer: self.getAt(list, index: at))
-		self.statements(self.rng.atLeast(1, extra: 2))
+		self.readTested(at, least: least, third: third, list: list)
 		var atoms = RelatedAtoms.create(0)
 		atoms.push(met)
 		self.closeWhen(outer, atoms: atoms)
 	end 'contradiction'
+
+	// readTested writes the reads of what the guards of 'contradiction' make known of its name, and some statements.
+	function readTested(mutates self, consumes at RelatedOperand, consumes least RelatedOperand, third Count, list RelatedList)
+		self.probeSlot(RelatedInner.none, outer: self.readDifference(at.clone(), right: least))
+		self.probeSlot(RelatedInner.none, outer: self.readDifference(at.clone(), right: RelatedOperand.place(third)))
+		self.probeSlot(RelatedInner.none, outer: self.getAt(list, index: at))
+		self.statements(self.rng.atLeast(1, extra: 2))
+	end 'readTested'
 
 	// freshName declares a name that holds the value of a drawn one.
 	function freshName(mutates self) returns Count

@@ -544,3 +544,83 @@ test 'the range analysis shares what a state knows with the states that come of 
 	end 'shapes'
 	if steep != "" then panic("rangesteps: the states of a function copy what they know:{steep}")
 end 'the range analysis shares what a state knows with the states that come of it'
+
+// deadTableSource is a function of a table of places, each a constant apart of c on one arm and of another on the other, and then as
+// many tests that no value meets as there are places, each of two places of the table.
+function deadTableSource(places NarrowCount) returns String
+	let count = places as Count
+	var out = "export typealias Num = int(0 to 1000000)\n\nexport function tabled(p Num, c Num) returns Num\n\tif c > 1000 then return 0\n\tvar t = 0 as Num\n"
+	for i in 0 upto count 'places'
+		out = "{out}\tvar a{i} = p\n"
+	end 'places'
+	out = "{out}\tif c > 5 'x'\n"
+	for i in 0 upto count 'one'
+		out = "{out}\t\ta{i} = c + {i + 1}\n"
+	end 'one'
+	out = "{out}\tend 'x' else 'y'\n"
+	for i in 0 upto count 'other'
+		out = "{out}\t\ta{i} = c + {(i + 1) * 2}\n"
+	end 'other'
+	out = "{out}\tend 'y'\n"
+	for i in 0 upto count - 1 'tests'
+		out = "{out}\tif a{i} > a{i + 1} then t = 1\n"
+	end 'tests'
+	return "{out}\treturn t\nend 'tabled'\n"
+end 'deadTableSource'
+
+// chainSource is a function whose one test is a chain of count tests that no value meets, each of two names of one value that as
+// many other places lie below.
+function chainSource(links NarrowCount) returns String
+	let count = links as Count
+	var parameters = "g Num"
+	var body = ""
+	for i in 0 upto count 'below'
+		parameters = "{parameters}, v{i} Num"
+		body = "{body}\tif v{i} > g then return 0\n"
+	end 'below'
+	var chain = "a0 > a1"
+	for i in 0 to count 'names'
+		body = "{body}\tlet a{i} = g\n"
+		if i > 0 and i < count then chain = "{chain} and a{i} > a{i + 1}"
+	end 'names'
+	return "export typealias Num = int(0 to 1000000)\n\nexport function chained({parameters}) returns Num\n{body}\tif {chain} then return 1\n\treturn 0\nend 'chained'\n"
+end 'chainSource'
+
+// deadSizes is how many places the table of the first shape and links the chain of the second have, for each rung.
+typealias SourceOfSize = function(NarrowCount) returns String
+
+let deadSizes = [20, 40, 80] as NarrowCounts
+
+// stepsPerCell is more than the join that writes a table, and the searches of the tests over it, take for a cell of it; stepsPerLink
+// more than a link of a chain takes.
+let stepsPerCell = 4 as Count
+
+let stepsPerLink = 16 as Count
+
+// rungSteps is the steps of the function that source gives for each of deadSizes.
+function rungSteps(source SourceOfSize) returns ShapeSteps
+	var files = nestHost()
+	var names = StringArray.create(0)
+	for size in deadSizes 'write'
+		names.push("dead{size}")
+		addNest(files, name: "dead{size}", source: source(size))
+	end 'write'
+	return moduleSteps(files, names: names)
+end 'rungSteps'
+
+test 'a test that no value meets copies of a table of gaps no more than it changes'
+	let steps = rungSteps(function(places NarrowCount) gives deadTableSource(places))
+	for (i, places) in deadSizes.enumerated() 'rungs'
+		let now = try steps.get(i) otherwise panic("rangesteps: no count {i}")
+		let cells = places as Count * places as Count
+		if now > cells * stepsPerCell then panic("rangesteps: {now} steps for a table of {places} places and as many dead tests")
+	end 'rungs'
+end 'a test that no value meets copies of a table of gaps no more than it changes'
+
+test 'a chain of tests that no value meets narrows by each link a number of times that does not grow with the chain'
+	let steps = rungSteps(function(links NarrowCount) gives chainSource(links))
+	for (i, links) in deadSizes.enumerated() 'rungs'
+		let now = try steps.get(i) otherwise panic("rangesteps: no count {i}")
+		if now > links as Count * stepsPerLink then panic("rangesteps: {now} steps for a chain of {links} tests that no value meets")
+	end 'rungs'
+end 'a chain of tests that no value meets narrows by each link a number of times that does not grow with the chain'
