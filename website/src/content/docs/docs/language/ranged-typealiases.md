@@ -431,7 +431,9 @@ no cost, and `return` re-brands implicitly.
 - A [call that infers a type parameter](/docs/language/composite-types/#generic-functions) binds it to the type with its brand. With `keep(x T) uses T
   returns T`, `keep(xs)` is an `Xs`, and a result carries the brand wherever the declaration writes `T`: in `Array with
   T`, a tuple, a `Promise with T`, the error of `throws Fail with T`, and a case or a static of a generic type named
-  bare (`Box.create(xs)` is a `Box with Xs`). A value of no brand chooses none. Two values that bring one parameter two
+  bare (`Box.create(xs)` is a `Box with Xs`). So does what a construction of a head named bare gives: `spawn Keeper.create(xs)`
+  of a generic service is a `Keeper.owner with Xs`, and `FixedArray.create(value: xs)` where a place states a length is a
+  `FixedArray with 2 Xs`. A value of no brand chooses none. Two values that bring one parameter two
   brands are **E3005** at the later written one, until `as` re-brands it, which `fix` writes (`first(xs, y: ys as Xs)`).
   A literal brings none by itself; at an `Array with T` its entries bring theirs. Where a parameter is bound to an
   interface, a type that implements it brings what its head writes of the interface, never its own brand, and a

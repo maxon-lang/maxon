@@ -1,0 +1,72 @@
+// What a construction through a bare name gives goes where the brand of its arguments does: a handle spawned through a
+// service's bare name to a handle written with that brand, its reply where the value is wanted, and a fixed array that a
+// place counts to the typealias of the value that fills it.
+typealias Count = int(0 to u64.max)
+
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+typealias XsFixed = FixedArray with 2 Xs
+
+typealias Anonymous = FixedArray with 2 (Array with Count)
+
+service Keeper uses T has stopPolicy Drain
+	var kept as T
+
+	static function create(consumes kept T) returns Self
+		return Self{kept: kept}
+	end 'create'
+
+	export function get() returns T where T implements Copyable
+		return self.kept.clone()
+	end 'get'
+end 'Keeper'
+
+function takesXs(xs Xs) returns Count
+	return xs.count()
+end 'takesXs'
+
+function takesHandle(h Keeper.handle with Xs) returns Count
+	return takesXs(try await h.get() otherwise panic("stopped"))
+end 'takesHandle'
+
+function takesOwner(consumes o Keeper.owner with Xs) returns Count
+	let n = takesHandle(o.handle)
+	o.stop()
+	return n
+end 'takesOwner'
+
+function takesFixed(a XsFixed) returns Count
+	return a.count()
+end 'takesFixed'
+
+function takesAnonymous(a Anonymous) returns Count
+	return a.count()
+end 'takesAnonymous'
+
+function mkXs() returns Xs
+	return Xs from [1]
+end 'mkXs'
+
+function mkYs() returns Ys
+	return Ys from [2, 3]
+end 'mkYs'
+
+function main() returns ExitCode
+	let k = spawn Keeper.create(mkXs())
+	let back = try await k.handle.get() otherwise panic("stopped")
+	let recast = spawn Keeper.create(mkYs())
+	print("{takesXs(back)} {takesHandle(k.handle)} {takesHandle(recast.handle as Keeper.handle with Xs)}\n")
+	print("{takesOwner(spawn Keeper.create(mkXs()))} {takesFixed(FixedArray.create(value: mkXs()))}\n")
+	print("{takesFixed(FixedArray.create(value: [4]))} {takesAnonymous(FixedArray.create(value: mkYs()))}\n")
+	k.stop()
+	recast.stop()
+	return 0
+end 'main'
+
+//> 1 1 2
+//> 1 2
+//> 2 2
+
+// unsupported-targets: wasm32-wasi

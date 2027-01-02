@@ -1,0 +1,127 @@
+// A spawn through a service's bare name gives a handle of the instance that its factory's call infers, and a fixed array
+// that a place counts, made through the bare name, is of the brand of the value that fills it.
+typealias Count = int(0 to u64.max)
+
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+typealias XsFixed = FixedArray with 2 Xs
+
+union Bad implements Error
+	no
+end 'Bad'
+
+service Keeper uses T has stopPolicy Drain
+	var kept as T
+
+	static function create(consumes kept T) returns Self
+		return Self{kept: kept}
+	end 'create'
+
+	static function named(consumes kept T) returns Keeper
+		return Self{kept: kept}
+	end 'named'
+
+	static function checked(consumes kept T, fail bool) returns Self throws Bad where T implements Droppable
+		if fail 'fail'
+			throw Bad.no
+		end 'fail'
+		return Self{kept: kept}
+	end 'checked'
+
+	export function get() returns T where T implements Copyable
+		return self.kept.clone()
+	end 'get'
+end 'Keeper'
+
+type Holder
+	export var owner as Keeper.owner with Xs
+
+	static function of(consumes owner Keeper.owner with Xs) returns Self
+		return Self{owner: owner}
+	end 'of'
+end 'Holder'
+
+function takesXs(xs Xs) returns Count
+	return xs.count()
+end 'takesXs'
+
+function takesHandle(h Keeper.handle with Xs) returns Count
+	return takesXs(try await h.get() otherwise panic("stopped"))
+end 'takesHandle'
+
+function takesOwner(consumes o Keeper.owner with Xs) returns Count
+	let n = takesHandle(o.handle)
+	o.stop()
+	return n
+end 'takesOwner'
+
+function takesFixed(a XsFixed) returns Count
+	return a.count()
+end 'takesFixed'
+
+function mkYs() returns Ys
+	return Ys from [2]
+end 'mkYs'
+
+function replied() returns Count
+	let k = spawn Keeper.create(mkYs())
+	let back = try await k.handle.get() otherwise panic("stopped")
+	k.stop()
+	return takesXs(back)
+end 'replied'
+
+function handled() returns Count
+	let k = spawn Keeper.create(mkYs())
+	let n = takesHandle(k.handle)
+	k.stop()
+	return n
+end 'handled'
+
+function tried() returns Count
+	let k = try spawn Keeper.checked(mkYs(), fail: false) otherwise panic("no")
+	let back = try await k.handle.get() otherwise panic("stopped")
+	k.stop()
+	return takesXs(back)
+end 'tried'
+
+function ofTheName() returns Count
+	let k = spawn Keeper.named(mkYs())
+	let n = takesHandle(k.handle)
+	k.stop()
+	return n
+end 'ofTheName'
+
+function argument() returns Count
+	return takesOwner(spawn Keeper.create(mkYs()))
+end 'argument'
+
+function field() returns Count
+	let h = Holder.of(spawn Keeper.create(mkYs()))
+	h.owner.stop()
+	return 0
+end 'field'
+
+function filled() returns Count
+	return takesFixed(FixedArray.create(value: mkYs()))
+end 'filled'
+
+function counted() returns Count
+	return takesFixed(FixedArray.create(2, value: mkYs()))
+end 'counted'
+
+function main() returns ExitCode
+	print("{replied()} {handled()} {tried()} {ofTheName()} {argument()} {field()} {filled()} {counted()}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3005 at 72:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 77:10 containing argument type mismatch for 'h': expected 'Keeper.handle with Xs', got 'Keeper.handle with Ys'
+// expect-error: E3005 at 86:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 91:10 containing argument type mismatch for 'h': expected 'Keeper.handle with Xs', got 'Keeper.handle with Ys'
+// expect-error: E3005 at 97:9 containing argument type mismatch for 'o': expected 'Keeper.owner with Xs', got 'Keeper.owner with Ys'
+// expect-error: E3005 at 101:17 containing argument type mismatch for 'owner': expected 'Keeper.owner with Xs', got 'Keeper.owner with Ys'
+// expect-error: E3005 at 107:9 containing argument type mismatch for 'a': expected 'XsFixed', got 'FixedArray with 2 Ys'
+// expect-error: E3005 at 111:9 containing argument type mismatch for 'a': expected 'XsFixed', got 'FixedArray with 2 Ys'

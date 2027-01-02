@@ -1426,7 +1426,7 @@ extension of the interface adds is seen through the same brand, a written `Self`
 carries the brand wherever the declaration writes the parameter, also of a case or a static of a generic type named
 bare: the values given to it are joined at once, in no order, two brands of one type are `E3005` at the later written
 value, and a function's parameters and result count only where no value brings one (`check.inferredBrands`, which
-records them at the call). Its bounds are held at that brand and at each that its arguments bring it, also through their
+records them at the call). A spawn through a service's bare name is of the brand that the factory's call infers (`check.spawnedBrand`), and a `FixedArray.create` named bare takes a place's length and no brand of it. Its bounds are held at that brand and at each that its arguments bring it, also through their
 parts, a literal's entries and a function's parameters and result. A conformer brings a parameter that is bound to an
 interface the brand of its head, and a parameter that only a bound names takes that of the argument's conformance. A
 merge of values of one type is the join of their brands (`check.joinBrands`), each merge within it recording its own. A brand

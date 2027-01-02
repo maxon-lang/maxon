@@ -123,7 +123,9 @@ release's version as its heading when the release is cut.
 - A call that infers a type parameter binds it with the brand of its arguments, so its result carries the brand wherever
   the declaration writes the parameter: what `keep(ys)` returns, an element or an item of what a generic returns, the
   promise of an `async` call of it, the error it throws, and `Box.create(ys)` or `Cell.held(ys)` of a generic type named
-  bare. A parameter that only a bound names (`I` of `where S implements Source with I`) takes the brand of the
+  bare. `spawn Keeper.create(ys)` of a generic service named bare gives a `Keeper.owner with Ys`, so its replies are
+  `Ys`, and `FixedArray.create(value: ys)`, or with a count, where a place states its length is a
+  `FixedArray with 2 Ys`. A parameter that only a bound names (`I` of `where S implements Source with I`) takes the brand of the
   argument's conformance, and a type given where `T` is bound to an interface, alone, beside a value of the interface,
   or as an item of a tuple literal, brings the brand that its head writes of it. Such a result where an `Xs` is wanted
   is `E3005` (`E3059` for an error). Two arguments that bring one parameter two brands are `E3005` at the later written

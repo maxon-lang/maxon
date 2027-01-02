@@ -651,12 +651,22 @@ function keepDefaultBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	notePartBrand(ms, node: defaultExpr, index: fieldDefaultPart, branding: held)
 end 'keepDefaultBrand'
 
+// spawnedBrand is the brand of the owner that the spawn e gives: that of the typealias it is spawned through, or, through the
+// service's bare name, that of what the call of the factory inferred.
+function spawnedBrand(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.Branding
+	let call = ast.spawnExprCall(ms.tree(), id: e)
+	let head = staticBaseBrand(p, ms: ms, call: call)
+	return serviceBrand(p, ms: ms, instance: head if head.isBranded() else brandOf(c, p: p, ms: ms, e: call))
+end 'spawnedBrand'
+
 // serviceBrand is the brand of a handle, or of a value of a union of the messages, of a service reached through the
 // typealias of brand instance: that of the instance (ast.handleBrandOf), where the service declares a typealias that each
 // instance has of its own or the typealias writes a branded argument. Those of any other are told apart by nothing, so
 // they carry none.
 function serviceBrand(p ast.Project, ms ast.ModuleState, instance ast.Branding) returns ast.Branding
 	let through = try instance.brand() otherwise return ast.Branding.unbranded
+	// What a call through a bare name inferred is parts that no typealias names, which the handle meets others by.
+	if ast.isPartsBrand(through) then return instance.clone()
 	let target = try brandTarget(p, ms: ms, b: through) otherwise return ast.Branding.unbranded
 	let origin = ast.originOf(ms.types, reads: p.types, t: target)
 	if not ast.typeEntry(ms.types, reads: p.types, t: origin).isService then return ast.Branding.unbranded
@@ -965,12 +975,12 @@ function expressionBrand(c Checker, p ast.Project, ms ast.ModuleState, e ast.Nod
 		// Recorded by the check of the expression, and derived again by its note.
 		callExpr gives composedOr(p, ms: ms, node: e, other: callBrand(c, p: p, ms: ms, call: e))
 		asyncExpr gives madePromiseBrand(p, ms: ms, node: e)
+		spawnExpr gives spawnedBrand(c, p: p, ms: ms, e: e)
 		condExpr or
 		matchExpr or
 		tryExpr gives recordedBranding(p, ms: ms, module: ms.module, node: e, index: usedPart)
-		// Written, and no variable's. A spawned service's owner is that of the typealias it is spawned through.
+		// Written, and no variable's.
 		castExpr gives brandOfWrittenType(p, ms: ms, tr: ast.castExprTarget(ms.tree(), id: e), t: ast.nodeType(c.typing, node: e), nested: false)
-		spawnExpr gives serviceBrand(p, ms: ms, instance: staticBaseBrand(p, ms: ms, call: ast.spawnExprCall(ms.tree(), id: e)))
 		fromExpr gives typeNameBrand(p, ms: ms, node: ast.fromExprHead(ms.tree(), id: e))
 		// A number that an operator makes is of no alias, and what is written out carries none.
 		unaryExpr or

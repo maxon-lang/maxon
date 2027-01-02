@@ -19,10 +19,8 @@ function checkAsync(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	if ms.tree().kindOf(call) != ast.NodeKind.callExpr 'notCall'
 		return failWith(nodeError(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: diag.asyncNotACall(placeText(ms.tree(), e: call))), errs: errs)
 	end 'notCall'
-	let result = typeCall(c, p: p, ms: ms, call: call, errs: errs)
+	let result = typeStartedCall(c, p: p, ms: ms, call: call, errs: errs)
 	if result == ast.failedType then return ast.failedType
-	recordType(c, e: call, t: result)
-	recordUseBrand(c, p: p, ms: ms, e: call, t: result)
 	let info = share(try c.typing.calls.get(call as Count) otherwise panic("check: an async call was typed without a record of what it calls"))
 	if not requireStartable(c, p: p, ms: ms, e: e, call: call, info: info, errs: errs) then return ast.failedType
 	// The coroutine runs on the caller's strand, so the caller waits where it does.
@@ -39,6 +37,16 @@ function checkAsync(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	recordStartedBrand(c, p: p, ms: ms, e: e, call: call)
 	return instantiateGeneric(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: p.builtins.promiseOrigin, args: args, errs: errs)
 end 'checkAsync'
+
+// typeStartedCall types the call that an `async` or a `spawn` starts, and records at it its type and its brand, which the
+// check of an expression does not do for a call that it does not see.
+function typeStartedCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let result = typeCall(c, p: p, ms: ms, call: call, errs: errs)
+	if result == ast.failedType then return ast.failedType
+	recordType(c, e: call, t: result)
+	recordUseBrand(c, p: p, ms: ms, e: call, t: result)
+	return result
+end 'typeStartedCall'
 
 // requireStartable refuses what no coroutine can run, or may not be given: a case of a union, a send and a view of boxes as addresses, which call no function,
 // at the start of the call; a function whose result no promise holds; and what the coroutine may not take from this green thread,

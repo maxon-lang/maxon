@@ -1572,9 +1572,9 @@ end 'requireOwnedResult'
 
 // callOnInstance types a call of a method or a static function of the type instance, whose type arguments, if it has any, are
 // the ones a generic callee takes.
-function callOnInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, kind ast.CallKind, target ast.FuncID, instance ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+function callOnInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, kind ast.CallKind, target ast.FuncID, instance ast.TypeID, mutates errs diag.ErrorList, headBare bool = false) returns ast.TypeID
 	let given = givenOnInstance(p, ms: ms, target: target, instance: instance)
-	return callFunction(c, p: p, ms: ms, call: call, kind: kind, target: target, hasGiven: given.count() > 0, given: given, errs: errs)
+	return callFunction(c, p: p, ms: ms, call: call, kind: kind, target: target, hasGiven: given.count() > 0, given: given, errs: errs, headBare: headBare)
 end 'callOnInstance'
 
 // givenOnInstance are the type arguments that a call of target gives it on the type instance: the arguments of an instance of a
@@ -1589,7 +1589,7 @@ end 'givenOnInstance'
 
 // callFunction types a call of a function, a method or a static function, once it is known which. given are the type
 // arguments of the instance a method or a static function is called on, which a generic callee takes as they are.
-function callFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, kind ast.CallKind, target ast.FuncID, hasGiven bool, given ast.TypeIDList, mutates errs diag.ErrorList) returns ast.TypeID
+function callFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, kind ast.CallKind, target ast.FuncID, hasGiven bool, given ast.TypeIDList, mutates errs diag.ErrorList, headBare bool = false) returns ast.TypeID
 	if not requireVisible(c, p: p, ms: ms, node: call, target: target, errs: errs) then return ast.failedType
 	if ast.intrinsicRuntimeOnly(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic) and not p.moduleAt(c.modIdx).tier.isRuntime 'outsideRuntime'
 		return failWith(nodeError(c, p: p, ms: ms, node: call, code: diag.errRawIntrinsicOutsideRuntime, msg: diag.rawIntrinsicOutsideRuntime(funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: target))), errs: errs)
@@ -1607,7 +1607,7 @@ function callFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	end 'deferring'
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).generics.count() > 0 'generic'
 		let genericMark = errs.count()
-		let typed = callGeneric(c, p: p, ms: ms, call: call, kind: kind, target: target, hasGiven: hasGiven, given: given, errs: errs)
+		let typed = callGeneric(c, p: p, ms: ms, call: call, kind: kind, target: target, hasGiven: hasGiven, given: given, errs: errs, headBare: headBare)
 		if failedSince(errs, mark: genericMark) then callsRefused(c, p: p, ms: ms, call: call, target: target, mark: genericMark, errs: errs)
 		return typed
 	end 'generic'
@@ -1722,7 +1722,7 @@ end 'expectedFrozenContents'
 
 // callGeneric types a call whose callee has type parameters. given are the arguments of the instance the callee is called
 // on, whose bounds the call holds where it is (queueInstanceBounds); without them they are inferred.
-function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, kind ast.CallKind, target ast.FuncID, hasGiven bool, given ast.TypeIDList, mutates errs diag.ErrorList) returns ast.TypeID
+function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, kind ast.CallKind, target ast.FuncID, hasGiven bool, given ast.TypeIDList, mutates errs diag.ErrorList, headBare bool) returns ast.TypeID
 	let callee = calleeSymbol(p, ms: ms, call: call, f: target)
 	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).generics)
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target)
@@ -1800,7 +1800,8 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		if ast.awaitedLend(c.typing, at: call) != 0 then try dropped.set(0, value: p.builtins.erasedTy) otherwise panic("check: a promise with no result type")
 		queueMethodBounds(c, p: p, ms: ms, off: off, method: target, args: dropped)
 	end 'cancel' else if instanced 'given'
-		if not hasGiven 'stated'
+		// A place may give the types of a head written bare, and no brand: the arguments bring those.
+		if not hasGiven or headBare 'stated'
 			try inferredBrands(c, p: p, ms: ms, call: call, boundsOf: ast.Callee.call(target), callee: callee, params: generics, declared: declared, bound: specs, ordered: ordered, args: args, receiver: ReceiverBrand.unbound, firstOpen: 0, errs: errs) otherwise return ast.failedType
 		end 'stated'
 		let arguments = givenArgumentsBrand(c, p: p, ms: ms, call: call, method: target)
