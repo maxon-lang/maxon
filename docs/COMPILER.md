@@ -10812,7 +10812,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   (`maxon-bin/dev/fuzz/placed.maxon`): a clone, an element taken out of an array, a tuple literal or the literal of a factory,
   kept in a record that is returned, in a box or in a local record that another keeps, returned itself or assigned to a field,
   each written where it is kept, held in a local, read again or lent first, beside a choice, a branch that reads or stores the
-  place, a later failure or a loop that assigns the variable from its old value. Every word of every value is printed.
+  place or that may keep a value of its own there and leave, a later failure or a loop that assigns the variable from its old
+  value. Every word of every value is printed.
   One door holds a value in flight (computed for a call, a literal or a message that has not run), a value that
   cannot be dropped, an array or the receiver of a method that consumes it, held in place or in a box, while a failure after
   it is handled, and leaves the handler each way, from a handler inside it and from the arguments of a call in it too, or
