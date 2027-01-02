@@ -1,0 +1,48 @@
+// The Reply that `reply.later()` gives is a `Reply with` the brand that the message writes for its result: it answers no
+// value of another brand and goes to no place of another `Reply`.
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+service Answering has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function park(consumes y Ys) returns Xs throws ReplyStopped
+		let pending = reply.later()
+		pending.answer(y)
+		return
+	end 'park'
+end 'Answering'
+
+service Keeping has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function park() returns Xs throws ReplyStopped
+		let pending = reply.later()
+		answerYs(pending)
+		return
+	end 'park'
+end 'Keeping'
+
+function answerYs(consumes r Reply with Ys)
+	r.answer(Ys from [1])
+end 'answerYs'
+
+function main() returns ExitCode
+	let a = spawn Answering.create()
+	let k = spawn Keeping.create()
+	let x = try await a.handle.park(Ys from [1]) otherwise panic("sent")
+	let z = try await k.handle.park() otherwise panic("sent")
+	a.stop()
+	k.stop()
+	print("{x.count()} {z.count()}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3005 at 14:11 containing argument type mismatch for 'value': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 26:3 containing argument type mismatch for 'r': expected 'Reply with Ys', got 'Reply with Xs'

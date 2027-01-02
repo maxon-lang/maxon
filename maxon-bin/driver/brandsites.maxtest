@@ -1,0 +1,411 @@
+// The kinds of node, call and member, the kinds of type and the built-ins through which a value of a brand goes to a place.
+// The sites program gives a value of one brand where another is wanted, once in each function that has an error, and each
+// member of those sets is held by one of those functions or listed with the reason that it holds none.
+//
+// What is not held, and is no more correct for being listed: a part that a bound pins (open parts), the result and the
+// arguments of a call of a function value (R1a, R1b), and a view's `toArray` and `clone` (R3). As documented: a function
+// of other brands at a function typealias (maxon#1298), and the entries of a literal without a head (maxon#1299).
+
+typealias BrandNames = table.StringMap with bool
+
+let sitesProgram = "../../tests/errors/every-way-a-value-is-read-keeps-its-brand-to-where-it-goes.maxon"
+
+// BrandHolding is how a member of a set is held: by the function of the sites program named site, in which it occurs, or through
+// it by the function `via`, in which the member occurs and site has the error; or not at all, for the reason or the row of
+// the table of doors that it names.
+union BrandHolding
+	site(name String)
+	through(site String, via String)
+	listed(reason String)
+	waits(row String)
+end 'BrandHolding'
+
+function nodeHolding(kind ast.NodeKind) returns BrandHolding
+	return match kind 'kind'
+		none or
+		blockEnd or
+		endLabel or
+		loopSetting or
+		typeCount or
+		bound gives BrandHolding.listed("holds no value")
+		funcDecl or
+		param or
+		constDecl or
+		typeDecl or
+		fieldDecl or
+		extensionDecl or
+		enumDecl or
+		enumCaseDecl or
+		unionDecl or
+		unionCaseDecl or
+		aliasDecl or
+		typeRef or
+		typeParam or
+		constraint or
+		interfaceDecl or
+		funcSig gives BrandHolding.listed("a declaration, which writes the places that values go to")
+		funcType or
+		funcTypeParam gives BrandHolding.waits("R1a, R1b")
+		discardStmt or
+		exprStmt gives BrandHolding.listed("gives its value to nothing")
+		ifStmt or
+		whileStmt or
+		requiresStmt gives BrandHolding.listed("a condition is a Bool")
+		breakStmt or
+		continueStmt gives BrandHolding.listed("holds no value")
+		returnStmt gives BrandHolding.listed("a return gives its value the brand that the function writes")
+		panicExpr gives BrandHolding.listed("never gives a value")
+		unaryExpr or
+		binaryExpr or
+		rangeExpr or
+		typeQueryExpr gives BrandHolding.listed("gives a number, a Bool, a String or a range, which has no brand")
+		intLit or
+		floatLit or
+		strLit or
+		byteStrLit or
+		boolLit or
+		charLit gives BrandHolding.listed("a literal has no brand")
+		letStmt or
+		nameExpr or
+		callExpr or
+		arg gives BrandHolding.site("called")
+		destructStmt or
+		bindName or
+		tupleExpr gives BrandHolding.site("destructured")
+		tupleAssignStmt or
+		assignTarget gives BrandHolding.site("tupleAssigned")
+		assignStmt gives BrandHolding.site("assigned")
+		ifTryStmt gives BrandHolding.site("ifTried")
+		forStmt gives BrandHolding.site("walked")
+		tryStmt gives BrandHolding.site("tryBlock")
+		handlerBlock gives BrandHolding.site("handled")
+		throwStmt gives BrandHolding.site("thrown")
+		matchStmt or
+		matchCore or
+		matchArm or
+		pattern or
+		patternBinding gives BrandHolding.site("matched")
+		matchExpr gives BrandHolding.site("matchedValue")
+		memberExpr gives BrandHolding.site("fieldRead")
+		fromExpr gives BrandHolding.site("fromHead")
+		asyncExpr or
+		awaitExpr gives BrandHolding.site("awaited")
+		castExpr gives BrandHolding.site("casted")
+		condExpr gives BrandHolding.site("chosen")
+		tryExpr gives BrandHolding.site("tried")
+		selfExpr gives BrandHolding.site("Keeping.own")
+		structLitExpr or
+		structField gives BrandHolding.site("Wanting.crossed")
+		collectionLitExpr gives BrandHolding.site("element")
+		spawnExpr gives BrandHolding.site("sent")
+		closureExpr or
+		closureParam gives BrandHolding.site("closureParameter")
+	end 'kind'
+end 'nodeHolding'
+
+function callHolding(kind ast.CallKind) returns BrandHolding
+	return match kind 'kind'
+		callUnresolved gives BrandHolding.listed("a call that resolves to nothing is refused")
+		callPrint or
+		callPrintError gives BrandHolding.listed("gives no value")
+		callFunction gives BrandHolding.site("called")
+		callMethod gives BrandHolding.site("methodGiven")
+		callStatic gives BrandHolding.site("fieldRead")
+		callUnionCtor gives BrandHolding.site("matched")
+		callCopy gives BrandHolding.site("copied")
+		callBound gives BrandHolding.site("head")
+		callValue gives BrandHolding.site("calledValue")
+		callSend gives BrandHolding.site("sent")
+	end 'kind'
+end 'callHolding'
+
+function memberHolding(kind ast.MemberKind) returns BrandHolding
+	return match kind 'kind'
+		memberUnresolved gives BrandHolding.listed("a read that resolves to nothing is refused")
+		memberEnumName or
+		memberEnumOrdinal or
+		memberUnionName or
+		memberUnionOrdinal or
+		memberUnionRaw or
+		memberCaseName or
+		memberCaseOrdinal or
+		memberCaseRaw or
+		memberCaseRawField or
+		memberAllCaseNames or
+		memberLimit gives BrandHolding.listed("a name, a number or a raw value of a case, which has no brand")
+		memberAllCases gives BrandHolding.listed("an array of the cases of an enum, which takes no arguments")
+		memberCLayout gives BrandHolding.listed("a ForeignLayout, which has no brand")
+		memberView or
+		memberPromiseInner gives BrandHolding.listed("named by the library alone")
+		memberField gives BrandHolding.site("fieldRead")
+		memberEnumCase or
+		memberEnumRaw gives BrandHolding.site("enumRaw")
+		memberRawField gives BrandHolding.listed("a number or a String: a field of a raw value that holds a managed value is read through rawValue")
+		memberUnionCase gives BrandHolding.site("emptyCase")
+		memberSelfHandle gives BrandHolding.through("handledSelf", via: "Keeper.again")
+		memberOwnerHandle gives BrandHolding.site("ownerHandle")
+	end 'kind'
+end 'memberHolding'
+
+function typeHolding(kind ast.TypeKind) returns BrandHolding
+	return match kind 'kind'
+		invalid gives BrandHolding.listed("a type that was refused")
+		primBool or
+		primString or
+		primCharacter or
+		primCString or
+		primVoid or
+		primNever or
+		constInt or
+		floatRange or
+		float32Range or
+		constFloat or
+		builtinRawWord or
+		builtinVector128 or
+		builtinVector256 gives BrandHolding.listed("a value with no parts, and no typealias of an instance")
+		enumTy gives BrandHolding.listed("an enum takes no arguments")
+		builtinSlotKey or
+		builtinLogSink or
+		builtinCursor or
+		builtinGroups gives BrandHolding.listed("named by the library alone")
+		intRange gives BrandHolding.site("memberNumber")
+		record gives BrandHolding.site("fieldRead")
+		unionTy gives BrandHolding.site("matched")
+		builtinArray gives BrandHolding.site("called")
+		builtinFrozen gives BrandHolding.site("frozenWritten")
+		builtinView gives BrandHolding.site("viewed")
+		builtinPromise gives BrandHolding.site("awaitedAll")
+		builtinReply gives BrandHolding.site("Answering.park")
+		builtinService gives BrandHolding.site("sent")
+		builtinOwner gives BrandHolding.site("ownerHandle")
+		typeParam gives BrandHolding.site("head")
+		interfaceTy gives BrandHolding.site("interfaceValue")
+		funcTy gives BrandHolding.site("closureParameter")
+	end 'kind'
+end 'typeHolding'
+
+// intrinsicHolding is memberHolding of a built-in whose row gives a value of a type parameter of it, by its intrinsic.
+function intrinsicHolding(name String) returns BrandHolding
+	match name 'name'
+		"intrArrayCreate" then return BrandHolding.site("madeEmpty")
+		"intrArrayCreateZeroed" then return BrandHolding.site("madeZeroed")
+		"intrArrayFilled" then return BrandHolding.site("filled")
+		"intrArrayGet" then return BrandHolding.site("tried")
+		"intrArrayGetProven" then return BrandHolding.site("tableRead")
+		"intrArrayRemove" then return BrandHolding.site("removed")
+		"intrArraySwapRemove" then return BrandHolding.site("swapRemoved")
+		"intrArrayPop" then return BrandHolding.site("popped")
+		"intrArrayMakeView" then return BrandHolding.site("viewed")
+		"intrArrayFirst" then return BrandHolding.site("firstOf")
+		"intrArrayLast" then return BrandHolding.site("lastOf")
+		"intrArrayViewGet" then return BrandHolding.site("viewed")
+		"intrArrayViewFirst" then return BrandHolding.site("viewFirst")
+		"intrArrayViewLast" then return BrandHolding.site("viewLast")
+		"intrArrayViewSlice" then return BrandHolding.site("viewSliced")
+		"intrArrayViewToArray" then return BrandHolding.waits("R3")
+		"intrTableCreate" then return BrandHolding.site("tableMade")
+		"intrSideTableGet" then return BrandHolding.site("sideRead")
+		"intrFixedArrayCreate" then return BrandHolding.site("fixedMade")
+		"intrFixedArrayFilled" then return BrandHolding.site("fixedFilled")
+		"intrFixedArrayCreateCounted" then return BrandHolding.site("fixedCounted")
+		"intrFreeze" then return BrandHolding.site("frozenHeld")
+		"intrShare" then return BrandHolding.site("frozenHeld")
+		"intrThaw" then return BrandHolding.site("thawed")
+		"intrExchange" then return BrandHolding.site("exchanged")
+		"intrReplyLater" then return BrandHolding.site("Answering.park")
+		"intrArrayRemoveProven" or
+		"intrArraySwapRemoveProven" or
+		"intrArrayPopProven" or
+		"intrArrayMakeViewProven" or
+		"intrArrayFirstProven" or
+		"intrArrayLastProven" or
+		"intrArrayViewGetProven" or
+		"intrArrayViewFirstProven" or
+		"intrArrayViewLastProven" then return BrandHolding.listed("the proof twin of a checked built-in, chosen after the check")
+		"intrArrayFromMemory" or
+		"intrArrayViewSource" or
+		"intrSlotKeyFromWord" then return BrandHolding.listed("named by the library alone")
+		"intrTablePush" or
+		"intrTableCheck" or
+		"intrTableKeys" or
+		"intrTableKeysFrom" or
+		"intrTableKeysBetween" then return BrandHolding.listed("gives the keys of a table, which are numbers")
+		default then panic("the built-in {name} gives a value of a type parameter: hold it with a function of {sitesProgram}, or list it")
+	end 'name'
+end 'intrinsicHolding'
+
+// brandGivingBuiltins is the intrinsic of each built-in function a program can call whose row gives or throws a type that
+// names `Self` or a type parameter. The rows of the library's own table, and those of a type whose name is reserved, are
+// named by the library alone.
+function brandGivingBuiltins() returns BrandNames
+	var parameters = BrandNames.new()
+	var reserved = BrandNames.new()
+	for row in builtinRowsOf("../ast/builtins_types.tsv") 'types'
+		if cellOf(row, at: 0) != "builtin" then continue 'types'
+		if cellOf(row, at: 2).startsWith("__") then reserved.insert(cellOf(row, at: 1), value: true)
+		for word in cellOf(row, at: 3).split(" ") 'words'
+			if word != "-" then parameters.insert(word.clone(), value: true)
+		end 'words'
+	end 'types'
+	parameters.insert("Self", value: true)
+	parameters.insert("T", value: true)
+	var out = BrandNames.new()
+	for row in builtinRowsOf("../ast/builtins_functions.tsv") 'rows'
+		if cellOf(row, at: 0) != "function" or reserved.has(cellOf(row, at: 1)) then continue 'rows'
+		let given = "{cellOf(row, at: 5)} {cellOf(row, at: 6)}"
+		for word in given.split(" ") 'words'
+			if parameters.has(word) then out.insert("intr{cellOf(row, at: 7)}", value: true)
+		end 'words'
+	end 'rows'
+	return out
+end 'brandGivingBuiltins'
+
+function builtinRowsOf(path String) returns StringArray
+	var rows = StringArray.create(0)
+	for line in readText(path).split("\n") 'lines'
+		if line.isEmpty() or line.startsWith("#") then continue 'lines'
+		rows.push(line.clone())
+	end 'lines'
+	return rows
+end 'builtinRowsOf'
+
+function cellOf(row String, at Count) returns String
+	return (try row.split("\t").get(at) otherwise panic("a row of {row.split("\t").count()} cells has no cell {at}")).clone()
+end 'cellOf'
+
+// functionAt is the name of the function of the sites program that line of it is in: `Type.function` for one of a type.
+function functionAt(lines StringArray, line Count) returns String
+	var name = ""
+	var i = line
+	while i > 0 'back'
+		i = i - 1
+		let text = try lines.get(i) otherwise panic("no line {i}")
+		if name.isEmpty() 'function'
+			let words = text.split("function ")
+			if words.count() < 2 then continue 'back'
+			name = (try words.get(1).split("(").get(0) otherwise panic("no name")).clone()
+			if text.startsWith("function ") then return name
+		end 'function' else if text.startsWith("type ") or text.startsWith("service ") 'owner'
+			let owner = (try text.split(" ").get(1) otherwise panic("a declaration with no name")).clone()
+			return "{owner}.{name}"
+		end 'owner'
+	end 'back'
+	panic("line {line} of {sitesProgram} is in no function")
+end 'functionAt'
+
+// reachedIn adds to reached what the body of the function named name uses: `name/node letStmt`, and so on.
+function reachedIn(p ast.Project, ms ast.ModuleState, m Count, name String, body diag.U32, mutates reached BrandNames)
+	for i in 0 upto p.moduleAt(m).tree.listLen(body) 'statements'
+		var nodes = ast.NodeIDList.create(0)
+		ast.subtreeNodes(p.moduleAt(m).tree, root: p.moduleAt(m).tree.listAt(body, index: i) as ast.NodeID, out: nodes)
+		for node in nodes 'nodes'
+			reached.insert("{name}/node {p.moduleAt(m).tree.kindOf(node).name}", value: true)
+			let t = ast.nodeType(p.typingAt(m), node: node)
+			if t != ast.noType then reached.insert("{name}/type {ast.typeEntry(ms.types, reads: p.types, t: t).kind.name}", value: true)
+			if let slot = try p.typingAt(m).calls.find(node as Count) 'call'
+				reached.insert("{name}/call {p.typingAt(m).calls.valueAt(slot).kind.name}", value: true)
+				reached.insert("{name}/intrinsic {p.typingAt(m).calls.valueAt(slot).intrinsic.name}", value: true)
+			end 'call'
+			if let slot = try p.typingAt(m).members.find(node as Count) 'member'
+				reached.insert("{name}/member {p.typingAt(m).members.valueAt(slot).kind.name}", value: true)
+			end 'member'
+		end 'nodes'
+	end 'statements'
+end 'reachedIn'
+
+function reachedByFunction(p ast.Project, m Count) returns BrandNames
+	let ms = ast.ModuleState.ofProject()
+	var reached = BrandNames.new()
+	for decl in p.moduleAt(m).decls 'decls'
+		match decl 'kind'
+			funcDecl(f) then reachedIn(p, ms: ms, m: m, name: f.name, body: f.body, reached: reached)
+			typeDecl(td) then reachedInMethods(p, ms: ms, m: m, owner: td.name, methods: td.methods, reached: reached)
+			constDecl or
+			aliasDecl or
+			interfaceDecl or
+			extensionDecl or
+			enumDecl or
+			unionDecl then continue 'decls'
+		end 'kind'
+	end 'decls'
+	return reached
+end 'reachedByFunction'
+
+function reachedInMethods(p ast.Project, ms ast.ModuleState, m Count, owner String, methods ast.FuncDeclList, mutates reached BrandNames)
+	for i in 0 upto methods.count() 'methods'
+		let method = methods.get(i)
+		reachedIn(p, ms: ms, m: m, name: "{owner}.{method.name}", body: method.body, reached: reached)
+	end 'methods'
+end 'reachedInMethods'
+
+// unheld is what is wrong with how the member called what is held, and empty where it is held as holding says.
+function unheld(what String, consumes holding BrandHolding, reached BrandNames, refused BrandNames) returns String
+	return match consumes holding 'holding'
+		site(name) gives unheldAt(what, site: name, via: name, reached: reached, refused: refused)
+		through(site, via) gives unheldAt(what, site: site, via: via, reached: reached, refused: refused)
+		listed or
+		waits gives ""
+	end 'holding'
+end 'unheld'
+
+function unheldAt(what String, site String, via String, reached BrandNames, refused BrandNames) returns String
+	if not refused.has(site) then return "{what}: '{site}' of the sites program has no error\n"
+	if not reached.has("{via}/{what}") then return "{what}: '{via}' of the sites program does not use it\n"
+	return ""
+end 'unheldAt'
+
+test 'every way a value of a brand is read holds the brand to where it goes'
+	var errs = diag.ErrorList.create(0)
+	var p = loadProjectAt(sitesProgram, errs: errs)
+	_ = checkedInTest(p, makesProgram: false, errs: errs)
+	ast.locateAllErrors(p, errs: errs)
+	let lines = readText(sitesProgram).split("\n")
+	var refused = BrandNames.new()
+	for e in errs 'errors'
+		if e.code != "E3005" and e.code != "E3059" then panic("{sitesProgram}: an error that is no refusal of a brand: {e.format()}")
+		refused.insert(functionAt(lines, line: e.line), value: true)
+	end 'errors'
+	let reached = reachedByFunction(p, m: sitesModule(p))
+	var wrong = ""
+	for kind in ast.NodeKind.allCases 'nodes'
+		wrong = "{wrong}{unheld("node {kind.name}", holding: nodeHolding(kind), reached: reached, refused: refused)}"
+	end 'nodes'
+	for kind in ast.CallKind.allCases 'calls'
+		wrong = "{wrong}{unheld("call {kind.name}", holding: callHolding(kind), reached: reached, refused: refused)}"
+	end 'calls'
+	for kind in ast.MemberKind.allCases 'members'
+		wrong = "{wrong}{unheld("member {kind.name}", holding: memberHolding(kind), reached: reached, refused: refused)}"
+	end 'members'
+	for kind in ast.TypeKind.allCases 'types'
+		wrong = "{wrong}{unheld("type {kind.name}", holding: typeHolding(kind), reached: reached, refused: refused)}"
+	end 'types'
+	let builtins = brandGivingBuiltins()
+	for slot in builtins.inKeyOrder() 'builtins'
+		let name = builtins.keyAt(slot)
+		wrong = "{wrong}{unheld("intrinsic {name}", holding: intrinsicHolding(name), reached: reached, refused: refused)}"
+	end 'builtins'
+	table.assertEqStr(wrong, expected: "", label: "what no function of the sites program holds")
+end 'every way a value of a brand is read holds the brand to where it goes'
+
+// sitesModule is the place, among p's modules, of the sites program: the one that declares takesReply.
+function sitesModule(p ast.Project) returns Count
+	for k in 0 upto p.moduleCount() 'each'
+		for decl in p.moduleAt(k).decls 'decls'
+			if declaresSite(decl, name: "takesReply") then return k as Count
+		end 'decls'
+	end 'each'
+	panic("no module of {sitesProgram}")
+end 'sitesModule'
+
+function declaresSite(decl ast.Decl, name String) returns bool
+	return match decl 'kind'
+		funcDecl(f) gives f.name == name
+		typeDecl or
+		constDecl or
+		aliasDecl or
+		interfaceDecl or
+		extensionDecl or
+		enumDecl or
+		unionDecl gives false
+	end 'kind'
+end 'declaresSite'

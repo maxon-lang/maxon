@@ -133,6 +133,14 @@ release's version as its heading when the release is cut.
   all of these, and that `exchange` put a value of one typealias into a place of the other.
   Fix: re-brand the value with `as` (`keep(ys) as Xs`, `first(xs, y: ys as Xs)`), which `maxon fix` writes for most of
   these.
+- A read through a `frozen with` value, and a frozen value lent where what it holds is wanted, take the brand of what it
+  holds: `takesXs(f.item)` of a frozen `Box with Ys`, and `takesXs(f)` of a frozen `Ys`, are `E3005`. So is a member that
+  is `Self` under the owner's name, read through a typealias and given where another's is wanted: the handle that a
+  generic service's message gives as `Pool.handle`, a case that `fromName` makes and a `static let` of `Self` that each
+  instance has. The `Reply` that `reply.later()` gives is a `Reply with` the brand that the message writes for its result,
+  so it answers no value of another. A fixed array that `create` makes with a constant count through a typealias that
+  states none keeps that typealias's brand: `takesXsRun(YsRun.create(2))` is `E3005`.
+  Fix: make the value of the typealias that the place wants, or re-brand it with `as` (`thaw` a frozen value first).
 - A merge of two values that each carry a part's brand that the other does not, as a conditional of `(xs, [1])` and
   `([1], ys)` or the errors of one type that a `try` block catches, carries both, in either order and within a merge that
   holds it, also where one is of a typealias that brands only some arguments of an instance, or none: the merge keeps that

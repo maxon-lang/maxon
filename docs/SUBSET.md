@@ -1378,13 +1378,16 @@ through it. Every module's typealias and the
 library's are brands alike, whatever their visibility. A brand is compared only where the two typealiases name one instance.
 A value whose own typealias states a size (`typealias Three = FixedArray with 3 Amount`) has no brand of it where it joins one
 that states none (`typealias Sized = FixedArray with Amount`): `three() if c else sized()` is a `Sized` in either order,
-and so is what a call gives of the two at one type parameter (`check.brandOfType`).
+and so is what a call gives of the two at one type parameter (`check.brandOfType`). A value that states its count and was
+made through a typealias that states none (`Sized.create(2)`) keeps that typealias's brand.
 What carries one: a parameter, a field, a payload and a result as declared (by a typealias, or by the arguments of an
 instance written out), a local, a variable declared without a value as its written type, a closure's written parameters and
 result, a field that writes no type as its default's value, a module-level `let` and a `static let` as its value, a match
 binding as its payload, a written `Self` wherever a member declares it (a result, a parameter, a field, a payload, an
-argument of an instance) and a result that is the type at its own parameters in order as what the member is seen through
-(the receiver, the typealias of a static call, or the left operand of `==`, as `equals`' operand is), a cast as its
+argument of an instance), and so the generic type by its own name, bare or at its own parameters in order, or a handle of
+its service (`check.namesOwner`), as what the member is seen through (the receiver, the typealias of a static call or of a
+read of a `static let` that each instance has, or the left operand of `==`, as `equals`' operand is), the Reply of
+`reply.later()` as what its message writes for the result, a cast as its
 target, and a name bound from any of these, by a `let`, a for, a destructuring or an `if try`. A bare name of a field
 carries what `self.field` does. A closure's capture carries what the variable it captures does, and a captured `let` of a
 function holds a call's arguments as the `let` does; a store in a mutating closure into a variable that it captured is a
@@ -1396,7 +1399,9 @@ apart. Two of one instance spawned through two typealiases do not merge where th
 body, or where the two write different brands for an argument, and a message names each by its type with `(of APool)`,
 since no type spells it; either fits a typealias of the handle (`AHandle`), which is a brand as of any
 instance. A handle of any other carries none. The payloads of `T.request`, `T.Message` and the error of a
-send that gives its arguments back carry their parameters' brands. A literal, a call whose result names no brand and no
+send that gives its arguments back carry their parameters' brands. A frozen value's brand is of the parts of its type, so a read
+through it, an element, and the place it is lent to where what it holds is wanted take the brand of what it holds
+(`check.heldBrand`). A literal, a call whose result names no brand and no
 type parameter that an argument brands and a merge of values of no brand carry none, and fit any brand; any value fits a
 place of no brand. An instance written out carries the brands of its arguments (`ast.ModuleTables.partBrands`,
 `ast.partsBrandOf`), which meet a typealias of the instance, and another instance written out, argument by argument, so

@@ -155,10 +155,32 @@ type Through
 	end 'over'
 end 'Through'
 
-// valueThrough is what a member of the value of e is seen through.
+// valueThrough is what a member of the value of e is seen through: of a frozen value, what it holds.
 function valueThrough(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Through
-	return Through.make(brandOf(c, p: p, ms: ms, e: e), ty: ast.nodeType(c.typing, node: e))
+	let t = ast.nodeType(c.typing, node: e)
+	let held = ast.contentType(ms.types, reads: p.types, t: t)
+	return Through.make(heldBrand(p, ms: ms, b: brandOf(c, p: p, ms: ms, e: e), t: t, held: held), ty: held)
 end 'valueThrough'
+
+// heldBrand is the brand b of a value of the type t as one of the type held, which t holds under any number of `frozen
+// with`: a frozen value's brand is of the parts of its type, the one it holds first, so a member, an element or a place of
+// that type takes the brand of that part and not the whole.
+function heldBrand(p ast.Project, ms ast.ModuleState, b ast.Branding, t ast.TypeID, held ast.TypeID) returns ast.Branding
+	var brand = b.clone()
+	var at = t
+	while at != held and isFrozenType(p, ms: ms, t: at) 'frozen'
+		brand = declaredPartBrand(p, ms: ms, b: brand, index: 0)
+		at = ast.typeArgAt(ms.types, reads: p.types, t: at, index: 0)
+	end 'frozen'
+	return brand
+end 'heldBrand'
+
+// lentType is the type that a value of the type t goes in as at a place of the type at: a frozen value is lent where what
+// it holds is wanted, and goes there as that.
+function lentType(p ast.Project, ms ast.ModuleState, t ast.TypeID, at ast.TypeID) returns ast.TypeID
+	if not isFrozenType(p, ms: ms, t: t) or isFrozenType(p, ms: ms, t: at) then return t
+	return ast.contentType(ms.types, reads: p.types, t: t)
+end 'lentType'
 
 // MemberTake is what a use takes of a member seen through an instance: the type and the brand that the member's declaration
 // writes, and what it is seen through (seenBrand).
@@ -293,22 +315,50 @@ function constructedBrand(p ast.Project, ms ast.ModuleState, call ast.NodeID) re
 end 'constructedBrand'
 
 // seenBrand is the brand that a use has of a member of a generic type, the one place that says what a member seen through an
-// instance carries: a field, a payload, a result, a parameter, an element or an error, of type t and declared with the brand
-// declared, both as the member's declaration writes them, through a value or a typealias (through). A written `Self` is the
-// brand of what the member is seen through, and any other brand that the declaration writes is the member's own. A type parameter is the argument that the instance writes for it, and a
-// typealias that each instance has of its own is the instance's member. The parts of a tuple or an instance, which are each
-// seen so, composedSeenBrand composes.
+// instance carries: a field, a payload, a result, a parameter, a constant, an element or an error, of type t and declared with
+// the brand declared, both as the member's declaration writes them, through a value or a typealias (through). A member that
+// is `Self`, written so or by the owner's name (namesOwner), carries the brand of what it is seen through, and any other
+// brand that the declaration writes is the member's own. A type parameter is the argument that the instance writes for it, and
+// a typealias that each instance has of its own is the instance's member. The parts of a tuple or an instance, which are
+// each seen so, composedSeenBrand composes.
 function seenBrand(p ast.Project, ms ast.ModuleState, t ast.TypeID, declared ast.Branding, through Through) returns ast.Branding
-	if declared.isOwner() then return through.selfBrand.held()
+	if declared.isOwner() then return selfSeenBrand(p, ms: ms, t: t, through: through)
 	if declared.isBranded() then return declared.clone()
 	let instance = try seenInstance(p, ms: ms, t: t, through: through) otherwise return ast.Branding.unbranded
+	if namesOwner(p, ms: ms, t: t, instance: instance) then return selfSeenBrand(p, ms: ms, t: t, through: through)
 	return memberArgBrand(p, ms: ms, t: t, instance: instance)
 end 'seenBrand'
 
-// unwalkedBrand is the brand of a member that is seen without a walk of its parts: one that has none, one written `Self`,
-// and one whose brand is whole (isWholeBrand).
+// namesOwner is whether a member of type t, which writes no brand, is the type that the instance is of (isSelfResult), or a
+// handle of it: a generic type by its bare name or at its own parameters, and a handle of its service.
+function namesOwner(p ast.Project, ms ast.ModuleState, t ast.TypeID, instance Through) returns bool
+	let target = try instance.ty.known() otherwise return false
+	let owner = ast.originOf(ms.types, reads: p.types, t: target)
+	let named = ast.argumentsType(ms.types, reads: p.types, t: t) if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.builtinService) else t
+	return isSelfResult(p, ms: ms, owner: owner, result: named)
+end 'namesOwner'
+
+// writesSelfByName is namesOwner of a member seen through through, where its declaration writes no brand.
+function writesSelfByName(p ast.Project, ms ast.ModuleState, t ast.TypeID, declared ast.Branding, through Through) returns bool
+	if declared.isBranded() then return false
+	let instance = try seenInstance(p, ms: ms, t: t, through: through) otherwise return false
+	return namesOwner(p, ms: ms, t: t, instance: instance)
+end 'writesSelfByName'
+
+// selfSeenBrand is the brand of a member that is `Self`, of type t, seen through through: that of what it is seen through,
+// and for a handle, that of a handle of that instance.
+function selfSeenBrand(p ast.Project, ms ast.ModuleState, t ast.TypeID, through Through) returns ast.Branding
+	let own = through.selfBrand.held()
+	if not typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.builtinService) then return own
+	let instance = ast.handleInstanceBrand(try own.brand() otherwise return own)
+	if not ast.isDeclBrand(instance) then return own
+	return serviceBrand(p, ms: ms, instance: ast.Branding.branded(instance))
+end 'selfSeenBrand'
+
+// unwalkedBrand is the brand of a member that is seen without a walk of its parts: one that has none, one that is `Self`
+// (writesSelfByName), and one whose brand is whole (isWholeBrand).
 function unwalkedBrand(p ast.Project, ms ast.ModuleState, t ast.TypeID, declared ast.Branding, through Through) returns ast.Branding throws ast.Miss
-	if not isPartedType(p, ms: ms, t: t) or declared.isOwner() then return seenBrand(p, ms: ms, t: t, declared: declared, through: through)
+	if not isPartedType(p, ms: ms, t: t) or declared.isOwner() or writesSelfByName(p, ms: ms, t: t, declared: declared, through: through) then return seenBrand(p, ms: ms, t: t, declared: declared, through: through)
 	if isWholeBrand(p, ms: ms, declared: declared) then return declared.clone()
 	throw ast.Miss.notFound
 end 'unwalkedBrand'
@@ -483,13 +533,7 @@ function recordUseBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, e 
 		let bound = atInferred(p, ms: ms, call: e, t: used.ty, seen: seen, params: calleeGenerics(p, ms: ms, fn: fn))
 		notePartBrand(ms, node: e, index: usedPart, branding: bound)
 		return
-	end 'call' else if isTypedName(c, ms: ms, e: e) 'static'
-		let info = nameInfoOf(c.typing, node: e)
-		if info.kind != ast.NameKind.nameConst then return
-		let value = try ast.lentDeclConst(p, ms: ms, ref: info.decl) otherwise return
-		if not value.instancing.isPerInstance() then return
-		used = MemberTake.make(value.ty, declared: value.brand, owner: Through.typealiased(headBrand(p, ms: ms, node: ast.memberExprObj(ms.tree(), id: e))))
-	end 'static' else if k == ast.NodeKind.memberExpr 'field'
+	end 'call' else if k == ast.NodeKind.memberExpr 'field'
 		let slot = try c.typing.members.find(e as Count) otherwise return
 		if c.typing.members.valueAt(slot).kind != ast.MemberKind.memberField then return
 		let holder = c.typing.members.valueAt(slot).ownerTy
@@ -541,6 +585,9 @@ let conformedPart = 4294967293 as Count
 
 // calleePart is the place, at the node of a call of a requirement, of the brand its receiver sees the requirement through.
 let calleePart = 4294967292 as Count
+
+// staticReadPart is the place, at the node of a read of a static let through an instance, of the brand it is read at.
+let staticReadPart = 4294967290 as Count
 
 // inferredPart is the place, at the node of a call or of a construction of a case, of the brand of the arguments that its
 // values bring the type parameters that it infers, in their order (inferredBrands).
@@ -616,9 +663,9 @@ end 'calleeThrough'
 function givenArgumentsBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, method ast.FuncID) returns ast.Branding
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface == ast.noType then return calleeThrough(c, p: p, ms: ms, call: call).brand.clone()
 	let object = try calleeObject(ms, call: call) otherwise return ast.Branding.unbranded
-	let receiver = ast.contentType(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: object))
-	let own = brandOf(c, p: p, ms: ms, e: object)
-	return addedArgumentsBrand(c, p: p, ms: ms, method: method, receiver: receiver, own: own)
+	let receiver = valueThrough(c, p: p, ms: ms, e: object)
+	let held = try receiver.ty.known() otherwise return ast.Branding.unbranded
+	return addedArgumentsBrand(c, p: p, ms: ms, method: method, receiver: held, own: receiver.brand)
 end 'givenArgumentsBrand'
 
 // addedArgumentsBrand is the brand of the arguments that a receiver of the type receiver and the brand own gives method,
@@ -642,8 +689,7 @@ end 'addedArgumentsBrand'
 // requirement or a method that an extension adds, the brand it is seen through where the head, the bound or the interface
 // that receiver gives writes one (implementedThrough), which calleeThrough reads.
 function noteInterfaceThrough(c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, want ast.TypeID, receiver ast.TypeID)
-	let object = try calleeObject(ms, call: call) otherwise return
-	let own = brandOf(c, p: p, ms: ms, e: object)
+	let own = receiverBrand(c, p: p, ms: ms, call: call)
 	let seen = try implementedThrough(c, p: p, ms: ms, t: receiver, own: own, want: want) otherwise return
 	notePartBrand(ms, node: call, index: calleePart, branding: seen.brand)
 end 'noteInterfaceThrough'
@@ -1202,12 +1248,23 @@ function noteBareFieldBrand(p ast.Project, mutates ms ast.ModuleState, e ast.Nod
 end 'noteBareFieldBrand'
 
 // constantBrand is the brand of the read e of the constant ref: that of its value, and for a static let that is one for
-// each instance of its type, as seen through the typealias that it is read through.
+// each instance of its type, what noteStaticReadBrand recorded at a read through an instance.
 function constantBrand(p ast.Project, ms ast.ModuleState, e ast.NodeID, consumes ref ast.DeclRef) returns ast.Branding
 	let value = try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise return ast.Branding.unbranded
-	if not value.instancing.isPerInstance() or ms.tree().kindOf(e) != ast.NodeKind.memberExpr then return value.brand.clone()
-	return seenBrand(p, ms: ms, t: value.ty, declared: value.brand, through: Through.typealiased(headBrand(p, ms: ms, node: ast.memberExprObj(ms.tree(), id: e))))
+	if not value.instancing.isPerInstance() then return value.brand.clone()
+	return value.brand.adopted(recordedBranding(p, ms: ms, module: ms.module, node: e, index: staticReadPart))
 end 'constantBrand'
+
+// noteStaticReadBrand records, at the read e of the static let ref that is one for each instance of its type, the brand it
+// has seen through the typealias that head names. It is recorded while the head is there to read: the read then becomes a
+// name of the constant, which no later check of it resolves again.
+function noteStaticReadBrand(p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, head ast.NodeID, consumes ref ast.DeclRef)
+	let value = try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise return
+	let ty = value.ty
+	let declared = value.brand.clone()
+	let seen = composedSeenBrand(p, ms: ms, t: ty, declared: declared, through: Through.typealiased(headBrand(p, ms: ms, node: head)))
+	notePartBrand(ms, node: e, index: staticReadPart, branding: seen)
+end 'noteStaticReadBrand'
 
 // keptBrand is b with each brand of parts composed of its parts', so that values whose parts carry the same brands have one
 // brand, however many wrote them: a tuple literal and a call that makes a promise are each a brand of their own. It is read
@@ -1247,7 +1304,11 @@ function callBrand(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID
 	let slot = try c.typing.calls.find(call as Count) otherwise return ast.Branding.unbranded
 	if ast.collectsPromises(c.typing.calls.valueAt(slot).intrinsic) then return ast.Branding.unbranded
 	let kind = c.typing.calls.valueAt(slot).kind
-	if kind == ast.CallKind.callCopy then return receiverBrand(c, p: p, ms: ms, call: call)
+	if kind == ast.CallKind.callCopy 'copy'
+		// A copy of a frozen value is a share of it, so a copy carries the whole brand.
+		let object = try calleeObject(ms, call: call) otherwise return ast.Branding.unbranded
+		return brandOf(c, p: p, ms: ms, e: object)
+	end 'copy'
 	if kind == ast.CallKind.callSend then return madePromiseBrand(p, ms: ms, node: call)
 	// A call through a requirement gives what the requirement declares, whatever method meets it.
 	if kind == ast.CallKind.callBound 'requirement'
@@ -1302,10 +1363,11 @@ function calleeObject(ms ast.ModuleState, call ast.NodeID) returns ast.NodeID th
 	return ast.memberExprObj(ms.tree(), id: callee)
 end 'calleeObject'
 
-// receiverBrand is the brand of the value a method is called on, which its `Self` result carries.
+// receiverBrand is the brand of the value a method is called on, which its `Self` result carries: of a frozen one, that of
+// what it holds.
 function receiverBrand(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns ast.Branding
 	let object = try calleeObject(ms, call: call) otherwise return ast.Branding.unbranded
-	return brandOf(c, p: p, ms: ms, e: object)
+	return valueThrough(c, p: p, ms: ms, e: object).brand.clone()
 end 'receiverBrand'
 
 // staticBaseBrand is the brand of the typealias that a static call is made through, which its `Self` result carries.
@@ -1320,7 +1382,7 @@ function memberBrand(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID)
 	// A handle of an owner's service is of the instance the owner is.
 	if c.typing.members.valueAt(slot).kind == ast.MemberKind.memberOwnerHandle then return brandOf(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: e))
 	if c.typing.members.valueAt(slot).kind == ast.MemberKind.memberView 'view'
-		let viewed = try brandOf(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: e)).brand() otherwise return ast.Branding.unbranded
+		let viewed = try valueThrough(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: e)).brand.brand() otherwise return ast.Branding.unbranded
 		return ast.Branding.branded(ast.viewBrand(viewed))
 	end 'view'
 	let kind = c.typing.members.valueAt(slot).kind
@@ -1328,7 +1390,7 @@ function memberBrand(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID)
 	if kind != ast.MemberKind.memberField then return ast.Branding.unbranded
 	let owner = ast.originOf(ms.types, reads: p.types, t: c.typing.members.valueAt(slot).ownerTy)
 	let index = c.typing.members.valueAt(slot).fieldIndex
-	if ast.isTupleType(ms.types, reads: p.types, t: c.typing.members.valueAt(slot).ownerTy) then return partBrandAt(c, p: p, ms: ms, b: brandOf(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: e)), index: index)
+	if ast.isTupleType(ms.types, reads: p.types, t: c.typing.members.valueAt(slot).ownerTy) then return partBrandAt(c, p: p, ms: ms, b: valueThrough(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: e)).brand, index: index)
 	if index >= ast.typeEntry(ms.types, reads: p.types, t: owner).fields.count() then return ast.Branding.unbranded
 	let used = fieldTake(c, p: p, ms: ms, obj: ast.memberExprObj(ms.tree(), id: e), holder: owner, index: index)
 	return seenBrand(p, ms: ms, t: used.ty, declared: used.declared, through: used.owner)
@@ -1664,11 +1726,14 @@ function operandName(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID,
 	return valueName(c, p: p, ms: ms, t: t, b: operandBrand(c, p: p, ms: ms, e: e, t: t))
 end 'operandName'
 
-// operandBrand is the brand of the value of e read as the type t: the one e carries where t is the type of e, and none where
-// the value is read as another type (a number behind an enum, a code point), which wears none of its brands.
+// operandBrand is the brand of the value of e read as the type t: the one e carries where t is the type of e or what a
+// frozen e holds, and none where the value is read as another type (a number behind an enum, a code point), which wears none
+// of its brands.
 function operandBrand(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns ast.Branding
-	if e == 0 or ast.nodeType(c.typing, node: e) != t then return ast.Branding.unbranded
-	return brandOf(c, p: p, ms: ms, e: e)
+	if e == 0 then return ast.Branding.unbranded
+	let read = ast.nodeType(c.typing, node: e)
+	if read != t and ast.contentType(ms.types, reads: p.types, t: read) != t then return ast.Branding.unbranded
+	return heldBrand(p, ms: ms, b: brandOf(c, p: p, ms: ms, e: e), t: read, held: t)
 end 'operandBrand'
 
 // brandTarget is the instance that the typealias of brand b names, of which a view, a member and a handle each have one: two
@@ -2140,20 +2205,27 @@ function bringBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, params
 end 'bringBrand'
 
 // brandOfType is the brand b of a value of the type t as one of the type at, which it goes into as it is: b, but none where t is
-// a fixed array that states its count and at one that states none, since a typealias of t names no value of at.
+// a fixed array that states its count, at one that states none and b is of a typealias that states it, which names no value
+// of at. A typealias that states no count keeps its brand, as on the counted value that its `create(n)` makes.
 function brandOfType(p ast.Project, ms ast.ModuleState, b ast.Branding, t ast.TypeID, at ast.TypeID) returns ast.Branding
 	if not typeHasKind(p, ms: ms, t: at, kind: ast.TypeKind.builtinArray) then return b.clone()
-	return ast.Branding.unbranded if ast.statesCount(ms.types, reads: p.types, t: t) and not ast.statesCount(ms.types, reads: p.types, t: at) else b.clone()
+	if not ast.statesCount(ms.types, reads: p.types, t: t) or ast.statesCount(ms.types, reads: p.types, t: at) then return b.clone()
+	let brand = try b.brand() otherwise return b.clone()
+	if not ast.isDeclBrand(brand) then return ast.Branding.unbranded
+	let named = try brandTarget(p, ms: ms, b: brand) otherwise return ast.Branding.unbranded
+	return ast.Branding.unbranded if ast.statesCount(ms.types, reads: p.types, t: named) else b.clone()
 end 'brandOfType'
 
-// brandAs is the brand that a value of the type t, of the brand own, has at a place of the type at: own (brandOfType), but at
-// an interface that t only implements, the brand that t's declaration or bound writes of it (implementedThrough), and none
-// where that interface binds nothing.
+// brandAs is the brand that a value of the type t, of the brand own, has at a place of the type at, as what it goes in as
+// there (lentType): own (brandOfType), but at an interface that it only implements, the brand that its declaration or bound
+// writes of it (implementedThrough), and none where that interface binds nothing.
 function brandAs(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, own ast.Branding, at ast.TypeID) returns ast.Branding
-	if not isConformerAt(p, ms: ms, place: at, valueType: t) then return brandOfType(p, ms: ms, b: own, t: t, at: at)
+	let lent = lentType(p, ms: ms, t: t, at: at)
+	let brand = heldBrand(p, ms: ms, b: own, t: t, held: lent)
+	if not isConformerAt(p, ms: ms, place: at, valueType: lent) then return brandOfType(p, ms: ms, b: brand, t: lent, at: at)
 	let iface = ast.argumentsType(ms.types, reads: p.types, t: at)
 	if ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs.count() == 0 then return ast.Branding.unbranded
-	let seen = try implementedThrough(c, p: p, ms: ms, t: ast.argumentsType(ms.types, reads: p.types, t: t), own: own, want: iface) otherwise return ast.Branding.unbranded
+	let seen = try implementedThrough(c, p: p, ms: ms, t: ast.argumentsType(ms.types, reads: p.types, t: lent), own: brand, want: iface) otherwise return ast.Branding.unbranded
 	return seen.brand
 end 'brandAs'
 
@@ -2163,7 +2235,7 @@ function brandClash(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	let got = brandAtPlace(c, p: p, ms: ms, e: value, place: place)
 	let wanted = try expected.brand() otherwise return
 	if not brandsConflict(c, p: p, ms: ms, expected: expected, got: got) then return
-	let valueType = ast.nodeType(c.typing, node: value)
+	let valueType = lentType(p, ms: ms, t: ast.nodeType(c.typing, node: value), at: place)
 	// A conformer's brand is that of the interface, which names both sides then.
 	if isConformerAt(p, ms: ms, place: place, valueType: valueType) then throw BrandConflict.clash(clashNames(c, p: p, ms: ms, a: place, b: place, aBrand: expected, bBrand: got))
 	throw BrandConflict.clash(clashNames(c, p: p, ms: ms, a: brandPlaceType(p, ms: ms, expected: wanted, place: place, valueType: valueType), b: valueType, aBrand: expected, bBrand: got))
@@ -2272,6 +2344,9 @@ function rebrandFix(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.
 	// module may be the other declaration, so no cast is offered. A conformer's brand is what its type's head writes of the
 	// interface, which no cast changes.
 	if mergesByParts(p, ms: ms, b: expected) or ast.isViewBrand(expected) or names.apart or isConformerAt(p, ms: ms, place: place, valueType: ast.nodeType(c.typing, node: e)) then return diag.Fix.none()
+	// No cast makes what a frozen value lends: a frozen value casts to no type that is not frozen.
+	let held = ast.nodeType(c.typing, node: e)
+	if lentType(p, ms: ms, t: held, at: place) != held then return diag.Fix.none()
 	// A view is re-branded through its array, `(bytes as ByteArray).slice(...)`, a view held in a local not at all.
 	let site = viewArray(c, p: p, ms: ms, e: e) if isViewValue(c, p: p, ms: ms, e: e) else e
 	if site == 0 then return diag.Fix.none()
