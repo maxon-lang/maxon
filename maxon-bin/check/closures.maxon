@@ -155,26 +155,29 @@ end 'refuseUnofferedParam'
 // that function type is a sibling's (Checker.expectIsHint), a result of its that holds messages is only the body's hint.
 function checkClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let hinted = c.expectIsHint
-	var shape = ast.noType
-	if let offered = try wantedOfKind(p, ms: ms, want: c.expect, kind: ast.TypeKind.funcTy) 'offered'
-		shape = offered
-	end 'offered'
+	var shape = Want.anything
+	var mutating = false
 	let paramsRef = ast.closureExprParamsRef(ms.tree(), id: e)
 	let n = ms.tree().listLen(paramsRef)
-	if shape != ast.noType and n != ast.funcParamCount(ms.types, reads: p.types, t: shape) 'arity'
-		if refuseUnofferedParam(c, p: p, ms: ms, params: paramsRef, offered: ast.funcParamCount(ms.types, reads: p.types, t: shape), errs: errs) 'unoffered'
-			return ast.failedType
-		end 'unoffered'
-		let refusedAt = c.argCall if e == c.argNode else e
-		return failWith(nodeError(c, p: p, ms: ms, node: refusedAt, code: diag.errTypeMismatch, msg: "the closure takes {n} parameter(s), and '{nameOfType(p, ms: ms, t: shape)}' takes {ast.funcParamCount(ms.types, reads: p.types, t: shape)}; give it one for each"), errs: errs)
-	end 'arity'
+	if let offered = try wantedOfKind(p, ms: ms, want: c.expect, kind: ast.TypeKind.funcTy) 'offered'
+		let count = ast.funcParamCount(ms.types, reads: p.types, t: offered)
+		if n != count 'arity'
+			if refuseUnofferedParam(c, p: p, ms: ms, params: paramsRef, offered: count, errs: errs) 'unoffered'
+				return ast.failedType
+			end 'unoffered'
+			let refusedAt = c.argCall if e == c.argNode else e
+			return failWith(nodeError(c, p: p, ms: ms, node: refusedAt, code: diag.errTypeMismatch, msg: "the closure takes {n} parameter(s), and '{nameOfType(p, ms: ms, t: offered)}' takes {count}; give it one for each"), errs: errs)
+		end 'arity'
+		shape = Want.typed(offered)
+		mutating = ast.funcMutatesCaptures(ms.types, reads: p.types, t: offered)
+	end 'offered'
 	var types = ast.TypeIDList.create(0)
 	var convs = ast.ConventionList.create(0)
 	let owner = c.owner.clone()
 	var places = SignaturePlaces.ofClosure()
 	for i in 0 upto n 'params'
 		let param = ms.tree().listAt(paramsRef, index: i) as ast.NodeID
-		if shape == ast.noType and ast.closureParamType(ms.tree(), id: param) == 0 'untyped'
+		if not shape.isKnown() and ast.closureParamType(ms.tree(), id: param) == 0 'untyped'
 			let name = ast.closureParamName(ms.tree(), id: param)
 			return failWith(causedError(c.modID, off: offsetOf(c, p: p, ms: ms, node: param), code: diag.errUnsupportedFeature, msg: "the closure parameter '{name}' has no type, which only a closure written where a function type is expected may leave out; write it: '{typedParam(c, p: p, ms: ms, e: e, index: i, name: name)}'", cause: diag.ErrorCause.needsExpectedType), errs: errs)
 		end 'untyped'
@@ -189,12 +192,11 @@ function checkClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	if returnsRef != 0 'declared'
 		result = resolveTypeRef(c, p: p, ms: ms, tr: returnsRef, selfTy: owner, place: places.result, errs: errs)
 		if result == ast.failedType then return ast.failedType
-	end 'declared' else if shape != ast.noType 'expected'
-		result = ast.funcResult(ms.types, reads: p.types, t: shape)
+	end 'declared' else if let offered = try shape.known() 'expected'
+		result = ast.funcResult(ms.types, reads: p.types, t: offered)
 		// A closure that takes other parameters than the sibling's joins it nowhere, so only a stated result types its body.
-		if hinted and holdsMessages(p, ms: ms, t: result) and joinsParams(p, ms: ms, shape: shape, types: types, convs: convs, targetReads: c.reads) then resultHint = Want.typed(exchange(result, value: ast.noType))
+		if hinted and holdsMessages(p, ms: ms, t: result) and joinsParams(p, ms: ms, shape: offered, types: types, convs: convs, targetReads: c.reads) then resultHint = Want.typed(exchange(result, value: ast.noType))
 	end 'expected'
-	let mutating = shape != ast.noType and ast.funcMutatesCaptures(ms.types, reads: p.types, t: shape)
 	let made = try checkClosureBody(c, p: p, ms: ms, e: e, types: types, convs: convs, result: result, resultHint: resultHint, mutating: mutating, errs: errs) otherwise return ast.failedType
 	let given = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: made).retTy
 	if given == ast.failedType then return ast.failedType
@@ -252,7 +254,7 @@ function checkUnofferedClosure(mutates c Checker, p ast.Project, mutates ms ast.
 	var convs = ast.ConventionList.create(0)
 	var places = SignaturePlaces.ofClosure()
 	for i in 0 upto ms.tree().listLen(paramsRef) 'params'
-		let spec = try closureParam(c, p: p, ms: ms, param: ms.tree().listAt(paramsRef, index: i) as ast.NodeID, shape: ast.noType, index: i, places: places, errs: errs) otherwise return
+		let spec = try closureParam(c, p: p, ms: ms, param: ms.tree().listAt(paramsRef, index: i) as ast.NodeID, shape: Want.anything, index: i, places: places, errs: errs) otherwise return
 		types.push(spec.ty)
 		convs.push(spec.conv)
 		if i == 0 then places = places.calledOr(p, ms: ms, first: spec.ty, conv: spec.conv)
@@ -262,9 +264,9 @@ end 'checkUnofferedClosure'
 
 // closureParam is the parameter param, at index of its closure, written for the function type shape or for none. One
 // written with a type keeps its written convention. One written without a type is the parameter of shape at index whole,
-// but for a convention it writes, which the fit of the closure to shape then holds to shape's; with no shape its type is
-// none, a local whose type was refused. It throws where its written type is refused, which stands in places.
-function closureParam(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, param ast.NodeID, shape ast.TypeID, index Count, places SignaturePlaces, mutates errs diag.ErrorList) returns ast.ParamSpec throws Reported
+// but for a convention it writes, which the fit of the closure to shape then holds to shape's. Without a shape an untyped
+// parameter belongs to a refused call, so its uses are consequences.
+function closureParam(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, param ast.NodeID, shape Want, index Count, places SignaturePlaces, mutates errs diag.ErrorList) returns ast.ParamSpec throws Reported
 	let written = ast.closureParamConvention(ms.tree(), id: param)
 	let tr = ast.closureParamType(ms.tree(), id: param)
 	if tr != 0 'typed'
@@ -273,8 +275,8 @@ function closureParam(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		if t == ast.failedType then throw Reported.refused
 		return ast.ParamSpec.make("", ty: t, conv: ast.parseConvention(written))
 	end 'typed'
-	if shape == ast.noType then return ast.ParamSpec.make("", ty: ast.noType, conv: ast.parseConvention(written))
-	var spec = paramOfType(p, ms: ms, t: shape, index: index)
+	let offered = try shape.known() otherwise return ast.ParamSpec.make("", ty: ast.failedType, conv: ast.parseConvention(written))
+	var spec = paramOfType(p, ms: ms, t: offered, index: index)
 	if written != "" then spec.conv = ast.parseConvention(written)
 	return spec
 end 'closureParam'
@@ -405,8 +407,8 @@ end 'markResultLiterals'
 // A captured conditional leaves its choice behind, so its value has to keep the original columns.
 function resultConstant(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
 	let name = ast.nameExprName(ms.tree(), id: e)
-	var literal = 0 as ast.NodeID
-	var t = ast.noType
+	var literal as ast.NodeID
+	var t as ast.TypeID
 	if let local = try lookupLocal(c, name: name) 'local'
 		if mutableCapture(c, local: local) then return false
 		literal = letLiteral(c, p: p, ms: ms, local: local)

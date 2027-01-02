@@ -355,19 +355,20 @@ function checkInterface(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	let declared = ast.typeEntry(ms.types, reads: p.types, t: root).typeParams.count() == bindings.count()
 	let names = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: root).typeParams) if declared else bindings.clone()
 	for link in ast.interfaceLinks(ms.types, reads: p.types, iface: iface, bindings: names) 'links'
-		if link.bindings.count() != ast.typeEntry(ms.types, reads: p.types, t: link.origin).typeParams.count() then continue 'links'
-		var args = ast.oneType(own)
+		if link.bindings.isEmpty() then continue 'links'
+		let associated = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: link.origin).typeParams)
+		if link.bindings.count() != associated.count() then continue 'links'
+		var args as ast.TypeIDList
 		var inherited = ast.TypeIDList.create(0)
 		if not declared 'refused'
-			args.append(link.bindings.clone())
+			args = link.bindings.clone()
 		end 'refused' else if link.origin == root 'direct'
-			args.append(bindings.clone())
+			args = bindings.clone()
 		end 'direct' else 'parent'
-			args.append(ast.substituteTypes(ms.types, reads: p.types, ts: link.bindings, params: names, args: bindings))
-			inherited.push(own)
-			inherited.append(link.bindings.clone())
+			args = ast.substituteTypes(ms.types, reads: p.types, ts: link.bindings, params: names, args: bindings)
+			inherited = link.bindings.clone()
 		end 'parent'
-		queueBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: site), callee: ast.Callee.noCall, params: ast.requirementParams(ms.types, reads: p.types, iface: link.origin), args: args, inherited: inherited)
+		queueBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: site), callee: ast.Callee.noCall, params: associated, args: args, inherited: inherited)
 	end 'links'
 	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
 	let declaredOnly = ast.reachesLibraryInterface(p, tt: ms.types, reads: p.types, have: iface, want: ast.LibraryInterface.anyInterface)
@@ -887,8 +888,8 @@ function requirementPair(c Checker, p ast.Project, mutates ms ast.ModuleState, f
 	var pair = signaturePair(c, p: p, ms: ms, actual: actual, required: required, specs: required.params, ret: required.retTy, err: required.errTy)
 	// An inherited requirement can spell the same associated type as the child's and bind it differently.
 	if (pair.apart or pair.first == pair.second) and (not first.bindings.isEmpty() or not second.bindings.isEmpty()) 'bound'
-		let a = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: ast.typeEntry(ms.types, reads: p.types, t: left).selfParam, req: first)
-		let b = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: ast.typeEntry(ms.types, reads: p.types, t: right).selfParam, req: second)
+		let a = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: ast.typeEntry(ms.types, reads: p.types, t: left).signatureSelf(), req: first)
+		let b = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: ast.typeEntry(ms.types, reads: p.types, t: right).signatureSelf(), req: second)
 		var bound = actual.clone()
 		bound.params = a.specs.clone()
 		bound.retTy = a.result
@@ -938,32 +939,19 @@ function verifyBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	c.givenAncestors = GivenAncestors.opened()
 	for i in 0 upto bounds.count() 'each'
 		if bounds.get(i).memberArgs.count() > 0 then continue 'each'
-		if i > 0 and failedSame and bounds.get(i).receiverTy != ast.noType and sameArgument(bounds.get(i), b: bounds.get((i - 1))) 'skipped'
+		if i > 0 and failedSame and bounds.get(i).receiver.isConditional() and sameArgument(bounds.get(i), b: bounds.get((i - 1))) 'skipped'
 			continue 'each'
 		end 'skipped'
 		let mark = errs.count()
 		c.boundedFn = try givenWhere(p, ms: ms, scope: bounds.get(i).scope, withinFn: bounds.get(i).withinFn) otherwise continue 'each'
 		c.boundCallee = bounds.get(i).callee.clone()
-		if bounds.get(i).used.isMember() 'member'
-			// The fix of a bound that a declaration of a conditional extension lacks is written in its 'where'.
-			let inFn = ast.WithinFunction.givingBounds(c.boundedFn) if bounds.get(i).scope.isGuarded() else bounds.get(i).inFn.clone()
-			match bounds.get(i).used 'use'
-				member(use) then requireMemberUse(c, p: p, ms: ms, off: bounds.get(i).off, use: use.clone(), inFn: inFn, errs: errs)
-				argument then panic("verifyBounds: a bound of a type argument judged as the use of a member")
-			end 'use'
-		end 'member' else if bounds.get(i).foreignFields != ForeignFields.none 'foreign'
-			// A call of an instance that a type writes too is judged where it is written.
-			if not (bounds.get(i).foreignFields == ForeignFields.called and writesInstance(bounds, instance: bounds.get(i).argTy)) then requireForeignFields(c, p: p, ms: ms, bound: bounds.get(i), errs: errs)
-		end 'foreign' else if bounds.get(i).regionWord.isRegion() 'region'
-			requireRegionBound(c, p: p, ms: ms, bound: bounds.get(i), judged: judged, errs: errs)
-		end 'region' else if bounds.get(i).carried 'carried'
-			requireCarried(c, p: p, ms: ms, bound: bounds.get(i), errs: errs)
-		end 'carried' else if bounds.get(i).receiverTy != ast.noType 'conditional'
-			requireCondition(c, p: p, ms: ms, bound: bounds.get(i), errs: errs)
-		end 'conditional' else 'bound'
-			let inFn = ast.WithinFunction.givingBounds(c.boundedFn) if bounds.get(i).scope.isGuarded() else bounds.get(i).inFn.clone()
-			requireConforms(c, p: p, ms: ms, off: bounds.get(i).off, arg: bounds.get(i).argTy, iface: bounds.get(i).ifaceTy, param: bounds.get(i).paramTy, inFn: inFn, errs: errs, brands: bounds.get(i).brands)
-		end 'bound'
+		match bounds.get(i).requirement 'requirement'
+			member then requireMemberUse(c, p: p, ms: ms, off: bounds.get(i).off, use: bounds.get(i).memberUse(), inFn: bounds.get(i).fixIn(c.boundedFn), errs: errs)
+			foreign(made) then verifyForeignFields(c, p: p, ms: ms, bounds: bounds, bound: bounds.get(i), made: made, errs: errs)
+			ofRegion(word) then requireRegionBound(c, p: p, ms: ms, bound: bounds.get(i), word: word, judged: judged, errs: errs)
+			carried then requireCarried(c, p: p, ms: ms, bound: bounds.get(i), errs: errs)
+			ofInterface(iface) then requireInterfaceBound(c, p: p, ms: ms, bound: bounds.get(i), iface: iface, errs: errs)
+		end 'requirement'
 		failedSame = failedSince(errs, mark: mark)
 	end 'each'
 	publishMemberBounds(p, ms: ms, bounds: bounds)
@@ -978,10 +966,22 @@ function verifyBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	c.givenAncestors = GivenAncestors.shut()
 end 'verifyBounds'
 
-// writesInstance is whether one of bounds is of the fields of the instance where a type writes it.
+// A call of an instance that a type writes too is judged where it is written.
+function verifyForeignFields(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bounds PendingBoundList, bound PendingBound, made ForeignFields, mutates errs diag.ErrorList)
+	if made == ForeignFields.called and writesInstance(bounds, instance: bound.argument.required()) then return
+	requireForeignFields(c, p: p, ms: ms, bound: bound, errs: errs)
+end 'verifyForeignFields'
+
 function writesInstance(bounds PendingBoundList, instance ast.TypeID) returns bool
 	for bound in bounds 'bounds'
-		if bound.foreignFields == ForeignFields.written and bound.argTy == instance then return true
+		let written = match bound.requirement 'requirement'
+			foreign(made) gives made == ForeignFields.written
+			ofInterface or
+			ofRegion or
+			carried or
+			member gives false
+		end 'requirement'
+		if written and bound.argument.holds(instance) then return true
 	end 'bounds'
 	return false
 end 'writesInstance'
@@ -991,27 +991,26 @@ end 'writesInstance'
 // failure, a failure here follows from that one: the code of the call is marked unsound silently, as a use of what an error
 // refused marks it (noteReachesRefused), so that no lowering reaches the conformance that code lacks (ir.hasSoundBody).
 function requireCarried(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bound PendingBound, mutates errs diag.ErrorList)
+	let instance = bound.argument.required()
 	let unconditioned = ast.ParamBoundList.create(0)
-	if not c.madeInstances.has(bound.argTy) or (not bound.inFn.isInside() and not bound.inStored.isStored()) 'reported'
-		requireParamConditions(c, p: p, ms: ms, off: bound.off, arg: bound.argTy, conditions: unconditioned, inFn: bound.inFn, errs: errs, instanceBrand: bound.brands.argument)
+	if not c.madeInstances.has(instance) or (not bound.inFn.isInside() and not bound.inStored.isStored()) 'reported'
+		requireParamConditions(c, p: p, ms: ms, off: bound.off, arg: instance, conditions: unconditioned, inFn: bound.inFn, errs: errs, instanceBrand: bound.brands.argument)
 		return
 	end 'reported'
 	var consequences = diag.ErrorList.create(0)
-	requireParamConditions(c, p: p, ms: ms, off: bound.off, arg: bound.argTy, conditions: unconditioned, inFn: bound.inFn, errs: consequences, instanceBrand: bound.brands.argument)
+	requireParamConditions(c, p: p, ms: ms, off: bound.off, arg: instance, conditions: unconditioned, inFn: bound.inFn, errs: consequences, instanceBrand: bound.brands.argument)
 	if consequences.count() > 0 then noteUnsoundCode(c, within: bound.inFn, stored: bound.inStored.clone())
 end 'requireCarried'
 
 // requireRegionBound checks one type argument against a region word of its parameter's 'where', at the instance the
 // program wrote. One over an interface's associated types is judged at each conformer's binding instead.
-function requireRegionBound(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bound PendingBound, mutates judged ast.StringList, mutates errs diag.ErrorList)
-	let word = match bound.regionWord 'bound'
-		ofRegion(asked) gives asked
-		ofInterface gives panic("requireRegionBound: a bound of an interface has no region word")
-	end 'bound'
-	if let iface = try associatedOwner(p, ms: ms, t: bound.argTy) 'associated'
-		publishAssociatedBound(c, p: p, ms: ms, written: ast.AssociatedRegionBound.make(ast.AssociatedInstance.make(iface, param: bound.paramTy, arg: bound.argTy, word: word), off: bound.off), judged: judged, errs: errs)
+function requireRegionBound(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bound PendingBound, word ast.RegionWord, mutates judged ast.StringList, mutates errs diag.ErrorList)
+	let arg = bound.argument.required()
+	let param = bound.parameter.required()
+	if let iface = try associatedOwner(p, ms: ms, t: arg) 'associated'
+		publishAssociatedBound(c, p: p, ms: ms, written: ast.AssociatedRegionBound.make(ast.AssociatedInstance.make(iface, param: param, arg: arg, word: word), off: bound.off), judged: judged, errs: errs)
 	end 'associated' else 'none'
-		judgeRegionArgument(c, p: p, ms: ms, word: word, param: bound.paramTy, arg: bound.argTy, at: c.modID, off: bound.off, site: "", judged: judged, errs: errs)
+		judgeRegionArgument(c, p: p, ms: ms, word: word, param: param, arg: arg, at: c.modID, off: bound.off, site: "", judged: judged, errs: errs)
 	end 'none'
 end 'requireRegionBound'
 
@@ -1206,10 +1205,17 @@ function regionBoundRefusal(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	end 'graph'
 end 'regionBoundRefusal'
 
-// requireCondition checks one bound of the 'where' of a conditional extension at a call of a method it declares. The
-// method is one of the instances that meet it, so where the type argument does not, the value has no such method, which
-// is how maxon words it.
-function requireCondition(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bound PendingBound, mutates errs diag.ErrorList)
+function requireInterfaceBound(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bound PendingBound, iface ast.TypeID, mutates errs diag.ErrorList)
+	if not bound.receiver.isConditional() 'ordinary'
+		requireConforms(c, p: p, ms: ms, off: bound.off, arg: bound.argument.required(), iface: iface, param: bound.parameter.required(), inFn: bound.fixIn(c.boundedFn), errs: errs, brands: bound.brands)
+		return
+	end 'ordinary'
+	// A method of a conditional extension exists only at the instances that meet its 'where'.
+	let receiver = match bound.receiver 'receiver'
+		unconditional or
+		failed gives panic("check: a conditional extension needs a known receiver")
+		conditional(ty) gives ty
+	end 'receiver'
 	let methodFn = bound.whereMethod()
 	let written = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: methodFn).name.clone()
 	// The library's elementwise method of an array, which a call of the array's built-in one runs (ast.runsBuiltin), as
@@ -1217,8 +1223,8 @@ function requireCondition(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	var method = written.clone()
 	if ast.isElementwise(p, ms: ms, f: methodFn) then method = try ast.builtinOfElementwise(written) otherwise panic("check: a method judged elementwise is named after no built-in")
 	let conditions = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: methodFn).bounds.clone()
-	_ = refusesCondition(c, p: p, ms: ms, off: bound.off, written: method, conditions: conditions, count: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: methodFn).conditionalBounds, receiver: bound.receiverTy, arg: bound.argTy, iface: bound.ifaceTy, param: bound.paramTy, inFn: bound.inFn, errs: errs, brands: bound.brands)
-end 'requireCondition'
+	_ = refusesCondition(c, p: p, ms: ms, off: bound.off, written: method, conditions: conditions, count: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: methodFn).conditionalBounds, receiver: receiver, arg: bound.argument.required(), iface: iface, param: bound.parameter.required(), inFn: bound.inFn, errs: errs, brands: bound.brands)
+end 'requireInterfaceBound'
 
 // refusesCondition holds arg to iface, one of the first count of conditions, the 'where' of a conditional extension, at the
 // use off of its member written on a value of the type receiver, and is whether it reported anything.
@@ -1358,7 +1364,7 @@ function conditionsLacked(c Checker, p ast.Project, mutates ms ast.ModuleState, 
 end 'conditionsLacked'
 
 function sameArgument(a PendingBound, b PendingBound) returns bool
-	return a.off == b.off and a.paramTy == b.paramTy and a.argTy == b.argTy and a.method.equals(b.method)
+	return a.off == b.off and b.parameter.holds(a.parameter.required()) and b.argument.holds(a.argument.required()) and a.method.equals(b.method)
 end 'sameArgument'
 
 // requireConforms checks one type argument against one bound of its parameter, which the body of inFn gives.

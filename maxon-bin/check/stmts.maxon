@@ -2463,6 +2463,17 @@ function mergeUnnamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	if errors.count() == 2 and coveredSends(ms, s: s).count() > 1 then try mergedAwaitError(c, p: p, ms: ms, s: s, errors: errors) otherwise ignore
 end 'mergeUnnamed'
 
+function sendAndReplyErrors(p ast.Project, errors ast.TypeIDList) returns (ast.TypeID, ast.TypeID) throws ast.Miss
+	if errors.count() != 2 then throw ast.Miss.notFound
+	for i in 0 upto errors.count() 'sides'
+		let t = errors.get(i)
+		if t == p.builtins.sendErrorTy or t == p.builtins.sendBusyErrorTy 'send'
+			return (t, errors.get(1 if i == 0 else 0))
+		end 'send'
+	end 'sides'
+	throw ast.Miss.notFound
+end 'sendAndReplyErrors'
+
 // mergedAwaitError is the error that the handler of the try expression s binds where what s covers gives awaited sends
 // (coveredSends) of messages whose replies fail with one enum, and errors are the send's error, SendError or a policy's
 // SendBusyError, and that enum: their merged error, as maxon's, an enum of the await's cases and then serviceStopped,
@@ -2475,24 +2486,13 @@ end 'mergeUnnamed'
 // one error.
 function mergedAwaitError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, errors ast.TypeIDList) returns ast.TypeID throws ast.Miss
 	let sends = coveredSends(ms, s: s)
-	if errors.count() != 2 or sends.isEmpty() then throw ast.Miss.notFound
+	if sends.isEmpty() then throw ast.Miss.notFound
+	let (sendTy, reply) = try sendAndReplyErrors(p, errors: errors)
 	for send in sends 'sends'
 		if not c.typing.calls.has(send as Count) then throw ast.Miss.notFound
 		if c.typing.calls.expect(send as Count, what: "call").kind != ast.CallKind.callSend then throw ast.Miss.notFound
 	end 'sends'
-	var sendTy = ast.noType
-	var reply = ast.noType
-	for i in 0 upto errors.count() 'sides'
-		let t = errors.get(i)
-		if (t == p.builtins.sendErrorTy or t == p.builtins.sendBusyErrorTy) and sendTy == ast.noType 'send'
-			sendTy = t
-		end 'send' else 'reply'
-			reply = t
-		end 'reply'
-	end 'sides'
-	if sendTy == ast.noType or reply == ast.noType or ast.typeKind(ms.types, reads: p.types, t: reply) != ast.TypeKind.enumTy 'notEnum'
-		throw ast.Miss.notFound
-	end 'notEnum'
+	if ast.typeKind(ms.types, reads: p.types, t: reply) != ast.TypeKind.enumTy then throw ast.Miss.notFound
 	let sendCases = ast.sendFailureCaseNames()
 	for send in sends 'messages'
 		let thrown = ast.replyErrorOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.typing.calls.expect(send as Count, what: "call").fn))

@@ -302,21 +302,19 @@ function inferKeyTies(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns
 		if tables.sides.count() != 1 then continue 'params'
 		var count = tables.sides.get(0).clone()
 		if message and count.root == ast.RequireRoot.requireReceiver then continue 'params'
-		count.counted = true
-		count.ty = p.builtins.countTy
+		count.takeCount(p.builtins.countTy)
 		let table = try tables.paths.get(0) otherwise panic("check: one table found and no path held")
 		let held = ast.RequireSide.placed(ast.RequireRoot.requireParam, param: i as Count, ty: param.ty)
 		if side 'side'
 			// A side table is tied by its count: it holds an element for each key of the table.
 			var own = held.clone()
-			own.counted = true
-			own.ty = p.builtins.countTy
+			own.takeCount(p.builtins.countTy)
 			ties.push(keyTie(ties.count(), x: own, op: ">=", y: count, text: "{param.name}.count() >= {table}.count()"))
 			continue 'params'
 		end 'side'
 		if run 'run'
 			// A run of keys is tied by its end: every key it gives is below it, and so below the count.
-			ties.push(keyTie(ties.count(), x: fieldOf(held, index: ast.keyRangeEndExclusiveField, ty: key), op: "<=", y: count, text: "{param.name} is a run of {table}.keys()"))
+			ties.push(keyTie(ties.count(), x: ast.RequireSide.fieldOf(held, index: ast.keyRangeEndExclusiveField, ty: key), op: "<=", y: count, text: "{param.name} is a run of {table}.keys()"))
 			continue 'params'
 		end 'run'
 		ties.push(keyTie(ties.count(), x: held, op: "<", y: count, text: "{param.name} < {table}.count()"))
@@ -351,7 +349,7 @@ end 'originUnlessParam'
 // findKeyTables adds to tables holder, named path, where it is a Table of the key, and otherwise each such table among its
 // fields, to the depth the range analysis follows.
 function findKeyTables(p ast.Project, ms ast.ModuleState, holder ast.RequireSide, path String, key ast.TypeID, mutates tables KeyTables)
-	let t = holder.ty
+	let t = holder.placeType()
 	let origin = try originUnlessParam(p, ms: ms, t: t) otherwise return
 	if origin == p.builtins.tableOrigin 'table'
 		if ast.tableKeyType(ms.types, reads: p.types, t: t) != key then return
@@ -361,7 +359,7 @@ function findKeyTables(p ast.Project, ms ast.ModuleState, holder ast.RequireSide
 	end 'table'
 	if holder.depth == placeDepth as Count or ast.typeKind(ms.types, reads: p.types, t: origin) != ast.TypeKind.record then return
 	for (f, field) in ast.typeEntry(ms.types, reads: p.types, t: origin).fields.enumerated() 'fields'
-		findKeyTables(p, ms: ms, holder: fieldOf(holder.clone(), index: f as Count, ty: field.ty), path: "{path}.{field.name}", key: key, tables: tables)
+		findKeyTables(p, ms: ms, holder: ast.RequireSide.fieldOf(holder.clone(), index: f as Count, ty: field.ty), path: "{path}.{field.name}", key: key, tables: tables)
 	end 'fields'
 end 'findKeyTables'
 
@@ -551,7 +549,7 @@ function operandType(p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, 
 		return OperandType.known(p.builtins.countTy if both else ast.noType)
 	end 'sum'
 	let side = try lowerPlace(p, ms: ms, fid: fid, e: e) otherwise panic("check: the operand {e} of a lowered 'requires' clause is no side")
-	if side.isPlace() then return OperandType.known(side.ty)
+	if side.isPlace() then return OperandType.known(side.placeType())
 	let value = try ast.lentDeclConst(p, ms: ms, ref: side.constant) otherwise return OperandType.untyped(side.constant.clone())
 	return OperandType.known(value.ty)
 end 'operandType'
@@ -580,7 +578,7 @@ function lowerSide(p ast.Project, ms ast.ModuleState, fid ast.FuncID, e ast.Node
 		return try movedSide(try lowerSide(p, ms: ms, fid: fid, e: ast.binaryExprR(t, id: e)), by: k.constant, move: ast.RequireMove.moveUp)
 	end 'sum'
 	let side = try lowerPlace(p, ms: ms, fid: fid, e: e)
-	if side.isPlace() and not side.counted and not ast.isIntegerFor(ms.types, reads: p.types, t: side.ty, use: ast.SelfUse.comparison) then throw ast.Miss.notFound
+	if side.isPlace() and not side.counted and not ast.isIntegerFor(ms.types, reads: p.types, t: side.placeType(), use: ast.SelfUse.comparison) then throw ast.Miss.notFound
 	return side
 end 'lowerSide'
 
@@ -639,11 +637,12 @@ function lowerPlace(p ast.Project, ms ast.ModuleState, fid ast.FuncID, e ast.Nod
 		let callee = try ast.memberCallee(t, call: e)
 		if t.listLen(ast.callExprArgsRef(t, id: e)) != 0 then throw ast.Miss.notFound
 		var out = try lowerPlace(p, ms: ms, fid: fid, e: ast.memberExprObj(t, id: callee))
-		if not out.isPlace() or out.counted or not ast.isMeasuredType(p, ms: ms, t: out.ty) or not measuresCount(p, ms: ms, t: out.ty, name: ast.memberExprName(t, id: callee)) 'notACount'
+		if not out.isPlace() or out.counted then throw ast.Miss.notFound
+		let ty = out.placeType()
+		if not ast.isMeasuredType(p, ms: ms, t: ty) or not measuresCount(p, ms: ms, t: ty, name: ast.memberExprName(t, id: callee)) 'notACount'
 			throw ast.Miss.notFound
 		end 'notACount'
-		out.counted = true
-		out.ty = p.builtins.countTy
+		out.takeCount(p.builtins.countTy)
 		return out
 	end 'call'
 	throw ast.Miss.notFound
@@ -656,23 +655,13 @@ end 'receiverSide'
 // fieldSide is the side that names the field name of the record that holder is, if holder is a place not too deep to follow
 // one and its record has the field.
 function fieldSide(p ast.Project, ms ast.ModuleState, consumes holder ast.RequireSide, name String) returns ast.RequireSide throws ast.Miss
-	if not holder.isPlace() or holder.counted or holder.depth == placeDepth as Count or holder.ty == ast.failedType then throw ast.Miss.notFound
-	let origin = try originUnlessParam(p, ms: ms, t: holder.ty)
+	if not holder.isPlace() or holder.counted or holder.depth == placeDepth as Count then throw ast.Miss.notFound
+	let ty = holder.placeType()
+	if ty == ast.failedType then throw ast.Miss.notFound
+	let origin = try originUnlessParam(p, ms: ms, t: ty)
 	let index = try recordFieldIndex(p, ms: ms, origin: origin, name: name) otherwise throw ast.Miss.notFound
-	return fieldOf(holder, index: index, ty: ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(index).ty)
+	return ast.RequireSide.fieldOf(holder, index: index, ty: ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(index).ty)
 end 'fieldSide'
-
-function fieldOf(consumes holder ast.RequireSide, index Count, ty ast.TypeID) returns ast.RequireSide
-	var out = holder
-	if out.depth == 0 'first'
-		out.first = index
-	end 'first' else 'second'
-		out.second = index
-	end 'second'
-	out.depth = table.successor(out.depth)
-	out.ty = ty
-	return out
-end 'fieldOf'
 
 // constantSide is the side that names a constant, if e names one.
 function constantSide(p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.RequireSide throws ast.Miss

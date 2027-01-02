@@ -340,7 +340,7 @@ function takesInheritedBounds(mutates c Checker, p ast.Project, mutates ms ast.M
 	for i in 0 upto parents.count() 'parents'
 		let tr = ms.tree().listAt(refs, index: i) as ast.NodeID
 		let off = offsetOf(c, p: p, ms: ms, node: tr)
-		let inherited = impliedBounds(p, ms: ms, owner: ast.noType, iface: parents.get(i), off: off)
+		let inherited = impliedBounds(p, ms: ms, owner: tid, iface: parents.get(i), off: off)
 		if takesArrivals(c, p: p, ms: ms, arrivals: inherited) then took = true
 	end 'parents'
 	return took
@@ -423,7 +423,7 @@ function addBound(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 end 'addBound'
 
 // impliedBounds are the bounds that the 'where' of the interface iface, and of each interface it extends, states for an
-// associated type, given to each type parameter that a bound of owner to iface binds to it, as an interface it extends binds it:
+// associated type, given to each type parameter that owner binds to it in a bound or an extends clause:
 // 'S implements Iterable with (E, I)' gives I the bound 'Iterator with E' of Iterable's 'where Iter implements Iterator with
 // Element', which every conformance meets. Each says the interface whose 'where' gave it, and is written at off.
 function impliedBounds(p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, iface ast.TypeID, off diag.U32) returns BoundArrivals
@@ -441,9 +441,7 @@ function impliedByLink(p ast.Project, mutates ms ast.ModuleState, owner ast.Type
 	var out = BoundArrivals.create(0)
 	let associated = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: link.origin).typeParams)
 	if associated.count() != link.bindings.count() then return out
-	let params = ast.requirementParams(ms.types, reads: p.types, iface: link.origin)
-	var args = ast.oneType(owner)
-	args.append(link.bindings.clone())
+	// The interface's where clause is resolved outside Self, before its signatures are declared.
 	for k in 0 upto associated.count() 'each'
 		let held = link.bindings.get(k)
 		if ast.typeKind(ms.types, reads: p.types, t: held) != ast.TypeKind.typeParam or held == owner 'notParam'
@@ -451,7 +449,7 @@ function impliedByLink(p ast.Project, mutates ms ast.ModuleState, owner ast.Type
 		end 'notParam'
 		let stated = ast.typeEntry(ms.types, reads: p.types, t: associated.get(k)).bounds.clone()
 		for b in 0 upto stated.count() 'bounds'
-			let implied = ast.substituteType(ms.types, reads: p.types, t: stated.get(b).ifaceTy, params: params, args: args)
+			let implied = ast.substituteType(ms.types, reads: p.types, t: stated.get(b).ifaceTy, params: associated, args: link.bindings)
 			out.push(BoundArrival.make(ast.ParamBound.make(held, ifaceTy: implied, brand: stated.get(b).brand), givenBy: BoundOrigin.impliedBy(link.origin), off: off))
 		end 'bounds'
 	end 'each'
@@ -894,7 +892,7 @@ function declareSignature(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	fn.isStatic = m.isStatic
 	fn.hasReceiver = not m.isStatic
 	fn.ownerTy = it
-	let selfTy = WithinType.ofOwner(ast.typeEntry(ms.types, reads: p.types, t: it).selfParam)
+	let selfTy = WithinType.inside(ast.typeEntry(ms.types, reads: p.types, t: it).signatureSelf())
 	let mark = errs.count()
 	var specs = ast.ParamSpecList.create(0)
 	paramSpecs(c, p: p, ms: ms, params: m.params, selfTy: selfTy, specs: specs, errs: errs)
@@ -929,8 +927,8 @@ function requiresBuiltinClone(mutates c Checker, p ast.Project, mutates ms ast.M
 		return false
 	end 'shape'
 	var unresolved = diag.ErrorList.create(0)
-	let selfTy = ast.typeEntry(ms.types, reads: p.types, t: it).selfParam
-	return resolveTypeRef(c, p: p, ms: ms, tr: m.returnsRef, selfTy: WithinType.ofOwner(selfTy), place: TypePlace.signed, errs: unresolved) == selfTy and unresolved.count() == 0
+	let selfTy = ast.typeEntry(ms.types, reads: p.types, t: it).signatureSelf()
+	return resolveTypeRef(c, p: p, ms: ms, tr: m.returnsRef, selfTy: WithinType.inside(selfTy), place: TypePlace.signed, errs: unresolved) == selfTy and unresolved.count() == 0
 end 'requiresBuiltinClone'
 
 // typeNamed is the type that a name written as an expression names. It throws TypeMiss.absent for one that names no type and
@@ -1191,7 +1189,7 @@ function declareFieldDefaults(mutates c Checker, p ast.Project, mutates ms ast.M
 			let fieldTy = ast.failedType if failedSince(errs, mark: mark) else t
 			ms.types.openEntry(tid).fieldAt(i).ty = fieldTy
 			let field = try td.fields.get(i) otherwise panic("a type holds a field that it does not declare")
-			if field.typeRef == 0 then queuePlace(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: field.id), t: fieldTy, place: TypePlace.field, holder: tid)
+			if field.typeRef == 0 then queuePlace(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: field.id), t: fieldTy, place: TypePlace.field, holder: FieldHolder.declaredBy(tid))
 			refuseHiddenValueType(c, p: p, ms: ms, s: defaultedFieldSurface(ms.tree(), td: td, f: field), value: defaultExpr, t: fieldTy, errs: errs)
 		end 'hasDefault'
 	end 'each'
@@ -1257,8 +1255,8 @@ function declareDecl(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 end 'declareDecl'
 
 function declareFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, ref ast.DeclRef, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
-	let fid = newFuncEntry(c, p: p, ms: ms, f: f, ownerTy: ast.noType, ref: ref)
-	addFunction(c, p: p, ms: ms, f: f, fid: fid, nt: ast.noType, holder: FunctionHolder.module, declared: declared, errs: errs)
+	let fid = newFuncEntry(c, p: p, ms: ms, f: f, owner: WithinType.outside, ref: ref)
+	addFunction(c, p: p, ms: ms, f: f, fid: fid, holder: FunctionHolder.module, declared: declared, errs: errs)
 end 'declareFunction'
 
 function declareTypeDecl(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, paramsOk bool, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)

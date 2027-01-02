@@ -245,10 +245,7 @@ export type BoundBrands
 	end 'none'
 end 'BoundBrands'
 
-// ForeignFields is, for the fields of an instance of a generic foreign type that the verify judges (requireForeignFields),
-// whether a type written or a call made the instance; none for every other bound.
 export enum ForeignFields
-	none
 	written
 	called
 end 'ForeignFields'
@@ -280,12 +277,70 @@ export union BoundMethod
 	end 'isOfMethod'
 end 'BoundMethod'
 
+// Each operand fits in a word. Keeping them separate avoids boxing every bound in the queue.
+union BoundOperand
+	unbound
+	typed(ty ast.TypeID)
+
+	function required() returns ast.TypeID
+		return match self 'operand'
+			unbound gives panic("check: a pending bound lacks the requested type")
+			typed(ty) gives ty
+		end 'operand'
+	end 'required'
+
+	function holds(t ast.TypeID) returns bool
+		return match self 'operand'
+			unbound gives false
+			typed(ty) gives ty == t
+		end 'operand'
+	end 'holds'
+end 'BoundOperand'
+
+union BoundTest
+	ofInterface(iface ast.TypeID)
+	ofRegion(word ast.RegionWord)
+	carried
+	foreign(made ForeignFields)
+	member
+
+	function isRegion() returns bool
+		return match self 'test'
+			ofRegion(_) gives true
+			ofInterface or
+			carried or
+			foreign or
+			member gives false
+		end 'test'
+	end 'isRegion'
+end 'BoundTest'
+
+union BoundReceiver
+	unconditional
+	failed
+	conditional(ty ast.TypeID)
+
+	function isConditional() returns bool
+		return match self 'receiver'
+			unconditional or
+			failed gives false
+			conditional(_) gives true
+		end 'receiver'
+	end 'isConditional'
+end 'BoundReceiver'
+
+union BoundUse
+	noUse
+	member(use MemberUse)
+end 'BoundUse'
+
 export type PendingBound
 	export var modID as diag.ModuleID
 	export var off as diag.U32
-	export var paramTy as ast.TypeID
-	export var argTy as ast.TypeID
-	export var ifaceTy as ast.TypeID
+	var parameter as BoundOperand
+	var argument as BoundOperand
+	var requirement as BoundTest
+	var receiver as BoundReceiver
 	export var withinFn as ast.BoundsInForce
 	// inFn is the function whose body gives the type arguments, where the fix of an argument that lacks a bound writes it.
 	export var inFn as ast.WithinFunction
@@ -295,30 +350,18 @@ export type PendingBound
 	// callee is the function whose call gave the bound, as its type parameter's bound or as its own 'where', and noCall for the
 	// bound of a type's instance.
 	export var callee as ast.Callee
-	// receiverTy is, for a bound that the 'where' of a conditional extension gives, the type of the value the method is
-	// called on; none for any other bound.
-	export var receiverTy as ast.TypeID
-	// regionWord is the word of a region bound of the parameter's 'where', where ifaceTy is noType.
-	export var regionWord as BoundRegion
-	// carried is, for a call of a method on an instance of a generic type (queueInstanceBounds), that argTy is the instance,
-	// each bound of whose type's declaration is held where the call is, and paramTy and ifaceTy are none.
-	export var carried as bool
 	// memberArgs is, for a call of a method that an extension of an interface adds (queueAddedCall), the type arguments of the
 	// method's instance, its implementer and then the associated types the receiver's conformance binds, and method is the method;
 	// empty for any other bound. form is how the source has that call.
 	export var memberArgs as ast.TypeIDList
 	export var form as AddedCallForm
-	// used is the use of a member of a conditional extension that the check is of, where paramTy, argTy and ifaceTy are noType.
-	export var used as BoundUse
+	var used as BoundUse
 	// scope guards a check that a declaration of a conditional extension left outside its methods.
 	export var scope as ScopeGuard
-	// brands are those of argTy and ifaceTy, and for a carried bound that of the instance, as argument.
 	export var brands as BoundBrands
-	// foreignFields says that argTy is an instance of a generic foreign type, where paramTy and ifaceTy are none.
-	export var foreignFields as ForeignFields
 
-	export static function make(modID diag.ModuleID, off diag.U32, paramTy ast.TypeID, argTy ast.TypeID, ifaceTy ast.TypeID, withinFn ast.BoundsInForce, inFn ast.WithinFunction, consumes method BoundMethod, consumes callee ast.Callee) returns PendingBound
-		return PendingBound{modID: modID, off: off, paramTy: paramTy, argTy: argTy, ifaceTy: ifaceTy, withinFn: withinFn.clone(), inFn: inFn.clone(), method: method, callee: callee, receiverTy: ast.noType, regionWord: BoundRegion.ofInterface, carried: false, memberArgs: ast.TypeIDList.create(0), form: AddedCallForm.written, used: BoundUse.argument, scope: ScopeGuard.unguarded, inStored: CodeStored.unstored, brands: BoundBrands.none(), foreignFields: ForeignFields.none}
+	static function make(modID diag.ModuleID, off diag.U32, consumes requirement BoundTest, withinFn ast.BoundsInForce, inFn ast.WithinFunction) returns PendingBound
+		return PendingBound{modID: modID, off: off, parameter: BoundOperand.unbound, argument: BoundOperand.unbound, requirement: requirement, withinFn: withinFn.clone(), inFn: inFn.clone(), method: BoundMethod.noMethod, callee: ast.Callee.noCall, receiver: BoundReceiver.unconditional, memberArgs: ast.TypeIDList.create(0), form: AddedCallForm.written, used: BoundUse.noUse, scope: ScopeGuard.unguarded, inStored: CodeStored.unstored, brands: BoundBrands.none()}
 	end 'make'
 
 	// whereMethod is the method whose own 'where' the bound is, which a bound of a conditional extension and a call of an added
@@ -327,27 +370,21 @@ export type PendingBound
 		return try method.target() otherwise panic("check: a bound of no method's 'where' is asked for the method")
 	end 'whereMethod'
 
-	// ofNoInterface is a bound of no type parameter and no interface, which says what else is checked of it: of no method's
-	// 'where' and given by no call until its maker says otherwise.
-	static function ofNoInterface(modID diag.ModuleID, off diag.U32, argTy ast.TypeID, withinFn ast.BoundsInForce, inFn ast.WithinFunction) returns PendingBound
-		return PendingBound.make(modID, off: off, paramTy: ast.noType, argTy: argTy, ifaceTy: ast.noType, withinFn: withinFn, inFn: inFn, method: BoundMethod.noMethod, callee: ast.Callee.noCall)
-	end 'ofNoInterface'
-
 	export static function carriedBy(modID diag.ModuleID, off diag.U32, instance ast.TypeID, withinFn ast.BoundsInForce, inFn ast.WithinFunction, consumes inStored CodeStored) returns PendingBound
-		var held = PendingBound.ofNoInterface(modID, off: off, argTy: instance, withinFn: withinFn, inFn: inFn)
-		held.carried = true
+		var held = PendingBound.make(modID, off: off, requirement: BoundTest.carried, withinFn: withinFn, inFn: inFn)
+		held.argument = BoundOperand.typed(instance)
 		held.inStored = inStored
 		return held
 	end 'carriedBy'
 
 	export static function foreignFieldsOf(modID diag.ModuleID, off diag.U32, instance ast.TypeID, made ForeignFields, withinFn ast.BoundsInForce, inFn ast.WithinFunction) returns PendingBound
-		var held = PendingBound.ofNoInterface(modID, off: off, argTy: instance, withinFn: withinFn, inFn: inFn)
-		held.foreignFields = made
+		var held = PendingBound.make(modID, off: off, requirement: BoundTest.foreign(made), withinFn: withinFn, inFn: inFn)
+		held.argument = BoundOperand.typed(instance)
 		return held
 	end 'foreignFieldsOf'
 
 	export static function memberCalled(modID diag.ModuleID, off diag.U32, method ast.FuncID, consumes args ast.TypeIDList, form AddedCallForm, withinFn ast.BoundsInForce, inFn ast.WithinFunction) returns PendingBound
-		var held = PendingBound.ofNoInterface(modID, off: off, argTy: ast.noType, withinFn: withinFn, inFn: inFn)
+		var held = PendingBound.make(modID, off: off, requirement: BoundTest.member, withinFn: withinFn, inFn: inFn)
 		held.method = BoundMethod.ofMethod(method)
 		held.callee = ast.Callee.call(method)
 		held.memberArgs = args
@@ -356,39 +393,25 @@ export type PendingBound
 	end 'memberCalled'
 
 	export static function memberUsed(modID diag.ModuleID, off diag.U32, consumes use MemberUse, withinFn ast.BoundsInForce, inFn ast.WithinFunction) returns PendingBound
-		var held = PendingBound.ofNoInterface(modID, off: off, argTy: ast.noType, withinFn: withinFn, inFn: inFn)
+		var held = PendingBound.make(modID, off: off, requirement: BoundTest.member, withinFn: withinFn, inFn: inFn)
 		held.used = BoundUse.member(use)
 		return held
 	end 'memberUsed'
+
+	// The fix for a declaration of a conditional extension belongs in its 'where'.
+	function fixIn(given ast.BoundsInForce) returns ast.WithinFunction
+		return ast.WithinFunction.givingBounds(given) if scope.isGuarded() else inFn.clone()
+	end 'fixIn'
+
+	function memberUse() returns MemberUse
+		return match used 'use'
+			noUse gives panic("check: a bound lacks its conditional member use")
+			member(use) gives use.clone()
+		end 'use'
+	end 'memberUse'
 end 'PendingBound'
 
 export typealias PendingBoundList = Array with PendingBound
-
-// BoundRegion is whether a bound is one of an interface or of a region word.
-export union BoundRegion
-	ofInterface
-	ofRegion(word ast.RegionWord)
-
-	export function isRegion() returns bool
-		return match self 'bound'
-			ofRegion(_) gives true
-			ofInterface gives false
-		end 'bound'
-	end 'isRegion'
-end 'BoundRegion'
-
-// BoundUse is what a pending bound holds to account: a type argument, or a use of a member of a conditional extension.
-export union BoundUse
-	argument
-	member(use MemberUse)
-
-	export function isMember() returns bool
-		return match self 'use'
-			member(_) gives true
-			argument gives false
-		end 'use'
-	end 'isMember'
-end 'BoundUse'
 
 // PendingDefault is the refusal of the default of a field whose value is outside the range of the type it is cast to. Maxon
 // makes the default where a record literal leaves the field to it and refuses it there, so the refusal waits for the first
@@ -2672,9 +2695,11 @@ function queueInstanceChecks(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	queueBounds(c, p: p, ms: ms, off: off, callee: callee, params: params, args: args, arguments: arguments)
 end 'queueInstanceChecks'
 
-// typeParamBound is the bound that a call of callee gives a type argument at off, against ifaceTy, none for a region bound.
-function typeParamBound(c Checker, off diag.U32, paramTy ast.TypeID, argTy ast.TypeID, ifaceTy ast.TypeID, consumes callee ast.Callee, brands BoundBrands = BoundBrands.none()) returns PendingBound
-	var out = PendingBound.make(c.modID, off: off, paramTy: paramTy, argTy: argTy, ifaceTy: ifaceTy, withinFn: c.boundedFn, inFn: c.rootFn, method: BoundMethod.noMethod, callee: callee)
+function typeParamBound(c Checker, off diag.U32, paramTy ast.TypeID, argTy ast.TypeID, consumes requirement BoundTest, consumes callee ast.Callee, brands BoundBrands = BoundBrands.none()) returns PendingBound
+	var out = PendingBound.make(c.modID, off: off, requirement: requirement, withinFn: c.boundedFn, inFn: c.rootFn)
+	out.parameter = BoundOperand.typed(paramTy)
+	out.argument = BoundOperand.typed(argTy)
+	out.callee = callee
 	out.brands = brands.clone()
 	return out
 end 'typeParamBound'
@@ -2701,7 +2726,7 @@ function queueBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 				brands = boundBrands(p, ms: ms, t: declared, declared: ast.typeEntry(ms.types, reads: p.types, t: pid).boundAt(bi - 1).brand.clone(), params: params, arguments: arguments, index: i)
 				// takesInheritedBounds gives a parent's bound to the child's parameter. Compare before substitution
 				// at the conformance, where distinct parameters may have been given the same type.
-				if i > 0 and i < inherited.count() 'parent'
+				if i < inherited.count() 'parent'
 					let child = inherited.get(i)
 					if ast.typeKind(ms.types, reads: p.types, t: child) == ast.TypeKind.typeParam 'parameter'
 						let given = ast.substituteType(ms.types, reads: p.types, t: declared, params: params, args: inherited)
@@ -2710,12 +2735,10 @@ function queueBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 				end 'parent'
 				iface = ast.substituteType(ms.types, reads: p.types, t: declared, params: params, args: args)
 			end 'declared'
-			pushPendingBound(c, bound: typeParamBound(c, off: at, paramTy: pid, argTy: arg, ifaceTy: iface, callee: callee.clone(), brands: brands))
+			pushPendingBound(c, bound: typeParamBound(c, off: at, paramTy: pid, argTy: arg, requirement: BoundTest.ofInterface(iface), callee: callee.clone(), brands: brands))
 		end 'eachB'
 		for word in ast.typeEntry(ms.types, reads: p.types, t: pid).regionBounds 'regions'
-			var region = typeParamBound(c, off: at, paramTy: pid, argTy: arg, ifaceTy: ast.noType, callee: callee.clone())
-			region.regionWord = BoundRegion.ofRegion(word)
-			pushPendingBound(c, bound: region)
+			pushPendingBound(c, bound: typeParamBound(c, off: at, paramTy: pid, argTy: arg, requirement: BoundTest.ofRegion(word), callee: callee.clone()))
 		end 'regions'
 	end 'each'
 end 'queueBounds'
@@ -2769,10 +2792,12 @@ function queueMethodBounds(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		let written = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).boundAt(bi).brand.clone()
 		for gi in 0 upto generics.count() 'findG'
 			if generics.get(gi) == pTy and gi < args.count() and args.get(gi) != p.builtins.erasedTy 'hit'
-				var bound = PendingBound.make(c.modID, off: off, paramTy: pTy, argTy: args.get(gi), ifaceTy: iface, withinFn: c.boundedFn, inFn: c.rootFn, method: BoundMethod.ofMethod(method), callee: ast.Callee.call(method))
-				bound.brands = boundBrands(p, ms: ms, t: declared, declared: written, params: generics, arguments: arguments, index: gi)
+				let brands = boundBrands(p, ms: ms, t: declared, declared: written, params: generics, arguments: arguments, index: gi)
+				var bound = typeParamBound(c, off: off, paramTy: pTy, argTy: args.get(gi), requirement: BoundTest.ofInterface(iface), callee: ast.Callee.call(method), brands: brands)
+				bound.method = BoundMethod.ofMethod(method)
 				if bi < ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).conditionalBounds 'conditional'
-					bound.receiverTy = receiverOf(p, ms: ms, method: method, args: args)
+					let receiver = receiverOf(p, ms: ms, method: method, args: args)
+					bound.receiver = BoundReceiver.failed if receiver == ast.failedType else BoundReceiver.conditional(receiver)
 				end 'conditional'
 				pushPendingBound(c, bound: bound)
 				break 'findG'
@@ -3141,24 +3166,25 @@ end 'resolveBoundTP'
 
 // boundByName is what a generic type written with no 'with' stands for inside the body, header or extension of a generic
 // type, as maxon's: its type parameters bound by name to the enclosing type's, so 'MapIterator' inside 'Map uses Key,
-// Value' is 'MapIterator with (Key, Value)'. It is empty where the enclosing type does not declare every one of them, and
-// the bare base is then refused for its count.
-function boundByName(p ast.Project, ms ast.ModuleState, target ast.TypeID, selfTy WithinType) returns ast.TypeIDList
+// Value' is 'MapIterator with (Key, Value)'. It misses unless there is at least one parameter and the enclosing type
+// declares every one of them.
+function boundByName(p ast.Project, ms ast.ModuleState, target ast.TypeID, selfTy WithinType) returns ast.TypeIDList throws ast.Miss
+	let own = try selfTy.enclosing()
+	let wanted = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: target).typeParams)
+	if wanted.isEmpty() then throw ast.Miss.notFound
 	var bound = ast.TypeIDList.create(0)
-	let own = try selfTy.enclosing() otherwise return bound
 	var scope = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: own).typeArgs)
 	if scope.count() == 0 then scope = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: own).typeParams)
-	let wanted = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: target).typeParams)
 	for i in 0 upto wanted.count() 'params'
-		var found = ast.noType
 		for k in 0 upto scope.count() 'scope'
-			if typeHasKind(p, ms: ms, t: scope.get(k), kind: ast.TypeKind.typeParam) and ast.typeEntry(ms.types, reads: p.types, t: scope.get(k)).name == ast.typeEntry(ms.types, reads: p.types, t: wanted.get(i)).name 'named'
-				found = scope.get(k)
-				break 'scope'
+			let param = scope.get(k)
+			if not typeHasKind(p, ms: ms, t: param, kind: ast.TypeKind.typeParam) then continue 'scope'
+			if ast.typeEntry(ms.types, reads: p.types, t: param).name == ast.typeEntry(ms.types, reads: p.types, t: wanted.get(i)).name 'named'
+				bound.push(param)
+				continue 'params'
 			end 'named'
 		end 'scope'
-		if found == ast.noType then return ast.TypeIDList.create(0)
-		bound.push(found)
+		throw ast.Miss.notFound
 	end 'params'
 	return bound
 end 'boundByName'
@@ -3193,8 +3219,9 @@ function writtenInstance(mutates c Checker, p ast.Project, mutates ms ast.Module
 	end 'nonGen'
 	var resolvedArgs = ast.TypeIDList.create(0)
 	if argCount == 0 'bare'
-		resolvedArgs = boundByName(p, ms: ms, target: target, selfTy: selfTy)
-		if resolvedArgs.count() == 0 and ast.typeKind(ms.types, reads: p.types, t: target) == ast.TypeKind.interfaceTy 'unclaimed'
+		if let found = try boundByName(p, ms: ms, target: target, selfTy: selfTy) 'bound'
+			resolvedArgs = found
+		end 'bound' else if ast.typeKind(ms.types, reads: p.types, t: target) == ast.TypeKind.interfaceTy 'unclaimed'
 			// A bare interface is a value of any type that implements it, whatever that type binds its associated types to.
 			return target
 		end 'unclaimed'

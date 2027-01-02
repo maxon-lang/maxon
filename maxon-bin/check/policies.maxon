@@ -305,7 +305,7 @@ function resolveStopPolicies(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		// Each unrun body was taken while the end was not known (refuseStrayUnrun), so a service that drains judges its own now.
 		if ast.declaredStop(ms.types, reads: p.types, nt: each.tid) != ast.StopEnd.drains then continue 'stops'
 		for method in each.decl.methods 'messages'
-			if ast.isMessageKind(method) and not ms.tree().isAbandoned(method.id) then refuseStrayUnrun(c, p: p, ms: ms, f: method, nt: each.tid, errs: errs)
+			if ast.isMessageKind(method) and not ms.tree().isAbandoned(method.id) then refuseStrayUnrun(c, p: p, ms: ms, f: method, owner: WithinType.inside(each.tid), errs: errs)
 		end 'messages'
 	end 'stops'
 end 'resolveStopPolicies'
@@ -400,16 +400,22 @@ function namesPolicy(policies ResolvedPolicyList, fid ast.FuncID) returns bool
 	return false
 end 'namesPolicy'
 
+function messageService(p ast.Project, ms ast.ModuleState, owner WithinType, f ast.FuncDecl) returns ast.TypeID throws ast.Miss
+	let nt = try owner.enclosing()
+	if not ast.isMessageKind(f) or not ast.isServiceType(ms.types, reads: p.types, t: nt) then throw ast.Miss.notFound
+	return nt
+end 'messageService'
+
 // placePolicy refuses a function's clause that is no 'has backlogPolicy', or one on a function that is no message, and
 // keeps the rest for declarePolicies.
-function placePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, nt ast.TypeID, mutates errs diag.ErrorList)
+function placePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, owner WithinType, mutates errs diag.ErrorList)
 	let off = offsetOf(c, p: p, ms: ms, node: f.id)
 	// The clause of another declaration is misplaced on a function, where a word of no clause is unknown.
 	if f.clauseWord != ast.stopPolicyWord and f.clauseWord != ast.backlogPolicyWord and f.clauseWord != ast.workersSetting 'unknown'
 		refuseClauseWord(c, off: off, word: f.clauseWord, holder: "a message", takes: ast.backlogPolicyWord, errs: errs)
 		return
 	end 'unknown'
-	if ast.typeKind(ms.types, reads: p.types, t: nt) != ast.TypeKind.record or not ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: nt)).isService or not ast.isMessageKind(f) 'misplaced'
+	let nt = try messageService(p, ms: ms, owner: owner, f: f) otherwise 'misplaced'
 		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name.clone()
 		checkFail(c.modID, off: off, code: diag.errPolicyMisplaced, msg: "'{ast.hasWord} {f.clauseWord}' stands on '{name}', which is no message: the clause of a message is 'has backlogPolicy', which says what becomes of its work while its service is behind, and stands on an 'export function' or 'public function' of a service, which a send runs", errs: errs)
 		return

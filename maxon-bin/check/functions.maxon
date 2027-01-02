@@ -118,18 +118,18 @@ function bodiesSite(c Checker, p ast.Project, ms ast.ModuleState) returns String
 end 'bodiesSite'
 
 // newFuncEntry makes the entry of a function or a method and registers it under its node, and a function of the
-// module's top level under its declaration too. A method belongs to the type nt; a function to none.
-function newFuncEntry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, ownerTy ast.TypeID, ref ast.DeclRef) returns ast.FuncID
+// module's top level under its declaration too.
+function newFuncEntry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, owner WithinType, ref ast.DeclRef) returns ast.FuncID
 	var fn = ast.FuncEntry.make(f.name.clone(), visibility: f.visibility.clone(), module: c.modID, nodeID: f.id)
 	fn.isStatic = f.isStatic
 	fn.isDestructor = f.receiver == ast.Convention.convDestructs.keyword()
-	fn.hasReceiver = ownerTy != ast.noType and not f.isStatic
+	fn.hasReceiver = owner.isInside() and not f.isStatic
 	fn.setDeclared(ast.bodyOf(ms.tree(), f: f))
 	fn.isTest = f.testName != ""
 	// A kind that names a policy, Keep included, even one refused later, meets the fed-from-outside rule (policies.maxon).
 	fn.policyWritten = f.clauseWord == ast.backlogPolicyWord
 	fn.policyUnsettled = f.clauseWord != ""
-	if ownerTy == ast.noType 'free'
+	if not owner.isInside() 'free'
 		fn.hasDecl = true
 		fn.decl = ref.clone()
 	end 'free'
@@ -145,19 +145,18 @@ function newFuncEntry(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		ms.funcs.openEntry(fid).facts.alwaysThrows = f.throwsRef != 0
 		ms.funcs.openEntry(fid).facts.leavesByDirective = true
 	end 'unread' else 'candidate'
-		noteDivergeCandidate(c, ms: ms, f: f, fid: fid, owner: WithinType.ofOwner(ownerTy))
+		noteDivergeCandidate(c, ms: ms, f: f, fid: fid, owner: owner.clone())
 	end 'candidate'
 	ast.setNodeFunc(ms, module: c.modID, node: f.id, f: fid)
-	if ownerTy == ast.noType then ast.setDeclFunc(ms, ref: ref, f: fid)
+	if not owner.isInside() then ast.setDeclFunc(ms, ref: ref, f: fid)
 	return fid
 end 'newFuncEntry'
 
-// ownerGenerics are the type parameters that a method of the type nt takes from it, none for a function, whose nt is none. A
+// ownerGenerics are the type parameters that a method of the type nt takes from it. A
 // method that an extension of an interface adds belongs to the extension's parameter 'Self', and takes it and the associated
 // types of the interface that bounds it; a static function of an extension of a primitive family takes its parameter 'Self'
 // alone.
 function ownerGenerics(p ast.Project, ms ast.ModuleState, nt ast.TypeID) returns ast.TypeIDList
-	if nt == ast.noType then return ast.TypeIDList.create(0)
 	var generics = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams)
 	if ast.typeKind(ms.types, reads: p.types, t: nt) != ast.TypeKind.typeParam then return generics
 	generics.push(nt)
@@ -169,14 +168,16 @@ end 'ownerGenerics'
 
 // genericsOfOwner are the type parameters of the declaration of the type whose method f is.
 function genericsOfOwner(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns ast.TypeIDList
-	return ownerGenerics(p, ms: ms, nt: ast.originOf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).ownerTy))
+	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).ownerTy
+	if owner == ast.noType then return ast.TypeIDList.create(0)
+	return ownerGenerics(p, ms: ms, nt: ast.originOf(ms.types, reads: p.types, t: owner))
 end 'genericsOfOwner'
 
 // declareGenerics adds a function's own type parameters to the ones that its type gives it (ownerGenerics), which the 'where' of
 // a method may bound further.
-function declareGenerics(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, nt ast.TypeID, mutates errs diag.ErrorList)
-	let isMethod = nt != ast.noType
-	if f.typeParams.count() > 0 and isMethod and not f.isStatic and ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: nt)).typeParams.count() > 0 'ofGeneric'
+function declareGenerics(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, owner WithinType, mutates errs diag.ErrorList)
+	if f.typeParams.count() > 0 and not f.isStatic and isWithinGeneric(p, ms: ms, within: owner) 'ofGeneric'
+		let nt = try owner.enclosing() otherwise panic("check: no type for a method of a generic type")
 		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: f.id), code: diag.errUnsupportedFeature, msg: diag.genericMethodOwnParams(ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: nt)).name), errs: errs)
 		return
 	end 'ofGeneric'
@@ -210,7 +211,15 @@ end 'declareGenerics'
 union FunctionHolder
 	module
 	body(tid ast.TypeID)
-	extension(key ast.TypeID, atHome bool)
+	extension(tid ast.TypeID, key ast.TypeID, atHome bool)
+
+	function owner() returns WithinType
+		return match self 'holder'
+			module gives WithinType.outside
+			body(tid) gives WithinType.inside(tid)
+			extension(tid, _, _) gives WithinType.inside(tid)
+		end 'holder'
+	end 'owner'
 end 'FunctionHolder'
 
 // namedPart is the refused parts of a declaration that lost the member name alone.
@@ -223,21 +232,26 @@ end 'namedPart'
 // addFunction declares the signature of f, whose entry is fid, and marks the entry refused where an error ended the signature
 // before it was declared. A refused method is noted by its name in what gives it: a type that is then found to lack that
 // name may lack the method.
-function addFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, nt ast.TypeID, holder FunctionHolder, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
+function addFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, holder FunctionHolder, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
+	let owner = holder.owner()
 	// Every reader of a method finds what its type is generic over, whatever error refuses the header. A C function names a type
 	// parameter only as an argument of the library value that a callback of its takes (E3934, paramsOnInstance), so every instance of
 	// its foreign type calls the one function and the link has one row for it.
-	ms.funcs.openEntry(fid).generics = ast.TypeIDList.create(0) if f.foreignWord != "" else ownerGenerics(p, ms: ms, nt: nt)
+	if f.foreignWord == "" 'ordinary'
+		if let nt = try owner.enclosing() 'method'
+			ms.funcs.openEntry(fid).generics = ownerGenerics(p, ms: ms, nt: nt)
+		end 'method'
+	end 'ordinary'
 	// A syntax error refused an abandoned declaration, which stands by its name alone.
 	var refused = ms.tree().isAbandoned(f.id)
 	if not refused 'written'
-		refuseStrayUnrun(c, p: p, ms: ms, f: f, nt: nt, errs: errs)
+		refuseStrayUnrun(c, p: p, ms: ms, f: f, owner: owner, errs: errs)
 		let before = declared.count()
 		// The signature of a method sees its 'where', an extension's part of it included: the bounds are the entry's once its
 		// type parameters are declared, and the checks left here for the verify are given them then.
 		let wasBounded = c.boundedFn.clone()
 		if f.whereList.count() > 0 then c.boundedFn = ast.BoundsInForce.ofFunction(fid)
-		declareFunctionSignature(c, p: p, ms: ms, f: f, fid: fid, nt: nt, declared: declared, errs: errs)
+		declareFunctionSignature(c, p: p, ms: ms, f: f, fid: fid, owner: owner, declared: declared, errs: errs)
 		c.boundedFn = wasBounded
 		refused = declared.count() == before
 	end 'written'
@@ -246,58 +260,63 @@ function addFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	match holder 'holder'
 		module then return
 		body(tid) then ms.types.openEntry(tid).refusedParts.addName(f.name)
-		extension(key, atHome) then ms.tables.refuseExtension(ast.RefusedExtension.ofType(key, parts: namedPart(f.name), atHome: atHome))
+		extension(_, key, atHome) then ms.tables.refuseExtension(ast.RefusedExtension.ofType(key, parts: namedPart(f.name), atHome: atHome))
 	end 'holder'
 end 'addFunction'
 
-function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, nt ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
+function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, owner WithinType, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
 	let off = offsetOf(c, p: p, ms: ms, node: f.id)
-	if nt == ast.noType and f.isStatic 'staticFree'
+	if not owner.isInside() and f.isStatic 'staticFree'
 		checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: "a static function belongs in a 'type'", errs: errs)
 		return
 	end 'staticFree'
-	if f.receiver != "" and (nt == ast.noType or f.isStatic) 'receiver'
+	if f.receiver != "" and (not owner.isInside() or f.isStatic) 'receiver'
 		checkFail(c.modID, off: off, code: diag.errUnexpectedToken, msg: "only an instance method takes a receiver parameter", errs: errs)
 		return
 	end 'receiver'
-	if nt != ast.noType and not f.isStatic and (f.name == equalsMethod or f.name == compareMethod) and f.params.count() == 1 and not conformanceRequires(p, ms: ms, from: c.modID, nt: nt, name: f.name) 'comparison'
-		// The operators pass both sides by value, so the method they call only reads them: a convention that lets it change
-		// the receiver or the operand is refused, as maxon refuses a write of either. A method that a conformance requires
-		// is held to the requirement's signature there instead.
-		let method = "{nameOfType(p, ms: ms, t: nt)}.{f.name}"
-		if f.receiver != "" 'receiverWritten'
-			checkFail(c.modID, off: off, code: diag.errComparisonMethodWrites, msg: diag.comparisonWritesReceiver(method), errs: errs)
-			return
-		end 'receiverWritten'
-		if f.params.get(0).convention != "" 'operandWritten'
-			checkFail(c.modID, off: off, code: diag.errComparisonMethodWrites, msg: diag.comparisonWritesParameter(method, param: f.params.get(0).name), errs: errs)
-			return
-		end 'operandWritten'
-	end 'comparison'
 	var selfTy = WithinType.outside
-	if nt != ast.noType 'owned'
+	if let nt = try owner.enclosing() 'owned'
+		if not f.isStatic and (f.name == equalsMethod or f.name == compareMethod) and f.params.count() == 1 and not conformanceRequires(p, ms: ms, from: c.modID, nt: nt, name: f.name) 'comparison'
+			// The operators pass both sides by value, so the method they call only reads them: a convention that lets it change
+			// the receiver or the operand is refused, as maxon refuses a write of either. A method that a conformance requires
+			// is held to the requirement's signature there instead.
+			let method = "{nameOfType(p, ms: ms, t: nt)}.{f.name}"
+			if f.receiver != "" 'receiverWritten'
+				checkFail(c.modID, off: off, code: diag.errComparisonMethodWrites, msg: diag.comparisonWritesReceiver(method), errs: errs)
+				return
+			end 'receiverWritten'
+			if f.params.get(0).convention != "" 'operandWritten'
+				checkFail(c.modID, off: off, code: diag.errComparisonMethodWrites, msg: diag.comparisonWritesParameter(method, param: f.params.get(0).name), errs: errs)
+				return
+			end 'operandWritten'
+		end 'comparison'
 		let ownerTy = ast.selfType(ms.types, reads: p.types, declTy: nt)
 		ms.funcs.openEntry(fid).ownerTy = ownerTy
-		selfTy = WithinType.ofOwner(ownerTy)
+		selfTy = WithinType.inside(ownerTy)
 	end 'owned'
 	let isForeign = f.foreignWord != ""
 	let mark = errs.count()
-	declareGenerics(c, p: p, ms: ms, f: f, fid: fid, nt: nt, errs: errs)
+	declareGenerics(c, p: p, ms: ms, f: f, fid: fid, owner: owner, errs: errs)
 	if failedSince(errs, mark: mark) 'generics'
 		ms.funcs.openEntry(fid).boundsRefused = true
 		return
 	end 'generics'
-	if nt != ast.noType and ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.enumTy and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isDestructor 'enumDestructor'
-		let tName = ast.typeEntry(ms.types, reads: p.types, t: nt).name.clone()
-		checkFail(c.modID, off: off, code: diag.errDestructorMisuse, msg: "'{tName}' is an enum, whose values are plain numbers with nothing to end; remove 'destructs', or make '{tName}' a type or a union", errs: errs)
-		return
-	end 'enumDestructor'
+	if let nt = try owner.enclosing() 'method'
+		if ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.enumTy and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isDestructor 'enumDestructor'
+			let tName = ast.typeEntry(ms.types, reads: p.types, t: nt).name.clone()
+			checkFail(c.modID, off: off, code: diag.errDestructorMisuse, msg: "'{tName}' is an enum, whose values are plain numbers with nothing to end; remove 'destructs', or make '{tName}' a type or a union", errs: errs)
+			return
+		end 'enumDestructor'
+	end 'method'
 	// A foreign function changes its worker, which takes one call at a time.
 	ms.funcs.openEntry(fid).selfConv = ast.Convention.convMutates if isForeign else ast.parseConvention(f.receiver)
 	var specs = ast.ParamSpecList.create(0)
 	paramSpecs(c, p: p, ms: ms, params: f.params, selfTy: selfTy, specs: specs, errs: errs)
-	if nt != ast.noType and f.name == ast.writtenNumberMember and isLibraryType(p, ms: ms, t: nt, row: ast.LibraryDecl.foreignPointer) then markWrittenNumber(specs)
-	if not failedSince(errs, mark: mark) and nt == ast.noType and refusesUnnamedTypeParam(c, p: p, ms: ms, f: f, fid: fid, specs: specs, errs: errs) then return
+	if let nt = try owner.enclosing() 'member'
+		if f.name == ast.writtenNumberMember and isLibraryType(p, ms: ms, t: nt, row: ast.LibraryDecl.foreignPointer) then markWrittenNumber(specs)
+	end 'member' else if not failedSince(errs, mark: mark) and refusesUnnamedTypeParam(c, p: p, ms: ms, f: f, fid: fid, specs: specs, errs: errs) 'unnamed'
+		return
+	end 'unnamed'
 	var types = ast.TypeIDList.create(0)
 	for i in 0 upto specs.count() 'types'
 		types.push(specs.get(i).ty)
@@ -310,7 +329,7 @@ function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms a
 		return
 	end 'badParams'
 	let ret = returnOf(c, p: p, ms: ms, returnsRef: f.returnsRef, selfTy: selfTy, errs: errs)
-	if not failedSince(errs, mark: mark) then queueSignature(c, p: p, ms: ms, params: f.params, specs: specs, returnsRef: f.returnsRef, ret: ret, places: SignaturePlaces.of(p, ms: ms, f: f, nt: nt, specs: specs, ret: ret))
+	if not failedSince(errs, mark: mark) then queueSignature(c, p: p, ms: ms, params: f.params, specs: specs, returnsRef: f.returnsRef, ret: ret, places: SignaturePlaces.of(p, ms: ms, f: f, owner: owner, specs: specs, ret: ret))
 	var thrown = Thrown.nothing
 	if f.throwsRef != 0 and not failedSince(errs, mark: mark) 'clause'
 		thrown = Thrown.raises(try errorOf(c, p: p, ms: ms, site: f.id, throwsRef: f.throwsRef, requirement: false, selfTy: selfTy, errs: errs) otherwise panic("check: a clause that is no requirement's names an error or is refused"))
@@ -330,7 +349,7 @@ function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms a
 	// Of the result the header declares, which a deferring message answers through its Reply.
 	let retBrand = brandOfTypeRef(p, ms: ms, tr: f.returnsRef, t: ret)
 	ms.funcs.openEntry(fid).retBrand = retBrand
-	if defersReply(c, p: p, ms: ms, f: f, fid: fid, nt: nt, ret: ret) 'deferred'
+	if defersReply(c, p: p, ms: ms, f: f, fid: fid, owner: owner, ret: ret) 'deferred'
 		// Its senders await what the header declares; the function itself answers through its Reply.
 		ms.funcs.openEntry(fid).facts.deferral = ast.Deferral.deferred(ret)
 		if let error = try thrown.error() 'declared'
@@ -345,7 +364,7 @@ function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms a
 			ms.funcs.openEntry(fid).errBrand = errBrand
 		end 'throws'
 	end 'plain'
-	if f.clauseWord != "" then placePolicy(c, p: p, ms: ms, f: f, fid: fid, nt: nt, errs: errs)
+	if f.clauseWord != "" then placePolicy(c, p: p, ms: ms, f: f, fid: fid, owner: owner, errs: errs)
 	declared.push(fid)
 end 'declareFunctionSignature'
 
@@ -407,13 +426,13 @@ function firstRequirement(p ast.Project, ms ast.ModuleState, ifaces ast.TypeIDLi
 	throw ast.MissingMember.noneNamed
 end 'firstRequirement'
 
-// refuseStrayUnrun is E3959 for the unrun body of f, a method of the type nt or of none, where nothing would run it: one runs
+// refuseStrayUnrun is E3959 for the unrun body of f, a method of a type or of none, where nothing would run it: one runs
 // only in place of a message of a service whose stop policy may drop it. A service whose stop policy is unsettled is judged
 // once it is settled (resolveStopPolicies), and one that is refused is told of that alone.
-function refuseStrayUnrun(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, nt ast.TypeID, mutates errs diag.ErrorList)
+function refuseStrayUnrun(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, owner WithinType, mutates errs diag.ErrorList)
 	for body in f.unrun 'bodies'
 		var why = "an unrun body runs only in place of a message that a stop drops, of a service whose stop policy is '{ast.discardStopPolicy}' or one of the program's own, and '{f.name}' is no message: remove it"
-		if nt != ast.noType and ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: nt)).isService and ast.isMessageKind(f) 'message'
+		if let nt = try messageService(p, ms: ms, owner: owner, f: f) 'message'
 			if ast.stopUnsettled(ms.types, reads: p.types, nt: nt) or ast.stopMayDrop(ms.types, reads: p.types, nt: nt) then continue 'bodies'
 			let serviceName = nameOfType(p, ms: ms, t: nt)
 			let drain = ast.stopPolicyClause(ast.headerPolicySpelling(p, tt: ms.types, reads: p.types, t: nt, policy: ast.drainStopPolicy))
@@ -426,7 +445,7 @@ end 'refuseStrayUnrun'
 
 // newMethodEntry makes the entry of the method m of the type nt, which holds it under its name.
 function newMethodEntry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, m ast.FuncDecl, nt ast.TypeID) returns ast.FuncID
-	let fid = newFuncEntry(c, p: p, ms: ms, f: m, ownerTy: nt, ref: ast.DeclRef.make(c.modID, ordinal: 0 as ast.DeclOrdinal))
+	let fid = newFuncEntry(c, p: p, ms: ms, f: m, owner: WithinType.inside(nt), ref: ast.DeclRef.make(c.modID, ordinal: 0 as ast.DeclOrdinal))
 	ms.types.openEntry(nt).addMethod(ast.MethodRef.make(m.name.clone(), func: fid))
 	return fid
 end 'newMethodEntry'
@@ -484,7 +503,7 @@ function addMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	end 'data'
 	let fid = newMethodEntry(c, p: p, ms: ms, m: m, nt: nt)
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isDestructor then ms.types.openEntry(nt).hasDestructor = true
-	addFunction(c, p: p, ms: ms, f: m, fid: fid, nt: nt, holder: FunctionHolder.body(nt), declared: declared, errs: errs)
+	addFunction(c, p: p, ms: ms, f: m, fid: fid, holder: FunctionHolder.body(nt), declared: declared, errs: errs)
 end 'addMethod'
 
 // markWrittenNumber marks the number that the function takes, where it takes one: a library's that takes none has nothing

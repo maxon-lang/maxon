@@ -230,10 +230,15 @@ function refusesHeldVector(c Checker, p ast.Project, ms ast.ModuleState, off dia
 	return false
 end 'refusesHeldVector'
 
-// resolveTypeRef is the type written at tr, which place holds, of the type holder where it is a field, or none, after reporting
+union FieldHolder
+	notField
+	declaredBy(record ast.TypeID)
+end 'FieldHolder'
+
+// resolveTypeRef is the type written at tr, which place holds, or none, after reporting
 // why, where it names no type or a vector that place takes none of. Each type that a program writes is read here but an error's
 // (errorOf), so that what reads one says where it stands.
-function resolveTypeRef(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, selfTy WithinType, place TypePlace, mutates errs diag.ErrorList, holder ast.TypeID = ast.noType) returns ast.TypeID
+function resolveTypeRef(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, selfTy WithinType, place TypePlace, mutates errs diag.ErrorList, consumes holder FieldHolder = FieldHolder.notField) returns ast.TypeID
 	let t = resolveTupleTypeRef(c, p: p, ms: ms, tr: tr, selfTy: selfTy, errs: errs) if ast.typeRefIsTuple(ms.tree(), id: tr) else resolveValueTypeRef(c, p: p, ms: ms, tr: tr, selfTy: selfTy, errs: errs)
 	let off = offsetOf(c, p: p, ms: ms, node: tr)
 	if refusesHeldVector(c, p: p, ms: ms, off: off, t: t, place: place, errs: errs) then return ast.failedType
@@ -247,9 +252,9 @@ export type PendingPlace
 	export let off as diag.U32
 	export let t as ast.TypeID
 	export let place as TypePlace
-	export let holder as ast.TypeID
+	let holder as FieldHolder
 
-	static function make(off diag.U32, t ast.TypeID, place TypePlace, holder ast.TypeID) returns Self
+	static function make(off diag.U32, t ast.TypeID, place TypePlace, consumes holder FieldHolder) returns Self
 		return Self{off: off, t: t, place: place, holder: holder}
 	end 'make'
 end 'PendingPlace'
@@ -257,7 +262,7 @@ end 'PendingPlace'
 export typealias PendingPlaceList = Array with PendingPlace
 
 // queuePlace has the verify stage judge the type t at off in place, where the place may take it or not.
-function queuePlace(mutates c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, t ast.TypeID, place TypePlace, holder ast.TypeID = ast.noType)
+function queuePlace(mutates c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, t ast.TypeID, place TypePlace, consumes holder FieldHolder = FieldHolder.notField)
 	if t != ast.noType and mayBeRefused(p, ms: ms, t: t, place: place) then c.pendingPlaces.push(PendingPlace.make(off, t: t, place: place, holder: holder))
 end 'queuePlace'
 
@@ -332,11 +337,13 @@ type SignaturePlaces
 		return Self.make(TypePlace.requirementParameter, result: TypePlace.requirementResult)
 	end 'ofRequirement'
 
-	// of are the places of the function f, a member of nt or of no type, whose parameters are specs and which returns ret.
-	static function of(p ast.Project, ms ast.ModuleState, f ast.FuncDecl, nt ast.TypeID, specs ast.ParamSpecList, ret ast.TypeID) returns Self
+	// of are the places of the function f, whose parameters are specs and which returns ret.
+	static function of(p ast.Project, ms ast.ModuleState, f ast.FuncDecl, owner WithinType, specs ast.ParamSpecList, ret ast.TypeID) returns Self
 		if f.foreignWord != "" then return Self.make(TypePlace.foreignParameter, result: TypePlace.foreignResult)
-		if nt != ast.noType and ast.isServiceType(ms.types, reads: p.types, t: nt) and ast.isMessageKind(f) then return Self.make(TypePlace.messageParameter, result: TypePlace.messageResult)
-		if nt != ast.noType and f.isStatic and ast.makesService(ms.types, reads: p.types, owner: nt, ret: ret) then return Self.make(TypePlace.factoryParameter, result: TypePlace.result)
+		if let nt = try owner.enclosing() 'method'
+			if ast.isServiceType(ms.types, reads: p.types, t: nt) and ast.isMessageKind(f) then return Self.make(TypePlace.messageParameter, result: TypePlace.messageResult)
+			if f.isStatic and ast.makesService(ms.types, reads: p.types, owner: nt, ret: ret) then return Self.make(TypePlace.factoryParameter, result: TypePlace.result)
+		end 'method'
 		let plain = Self.make(TypePlace.parameter, result: TypePlace.result)
 		if specs.isEmpty() then return plain
 		return plain.calledOr(p, ms: ms, first: specs.get(0).ty, conv: specs.get(0).conv)
@@ -388,10 +395,14 @@ function refusesNull(mutates c Checker, p ast.Project, ms ast.ModuleState, pendi
 	var isTold = false
 	if pending.place.nullRule() == NullRule.takesInRecord 'field'
 		let from = ast.ForeignScope.of(p, module: c.modID, reads: c.reads)
-		let holder = nameOfType(p, ms: ms, t: pending.holder)
-		let fault = try ast.recordFault(p, ms: ms, from: from, t: pending.holder, place: "'{holder}'") otherwise return false
+		let record = match pending.holder 'holder'
+			notField gives panic("check: a field has no declaring record")
+			declaredBy(t) gives t
+		end 'holder'
+		let holder = nameOfType(p, ms: ms, t: record)
+		let fault = try ast.recordFault(p, ms: ms, from: from, t: record, place: "'{holder}'") otherwise return false
 		isTold = restsOnError(p, ms: ms, fault: fault)
-		spot = "{spot} of '{holder}', which C does not lay out ({faultText(c, p: p, ms: ms, from: from, fault: fault, known: pending.holder)})"
+		spot = "{spot} of '{holder}', which C does not lay out ({faultText(c, p: p, ms: ms, from: from, fault: fault, place: FaultPlace.names(record))})"
 	end 'field'
 	let name = nameOfType(p, ms: ms, t: pending.t)
 	let what = "a '{name}'" if isItself else "'{name}' holds a {ast.foreignMaybeNullName} in its field '{nullPath(p, ms: ms, t: pending.t)}', so it"

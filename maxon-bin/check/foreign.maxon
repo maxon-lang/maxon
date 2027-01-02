@@ -649,10 +649,15 @@ function failCrossing(mutates c Checker, p ast.Project, ms ast.ModuleState, from
 	end 'crossing'
 end 'failCrossing'
 
+union FaultPlace
+	unnamed
+	names(t ast.TypeID)
+end 'FaultPlace'
+
 // failFault refuses what fault says does not cross, as a consequence where an error refused its type already.
-function failFault(c Checker, p ast.Project, ms ast.ModuleState, from ast.ForeignScope, at ast.NodeID, fault ast.ForeignFault, mutates errs diag.ErrorList, known ast.TypeID = ast.noType)
+function failFault(c Checker, p ast.Project, ms ast.ModuleState, from ast.ForeignScope, at ast.NodeID, fault ast.ForeignFault, mutates errs diag.ErrorList, place FaultPlace = FaultPlace.unnamed)
 	let isTold = restsOnError(p, ms: ms, fault: fault) or nullNever(p, ms: ms, t: fault.ty)
-	failUnlessTold(c, off: offsetOf(c, p: p, ms: ms, node: at), code: diag.errNotForeignCrossing, msg: faultText(c, p: p, ms: ms, from: from, fault: fault, known: known), isTold: isTold, errs: errs)
+	failUnlessTold(c, off: offsetOf(c, p: p, ms: ms, node: at), code: diag.errNotForeignCrossing, msg: faultText(c, p: p, ms: ms, from: from, fault: fault, place: place), isTold: isTold, errs: errs)
 end 'failFault'
 
 // failUnlessTold reports msg, as a consequence where isTold: another error says what refuses it.
@@ -664,11 +669,13 @@ function failUnlessTold(c Checker, off diag.U32, consumes code String, consumes 
 	end 'first'
 end 'failUnlessTold'
 
-// faultText is what fault says does not cross, and why. Its type is named beside its place, but where it is known, the type named
-// that the place already names.
-function faultText(c Checker, p ast.Project, ms ast.ModuleState, from ast.ForeignScope, fault ast.ForeignFault, known ast.TypeID = ast.noType) returns String
+function faultText(c Checker, p ast.Project, ms ast.ModuleState, from ast.ForeignScope, fault ast.ForeignFault, place FaultPlace) returns String
+	let named = match place 'place'
+		unnamed gives false
+		names(t) gives fault.ty == t
+	end 'place'
 	// A type that an error left without a declaration has no name to say.
-	let ofType = "" if fault.ty == ast.failedType or fault.ty == known else ", of the type '{nameOfType(p, ms: ms, t: fault.ty)}',"
+	let ofType = "" if fault.ty == ast.failedType or named else ", of the type '{nameOfType(p, ms: ms, t: fault.ty)}',"
 	return "{fault.place}{ofType} does not cross to C: {crossingAdvice(c, p: p, ms: ms, from: from, fault: fault)}"
 end 'faultText'
 
@@ -837,7 +844,7 @@ end 'fieldMustBeEnded'
 // the instance has it, in code whose bounds are the function's around it. The instance that the type's own code makes over its
 // own parameters is held by the instances made of the type.
 function requireForeignFields(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bound PendingBound, mutates errs diag.ErrorList)
-	let instance = bound.argTy
+	let instance = bound.argument.required()
 	let origin = ast.originOf(ms.types, reads: p.types, t: instance)
 	if instance == ast.selfType(ms.types, reads: p.types, declTy: origin) then return
 	let declared = ast.typeEntry(ms.types, reads: p.types, t: origin).name.clone()

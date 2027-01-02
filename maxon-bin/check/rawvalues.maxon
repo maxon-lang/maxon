@@ -242,21 +242,28 @@ function checkRawValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	return t
 end 'checkRawValue'
 
-// refuseBackingField refuses, as maxon does, a field of a record that a case's value builds, whose constant the case leaves
-// out or writes of another type: a struct backing gives every field a constant of the field's type in every case.
-function refuseBackingField(mutates c Checker, p ast.Project, ms ast.ModuleState, rt ast.TypeID, field String, fieldTy ast.TypeID, given bool, mutates errs diag.ErrorList)
+union BackingFieldFault
+	unwritten
+	mistyped(expected ast.TypeID)
+end 'BackingFieldFault'
+
+function refuseBackingField(mutates c Checker, p ast.Project, ms ast.ModuleState, rt ast.TypeID, field String, fault BackingFieldFault, mutates errs diag.ErrorList)
 	let structName = declaredNameOfType(p, ms: ms, t: rt)
 	let declarer = try c.rawOwner.declarer() otherwise panic("check: a case's backing field refused outside a raw value")
-	let owner = ast.typeEntry(ms.types, reads: p.types, t: declarer).name.clone()
 	let off = offsetOf(c, p: p, ms: ms, node: c.rawCase)
-	if given 'mistyped'
-		checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: diag.backingConstantMistyped(field, structName: structName, fieldType: nameOfType(p, ms: ms, t: fieldTy)), errs: errs)
-		return
-	end 'mistyped'
+	let msg = match fault 'fault'
+		mistyped(expected) gives diag.backingConstantMistyped(field, structName: structName, fieldType: nameOfType(p, ms: ms, t: expected))
+		unwritten gives unwrittenBackingField(c, p: p, ms: ms, declarer: declarer, field: field, structName: structName)
+	end 'fault'
+	checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: msg, errs: errs)
+end 'refuseBackingField'
+
+function unwrittenBackingField(c Checker, p ast.Project, ms ast.ModuleState, declarer ast.TypeID, field String, structName String) returns String
+	let owner = ast.typeEntry(ms.types, reads: p.types, t: declarer).name.clone()
 	let kindWord = "union" if kindOfType(p, ms: ms, t: declarer) == ast.TypeKind.unionTy else "enum"
 	let caseName = c.constName.sliceBytes(owner.byteLength() + 1, endPos: c.constName.byteLength()).clone()
-	checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: diag.backingFieldUnwritten(field, structName: structName, caseName: caseName, kindWord: kindWord, typeName: owner), errs: errs)
-end 'refuseBackingField'
+	return diag.backingFieldUnwritten(field, structName: structName, caseName: caseName, kindWord: kindWord, typeName: owner)
+end 'unwrittenBackingField'
 
 // nominalOrigin is the origin of t, where t is an enum or a union.
 function nominalOrigin(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID throws ast.Miss

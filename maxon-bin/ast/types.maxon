@@ -1056,7 +1056,8 @@ export type TypeEntry
 	export var boundIface as BuiltinBound
 	// hasDestructor is whether a method of the type ends its values, which a drop of one runs.
 	export var hasDestructor as bool
-	export var selfParam as TypeID
+	// The interface's signatures share this parameter. Its shell and the built-in marker interfaces have none.
+	var selfParam as TypeID
 	// paramConvs are the conventions of the parameters of a function type, on the origin that every function type with
 	// them is an instance of: its type arguments are the parameters' types and then the result's.
 	export var paramConvs as ConventionList
@@ -1251,6 +1252,11 @@ export type TypeEntry
 		return at
 	end 'placeOfSig'
 
+	export function signatureSelf() returns TypeID
+		if selfParam == noType then panic("ast: an interface signature has no Self parameter")
+		return selfParam
+	end 'signatureSelf'
+
 	export function addSig(mutates self, consumes sig MethodRef)
 		sigRoster.push(sig.name)
 		sigs.push(sig)
@@ -1329,8 +1335,7 @@ end 'RequireMove'
 
 // RequireSide is a side of a comparison of a function's precondition in the terms of its declaration: a constant, or a place
 // of its receiver or of a parameter (the parameter itself, a field of it, or a field of that, or the count of the collection
-// there), moved by the constant by. ty is the type of the place's value, whose span is all a caller knows of it where it knows
-// nothing more.
+// there), moved by the constant by. Only a place has a type here. Its declaration may have failed even then.
 export type RequireSide
 	export var root as RequireRoot
 	export var param as Count
@@ -1339,7 +1344,7 @@ export type RequireSide
 	export var first as Count
 	export var second as Count
 	export var counted as bool
-	export var ty as TypeID
+	var ty as TypeID
 	export var by as I128
 	// moved says whether the side is moved by the constant offset too, as 'until + tagBytes' is, and which way.
 	export var moved as RequireMove
@@ -1362,6 +1367,30 @@ export type RequireSide
 	export function isPlace() returns bool
 		return root == RequireRoot.requireReceiver or root == RequireRoot.requireParam
 	end 'isPlace'
+
+	export function placeType() returns TypeID
+		if not self.isPlace() then panic("ast: the type of a place was asked of a constant side")
+		return ty
+	end 'placeType'
+
+	export function takeCount(mutates self, countTy TypeID)
+		if not self.isPlace() or counted then panic("ast: a count needs an uncounted place")
+		counted = true
+		ty = countTy
+	end 'takeCount'
+
+	export static function fieldOf(consumes holder RequireSide, index Count, ty TypeID) returns RequireSide
+		var out = holder
+		if not out.isPlace() or out.counted then panic("ast: a field needs an uncounted place")
+		if out.depth == 0 'first'
+			out.first = index
+		end 'first' else 'second'
+			out.second = index
+		end 'second'
+		out.depth = table.successor(out.depth)
+		out.ty = ty
+		return out
+	end 'fieldOf'
 end 'RequireSide'
 
 // RequireTerm is one comparison of a function's precondition, 'x op y', from the line-th of its 'requires' clauses, whose text
@@ -3182,6 +3211,11 @@ function tupleOrigin(mutates tt TypeSlot, reads TypeTable, arity Count) returns 
 	return origin
 end 'tupleOrigin'
 
+export function declareInterfaceSelf(mutates tt TypeSlot, module diag.ModuleID, iface TypeID)
+	let param = allocType(tt, module: module, e: TypeEntry.make(TypeKind.typeParam, name: "Self"))
+	tt.openEntry(iface).selfParam = param
+end 'declareInterfaceSelf'
+
 // addTypeParam makes param the next type parameter of the declaration owner.
 export function addTypeParam(mutates tt TypeSlot, owner TypeID, param TypeID)
 	let place = tt.openEntry(owner).typeParams.count()
@@ -4491,13 +4525,12 @@ end 'isTableType'
 // A Qualifier is the words that a message puts before and after the name of one declaration, or of one type that no
 // declaration made, where it names two types side by side that would print alike.
 type Qualifier
-	var decl as DeclRef
-	var ty as TypeID
+	var origin as ClashOrigin
 	var before as String
 	var after as String
 
-	static function make(decl DeclRef, ty TypeID, consumes before String, consumes after String) returns Qualifier
-		return Qualifier{decl: DeclRef.make(decl.module, ordinal: decl.ordinal), ty: ty, before: before, after: after}
+	static function make(consumes origin ClashOrigin, consumes before String, consumes after String) returns Qualifier
+		return Qualifier{origin: origin, before: before, after: after}
 	end 'make'
 end 'Qualifier'
 
@@ -4533,18 +4566,17 @@ export type Qualifiers
 
 	// addDecl puts the words around the name of the declaration decl.
 	export function addDecl(mutates self, decl DeclRef, consumes before String, consumes after String)
-		entries.push(Qualifier.make(decl, ty: noType, before: before, after: after))
+		entries.push(Qualifier.make(ClashOrigin.declared(decl.clone()), before: before, after: after))
 	end 'addDecl'
 
-	// addType puts the words around the name of the type ty, which no declaration made.
-	export function addType(mutates self, ty TypeID, consumes before String, consumes after String)
-		entries.push(Qualifier.make(DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), ty: ty, before: before, after: after))
+	function addType(mutates self, ty TypeID, consumes after String)
+		entries.push(Qualifier.make(ClashOrigin.made(ty), before: "", after: after))
 	end 'addType'
 
 	// ofDecl is name, the name of the declaration decl, with its words.
 	export function ofDecl(decl DeclRef, name String) returns String
 		for q in entries 'each'
-			if q.ty == noType and q.decl.equals(decl) then return "{q.before}{name}{q.after}"
+			if q.origin.isDecl(decl) then return "{q.before}{name}{q.after}"
 		end 'each'
 		return name.clone()
 	end 'ofDecl'
@@ -4553,7 +4585,7 @@ export type Qualifiers
 	export function ofType(tt TypeSlot, reads TypeTable, t TypeID, name String) returns String
 		if typeEntry(tt, reads: reads, t: t).hasDecl then return self.ofDecl(typeEntry(tt, reads: reads, t: t).decl, name: name)
 		for q in entries 'each'
-			if q.ty == t then return "{q.before}{name}{q.after}"
+			if q.origin.isType(t) then return "{q.before}{name}{q.after}"
 		end 'each'
 		return name.clone()
 	end 'ofType'
