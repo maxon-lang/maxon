@@ -2608,6 +2608,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-02 03:53:50 | 06ed1331 | Keep a debug local in its register until the first overwrite | 527398 | 8941 | 8340 | 6785 | 22913728 | 1511.9 | 1531.4 | eric-pc x64-windows | Lint +2.2% since 562b0364, Instructions +1.95% since 0a53bf7c | 4586 | 128758 | 1.9 | 1.7 | 1.9 | 27120 | — | 252373602710 (index 89.170620, e9dc14e9) |
 | 2027-01-02 04:49:14 | 6eb6fc85 | Walk again only the green threads whose memory changed at a hit | 527658 | 9973 | 10266 | 7847 | 22934016 | 1521.1 | 1541.0 | eric-pc x64-windows | C2 +14.6%, Cached +6.5% since 0a53bf7c, Lint +11.6%, Instructions +2.07% since 0a53bf7c | 4719 | 128858 | 2.9 | 4.6 | 2.1 | 29650 | — | 251935791760 (index 89.271684, e9dc14e9) |
 | 2027-01-02 04:53:27 | 0602a0b6 | A self compile time under MAXON_MAX_PROCS is compared with its like alone | 527658 | 8946 | 8844 | 7239 | 22934016 | 1515.3 | 1534.9 | eric-pc x64-windows | Lint +5.1% since 6eb6fc85, Instructions +2.65% since 0a53bf7c | 4557 | 128858 | 9.1 | 0.6 | 0.2 | 27915 | — | 251881573516 (index 89.781120, e9dc14e9) |
+| 2027-01-02 05:35:20 | bf9ab605 | Read forwarded addresses from direct callers in the debugger | 528359 | 9257 | 9166 | 7443 | 22974400 | 1539.5 | 1559.7 | eric-pc x64-windows | busy machine | 4613 | 128876 | 8.6 | 4.5 | 0.5 | 28420 | — | 253387081872 (index 88.933404, e9dc14e9) |
 
 ## Accepted rises
 
@@ -4418,6 +4419,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-02 03:53:50 | 06ed1331 | eric-pc x64-windows | 6 | 52035403 | 10983.9 | 18609 | 1303.6 | 1.997 | 2.36 | 1.87 | — | 36089717 | 1.999 |
 | 2027-01-02 04:49:14 | 6eb6fc85 | eric-pc x64-windows | 6 | 52035989 | 10983.9 | 19812 | 1296.5 | 1.997 | 1.99 | 1.83 | — | 36090295 | 1.999 |
 | 2027-01-02 04:53:27 | 0602a0b6 | eric-pc x64-windows | 6 | 52035989 | 10983.9 | 18890 | 1298.4 | 1.997 | 2.06 | 1.82 | — | 36090295 | 1.999 |
+| 2027-01-02 05:35:20 | bf9ab605 | eric-pc x64-windows | 6 | 52059917 | 10969.3 | 19359 | 1291.9 | 1.997 | 2.14 | 1.84 | — | 36090295 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
