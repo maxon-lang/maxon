@@ -9,8 +9,8 @@ type DeadCode
 	// readCount counts the reads of each virtual register, from firstVirtual.
 	var readCount as project.CountList
 	var acquires as MRegList
-	// defAt is the instruction that defines each virtual register, or noDefinition for a block's parameter.
-	var defAt as project.CountList
+	// A block parameter has no defining instruction.
+	var defAt as IndexList
 	var dead as BoolList
 	// sweepAt is the instruction the sweep is at, and again whether a removal left a register with no reader whose
 	// definition the sweep has passed, which only another sweep removes: a loop's.
@@ -28,7 +28,7 @@ type DeadCode
 	var alias as MRegList
 
 	static function new() returns DeadCode
-		return DeadCode{readCount: project.CountList.create(0), acquires: MRegList.create(0), defAt: project.CountList.create(0), dead: BoolList.create(0), sweepAt: 0, again: false, flagsLiveIn: BoolList.create(0), flagsPass: BoolList.create(0), order: project.CountList.create(0), listed: BoolList.create(0), outSpans: ir.SpanList.create(0), alias: MRegList.create(0)}
+		return DeadCode{readCount: project.CountList.create(0), acquires: MRegList.create(0), defAt: IndexList.create(0), dead: BoolList.create(0), sweepAt: 0, again: false, flagsLiveIn: BoolList.create(0), flagsPass: BoolList.create(0), order: project.CountList.create(0), listed: BoolList.create(0), outSpans: ir.SpanList.create(0), alias: MRegList.create(0)}
 	end 'new'
 
 	// remove leaves out the dead instructions of fn, until none is left, and writes its blocks in the order of its layout.
@@ -113,10 +113,7 @@ type DeadCode
 			let result = acquires.pop()
 			self.countRead(result, adds: true)
 		end 'ordered'
-		table.resetCounts(defAt, n: fn.vregCount())
-		for v in 0 upto fn.vregCount() 'none'
-			try defAt.set(v, value: noDefinition) otherwise panic("defAt: index out of range")
-		end 'none'
+		table.resetIndices(defAt, n: fn.vregCount())
 		for k in 0 upto fn.instrs.count() 'instrs'
 			self.countOperands(fn, k: k, adds: true)
 		end 'instrs'
@@ -131,10 +128,9 @@ type DeadCode
 			if (try dead.get(k) otherwise panic("dead: index out of range")) then continue
 			let x = fn.instrAt(k)
 			if x.kind != MKind.target or not writesMemory(x.form) then continue 'instrs'
-			let r = try storeConstant(fn, k: k, defAt: defAt, readCount: readCount) otherwise continue
-			self.countRead(r, adds: false)
-			if table.itemAt(readCount, at: vregIndex(r)) != 0 then continue
-			try dead.set(table.itemAt(defAt, at: vregIndex(r)), value: true) otherwise panic("dead: index out of range")
+			let (v, definition) = try storeConstant(fn, k: k, defAt: defAt, readCount: readCount) otherwise continue
+			if not self.dropLastRead(v) then continue
+			table.setItemAt(dead, at: definition, value: true)
 			marked = true
 		end 'instrs'
 		return marked
@@ -149,7 +145,7 @@ type DeadCode
 			if not defines(x) 'read'
 				self.countRead(r, adds: adds)
 			end 'read' else if adds and isVirtual(r) 'definition'
-				try defAt.set(vregIndex(r), value: k) otherwise panic("defAt: index out of range")
+				table.setItemAt(defAt, at: vregIndex(r), value: table.indexWord(k))
 			end 'definition'
 		end 'first'
 		if x.b.present() then self.countRead(x.b.required(), adds: adds)
@@ -176,15 +172,17 @@ type DeadCode
 		let at = vregIndex(r)
 		if adds 'add'
 			table.countUp(readCount, at: at)
-		end 'add' else 'drop'
-			let remaining = table.predecessor(table.itemAt(readCount, at: at))
-			try readCount.set(at, value: remaining) otherwise panic("readCount: index out of range")
-			if remaining == 0 'last'
-				let definition = table.itemAt(defAt, at: at)
-				if definition != noDefinition and definition > sweepAt then again = true
-			end 'last'
-		end 'drop'
+		end 'add' else if self.dropLastRead(at) 'last'
+			let definition = try table.readIndex(table.itemAt(defAt, at: at)) otherwise return
+			if definition > sweepAt then again = true
+		end 'last'
 	end 'countRead'
+
+	function dropLastRead(mutates self, v Count) returns bool
+		let remaining = table.predecessor(table.itemAt(readCount, at: v))
+		table.setItemAt(readCount, at: v, value: remaining)
+		return remaining == 0
+	end 'dropLastRead'
 
 	// sweepBlock marks the dead instructions of block b from its end, and is whether it marked any.
 	function sweepBlock(mutates self, fn MirFunction, b Count) returns bool
@@ -249,9 +247,6 @@ type DeadCode
 		arrangeLayout(fn, order: order, spans: outSpans, flags: listed, moves: moves)
 	end 'compact'
 end 'DeadCode'
-
-// noDefinition is the definition of a virtual register that no instruction defines: a block parameter.
-let noDefinition = 2147483647 as Count
 
 // killsFlags is whether an instruction leaves the flags holding nothing an instruction before it wrote: it writes them,
 // or it is a call or a return, after which they hold nothing the code reads, or a take or a give of the area, which compares.

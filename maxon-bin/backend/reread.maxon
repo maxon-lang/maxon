@@ -14,16 +14,16 @@
 
 // Rereads is what the marked values of a function are read again by, and the scratch of rereadPlaces.
 type Rereads
-	// loads are copies of the loads that define the marked values, and loadOf is, by value, the index of its own, or noDef.
+	// loads are copies of the loads that define the marked values, and loadOf is, by value, the index of its own, if any.
 	var loads as MInstrList
 	var loadOf as IndexList
-	// By value: one more than where its store stands, or 0, whether its traffic stays on the frame, and whether one of its reloads reads
+	// By value: where its store stands, if any, whether its traffic stays on the frame, and whether one of its reloads reads
 	// through a base that is in no register.
-	var storeAt as project.CountList
+	var storeAt as IndexList
 	var framed as BoolList
 	var chained as BoolList
 	// The reloads of the marked values, in the order of the layout: where each stands, the value, the load that is to take its place, and
-	// the value it reads through where that is in no register (noDef elsewhere), with the load that reads that one again.
+	// the value it reads through where that is in no register, with the load that reads that one again.
 	var at as project.CountList
 	var valueAt as project.CountList
 	var made as MInstrList
@@ -43,48 +43,47 @@ type Rereads
 	var openCount as project.CountList
 
 	static function new() returns Rereads
-		return Rereads{loads: MInstrList.create(0), loadOf: IndexList.create(0), storeAt: project.CountList.create(0), framed: BoolList.create(0), chained: BoolList.create(0), at: project.CountList.create(0), valueAt: project.CountList.create(0), made: MInstrList.create(0), through: IndexList.create(0), throughLoads: MInstrList.create(0), live: MRegList.create(0), livePlace: IndexList.create(0), isOut: BoolList.create(0), leaving: project.CountList.create(0), openValue: project.CountList.create(0), openReg: MRegList.create(0), openFirst: project.CountList.create(0), openLoad: project.CountList.create(0), openCount: project.CountList.create(0)}
+		return Rereads{loads: MInstrList.create(0), loadOf: IndexList.create(0), storeAt: IndexList.create(0), framed: BoolList.create(0), chained: BoolList.create(0), at: project.CountList.create(0), valueAt: project.CountList.create(0), made: MInstrList.create(0), through: IndexList.create(0), throughLoads: MInstrList.create(0), live: MRegList.create(0), livePlace: IndexList.create(0), isOut: BoolList.create(0), leaving: project.CountList.create(0), openValue: project.CountList.create(0), openReg: MRegList.create(0), openFirst: project.CountList.create(0), openLoad: project.CountList.create(0), openCount: project.CountList.create(0)}
 	end 'new'
 
-	// loadIndex is the index of the load of the value v, or noDef for one that is not read again.
-	function loadIndex(v Count) returns ir.Index
-		return table.itemAt(loadOf, at: v) if v < loadOf.count() else noDef
+	function loadIndex(v Count) returns Count throws Miss
+		if v >= loadOf.count() then throw Miss.notFound
+		return try table.readIndex(table.itemAt(loadOf, at: v)) otherwise throw Miss.notFound
 	end 'loadIndex'
 
-	function loadAt(index ir.Index) returns borrowed MInstr
-		return try loads.get(countOfIndex(index)) otherwise panic("Rereads.loads: an index past the end")
+	function loadAt(index Count) returns borrowed MInstr
+		return try loads.get(index) otherwise panic("Rereads.loads: an index past the end")
 	end 'loadAt'
 
 	function hold(mutates self, r MReg)
 		let v = vregIndex(r)
-		if table.itemAt(livePlace, at: v) != noDef then return
-		table.setItemAt(livePlace, at: v, value: indexOfCount(live.count()))
+		if table.hasIndex(table.itemAt(livePlace, at: v)) then return
+		table.setItemAt(livePlace, at: v, value: table.indexWord(live.count()))
 		live.push(r.clone())
 	end 'hold'
 
 	function release(mutates self, r MReg)
 		let v = vregIndex(r)
-		if table.itemAt(livePlace, at: v) == noDef then return
-		let place = countOfIndex(table.itemAt(livePlace, at: v))
+		let place = try table.readIndex(table.itemAt(livePlace, at: v)) otherwise return
 		let last = try live.pop() otherwise panic("backend: an empty register set")
 		if place < live.count() 'moved'
-			table.setItemAt(livePlace, at: vregIndex(last), value: indexOfCount(place))
+			table.setItemAt(livePlace, at: vregIndex(last), value: table.indexWord(place))
 			table.setItemAt(live, at: place, value: last)
 		end 'moved'
-		table.setItemAt(livePlace, at: v, value: noDef)
+		table.setItemAt(livePlace, at: v, value: table.vacant)
 	end 'release'
 end 'Rereads'
 
 // findLoads notes the loads of the marked values of fn as its definitions stand.
 function findLoads(fn MirFunction, mutates s Spiller)
 	s.rereads.loads.clear()
-	s.rereads.loadOf.clear()
+	table.resetIndices(s.rereads.loadOf, n: s.lv.vregCount())
 	for v in 0 upto s.lv.vregCount() 'values'
-		s.rereads.loadOf.push(noDef)
-		if not fn.isReread(v) or s.lv.defAtAt(v) == noDef then continue 'values'
-		let x = fn.instrAt(countOfIndex(s.lv.defAtAt(v)))
+		if not fn.isReread(v) then continue 'values'
+		let made = try s.lv.defAtAt(v) otherwise continue 'values'
+		let x = fn.instrAt(made)
 		if not isRereadable(x, arch: fn.arch) then continue 'values'
-		table.setItemAt(s.rereads.loadOf, at: v, value: indexOfCount(s.rereads.loads.count()))
+		table.setItemAt(s.rereads.loadOf, at: v, value: table.indexWord(s.rereads.loads.count()))
 		s.rereads.loads.push(x.clone())
 	end 'values'
 end 'findLoads'
@@ -95,8 +94,8 @@ function hasCandidate(fn MirFunction, s Spiller) returns bool
 	for k in 0 upto fn.instrs.count() 'instrs'
 		if fn.kindAt(k) != MKind.reload then continue 'instrs'
 		let v = vregIndex(s.rootAt(vregIndex(fn.instrAt(k).a.required())))
-		if not fn.isReread(v) or s.lv.defAtAt(v) == noDef then continue 'instrs'
-		let made = countOfIndex(s.lv.defAtAt(v))
+		if not fn.isReread(v) then continue 'instrs'
+		let made = try s.lv.defAtAt(v) otherwise continue 'instrs'
 		if storeRunsAsOften(s, store: made, reload: k) and isRereadable(fn.instrAt(made), arch: fn.arch) then return true
 	end 'instrs'
 	return false
@@ -111,14 +110,15 @@ function rereadPlaces(mutates fn MirFunction, mutates s Spiller)
 	findTraffic(fn, s: s)
 	for i in 0 upto s.rereads.at.count() 'reloads'
 		let v = table.itemAt(s.rereads.valueAt, at: i)
-		if not storeRunsAsOften(s, store: table.predecessor(table.itemAt(s.rereads.storeAt, at: v)), reload: table.itemAt(s.rereads.at, at: i)) then table.setItemAt(s.rereads.framed, at: v, value: true)
+		let store = try table.readIndex(table.itemAt(s.rereads.storeAt, at: v)) otherwise panic("backend: a reread without a store")
+		if not storeRunsAsOften(s, store: store, reload: table.itemAt(s.rereads.at, at: i)) then table.setItemAt(s.rereads.framed, at: v, value: true)
 	end 'reloads'
 	eachBlock(fn, s: s, step: BlockStep.resolve)
 	eachBlock(fn, s: s, step: BlockStep.write)
 	for v in 0 upto s.rereads.storeAt.count() 'stores'
-		let store = table.itemAt(s.rereads.storeAt, at: v)
-		if store == 0 or table.itemAt(s.rereads.framed, at: v) then continue 'stores'
-		s.deleteAt(store - 1)
+		let store = try table.readIndex(table.itemAt(s.rereads.storeAt, at: v)) otherwise continue 'stores'
+		if table.itemAt(s.rereads.framed, at: v) then continue 'stores'
+		s.deleteAt(store)
 		s.changed = true
 		s.result.stores = table.predecessor(s.result.stores)
 	end 'stores'
@@ -137,7 +137,7 @@ end 'storeRunsAsOften'
 // findTraffic lists the stores and the reloads of the values that have a load, and keeps on the frame each that a bracket holds, whose restore
 // reads the slot.
 function findTraffic(fn MirFunction, mutates s Spiller)
-	table.resetCounts(s.rereads.storeAt, n: s.rereads.loadOf.count())
+	table.resetIndices(s.rereads.storeAt, n: s.rereads.loadOf.count())
 	ir.resetFlags(s.rereads.framed, n: s.rereads.loadOf.count())
 	ir.resetFlags(s.rereads.chained, n: s.rereads.loadOf.count())
 	s.rereads.at.clear()
@@ -153,20 +153,21 @@ function findTraffic(fn MirFunction, mutates s Spiller)
 			if not isSpillCode(x) then continue 'instrs'
 			let v = vregIndex(s.rootAt(vregIndex(x.a.required())))
 			// A store of the value to another slot passes it to a parameter in memory, and is a read of it.
-			if s.rereads.loadIndex(v) == noDef or table.itemAt(s.slotOf, at: v) != indexOfCount(spillSlotOf(x) as Count) then continue 'instrs'
+			let index = try s.rereads.loadIndex(v) otherwise continue 'instrs'
+			if not s.hasSlot(v, slot: spillSlotOf(x)) then continue 'instrs'
 			if x.kind == MKind.restore 'bracket'
 				table.setItemAt(s.rereads.framed, at: v, value: true)
 			end 'bracket' else if x.kind == MKind.spill 'store'
-				table.setItemAt(s.rereads.storeAt, at: v, value: table.successor(k))
+				table.setItemAt(s.rereads.storeAt, at: v, value: table.indexWord(k))
 			end 'store' else 'reload'
 				s.rereads.at.push(k)
 				s.rereads.valueAt.push(v)
-				var load = s.rereads.loadAt(s.rereads.loadIndex(v)).clone()
+				var load = s.rereads.loadAt(index).clone()
 				load.kind = MKind.reread
 				load.a = x.a.clone()
 				s.rereads.throughLoads.push(load.clone())
 				s.rereads.made.push(load)
-				s.rereads.through.push(noDef)
+				s.rereads.through.push(table.vacant)
 			end 'reload'
 		end 'instrs'
 	end 'blocks'
@@ -199,7 +200,7 @@ end 'eachBlock'
 // resolveBlock walks block b back from its end over the reloads from `from` to `past`, with the registers live across each instruction.
 function resolveBlock(fn MirFunction, mutates s Spiller, b Count, from Count, past Count)
 	while s.rereads.livePlace.count() < fn.vregCount() 'registers'
-		s.rereads.livePlace.push(noDef)
+		s.rereads.livePlace.push(table.vacant)
 		s.rereads.isOut.push(false)
 	end 'registers'
 	s.lv.leavingOf(b, out: s.rereads.leaving)
@@ -231,7 +232,13 @@ function resolveBlock(fn MirFunction, mutates s Spiller, b Count, from Count, pa
 	end 'clear'
 end 'resolveBlock'
 
-function resolveRead(mutates s Spiller, mutates operand MOperand, mutates lacks ir.Index, allowBase bool) returns bool
+union BaseRead
+	registersOnly
+	available
+	needed(value Count, index Count)
+end 'BaseRead'
+
+function resolveRead(mutates s Spiller, mutates operand MOperand, mutates base BaseRead) returns bool
 	let r = operand.required()
 	if not isVirtual(r) then return true
 	let v = vregIndex(s.rootAt(vregIndex(r)))
@@ -239,42 +246,51 @@ function resolveRead(mutates s Spiller, mutates operand MOperand, mutates lacks 
 		operand = held.operand()
 		return true
 	end 'held'
-	if not allowBase or s.rereads.loadIndex(v) == noDef then return false
-	let base = indexOfCount(v)
-	if lacks != noDef and lacks != base then return false
-	lacks = base
 	operand = vregAt(v).operand()
+	var index as Count
+	match base 'missing'
+		registersOnly then return false
+		needed(value, _) then return v == value
+		available then index = try s.rereads.loadIndex(v) otherwise return false
+	end 'missing'
+	base = BaseRead.needed(v, index: index)
 	return true
 end 'resolveRead'
 
-function resolveReads(mutates s Spiller, mutates x MInstr, mutates lacks ir.Index, allowBase bool) returns bool
-	if x.b.present() and not resolveRead(s, operand: x.b, lacks: lacks, allowBase: allowBase) then return false
-	return not x.c.present() or resolveRead(s, operand: x.c, lacks: lacks, allowBase: allowBase)
+function resolveReads(mutates s Spiller, mutates x MInstr, mutates base BaseRead) returns bool
+	if x.b.present() and not resolveRead(s, operand: x.b, base: base) then return false
+	return not x.c.present() or resolveRead(s, operand: x.c, base: base)
 end 'resolveReads'
 
 // resolves is whether the load in place of the reload numbered at can read its operands there, which it then names, all but those of one
 // value that is read again itself: that takes a register for as long as the load, beside the values live across.
 function resolves(fn MirFunction, mutates s Spiller, at Count) returns bool
 	var x = table.itemAt(s.rereads.made, at: at).clone()
-	var lacks = noDef
-	if not resolveReads(s, x: x, lacks: lacks, allowBase: true) then return false
-	if lacks != noDef 'through'
-		let base = countOfIndex(lacks)
-		var load = s.rereads.loadAt(s.rereads.loadIndex(base)).clone()
-		load.kind = MKind.reread
-		if not resolveReads(s, x: load, lacks: lacks, allowBase: false) then return false
-		let c = classIndex(fn.classAt(base))
-		let i = placeInScan(s, k: table.itemAt(s.rereads.at, at: at))
-		if table.successor(s.scan.keptAt(i, c: c)) > s.scan.freeAt(i, c: c) then return false
-		let v = table.itemAt(s.rereads.valueAt, at: at)
-		if table.itemAt(s.rereads.chained, at: v) then return false
-		table.setItemAt(s.rereads.chained, at: v, value: true)
-		table.setItemAt(s.rereads.throughLoads, at: at, value: load)
-	end 'through'
-	table.setItemAt(s.rereads.through, at: at, value: lacks)
+	var request = BaseRead.available
+	if not resolveReads(s, x: x, base: request) then return false
 	table.setItemAt(s.rereads.made, at: at, value: x)
-	return true
+	match request 'base'
+		registersOnly then panic("backend: a reread cannot forbid its own base")
+		available then return true
+		needed(base, index) then return resolveBaseRead(fn, s: s, at: at, base: base, index: index)
+	end 'base'
 end 'resolves'
+
+function resolveBaseRead(fn MirFunction, mutates s Spiller, at Count, base Count, index Count) returns bool
+	var load = s.rereads.loadAt(index).clone()
+	load.kind = MKind.reread
+	var direct = BaseRead.registersOnly
+	if not resolveReads(s, x: load, base: direct) then return false
+	let c = classIndex(fn.classAt(base))
+	let i = placeInScan(s, k: table.itemAt(s.rereads.at, at: at))
+	if table.successor(s.scan.keptAt(i, c: c)) > s.scan.freeAt(i, c: c) then return false
+	let v = table.itemAt(s.rereads.valueAt, at: at)
+	if table.itemAt(s.rereads.chained, at: v) then return false
+	table.setItemAt(s.rereads.chained, at: v, value: true)
+	table.setItemAt(s.rereads.throughLoads, at: at, value: load)
+	table.setItemAt(s.rereads.through, at: at, value: table.indexWord(base))
+	return true
+end 'resolveBaseRead'
 
 // placeInScan is which instruction of the block that the spiller has scanned stands at k.
 function placeInScan(s Spiller, k Count) returns Count
@@ -313,8 +329,7 @@ function writeBlock(mutates fn MirFunction, mutates s Spiller, from Count, past 
 		next = table.predecessor(next)
 		if table.itemAt(s.rereads.framed, at: table.itemAt(s.rereads.valueAt, at: next)) then continue 'instrs'
 		var x = table.itemAt(s.rereads.made, at: next).clone()
-		if table.itemAt(s.rereads.through, at: next) != noDef 'through'
-			let base = countOfIndex(table.itemAt(s.rereads.through, at: next))
+		if let base = try table.readIndex(table.itemAt(s.rereads.through, at: next)) 'through'
 			let held = stretchOf(fn, s: s, base: base, at: next)
 			let number = vregAt(base).number()
 			if x.b.present() and x.b.required().number() == number then x.b = held.operand()

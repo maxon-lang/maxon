@@ -111,22 +111,22 @@ export typealias DebugFrameList = Array with DebugFrame
 
 // MNamed is a word of a binding (firstWord, or a String's secondWord): in a virtual register, or, where reg is absent, at a
 // place of the frame or the area for the whole function (placeAs). A parameter's word that selection takes into a register has
-// the place its caller passed it in as incoming (an argument register's number, or a place on the stack), any other word
-// noValue. A word whose value code reads and nothing holds is at nowherePlace. value is which value of the binding it holds (valueOfReg, paramValue, heldInFrame).
+// the place its caller passed it in as incoming (an argument register's number, or a place on the stack).
+// A word whose value code reads and nothing holds is at nowherePlace. value is which value of the binding it holds (valueOfReg, paramValue, heldInFrame).
 type MNamed
 	var binding as Count
 	var reg as MOperand
 	var disp as FullRangeInt
 	var word as Count
-	var incoming as Count
+	var incoming as table.IndexWord
 	var value as Count
 
-	static function inRegister(binding Count, reg MReg, word Count, incoming Count, value Count) returns MNamed
+	static function inRegister(binding Count, reg MReg, word Count, incoming table.IndexWord, value Count) returns MNamed
 		return MNamed{binding: binding, reg: reg.operand(), disp: 0, word: word, incoming: incoming, value: value}
 	end 'inRegister'
 
 	static function inFrame(binding Count, disp FullRangeInt, word Count, value Count) returns MNamed
-		return MNamed{binding: binding, reg: MOperand.absent, disp: disp, word: word, incoming: noValue, value: value}
+		return MNamed{binding: binding, reg: MOperand.absent, disp: disp, word: word, incoming: table.vacant, value: value}
 	end 'inFrame'
 
 	// Selection can replace a load of a parameter with its prologue copy, whose virtual register names no IR register.
@@ -145,14 +145,6 @@ let secondWord = 1 as Count
 
 // recordWords is how many words of a binding there may be: the first, and the second of a String.
 let recordWords = 2 as Count
-
-// noValue is a slot no value is spilled to, a piece of a binding that is its slot's or a fixed register's, or the fixed
-// register of a piece that is in none; mixedSlot a slot that holds more than
-// one value, each read of which reads the value the spills that reach it store, or is a value of its own where they store
-// more than one (a block's parameter in memory).
-let noValue = 4294967295 as Count
-
-let mixedSlot = 4294967294 as Count
 
 // radixBits is the digit one pass of orderByCount sorts by; radixFrom the shortest list it sorts that way, below which a
 // pass's tally costs more than an insertion sort.
@@ -176,6 +168,10 @@ let lastKey = 18446744073709551615 as Count
 
 // entryKey is the key of a value the function holds from its start, before any it defines.
 let entryKey = 0 as Count
+
+function definitionKey(place Count) returns Count
+	return try place * 2 + 1 otherwise panic("backend: a key past memory")
+end 'definitionKey'
 
 // namedValues are the words of f's bindings as selection left them, which sel has just selected.
 function namedValues(sel Selector, f ir.IrFunction) returns MNamedList
@@ -206,8 +202,8 @@ end 'nameValue'
 // nameRegister names the virtual registers of the IR register r, two for a String.
 function nameRegister(mutates named MNamedList, sel Selector, f ir.IrFunction, binding Count, r ir.Reg)
 	let value = ir.regIndex(r) as Count
-	named.push(MNamed.inRegister(binding, reg: vregOf(r), word: firstWord, incoming: noValue, value: value))
-	if isStringReg(f, r: r) then named.push(MNamed.inRegister(binding, reg: sel.secondOf(r), word: secondWord, incoming: noValue, value: value))
+	named.push(MNamed.inRegister(binding, reg: vregOf(r), word: firstWord, incoming: table.vacant, value: value))
+	if isStringReg(f, r: r) then named.push(MNamed.inRegister(binding, reg: sel.secondOf(r), word: secondWord, incoming: table.vacant, value: value))
 end 'nameRegister'
 
 // nameSlot names the words of a slot that stays in the frame, two for a String.
@@ -247,7 +243,7 @@ end 'paramValue'
 
 function nameParamWord(mutates named MNamedList, sel Selector, binding Count, w Count, word Count, value Count)
 	if let v = try sel.paramAt(w) 'register'
-		named.push(MNamed.inRegister(binding, reg: v, word: word, incoming: sel.paramPlaceAt(w), value: value))
+		named.push(MNamed.inRegister(binding, reg: v, word: word, incoming: table.indexWord(sel.paramPlaceAt(w)), value: value))
 		return
 	end 'register'
 	match sel.arch 'arch'
@@ -358,12 +354,11 @@ type LocalHarvest
 	var places as ValuePlaces
 	var reach as ReachFlow
 	var words as WordSweep
-	// By IR register of the function, the parameter a loadParam gives it (noValue for none), so that a register that holds a
+	// By IR register of the function, the parameter a loadParam gives it, so that a register that holds a
 	// parameter is that parameter's value (valueOfReg).
-	var paramOfReg as project.CountList
-	// By IR register of the function, where the first definition that gives a binding its value is in the layout, as the key of a
-	// described value is, for a value that code reads and that nothing holds (findNowhere), and else noValue.
-	var nowhereKey as project.CountList
+	var paramOfReg as IndexList
+	// The first definition in the layout of a register whose value is read but held nowhere.
+	var nowhereAt as IndexList
 	var reads as project.CountList
 	var readRegs as ir.RegList
 	var scratch as project.CountList
@@ -380,19 +375,19 @@ type LocalHarvest
 	var groupBinding as project.CountList
 	var groupWord as project.CountList
 	var groupValue as project.CountList
-	var shareOf as project.CountList
-	var describer as project.CountList
-	// By described value, the first operand of a remade address that holds it (describeOperands), or noValue.
-	var operandByRoot as project.CountList
+	var shareOf as IndexList
+	var describer as IndexList
+	// By described value, the first operand of a remade address that holds it (describeOperands).
+	var operandByRoot as IndexList
 	// By named word, whether a later one of its group says the same (markRepeats), then by binding and word whether it requested gaps.
 	var repeated as BoolList
 	var alike as project.CountList
 	// The names of the function's locals: by debug entry, the number of a local's name among nameCount in the order of the
 	// names (nameOf); the key of each named word (wordKey); and a listing by key (bucketByKey) in keyFirst and keyMembers, of
 	// the named words while harvest groups them and of the records while finish adds the gaps of the parameters.
-	var nameOf as project.CountList
+	var nameOf as IndexList
 	var nameCount as Count
-	var baseOf as project.CountList
+	var baseOf as IndexList
 	var baseCount as Count
 	var order as project.CountList
 	var wordKey as project.CountList
@@ -401,7 +396,8 @@ type LocalHarvest
 	// The records finish has placed of one name and word and not yet put in the order of the code: each one's binding, the
 	// value its definition gives it, its place, its stretch of code and its type.
 	var pendingBinding as project.CountList
-	var pendingDef as project.CountList
+	// A vacant definition covers the whole binding, including where no value reaches it.
+	var pendingDef as IndexList
 	var pendingKind as Array with mxdbg.MxdbgLocKind
 	var pendingValue as Array with FullRangeInt
 	var pendingStart as project.CountList
@@ -424,7 +420,7 @@ type LocalHarvest
 	var rangeKey as project.CountList
 	var rangeStart as project.CountList
 	var rangeStop as project.CountList
-	var lastRange as project.CountList
+	var lastRange as IndexList
 	var bodyStarts as table.Csr
 	var bodyStops as table.Csr
 	// The body whose code is all that the pieces and the runs of the group being described are added over, ownBody for all of
@@ -441,7 +437,7 @@ type LocalHarvest
 	var reportsReach as bool
 
 	static function new(reportsReach bool) returns LocalHarvest
-		return LocalHarvest{named: MNamedList.create(0), pool: SharedSets.new(), spots: CodeSpots.new(), places: ValuePlaces.new(), reach: ReachFlow.new(), words: WordSweep.new(), paramOfReg: project.CountList.create(0), nowhereKey: project.CountList.create(0), reads: project.CountList.create(0), readRegs: ir.RegList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0), spareConstants: LocalConstants.new(), groupFirst: project.CountList.create(0), groupPast: project.CountList.create(0), groupBinding: project.CountList.create(0), groupWord: project.CountList.create(0), groupValue: project.CountList.create(0), shareOf: project.CountList.create(0), describer: project.CountList.create(0), operandByRoot: project.CountList.create(0), pastRead: false, repeated: BoolList.create(0), alike: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, baseOf: project.CountList.create(0), baseCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingBinding: project.CountList.create(0), pendingDef: project.CountList.create(0), pendingKind: Array.create(0), pendingValue: Array.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), requests: project.CountList.create(0), requestOf: Array.create(0), placedRecord: project.CountList.create(0), bodySteps: 0, placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyStarts: table.Csr.new(), bodyStops: table.Csr.new(), within: ir.ownBody, heldHarvest: HeldHarvest.new(), exits: BlockExits.new(), areaCode: AreaStretches.new(), remakes: Remakes.new(), reportsReach: reportsReach}
+		return LocalHarvest{named: MNamedList.create(0), pool: SharedSets.new(), spots: CodeSpots.new(), places: ValuePlaces.new(), reach: ReachFlow.new(), words: WordSweep.new(), paramOfReg: IndexList.create(0), nowhereAt: IndexList.create(0), reads: project.CountList.create(0), readRegs: ir.RegList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0), spareConstants: LocalConstants.new(), groupFirst: project.CountList.create(0), groupPast: project.CountList.create(0), groupBinding: project.CountList.create(0), groupWord: project.CountList.create(0), groupValue: project.CountList.create(0), shareOf: IndexList.create(0), describer: IndexList.create(0), operandByRoot: IndexList.create(0), pastRead: false, repeated: BoolList.create(0), alike: project.CountList.create(0), nameOf: IndexList.create(0), nameCount: 0, baseOf: IndexList.create(0), baseCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingBinding: project.CountList.create(0), pendingDef: IndexList.create(0), pendingKind: Array.create(0), pendingValue: Array.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), requests: project.CountList.create(0), requestOf: Array.create(0), placedRecord: project.CountList.create(0), bodySteps: 0, placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: IndexList.create(0), bodyStarts: table.Csr.new(), bodyStops: table.Csr.new(), within: ir.ownBody, heldHarvest: HeldHarvest.new(), exits: BlockExits.new(), areaCode: AreaStretches.new(), remakes: Remakes.new(), reportsReach: reportsReach}
 	end 'new'
 
 	// harvest finds where each named word of fn is, which s spilled, c coloured and rewrote and the encoder has just written
@@ -470,7 +466,7 @@ type LocalHarvest
 		reach.place(f, fn: fn, lay: lay, spots: spots, functionEnd: functionEnd)
 		heldHarvest.findStretches(f, fn: fn, s: s, events: reach.eventsByBinding, exits: exits)
 		words.moves.find(fn, c: c)
-		fillNone(describer, n: addCounts(places.roots.count(), b: places.roots.count()))
+		table.resetIndices(describer, n: addCounts(places.roots.count(), b: places.roots.count()))
 		for i in 0 upto named.count() 'groups'
 			let key = table.itemAt(wordKey, at: i)
 			let first = table.itemAt(keyFirst, at: key)
@@ -485,7 +481,7 @@ type LocalHarvest
 	function describeOperands(mutates self, fn MirFunction, s Spiller, c Colourer, lay BlockLayout, functionEnd Count, forCall bool)
 		within = ir.ownBody
 		pastRead = true
-		fillNone(operandByRoot, n: places.roots.count())
+		table.resetIndices(operandByRoot, n: places.roots.count())
 		for o in 0 upto remakes.operands.count() 'operands'
 			let word = (try remakes.operands.get(o) otherwise panic("operands: index out of range")).clone()
 			words.begin(forCall: forCall)
@@ -495,24 +491,21 @@ type LocalHarvest
 				remakes.noteSwept(words.firstRecord, past: words.outBinding.count())
 				continue 'operands'
 			end 'framed'
-			let root = places.describedAs(s, r: word.reg.required())
-			if root != noValue 'value'
-				let earlier = table.itemAt(operandByRoot, at: root)
-				if earlier != noValue 'again'
+			if let root = try places.describedAs(s, r: word.reg.required()) 'value'
+				if let earlier = try table.readIndex(table.itemAt(operandByRoot, at: root)) 'again'
 					remakes.noteSame(earlier)
 					continue 'operands'
 				end 'again'
-				table.setItemAt(operandByRoot, at: root, value: o)
-			end 'value'
-			let group = noValue if root == noValue else table.itemAt(describer, at: root)
-			if group != noValue and (not words.preferHeld or places.heldOf.rowStart(root) == places.heldOf.rowEnd(root)) 'described'
-				remakes.noteSwept(table.itemAt(groupFirst, at: group), past: table.itemAt(groupPast, at: group))
-				continue 'operands'
-			end 'described'
-			if root != noValue 'alone'
-				self.addOver(root, fn: fn, c: c, binding: o, value: word.value, disp: 0, everywhere: true, rank: 0)
+				table.setItemAt(operandByRoot, at: root, value: table.indexWord(o))
+				if let group = try table.readIndex(table.itemAt(describer, at: root)) 'described'
+					if not words.preferHeld or places.heldOf.rowStart(root) == places.heldOf.rowEnd(root) 'reuse'
+						remakes.noteSwept(table.itemAt(groupFirst, at: group), past: table.itemAt(groupPast, at: group))
+						continue 'operands'
+					end 'reuse'
+				end 'described'
+				self.addOver(table.indexWord(root), fn: fn, c: c, binding: o, value: word.value, disp: 0, everywhere: true, rank: 0)
 				words.sweep(places, spots: spots, fn: fn, c: c, lay: lay)
-			end 'alone'
+			end 'value'
 			remakes.noteSwept(words.firstRecord, past: words.outBinding.count())
 		end 'operands'
 	end 'describeOperands'
@@ -527,23 +520,25 @@ type LocalHarvest
 		words.begin()
 		groupFirst.push(words.firstRecord)
 		if self.onlyNowhere(first, upTo: upTo) 'nowhere'
-			shareOf.push(noValue)
+			shareOf.push(table.vacant)
 			groupPast.push(words.firstRecord)
 			return
 		end 'nowhere'
-		let sole = noValue if upTo != table.successor(first) or not head.reg.present() else places.describedAs(s, r: head.reg.required())
-		if sole != noValue 'sole'
-			let index = sole if self.keepsPastRead(f, word: head) else addCounts(sole, b: places.roots.count())
-			let describedBy = table.itemAt(describer, at: index)
-			shareOf.push(g if describedBy == noValue else describedBy)
-			if describedBy == noValue then table.setItemAt(describer, at: index, value: g)
-		end 'sole' else 'own'
-			shareOf.push(noValue)
-		end 'own'
-		if sole != noValue and table.itemAt(shareOf, at: g) != g 'again'
-			groupPast.push(words.firstRecord)
-			return
-		end 'again'
+		var share = table.vacant
+		if upTo == table.successor(first) and head.reg.present() 'single'
+			if let root = try places.describedAs(s, r: head.reg.required()) 'described'
+				let index = root if self.keepsPastRead(f, word: head) else addCounts(root, b: places.roots.count())
+				let earlier = table.itemAt(describer, at: index)
+				if table.hasIndex(earlier) 'again'
+					shareOf.push(earlier)
+					groupPast.push(words.firstRecord)
+					return
+				end 'again'
+				share = table.indexWord(g)
+				table.setItemAt(describer, at: index, value: share)
+			end 'described'
+		end 'single'
+		shareOf.push(share)
 		if self.onlyFramed(first, upTo: upTo) 'framed'
 			let ready = frameSetupEndOf(fn, lay: lay)
 			for m in first upto upTo 'members'
@@ -551,12 +546,12 @@ type LocalHarvest
 			end 'members'
 		end 'framed' else 'placed'
 			// The records of a value described once are every sharer's, whichever body declares it.
-			within = f.debugAt(head.binding).body if sole == noValue else ir.ownBody
+			within = ir.ownBody if table.hasIndex(share) else f.debugAt(head.binding).body
 			self.markRepeats(first, upTo: upTo)
 			for m in first upto upTo 'words'
 				if table.itemAt(repeated, at: table.itemAt(keyMembers, at: m)) then continue 'words'
 				pastRead = self.keepsPastRead(f, word: self.memberAt(m))
-				self.addMember(m, fn: fn, s: s, c: c, shared: sole != noValue, rank: try (m - first) * table.successor(places.rankRoom) otherwise panic("backend: a piece's rank past a count"))
+				self.addMember(m, fn: fn, s: s, c: c, shared: table.hasIndex(share), rank: try (m - first) * table.successor(places.rankRoom) otherwise panic("backend: a piece's rank past a count"))
 			end 'words'
 			words.sweep(places, spots: spots, fn: fn, c: c, lay: lay)
 		end 'placed'
@@ -597,32 +592,30 @@ type LocalHarvest
 	// binding's reach where it holds that value, the only ones finish keeps its records in.
 	function addMember(mutates self, m Count, fn MirFunction, s Spiller, c Colourer, shared bool, rank Count)
 		let binding = self.memberAt(m).binding
-		let incoming = self.memberAt(m).incoming
 		let value = self.memberAt(m).value
 		let everywhere = shared or not reach.isTracked(binding)
 		if not self.memberAt(m).reg.present() 'framed'
-			self.addOver(noValue, fn: fn, c: c, binding: binding, value: value, disp: self.memberAt(m).disp, everywhere: everywhere, rank: rank)
+			self.addOver(table.vacant, fn: fn, c: c, binding: binding, value: value, disp: self.memberAt(m).disp, everywhere: everywhere, rank: rank)
 			return
 		end 'framed'
 		let reg = self.memberAt(m).reg.required()
-		if incoming != noValue 'incoming'
+		if let incoming = try table.readIndex(self.memberAt(m).incoming) 'incoming'
 			let copied = self.addIncoming(fn, s: s, c: c, place: incoming, binding: binding, value: value, reg: reg, rank: rank)
 			if not copied then return
 		end 'incoming'
-		let root = places.describedAs(s, r: reg)
-		if root != noValue then self.addOver(root, fn: fn, c: c, binding: binding, value: value, disp: 0, everywhere: everywhere, rank: table.successor(rank))
+		let root = try places.describedAs(s, r: reg) otherwise return
+		self.addOver(table.indexWord(root), fn: fn, c: c, binding: binding, value: value, disp: 0, everywhere: everywhere, rank: table.successor(rank))
 	end 'addMember'
 
-	// addOver adds the pieces and the runs of the value described as root, or, where root is noValue, of the slot of the frame
+	// addOver adds the pieces and the runs of the value described as root, or, where root is vacant, of the slot of the frame
 	// at disp (or nowherePlace), below any value of the name: a binding that stays in the frame holds the name wherever a value of another
 	// binding of it is not live.
-	function addOver(mutates self, root Count, fn MirFunction, c Colourer, binding Count, value Count, disp FullRangeInt, everywhere bool, rank Count)
+	function addOver(mutates self, root table.IndexWord, fn MirFunction, c Colourer, binding Count, value Count, disp FullRangeInt, everywhere bool, rank Count)
 		if everywhere 'all'
 			self.addWithin(root, fn: fn, binding: binding, value: value, disp: disp, from: 0, past: spots.count(), rank: rank)
 			return
 		end 'all'
-		let q = reach.pairFor(binding, v: value)
-		if q == noValue then return
+		let q = try reach.pairFor(binding, v: value) otherwise return
 		for x in reach.partsOf.rowStart(q) upto reach.partsOf.rowEnd(q) 'parts'
 			self.addPart(root, fn: fn, c: c, binding: binding, value: value, disp: disp, part: reach.partsOf.entryAt(x), rank: rank)
 		end 'parts'
@@ -634,7 +627,7 @@ type LocalHarvest
 	// addWithin is addSpots over the spots from from up to past that have code of the body within. A binding of an inline site
 	// reaches on past the site wherever nothing ends it: read over all of its reach, many sites cost the product of their count
 	// and the function's size.
-	function addWithin(mutates self, root Count, fn MirFunction, binding Count, value Count, disp FullRangeInt, from Count, past Count, rank Count)
+	function addWithin(mutates self, root table.IndexWord, fn MirFunction, binding Count, value Count, disp FullRangeInt, from Count, past Count, rank Count)
 		if from >= past then return
 		if within == ir.ownBody 'own'
 			self.addSpots(root, fn: fn, binding: binding, value: value, disp: disp, from: from, past: past, rank: rank)
@@ -662,8 +655,8 @@ type LocalHarvest
 	end 'isWithin'
 
 	// addSpots is addOver over the whole blocks from spot from up to past.
-	function addSpots(mutates self, root Count, fn MirFunction, binding Count, value Count, disp FullRangeInt, from Count, past Count, rank Count)
-		if root == noValue 'framed'
+	function addSpots(mutates self, described table.IndexWord, fn MirFunction, binding Count, value Count, disp FullRangeInt, from Count, past Count, rank Count)
+		let root = try table.readIndex(described) otherwise 'framed'
 			if from < past then words.addRun(from, to: past, key: self.framedKey(value, disp: disp), binding: binding, disp: disp, value: value, rank: rank)
 			return
 		end 'framed'
@@ -687,17 +680,17 @@ type LocalHarvest
 	// addPart is addOver over a stretch of the reach that is part of a block: from the instruction before colouring whose code
 	// holds the stretch's start up to the first whose code starts at or after its end, since a record can start and stop
 	// only at those.
-	function addPart(mutates self, root Count, fn MirFunction, c Colourer, binding Count, value Count, disp FullRangeInt, part Count, rank Count)
+	function addPart(mutates self, described table.IndexWord, fn MirFunction, c Colourer, binding Count, value Count, disp FullRangeInt, part Count, rank Count)
 		let b = table.itemAt(reach.partBlock, at: part)
-		let spot = table.itemAt(spots.spotOf, at: b)
-		if spot == noValue or not self.isWithin(spot) then return
+		let spot = try table.readIndex(table.itemAt(spots.spotOf, at: b)) otherwise return
+		if not self.isWithin(spot) then return
 		let from = c.origBlockAt(b).first
 		let to = c.origBlockAt(b).endAt
 		let stop = table.itemAt(reach.partHi, at: part)
 		let lo = table.predecessor(firstColouredAtLeast(c, from: table.successor(from), to: to, at: table.successor(table.itemAt(reach.partLo, at: part))))
 		let hi = to if stop >= fn.blockAt(b).endAt else firstColouredAtLeast(c, from: from, to: to, at: stop)
-		if root == noValue 'framed'
-			words.addPiece(b, lo: lo, hi: hi, member: noValue, key: self.framedKey(value, disp: disp), binding: binding, disp: disp, fixed: noValue, value: value, rank: rank)
+		let root = try table.readIndex(described) otherwise 'framed'
+			words.addPiece(b, lo: lo, hi: hi, source: PieceSource.slot(disp), key: self.framedKey(value, disp: disp), binding: binding, value: value, rank: rank)
 			return
 		end 'framed'
 		var x = places.firstPieceFrom(root, p: spot)
@@ -711,13 +704,14 @@ type LocalHarvest
 			let h = table.itemAt(places.heldHolding, at: i)
 			let y = places.slots.stretches.firstPast(h, p: spot)
 			if y == places.slots.stretches.of.rowEnd(h) or places.slots.stretches.startOf(y) > spot then continue 'slots'
-			words.addPiece(b, lo: lo, hi: hi, member: noValue, key: table.itemAt(places.rootKey, at: root), binding: binding, disp: places.dispOf(fn, h: h), fixed: noValue, value: value, rank: addCounts(rank, b: table.itemAt(places.heldRank, at: i)))
+			words.addPiece(b, lo: lo, hi: hi, source: PieceSource.slot(places.dispOf(fn, h: h)), key: table.itemAt(places.rootKey, at: root), binding: binding, value: value, rank: addCounts(rank, b: table.itemAt(places.heldRank, at: i)))
 		end 'slots'
 	end 'addPart'
 
 	function addPlacePiece(mutates self, root Count, p Count, lo Count, hi Count, binding Count, value Count, rank Count)
-		if not pastRead and table.itemAt(places.stMember, at: p) != noValue and table.itemAt(places.stFixed, at: p) != noValue then return
-		words.addPiece(table.itemAt(places.stBlock, at: p), lo: lo, hi: hi, member: table.itemAt(places.stMember, at: p), key: table.itemAt(places.rootKey, at: root), binding: binding, disp: table.itemAt(places.stDisp, at: p), fixed: table.itemAt(places.stFixed, at: p), value: value, rank: addCounts(rank, b: table.itemAt(places.stRank, at: p)))
+		let source = table.itemAt(places.stSource, at: p).clone()
+		if not pastRead and source.isReleased() then return
+		words.addPiece(table.itemAt(places.stBlock, at: p), lo: lo, hi: hi, source: source, key: table.itemAt(places.rootKey, at: root), binding: binding, value: value, rank: addCounts(rank, b: table.itemAt(places.stRank, at: p)))
 	end 'addPlacePiece'
 
 	// findReach finds which value each binding holds where: besides in the slots, a value has a place at a block's start where
@@ -731,20 +725,18 @@ type LocalHarvest
 			if constant or value >= paramValue(f, place: f.paramCount) then everywhere = withRow(pool, set: everywhere, firsts: reach.pairFirst, row: v)
 		end 'constants'
 		for value in remakes.values 'remade'
-			let v = reach.numberOf(value)
-			if v != noValue then everywhere = withRow(pool, set: everywhere, firsts: reach.pairFirst, row: v)
+			let v = try reach.numberOf(value) otherwise continue 'remade'
+			everywhere = withRow(pool, set: everywhere, firsts: reach.pairFirst, row: v)
 		end 'remade'
 		words.begin()
 		for i in 0 upto named.count() 'words'
 			let word = try named.get(i) otherwise panic("named: index out of range")
-			let v = reach.numberOf(word.value)
-			if v == noValue then continue 'words'
+			let v = try reach.numberOf(word.value) otherwise continue 'words'
 			if not word.reg.present() 'framed'
 				everywhere = withRow(pool, set: everywhere, firsts: reach.pairFirst, row: v)
 				continue 'words'
 			end 'framed'
-			let incoming = word.incoming
-			if incoming == noValue then continue 'words'
+			let incoming = try table.readIndex(word.incoming) otherwise continue 'words'
 			let reg = word.reg.required()
 			let from = words.pieceBlock.count()
 			_ = self.addIncoming(fn, s: s, c: c, place: incoming, binding: 0, value: 0, reg: reg, rank: 0)
@@ -759,12 +751,9 @@ type LocalHarvest
 	// findParams finds, by IR register of f, the parameter that a loadParam reads into it, and makes the value of each named
 	// word in such a register that parameter's.
 	function findParams(mutates self, f ir.IrFunction)
-		paramOfReg.clear()
-		for _ in 0 upto f.regs.count() 'regs'
-			paramOfReg.push(noValue)
-		end 'regs'
+		table.resetIndices(paramOfReg, n: f.regs.count())
 		for k in 0 upto f.instrs.count() 'loads'
-			if f.instrAt(k).op == ir.Opcode.opLoadParam then table.setItemAt(paramOfReg, at: ir.regIndex(f.instrAt(k).requiredResult()) as Count, value: ir.loadParamParam(f.instrAt(k)))
+			if f.instrAt(k).op == ir.Opcode.opLoadParam then table.setItemAt(paramOfReg, at: ir.regIndex(f.instrAt(k).requiredResult()) as Count, value: table.indexWord(ir.loadParamParam(f.instrAt(k))))
 		end 'loads'
 		for i in 0 upto named.count() 'named'
 			let value = named.get(i).value
@@ -776,10 +765,7 @@ type LocalHarvest
 	// register (ir.DebugEntry.lost), and one that selection fused into its reader. Such a word is optimized out over the reach of
 	// the value, where one that nothing reads any more is not live.
 	function findNowhere(mutates self, f ir.IrFunction, fn MirFunction, s Spiller, c Colourer)
-		table.resetCounts(nowhereKey, n: f.regs.count())
-		for i in 0 upto nowhereKey.count() 'none'
-			table.setItemAt(nowhereKey, at: i, value: noValue)
-		end 'none'
+		table.resetIndices(nowhereAt, n: f.regs.count())
 		var any = false
 		for word in named 'words'
 			any = any or self.hasNoPlace(f, word: word, s: s)
@@ -794,24 +780,29 @@ type LocalHarvest
 			if not (f.debugAt(i).lost or fused) then continue 'definitions'
 			let at = try fn.blockAt(b).first + table.itemAt(fn.anchorOffset, at: i) otherwise panic("backend: an anchor past memory")
 			let place = firstColouredAtLeast(c, from: c.origBlockAt(b).first, to: c.origBlockAt(b).endAt, at: at)
-			table.setItemAt(nowhereKey, at: r, value: min(table.itemAt(nowhereKey, at: r), try place * 2 + 1 otherwise panic("backend: a key past memory")))
+			if let earlier = try table.readIndex(table.itemAt(nowhereAt, at: r)) 'again'
+				if earlier <= place then continue 'definitions'
+			end 'again'
+			table.setItemAt(nowhereAt, at: r, value: table.indexWord(place))
 		end 'definitions'
 		for i in 0 upto named.count() 'nowhere'
 			let word = named.get(i).clone()
-			if self.hasNoPlace(f, word: word, s: s) and table.itemAt(nowhereKey, at: word.value) != noValue then named.set(i, value: MNamed.inFrame(word.binding, disp: nowherePlace, word: word.word, value: word.value))
+			if self.hasNoPlace(f, word: word, s: s) and table.hasIndex(table.itemAt(nowhereAt, at: word.value)) then named.set(i, value: MNamed.inFrame(word.binding, disp: nowherePlace, word: word.word, value: word.value))
 		end 'nowhere'
 	end 'findNowhere'
 
 	// hasNoPlace is whether word is of a local, and of a register of f that nothing defines in the machine code.
 	function hasNoPlace(f ir.IrFunction, word MNamed, s Spiller) returns bool
 		let reg = try word.reg.read() otherwise return false
-		return word.value < f.regs.count() and f.debugAt(word.binding).kind == ir.DebugKind.debugLocal and places.describedAs(s, r: reg) == noValue
+		return word.value < f.regs.count() and f.debugAt(word.binding).kind == ir.DebugKind.debugLocal and not places.hasDescription(s, r: reg)
 	end 'hasNoPlace'
 
 	// framedKey is the key of a word at the place disp: that of a value that is nowhere, and, for a slot of the frame and a parameter
 	// that the function is passed nothing for, one below any value's.
 	function framedKey(value Count, disp FullRangeInt) returns Count
-		return table.itemAt(nowhereKey, at: value) if disp == nowherePlace and value < nowhereKey.count() else 0
+		if disp != nowherePlace then return entryKey
+		let place = try table.readIndex(table.itemAt(nowhereAt, at: value)) otherwise panic("backend: missing definition of an optimized-out word")
+		return definitionKey(place)
 	end 'framedKey'
 
 	// groupWords numbers the names of f's locals (nameOf) and lists the named words by name and word: the words of the bindings
@@ -859,8 +850,7 @@ type LocalHarvest
 			copy = IncomingCopy.copied(at)
 		end 'copied'
 		let stacked = isStackPlace(fn.arch, place: place)
-		let fixed = noValue if stacked else place
-		let disp = incomingStackDisp(fn, place: place) if stacked else 0 as FullRangeInt
+		let source = PieceSource.slot(incomingStackDisp(fn, place: place)) if stacked else PieceSource.fixed(place)
 		let (_, prologue) = frameSetupAt(fn)
 		var b = prologue
 		var lo = table.successor(origFrameSetupIn(c, b: b)) if stacked else c.origBlockAt(b).first
@@ -878,10 +868,10 @@ type LocalHarvest
 					if not moved then continue 'instrs'
 					held = table.successor(k)
 				end 'unwritten'
-				words.addPiece(b, lo: lo, hi: held, member: noValue, key: entryKey, binding: binding, disp: disp, fixed: fixed, value: value, rank: rank)
+				words.addPiece(b, lo: lo, hi: held, source: source.clone(), key: entryKey, binding: binding, value: value, rank: rank)
 				return copy.isCopied()
 			end 'instrs'
-			words.addPiece(b, lo: lo, hi: stop, member: noValue, key: entryKey, binding: binding, disp: disp, fixed: fixed, value: value, rank: rank)
+			words.addPiece(b, lo: lo, hi: stop, source: source.clone(), key: entryKey, binding: binding, value: value, rank: rank)
 			if stop == c.origBlockAt(b).first or not isEdgeJump(c.origInstrAt(table.predecessor(stop))) then return copy.isCopied()
 			let next = c.origEdgeAt(refIndex(c.origInstrAt(table.predecessor(stop)))).target as Count
 			if table.itemAt(places.edgesInto, at: next) != 1 then return copy.isCopied()
@@ -906,8 +896,7 @@ type LocalHarvest
 		remakes.passArguments(u, f: f, fn: fn, slots: slots, calls: calls, paramOfReg: paramOfReg, areaCode: areaCode)
 		for g in 0 upto shareOf.count() 'groups'
 			let binding = table.itemAt(groupBinding, at: g)
-			let share = table.itemAt(shareOf, at: g)
-			if share != noValue 'shared'
+			if let share = try table.readIndex(table.itemAt(shareOf, at: g)) 'shared'
 				let from = pendingStart.count()
 				self.pendClipped(f, binding: binding, def: table.itemAt(groupValue, at: g), first: table.itemAt(groupFirst, at: share), past: table.itemAt(groupPast, at: share))
 				self.notePending(u, f: f, placed: placed, binding: binding, pending: from)
@@ -933,7 +922,7 @@ type LocalHarvest
 		countPlacedBy(namePlaced, f: f, placed: placed, groupOf: nameOf, count: nameCount)
 		for i in 0 upto f.debug.count() 'unplaced'
 			if f.debug.get(i).kind != ir.DebugKind.debugLocal or (try placed.get(i) otherwise panic("placed: index out of range")) or lay.codeStart >= functionEnd then continue 'unplaced'
-			let name = table.itemAt(nameOf, at: i)
+			let name = bindingGroup(nameOf, binding: i)
 			if table.itemAt(namePlaced, at: name) > 0 then continue 'unplaced'
 			// Intern the types in debug list order before optimized-out records take their indices.
 			_ = u.debugTypeOf(f.debugAt(i).ty)
@@ -945,7 +934,7 @@ type LocalHarvest
 		countPlacedBy(namePlaced, f: f, placed: placed, groupOf: baseOf, count: baseCount)
 		for i in 0 upto f.debug.count() 'optimizedOut'
 			if f.debug.get(i).kind != ir.DebugKind.debugLocal or isPartName(f, binding: i) or table.itemAt(placed, at: i) or lay.codeStart >= functionEnd then continue 'optimizedOut'
-			if table.itemAt(namePlaced, at: table.itemAt(baseOf, at: i)) > 0 then continue 'optimizedOut'
+			if table.itemAt(namePlaced, at: bindingGroup(baseOf, binding: i)) > 0 then continue 'optimizedOut'
 			let ty = u.debugTypeOf(f.debug.get(i).ty)
 			pushLocal(u, f: f, binding: i, ty: ty, held: LocalFold.make(mxdbg.MxdbgLocKind.optimizedOut, value: 0, inData: false), start: lay.codeStart, stop: functionEnd, second: false)
 		end 'optimizedOut'
@@ -1010,7 +999,7 @@ type LocalHarvest
 		for r in firstRecord upto u.debugLocals.count() 'records'
 			if isRecordOf(u, r: r, f: f, binding: binding) then takeOut(u, r: r, start: start, stop: stop)
 		end 'records'
-		self.pendWithinBody(binding, def: noValue, kind: held.kind, value: 0, body: f.debugAt(binding).body, start: start, stop: stop)
+		self.pendWithinBody(binding, def: table.vacant, kind: held.kind, value: 0, body: f.debugAt(binding).body, start: start, stop: stop)
 		let ty = u.debugTypeOf(f.debugAt(binding).ty)
 		for p in 0 upto pendingStart.count() 'pending'
 			pushLocal(u, f: f, binding: binding, ty: ty, held: held, start: table.itemAt(pendingStart, at: p), stop: table.itemAt(pendingStop, at: p), second: false, isPayload: isPayload, payloadCase: payloadCase)
@@ -1067,16 +1056,17 @@ type LocalHarvest
 			if f.debug.get(i).kind != ir.DebugKind.debugLocal or start >= stop then continue 'locals'
 			let body = f.debugAt(i).body
 			if not reach.isTracked(i) 'whole'
-				self.pendWithinBody(i, def: noValue, kind: mxdbg.MxdbgLocKind.optimizedOut, value: 0, body: body, start: start, stop: stop)
+				self.pendWithinBody(i, def: table.vacant, kind: mxdbg.MxdbgLocKind.optimizedOut, value: 0, body: body, start: start, stop: stop)
 			end 'whole' else 'reach'
 				for e in reach.placedStops.rowStart(i) upto reach.placedStops.rowEnd(i) 'stretches'
-					self.pendWithinBody(i, def: table.itemAt(reach.placedDef, at: e), kind: mxdbg.MxdbgLocKind.optimizedOut, value: 0, body: body, start: table.itemAt(reach.placedStart, at: e), stop: reach.placedStops.entryAt(e))
+					self.pendWithinBody(i, def: table.indexWord(table.itemAt(reach.placedDef, at: e)), kind: mxdbg.MxdbgLocKind.optimizedOut, value: 0, body: body, start: table.itemAt(reach.placedStart, at: e), stop: reach.placedStops.entryAt(e))
 				end 'stretches'
 			end 'reach'
 			for p in 0 upto pendingStart.count() 'pending'
-				let def = table.itemAt(pendingDef, at: p)
 				var label = "all"
-				if def != noValue then label = "{def}c" if constants.hasFold(u, f: f, v: def, word: firstWord) else "{def}"
+				if let def = try table.readIndex(table.itemAt(pendingDef, at: p)) 'defined'
+					label = "{def}c" if constants.hasFold(u, f: f, v: def, word: firstWord) else "{def}"
+				end 'defined'
 				pushReach(u, f: f, binding: i, def: label, start: table.itemAt(pendingStart, at: p), stop: table.itemAt(pendingStop, at: p))
 			end 'pending'
 			self.clearPending()
@@ -1120,7 +1110,7 @@ type LocalHarvest
 	function pendRecords(mutates self, binding Count, def Count, first Count, past Count, start Count, stop Count)
 		var i = firstAtLeast(words.outStop, from: first, to: past, value: table.successor(start))
 		while i < past and table.itemAt(words.outStart, at: i) < stop 'records'
-			self.pend(binding, def: def, kind: table.itemAt(words.outKind, at: i), value: table.itemAt(words.outValue, at: i), start: max(start, table.itemAt(words.outStart, at: i)), stop: min(stop, table.itemAt(words.outStop, at: i)))
+			self.pend(binding, def: table.indexWord(def), kind: table.itemAt(words.outKind, at: i), value: table.itemAt(words.outValue, at: i), start: max(start, table.itemAt(words.outStart, at: i)), stop: min(stop, table.itemAt(words.outStop, at: i)))
 			i = table.successor(i)
 		end 'records'
 	end 'pendRecords'
@@ -1129,12 +1119,12 @@ type LocalHarvest
 	// definition of it is over each stretch of the code that definition reaches. A constant's value has a record only where a
 	// register holds it, so without these it would be shown nowhere else in its reach.
 	function pendConstants(mutates self, mutates u CodeUnit, f ir.IrFunction, mutates constants LocalConstants, mutates placed BoolList, binding Count, word Count)
-		if not reach.isTracked(binding) or table.itemAt(nameLocals, at: table.itemAt(nameOf, at: binding)) != 1 then return
+		if not reach.isTracked(binding) or table.itemAt(nameLocals, at: bindingGroup(nameOf, binding: binding)) != 1 then return
 		let pending = pendingStart.count()
 		for e in reach.placedStops.rowStart(binding) upto reach.placedStops.rowEnd(binding) 'reach'
 			let def = table.itemAt(reach.placedDef, at: e)
 			if not constants.hasFold(u, f: f, v: def, word: word) then continue 'reach'
-			self.pendWithinBody(binding, def: def, kind: mxdbg.MxdbgLocKind.optimizedOut, value: 0, body: f.debugAt(binding).body, start: table.itemAt(reach.placedStart, at: e), stop: reach.placedStops.entryAt(e))
+			self.pendWithinBody(binding, def: table.indexWord(def), kind: mxdbg.MxdbgLocKind.optimizedOut, value: 0, body: f.debugAt(binding).body, start: table.itemAt(reach.placedStart, at: e), stop: reach.placedStops.entryAt(e))
 		end 'reach'
 		self.notePending(u, f: f, placed: placed, binding: binding, pending: pending)
 	end 'pendConstants'
@@ -1181,7 +1171,7 @@ type LocalHarvest
 			at = stop
 			filled.join(start, stop: stop)
 			let pending = pendingStart.count()
-			self.pendWhole(table.itemAt(remakes.filledBinding, at: i), def: table.itemAt(remakes.filledValue, at: i), kind: mxdbg.MxdbgLocKind.remade, value: figureOf(table.itemAt(remakes.filledFigure, at: i)) as FullRangeInt, start: start, stop: stop)
+			self.pendWhole(table.itemAt(remakes.filledBinding, at: i), def: table.indexWord(table.itemAt(remakes.filledValue, at: i)), kind: mxdbg.MxdbgLocKind.remade, value: figureOf(table.itemAt(remakes.filledFigure, at: i)) as FullRangeInt, start: start, stop: stop)
 			self.notePending(u, f: f, placed: placed, binding: table.itemAt(remakes.filledBinding, at: i), pending: pending)
 			if remakes.entries.hasInputs and table.itemAt(remakes.filledChanged, at: i) then self.pendEntry(u, f: f, fn: fn, calls: calls, p: pending)
 		end 'filled'
@@ -1193,7 +1183,8 @@ type LocalHarvest
 	// isNowherePending is whether the pending record p says that nothing holds its word: one of a constant has its value (settle).
 	function isNowherePending(mutates self, mutates u CodeUnit, f ir.IrFunction, mutates constants LocalConstants, p Count) returns bool
 		if (try pendingKind.get(p) otherwise panic("pendingKind: index out of range")) != mxdbg.MxdbgLocKind.optimizedOut then return false
-		return not constants.hasFold(u, f: f, v: table.itemAt(pendingDef, at: p), word: firstWord)
+		let def = try table.readIndex(table.itemAt(pendingDef, at: p)) otherwise return true
+		return not constants.hasFold(u, f: f, v: def, word: firstWord)
 	end 'isNowherePending'
 
 	function lostInCall(calls SuspendedCalls, p Count) returns bool
@@ -1267,10 +1258,7 @@ type LocalHarvest
 		rangeKey.clear()
 		rangeStart.clear()
 		rangeStop.clear()
-		lastRange.clear()
-		for _ in 0 upto bodies 'bodies'
-			lastRange.push(noValue)
-		end 'bodies'
+		table.resetIndices(lastRange, n: bodies)
 		for r in u.firstRow upto u.lineOffsets.count() 'rows'
 			let start = table.itemAt(u.lineOffsets, at: r)
 			let next = table.successor(r)
@@ -1287,12 +1275,13 @@ type LocalHarvest
 
 	function addBodyRange(mutates self, body Count, start Count, stop Count)
 		if stop <= start then return
-		let last = table.itemAt(lastRange, at: body)
-		if last != noValue and table.itemAt(rangeStop, at: last) == start 'joins'
-			table.setItemAt(rangeStop, at: last, value: stop)
-			return
-		end 'joins'
-		table.setItemAt(lastRange, at: body, value: rangeKey.count())
+		if let last = try table.readIndex(table.itemAt(lastRange, at: body)) 'previous'
+			if table.itemAt(rangeStop, at: last) == start 'joins'
+				table.setItemAt(rangeStop, at: last, value: stop)
+				return
+			end 'joins'
+		end 'previous'
+		table.setItemAt(lastRange, at: body, value: table.indexWord(rangeKey.count()))
 		rangeKey.push(body)
 		rangeStart.push(start)
 		rangeStop.push(stop)
@@ -1300,7 +1289,7 @@ type LocalHarvest
 
 	// pendWithinBody makes pending the record of binding over the code from start up to stop where its body has it: all of it
 	// for the function's own body, and each stretch of an inline site's that it overlaps.
-	function pendWithinBody(mutates self, binding Count, def Count, kind mxdbg.MxdbgLocKind, value FullRangeInt, body Count, start Count, stop Count)
+	function pendWithinBody(mutates self, binding Count, def table.IndexWord, kind mxdbg.MxdbgLocKind, value FullRangeInt, body Count, start Count, stop Count)
 		if body == ir.ownBody 'own'
 			self.pend(binding, def: def, kind: kind, value: value, start: start, stop: stop)
 			return
@@ -1314,7 +1303,7 @@ type LocalHarvest
 	end 'pendWithinBody'
 
 	// pend makes a record pending over the code from start up to stop, and one of a place in the area where the area is taken alone.
-	function pend(mutates self, binding Count, def Count, kind mxdbg.MxdbgLocKind, value FullRangeInt, start Count, stop Count)
+	function pend(mutates self, binding Count, def table.IndexWord, kind mxdbg.MxdbgLocKind, value FullRangeInt, start Count, stop Count)
 		if not areaCode.limits(kind) 'whole'
 			self.pendWhole(binding, def: def, kind: kind, value: value, start: start, stop: stop)
 			return
@@ -1324,7 +1313,7 @@ type LocalHarvest
 		end 'stretches'
 	end 'pend'
 
-	function pendWhole(mutates self, binding Count, def Count, kind mxdbg.MxdbgLocKind, value FullRangeInt, start Count, stop Count)
+	function pendWhole(mutates self, binding Count, def table.IndexWord, kind mxdbg.MxdbgLocKind, value FullRangeInt, start Count, stop Count)
 		pendingBinding.push(binding)
 		pendingDef.push(def)
 		pendingKind.push(kind)
@@ -1356,16 +1345,18 @@ type LocalHarvest
 			let stop = table.itemAt(pendingStop, at: p)
 			if start >= stop then continue 'pending'
 			let binding = table.itemAt(pendingBinding, at: p)
-			// A pair's second word is a constant, which no register has to hold: it is said wherever the first is.
-			if constants.isPair(f, v: table.itemAt(pendingDef, at: p)) and f.debugAt(binding).kind != ir.DebugKind.debugHeld 'pair'
-				if word == secondWord then continue 'pending'
-				pairs.push(p)
-			end 'pair'
 			let kind = (try pendingKind.get(p) otherwise panic("pendingKind: index out of range")).clone()
 			var held = LocalFold.make(kind, value: try (try pendingValue.get(p) otherwise panic("pendingValue: index out of range")) as mxdbg.MxdbgRecordFigure otherwise panic("backend: a location past the sidecar's figure"), inData: kind == mxdbg.MxdbgLocKind.remade)
-			if let fold = try constants.foldAt(u, f: f, v: table.itemAt(pendingDef, at: p), word: word) 'folded'
-				held = fold
-			end 'folded'
+			if let def = try table.readIndex(table.itemAt(pendingDef, at: p)) 'defined'
+				// A pair's second word is a constant, which no register has to hold: it is said wherever the first is.
+				if constants.isPair(f, v: def) and f.debugAt(binding).kind != ir.DebugKind.debugHeld 'pair'
+					if word == secondWord then continue 'pending'
+					pairs.push(p)
+				end 'pair'
+				if let fold = try constants.foldAt(u, f: f, v: def, word: word) 'folded'
+					held = fold
+				end 'folded'
+			end 'defined'
 			if f.debugAt(binding).kind == ir.DebugKind.debugHeld 'word'
 				heldHarvest.add(binding, held: held, start: start, stop: stop)
 				continue 'pending'
@@ -1383,7 +1374,8 @@ type LocalHarvest
 		end 'pending'
 		for p in pairs 'seconds'
 			let binding = table.itemAt(pendingBinding, at: p)
-			let fold = try constants.foldAt(u, f: f, v: table.itemAt(pendingDef, at: p), word: secondWord) otherwise panic("backend: a pair whose second word is no constant")
+			let def = try table.readIndex(table.itemAt(pendingDef, at: p)) otherwise panic("backend: a pair without a definition")
+			let fold = try constants.foldAt(u, f: f, v: def, word: secondWord) otherwise panic("backend: a pair whose second word is no constant")
 			let start = table.itemAt(pendingStart, at: p)
 			pushLocal(u, f: f, binding: binding, ty: table.itemAt(pendingType, at: p), held: fold, start: start, stop: table.itemAt(pendingStop, at: p), second: true)
 			self.coverParam(binding, word: secondWord, record: table.predecessor(u.debugLocals.count()), start: start)
@@ -1453,7 +1445,7 @@ type LocalHarvest
 		nameLocals.clear()
 		nameLocals.resize(nameCount)
 		for i in 0 upto f.debug.count() 'locals'
-			if f.debugAt(i).isBinding() and not f.debugAt(i).namesAgain() then table.countUp(nameLocals, at: table.itemAt(nameOf, at: i))
+			if f.debugAt(i).isBinding() and not f.debugAt(i).namesAgain() then table.countUp(nameLocals, at: bindingGroup(nameOf, binding: i))
 		end 'locals'
 	end 'countLocals'
 end 'LocalHarvest'
@@ -1523,11 +1515,11 @@ function dropEmpty(mutates u CodeUnit, firstRecord Count)
 end 'dropEmpty'
 
 // countPlacedBy counts, by groupOf (with count groups), the locals of f that have a place.
-function countPlacedBy(mutates counts project.CountList, f ir.IrFunction, placed BoolList, groupOf project.CountList, count Count)
+function countPlacedBy(mutates counts project.CountList, f ir.IrFunction, placed BoolList, groupOf IndexList, count Count)
 	counts.clear()
 	counts.resize(count)
 	for i in 0 upto f.debug.count() 'locals'
-		if f.debug.get(i).kind == ir.DebugKind.debugLocal and table.itemAt(placed, at: i) then table.countUp(counts, at: table.itemAt(groupOf, at: i))
+		if f.debug.get(i).kind == ir.DebugKind.debugLocal and table.itemAt(placed, at: i) then table.countUp(counts, at: bindingGroup(groupOf, binding: i))
 	end 'locals'
 end 'countPlacedBy'
 
@@ -1565,15 +1557,12 @@ function optimizedOutOver(mutates u CodeUnit, f ir.IrFunction, entry MNamed, ty 
 end 'optimizedOutOver'
 
 // nameNumbers gives each local of f's debug list the number of its (body, name, piece) key (nameOf) and of its (body, name)
-// group (baseOf), in localOrder, each held binding numbers of its own past those, and every other entry noName, and is how
-// many keys there are.
-function nameNumbers(f ir.IrFunction, mutates order project.CountList, mutates nameOf project.CountList, mutates baseOf project.CountList, mutates baseCount Count) returns Count
+// group (baseOf), in localOrder, and each held binding numbers of its own past those. Other entries have neither key.
+function nameNumbers(f ir.IrFunction, mutates order project.CountList, mutates nameOf IndexList, mutates baseOf IndexList, mutates baseCount Count) returns Count
 	order.clear()
-	nameOf.clear()
-	baseOf.clear()
+	table.resetIndices(nameOf, n: f.debug.count())
+	table.resetIndices(baseOf, n: f.debug.count())
 	for i in 0 upto f.debug.count() 'entries'
-		nameOf.push(noName)
-		baseOf.push(noName)
 		if f.debug.get(i).kind == ir.DebugKind.debugLocal then order.push(i)
 	end 'entries'
 	order.sortBy(function(a Count, b Count) gives localOrder(f, a: a, b: b))
@@ -1583,13 +1572,13 @@ function nameNumbers(f ir.IrFunction, mutates order project.CountList, mutates n
 		let i = order.get(k)
 		if k == 0 or localBaseOrder(f, a: i, b: table.itemAt(order, at: table.predecessor(k))) != Ordering.equalTo then bases = table.successor(bases)
 		if k == 0 or localOrder(f, a: i, b: table.itemAt(order, at: table.predecessor(k))) != Ordering.equalTo then names = table.successor(names)
-		table.setItemAt(nameOf, at: i, value: table.predecessor(names))
-		table.setItemAt(baseOf, at: i, value: table.predecessor(bases))
+		table.setItemAt(nameOf, at: i, value: table.indexWord(table.predecessor(names)))
+		table.setItemAt(baseOf, at: i, value: table.indexWord(table.predecessor(bases)))
 	end 'sorted'
 	for i in 0 upto f.debug.count() 'held'
 		if f.debugAt(i).kind != ir.DebugKind.debugHeld then continue 'held'
-		table.setItemAt(nameOf, at: i, value: names)
-		table.setItemAt(baseOf, at: i, value: bases)
+		table.setItemAt(nameOf, at: i, value: table.indexWord(names))
+		table.setItemAt(baseOf, at: i, value: table.indexWord(bases))
 		names = table.successor(names)
 		bases = table.successor(bases)
 	end 'held'
@@ -1616,13 +1605,13 @@ function splitPieceOf(f ir.IrFunction, i Count) returns Count
 	return ir.noPiece if f.debugAt(i).byRef else f.debugAt(i).piece
 end 'splitPieceOf'
 
-// noName is the name number of a debug entry that is not a local.
-let noName = 18446744073709551615 as Count
+function bindingGroup(groups IndexList, binding Count) returns Count
+	return try table.readIndex(table.itemAt(groups, at: binding)) otherwise panic("backend: a binding without a local group")
+end 'bindingGroup'
 
 // wordKeyOf is the key of the word of the binding: one key for each word of each name of nameOf.
-function wordKeyOf(nameOf project.CountList, binding Count, word Count) returns Count
-	let name = table.itemAt(nameOf, at: binding)
-	if name == noName then panic("backend: a named word of a debug entry that is not a local")
+function wordKeyOf(nameOf IndexList, binding Count, word Count) returns Count
+	let name = bindingGroup(nameOf, binding: binding)
 	return try name * recordWords + word otherwise panic("backend: more names than a count holds")
 end 'wordKeyOf'
 
@@ -1632,8 +1621,14 @@ function placeOrder(named MNamedList, a Count, b Count) returns Ordering
 	let left = try named.get(a) otherwise panic("named: index out of range")
 	let right = try named.get(b) otherwise panic("named: index out of range")
 	let byValue = table.countOrderAfter(table.countOrder(left.binding, b: right.binding), a: left.value, b: right.value)
-	let byIncoming = table.countOrderAfter(byValue, a: left.incoming, b: right.incoming)
-	if byIncoming != Ordering.equalTo then return byIncoming
+	if byValue != Ordering.equalTo then return byValue
+	if let place = try table.readIndex(left.incoming) 'incoming'
+		let other = try table.readIndex(right.incoming) otherwise return Ordering.lessThan
+		let byIncoming = table.countOrder(place, b: other)
+		if byIncoming != Ordering.equalTo then return byIncoming
+	end 'incoming' else 'absent'
+		if table.hasIndex(right.incoming) then return Ordering.greaterThan
+	end 'absent'
 	if let reg = try left.reg.read() 'register'
 		let other = try right.reg.read() otherwise return Ordering.greaterThan
 		return reg.number().compare(other.number())

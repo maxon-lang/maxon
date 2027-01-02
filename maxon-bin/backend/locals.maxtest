@@ -679,17 +679,15 @@ test 'a suspended call keeps the first address recipe unless a preserved operand
 	calls.spans.join(1, stop: 5)
 	var remakes = Remakes.new()
 	var words = WordSweep.new()
-	fillNone(remakes.operandOf, n: 2)
+	table.resetIndices(remakes.operandOf, n: 2)
 	for (i, register) in [target.X64Register.rcx, target.X64Register.rbx].enumerated() 'operands'
-		var way = Remake.place()
-		way.base = remakes.operand(try i as ir.Reg otherwise panic("operand past the register file"))
-		remakes.ways.push(way)
+		remakes.addWay(try i as ir.Reg otherwise panic("operand past the register file"), way: Remake.place())
 		let start = 0 as Count if i == 0 else 3 as Count
 		words.record(i as Count, kind: mxdbg.MxdbgLocKind.register, value: register.rawValue as FullRangeInt, start: start, stop: 5, def: i as Count)
 		remakes.noteSwept(i as Count, past: table.successor(i as Count))
 	end 'operands'
-	remakes.wayFirst.push(0)
-	remakes.wayPast.push(remakes.ways.count())
+	remakes.wayFirst.push(table.indexWord(0))
+	remakes.wayPast.push(table.indexWord(remakes.ways.count()))
 	remakes.takeRecords(words, areaCode: AreaStretches.new())
 	var u = CodeUnit.new()
 	remakes.fill(u, binding: 0, value: 0, start: 0, stop: 5, calls: calls, direct: HeldSpans.none())
@@ -1303,3 +1301,41 @@ test 'a removed local of a constant type is a constant, unless another of its na
 	table.assertEqStr(kinds.joined(separator: ", "), expected: "x optimizedOut 0, x register 0, y constant 7, y register 0, x register 0, x constant 7, z constant 7", label: "the records")
 	if (try u.debugLocals.get(table.predecessor(u.debugLocals.count())) otherwise panic("the record of z")).byRef then panic("the value of z is taken for its address")
 end 'a removed local of a constant type is a constant, unless another of its name in its own function overlaps it'
+
+function spillAndRead(mutates fn MirFunction, mutates slots SlotFlow, value MReg)
+	slots.noteStore(0, at: fn.instrs.count(), reg: value)
+	fn.emit(newSlotMove(MKind.spill, reg: value, slot: 0))
+	slots.noteRead(0, at: fn.instrs.count())
+	let read = fn.newVReg(RegClass.gpr)
+	fn.emit(newSlotMove(MKind.reload, reg: read, slot: 0))
+end 'spillAndRead'
+
+test 'a fixed spill ends the virtual holding on its path and at a join'
+	var fn = newTestMir("fixed", arch: ast.TargetArch.x64)
+	let value = mirValue(fn, n: 7)
+	var slots = SlotFlow.new()
+	spillAndRead(fn, slots: slots, value: value)
+	let join = 2 as MBlockID
+	mirBranchOnZero(fn, value: value, cond: MCond.equal, target: join)
+	mirContinue(fn, target: 1)
+	spillAndRead(fn, slots: slots, value: physOfCount(0))
+	mirContinue(fn, target: join)
+	slots.noteRead(0, at: fn.instrs.count())
+	let result = fn.newVReg(RegClass.gpr)
+	fn.emit(newSlotMove(MKind.reload, reg: result, slot: 0))
+	mirReturn(fn, value: result)
+	fn.endBlock()
+	var g = MirGraph.new()
+	g.build(fn)
+	var pool = SharedSets.new()
+	pool.start(slots.slots.count())
+	slots.findHoldings(g, pool: pool)
+	let before = try slots.readKey(1) otherwise panic("lost the virtual holding")
+	if before != table.pairKey(0, value: vregIndex(value)) then panic("wrong virtual holding")
+	if let stale = try slots.readKey(3) 'overwritten'
+		panic("fixed spill left holding {stale}")
+	end 'overwritten'
+	if let stale = try slots.readKey(4) 'merged'
+		panic("mixed join left holding {stale}")
+	end 'merged'
+end 'a fixed spill ends the virtual holding on its path and at a join'

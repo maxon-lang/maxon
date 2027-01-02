@@ -19,9 +19,6 @@ let wasmPageBytes = 65536 as Count
 // through a function of the types the canonical ABI gives it; the entry names it, so that the link keeps it.
 let wasmReallocSymbol = ir.NamedFunction.cabiRealloc.rawValue
 
-// noFunction is the function index of a function the link does not keep.
-let noFunction = 0xFFFFFFFF as Count
-
 // wasmSymbolName is the name the name section gives the function at the code offset of a unit's symbol.
 type FunctionName
 	var index as Count
@@ -191,10 +188,9 @@ function wasmPointers(links LinkUnitList, places DataPlaces, plan WasmPlan, live
 	return out
 end 'wasmPointers'
 
-// FunctionPlaces are the function indices of the live functions of each unit: of each of its functions, noFunction for one the
-// link drops.
+// Only functions in live sections receive an index after the imports.
 type FunctionPlaces
-	var indices as Array with project.CountList
+	var indices as Array with IndexList
 	var count as Count
 
 	static function new() returns FunctionPlaces
@@ -203,7 +199,7 @@ type FunctionPlaces
 
 	function indexOf(unit Count, place Count) returns Count
 		let held = try self.indices.get(unit) otherwise panic("link: a unit with no functions numbered")
-		return try held.get(place) otherwise panic("link: a function with no index")
+		return try table.readIndex(table.itemAt(held, at: place)) otherwise panic("link: a function with no index")
 	end 'indexOf'
 end 'FunctionPlaces'
 
@@ -212,14 +208,15 @@ function numberFunctions(links LinkUnitList, units LinkUnits, mutates places Fun
 	for i in 0 upto links.count() 'units'
 		let l = linkAt(links, i: i)
 		let u = units.at(i)
-		var indices = project.CountList.filled(u.wasmFunctions.count(), value: noFunction)
+		var indices = IndexList.create(u.wasmFunctions.count())
+		indices.resize(u.wasmFunctions.count())
 		for s in 0 upto l.liveCode.count() 'sections'
 			if not l.liveCodeAt(s) then continue 'sections'
 			let begin = l.sectionAt(s).code
 			let finish = l.sectionAt(table.successor(s)).code
 			var k = firstFunctionFrom(u, offset: begin)
 			while k < u.wasmFunctions.count() and functionOf(u, place: k).at < finish 'functions'
-				try indices.set(k, value: places.count) otherwise panic("link: a function past the unit's")
+				try indices.set(k, value: table.indexWord(places.count)) otherwise panic("link: a function past the unit's")
 				places.count = table.successor(places.count)
 				k = table.successor(k)
 			end 'functions'

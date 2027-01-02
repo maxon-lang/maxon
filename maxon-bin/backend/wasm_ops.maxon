@@ -519,7 +519,7 @@ end 'wasmMulHigh'
 // wasmShift writes a shift of the left by the right, which is not negative: a count past the word gives what every bit leaving
 // gives, 0 or the sign, and a checked left shift fails where a bit that is not 0, or the sign, leaves. wasm's own shifts take
 // their count modulo 64, so only a count proven below it, or a constant below it, is not tested.
-function wasmShift(mutates e WasmFn, f ir.IrFunction, x ir.Instr, defs DefAtList)
+function wasmShift(mutates e WasmFn, f ir.IrFunction, x ir.Instr, defs ir.DefAtList)
 	let left = ir.binOp(x) == ir.BinOp.binShl
 	let unsigned = ir.binUnsigned(x)
 	let l = ir.binLeft(x)
@@ -573,10 +573,8 @@ function wasmShift(mutates e WasmFn, f ir.IrFunction, x ir.Instr, defs DefAtList
 end 'wasmShift'
 
 // isConstantCount is whether the register count holds a constant that is a count of a shift within a word.
-function isConstantCount(f ir.IrFunction, defs DefAtList, count ir.Reg) returns bool
-	let made = try defs.get(ir.regIndex(count)) otherwise panic("backend: a count past the function's registers")
-	if made == noDefAt or f.instrAt(made as Count).op != ir.Opcode.opConst then return false
-	let bits = ir.constValue(f.instrAt(made as Count))
+function isConstantCount(f ir.IrFunction, defs ir.DefAtList, count ir.Reg) returns bool
+	let bits = try constantWord(f, defs: defs, r: count) otherwise return false
 	return bits >= 0 and bits < wasmWordBits as ir.Word
 end 'isConstantCount'
 
@@ -591,7 +589,7 @@ end 'wasmCountPast'
 let wasmWordMin = -9223372036854775808 as FullRangeInt
 
 // wasmBin writes a Bin.
-function wasmBin(mutates e WasmFn, f ir.IrFunction, x ir.Instr, defs DefAtList)
+function wasmBin(mutates e WasmFn, f ir.IrFunction, x ir.Instr, defs ir.DefAtList)
 	match ir.binOp(x) 'op'
 		binAdd then wasmAdd(e, x: x)
 		binSub then wasmSubtract(e, x: x)
@@ -2281,7 +2279,7 @@ end 'wasmStoreOwnedAt'
 
 // wasmCallRuntime calls a runtime entry as native code does (runtimeShape): the shapes that read a String's word or a box's word
 // are the read, the entries written in place are their place and then the panic or the entry, and every other call is the entry.
-function wasmCallRuntime(mutates e WasmFn, mutates u CodeUnit, f ir.IrFunction, x ir.Instr, defs DefAtList, first Count, at Count)
+function wasmCallRuntime(mutates e WasmFn, mutates u CodeUnit, f ir.IrFunction, x ir.Instr, defs ir.DefAtList, first Count, at Count)
 	var owned = OwnedArray.shared
 	if let index = try ownedBefore(f, defs: defs, first: first, at: at) 'owned'
 		owned = OwnedArray.owned(index)
@@ -2325,7 +2323,7 @@ end 'wasmBoxWord'
 // wasmInstr writes one instruction of f. The operations a WebAssembly program has no form of (the system calls, the vectors, the
 // processor's own, a message or a coroutine, which the checker refuses a program) trap where they run: the runtime's source holds
 // them only in code that no program of WebAssembly's reaches (wasmNoForm).
-function wasmInstr(mutates e WasmFn, mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, b Count, k Count, defs DefAtList, symbol String)
+function wasmInstr(mutates e WasmFn, mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, b Count, k Count, defs ir.DefAtList, symbol String)
 	let x = f.instrAt(k)
 	match x.op 'op'
 		opNone then panic("backend: an instruction of no operation")

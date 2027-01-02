@@ -16,17 +16,12 @@ end 'PairFamily'
 // register: a product has two words, and zeros for the third.
 let pairKeyStride = 7 as Count
 
-let noBlockIndexed = 4294967295 as Count
-
-// noPartner is the partner of an instruction with none: a partner comes after its first half, so it is never instruction 0.
-let noPartner = 0 as Count
-
 type BlockPairs
 	// block is the block indexed, whose instructions start at first; by place in it, partner is the second half of each
 	// first half, and paired whether a second half is the partner of an earlier first half.
-	var block as Count
+	var block as table.IndexWord
 	var first as Count
-	var partner as Array with Count
+	var partner as IndexList
 	var paired as Array with bool
 	// The halves of the block, in the order of its instructions: halfAt the instruction of each, halfSecond whether it is a
 	// second half, and keys its key, pairKeyStride entries.
@@ -37,33 +32,31 @@ type BlockPairs
 	var steps as Count
 
 	static function new() returns BlockPairs
-		return BlockPairs{block: noBlockIndexed, first: 0, partner: Array.create(0), paired: Array.create(0), halfAt: Array.create(0), halfSecond: Array.create(0), keys: HalfWords.create(0), steps: 0}
+		return BlockPairs{block: table.vacant, first: 0, partner: IndexList.create(0), paired: Array.create(0), halfAt: Array.create(0), halfSecond: Array.create(0), keys: HalfWords.create(0), steps: 0}
 	end 'new'
 
 	// forget makes the next question index its block anew, as for the next function.
 	function forget(mutates self)
-		block = noBlockIndexed
+		block = table.vacant
 	end 'forget'
 
 	// partnerOf is, for the first half at instruction at of block b, the first second half of the same pair after it in the
 	// block: the mulhi.u of the two operands of a product that fails on nothing, in either order, or the carry or the borrow
 	// out of the three words of a sum or a difference. Several first halves may share one. Any other instruction has none.
-	function partnerOf(mutates self, f ir.IrFunction, defs DefAtList, b Count, at Count) returns Count throws Miss
-		self.index(f, defs: defs, b: b)
-		let found = try partner.get(self.placeOf(at)) otherwise panic("BlockPairs: an instruction outside its block")
-		if found == noPartner then throw Miss.notFound
-		return found
+	function partnerOf(mutates self, f ir.IrFunction, defs ir.DefAtList, b Count, at Count) returns Count throws Miss
+		let place = self.indexedPlace(f, defs: defs, b: b, at: at)
+		return try table.readIndex(table.itemAt(partner, at: place)) otherwise throw Miss.notFound
 	end 'partnerOf'
 
-	function hasPartner(mutates self, f ir.IrFunction, defs DefAtList, b Count, at Count) returns bool
-		self.index(f, defs: defs, b: b)
-		return (try partner.get(self.placeOf(at)) otherwise panic("BlockPairs: an instruction outside its block")) != noPartner
+	function hasPartner(mutates self, f ir.IrFunction, defs ir.DefAtList, b Count, at Count) returns bool
+		let place = self.indexedPlace(f, defs: defs, b: b, at: at)
+		return table.hasIndex(table.itemAt(partner, at: place))
 	end 'hasPartner'
 
 	// isPartner is whether instruction at of block b is the partner of a first half before it.
-	function isPartner(mutates self, f ir.IrFunction, defs DefAtList, b Count, at Count) returns bool
-		self.index(f, defs: defs, b: b)
-		return try paired.get(self.placeOf(at)) otherwise panic("BlockPairs: an instruction outside its block")
+	function isPartner(mutates self, f ir.IrFunction, defs ir.DefAtList, b Count, at Count) returns bool
+		let place = self.indexedPlace(f, defs: defs, b: b, at: at)
+		return table.itemAt(paired, at: place)
 	end 'isPartner'
 
 	// placeOf is the place in the block indexed of its instruction at.
@@ -71,12 +64,19 @@ type BlockPairs
 		return try at - first otherwise panic("BlockPairs: an instruction before its block")
 	end 'placeOf'
 
-	function index(mutates self, f ir.IrFunction, defs DefAtList, b Count)
-		if block == b then return
-		block = b
+	function indexedPlace(mutates self, f ir.IrFunction, defs ir.DefAtList, b Count, at Count) returns Count
+		let key = table.indexWord(b)
+		if block != key 'newBlock'
+			block = key
+			self.index(f, defs: defs, b: b)
+		end 'newBlock'
+		return self.placeOf(at)
+	end 'indexedPlace'
+
+	function index(mutates self, f ir.IrFunction, defs ir.DefAtList, b Count)
 		first = f.blockAt(b).first
 		let endAt = f.blockAt(b).endAt
-		table.resetCounts(partner, n: self.placeOf(endAt))
+		table.resetIndices(partner, n: self.placeOf(endAt))
 		ir.resetFlags(paired, n: self.placeOf(endAt))
 		halfAt.clear()
 		halfSecond.clear()
@@ -89,7 +89,7 @@ type BlockPairs
 	end 'index'
 
 	// addHalf records instruction k where it is half of a pair.
-	function addHalf(mutates self, f ir.IrFunction, defs DefAtList, k Count)
+	function addHalf(mutates self, f ir.IrFunction, defs ir.DefAtList, k Count)
 		let x = f.instrAt(k)
 		if x.op == ir.Opcode.opCarry 'carry'
 			let op = ir.carryOp(x)
@@ -118,10 +118,9 @@ type BlockPairs
 
 	// addWord adds the word the register r holds to the key being written: its value where it is a constant, which lowering
 	// makes one of at each use, so that two constants of one value are one word, and else the register.
-	function addWord(mutates self, f ir.IrFunction, defs DefAtList, r ir.Reg)
-		let d = try defs.get(ir.regIndex(r)) otherwise panic("defs: index out of range")
-		if d != noDefAt and f.instrAt(d as Count).op == ir.Opcode.opConst 'constant'
-			self.addKey(true, number: ir.constValue(f.instrAt(d as Count)))
+	function addWord(mutates self, f ir.IrFunction, defs ir.DefAtList, r ir.Reg)
+		if let value = try constantWord(f, defs: defs, r: r) 'constant'
+			self.addKey(true, number: value)
 			return
 		end 'constant'
 		self.addKey(false, number: regWord(r))
@@ -159,7 +158,7 @@ type BlockPairs
 
 	// pairRun pairs the halves of one key, those from place from to place to of order.
 	function pairRun(mutates self, order table.Places, from Count, to Count)
-		var next = noPartner
+		var next = table.vacant
 		var left = to
 		while left > from 'backwards'
 			left = table.predecessor(left)
@@ -167,7 +166,7 @@ type BlockPairs
 			steps = table.successor(steps)
 			let at = table.itemAt(halfAt, at: h)
 			if table.itemAt(halfSecond, at: h) 'second'
-				next = at
+				next = table.indexWord(at)
 			end 'second' else 'firstHalf'
 				try partner.set(self.placeOf(at), value: next) otherwise panic("BlockPairs: an instruction outside its block")
 			end 'firstHalf'

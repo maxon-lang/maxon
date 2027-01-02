@@ -38,14 +38,7 @@ typealias CoroutineLayouts = table.IntMap with ast.BodyLayout
 
 typealias WordPlans = table.IntMap with ir.WordPlan
 
-// DefAt is the instruction that defines a register, or noDefAt for a block's parameter.
-export typealias DefAt = int(-1 to 2147483647)
-
-export typealias DefAtList = Array with DefAt
-
-export typealias DefAtLists = Array with DefAtList
-
-let noDefAt = -1 as DefAt
+export typealias DefAtLists = Array with ir.DefAtList
 
 // Referent is what the field a form ends with refers to: an edge, a symbol, data or an import.
 type Referent
@@ -86,7 +79,7 @@ export type Selector
 	// anchors is where the IR anchors of the function being selected go in its machine code.
 	var anchors as MirPlaces
 	// defs is the instruction that defines each register of the function being selected.
-	var defs as DefAtList
+	var defs as ir.DefAtList
 	// A String's first word uses the IR register's own virtual register.
 	var second as MOperandList
 	// selectMask is the mask that a select of the function being selected made last.
@@ -197,7 +190,7 @@ export type Selector
 	var sanitized as bool
 
 	static function new(verifies bool, target ast.Target) returns Selector
-		return Selector{selectMask: SelectMask.none, passesOn: MOperand.absent, u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MOperandList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MOperandList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), ownWords: ir.WordPlan.new(), calleeWords: WordPlans.new(), passedWords: ir.WordPlan.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: NamedTables.new(), due: ir.WitnessTableList.create(0), thunks: ThunkSet.new(), dueThunks: DueThunks.create(0), asyncArguments: CoroutineLayouts.new(), datums: NamedDatums.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, pairs: BlockPairs.new(), dead: DeadCode.new(), homes: FrameHomes.new(), takeNotes: TakeNotes.new(), addressWalk: AddressWalk.new(), layout: BlockLayout.new(target.system), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), statements: StatementPlaces.new(), harvestInstrs: 0, sharedWords: WordSharing.new(), dueHere: project.CountList.create(0), spareInstrs: MInstrList.create(0), placement: CodePlacement.outsideRuntime(), zeroing: SlotZeroing.new(), slotPlaces: FrameSlots.new(), sanitized: false, latePlaces: Array.create(0)}
+		return Selector{selectMask: SelectMask.none, passesOn: MOperand.absent, u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: ir.DefAtList.create(0), second: MOperandList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MOperandList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), ownWords: ir.WordPlan.new(), calleeWords: WordPlans.new(), passedWords: ir.WordPlan.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: NamedTables.new(), due: ir.WitnessTableList.create(0), thunks: ThunkSet.new(), dueThunks: DueThunks.create(0), asyncArguments: CoroutineLayouts.new(), datums: NamedDatums.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, pairs: BlockPairs.new(), dead: DeadCode.new(), homes: FrameHomes.new(), takeNotes: TakeNotes.new(), addressWalk: AddressWalk.new(), layout: BlockLayout.new(target.system), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), statements: StatementPlaces.new(), harvestInstrs: 0, sharedWords: WordSharing.new(), dueHere: project.CountList.create(0), spareInstrs: MInstrList.create(0), placement: CodePlacement.outsideRuntime(), zeroing: SlotZeroing.new(), slotPlaces: FrameSlots.new(), sanitized: false, latePlaces: Array.create(0)}
 	end 'new'
 
 	function collectsLocals(f ir.IrFunction) returns bool
@@ -263,9 +256,8 @@ export type Selector
 	end 'fusesInto'
 
 	function fusesBefore(f ir.IrFunction, r ir.Reg, at Count) returns bool
-		let d = try defs.get(ir.regIndex(r)) otherwise panic("defs: index out of range")
-		if d == noDefAt or (try readCount.get(ir.regIndex(r)) otherwise panic("readCount: index out of range")) != 1 then return false
-		let made = d as Count
+		let made = try definitionAt(defs, r: r) otherwise return false
+		if (try readCount.get(ir.regIndex(r)) otherwise panic("readCount: index out of range")) != 1 then return false
 		return made >= f.blockAt(irBlock).first and made < at and ir.allPassedOver(f, first: table.successor(made), endAt: at)
 	end 'fusesBefore'
 
@@ -289,9 +281,9 @@ export type Selector
 	// ownedFrom is the array that the instruction that gives r reads, where one that makes an array its own gives it
 	// (ir.makesOwned), and else r: the two have one length.
 	function ownedFrom(f ir.IrFunction, r ir.Reg) returns ir.Reg
-		let d = try defs.get(ir.regIndex(r)) otherwise panic("defs: index out of range")
-		if d == noDefAt or not ir.makesOwned(f.instrAt(d as Count)) then return r
-		return ir.ownedArray(f.instrAt(d as Count))
+		let d = try definitionAt(defs, r: r) otherwise return r
+		if not ir.makesOwned(f.instrAt(d)) then return r
+		return ir.ownedArray(f.instrAt(d))
 	end 'ownedFrom'
 
 	// pairsHigh is whether the instruction being selected, a product of two words of no sign, is the low half of a pair: a
@@ -319,32 +311,31 @@ export type Selector
 	// The two pairs both add or both subtract: arm64's flag after a subtract is set where no borrow was, so there the flag an
 	// add left is no borrow in, and the one a subtract left no carry in.
 	function carryChained(mutates self, f ir.IrFunction) returns bool
-		let out = self.beforePassed(f, at: irAt)
-		if out == noInstrBefore then return false
+		let out = try self.beforePassed(f, at: irAt) otherwise return false
 		let carryIn = f.argAt(carryArgAt(f.instrAt(irAt), index: carryInArg))
-		let d = try defs.get(ir.regIndex(carryIn)) otherwise panic("defs: index out of range")
-		if d == noDefAt or (d as Count) != out then return false
-		let word = self.beforePassed(f, at: out)
-		if word == noInstrBefore or f.instrAt(word).op != ir.Opcode.opCarry then return false
+		let d = try definitionAt(defs, r: carryIn) otherwise return false
+		if d != out then return false
+		let word = try self.beforePassed(f, at: out) otherwise return false
+		if f.instrAt(word).op != ir.Opcode.opCarry then return false
 		if carryAdds(ir.carryOp(f.instrAt(word))) != carryAdds(ir.carryOp(f.instrAt(irAt))) then return false
 		return try (pairs.partnerOf(f, defs: defs, b: irBlock, at: word) == out) otherwise false
 	end 'carryChained'
 
 	// beforePassed is the instruction of the block being selected before at with only what a pairing passes over between
-	// (ir.passedOver), or noInstrBefore where none is.
-	function beforePassed(f ir.IrFunction, at Count) returns Count
+	// (ir.passedOver).
+	function beforePassed(f ir.IrFunction, at Count) returns Count throws Miss
 		var k = at
 		while k > f.blockAt(irBlock).first 'back'
 			k = k - 1
 			if not ir.passedOver(f.instrAt(k)) then return k
 		end 'back'
-		return noInstrBefore
+		throw Miss.notFound
 	end 'beforePassed'
 
 	// carryInZero is whether the carry or the borrow in of the carry instruction x is the constant 0.
 	function carryInZero(f ir.IrFunction, x ir.Instr) returns bool
 		let carryIn = f.argAt(carryArgAt(x, index: carryInArg))
-		return self.definedBy(f, r: carryIn, op: ir.Opcode.opConst) and ir.constValue(f.instrAt(self.defOf(carryIn))) == 0
+		return try (constantWord(f, defs: defs, r: carryIn) == 0) otherwise false
 	end 'carryInZero'
 
 	// pairedHigh is the register of the high half of the pair whose low half is being selected.
@@ -439,14 +430,13 @@ export type Selector
 
 	// definedBy is whether an instruction of the opcode op defines the register r.
 	function definedBy(f ir.IrFunction, r ir.Reg, op ir.Opcode) returns bool
-		let at = try defs.get(ir.regIndex(r)) otherwise panic("defs: index out of range")
-		if at == noDefAt then return false
-		return f.instrAt(at as Count).op == op
+		let at = try definitionAt(defs, r: r) otherwise return false
+		return f.instrAt(at).op == op
 	end 'definedBy'
 
 	// defOf is the instruction that defines the register r, which one does.
 	function defOf(r ir.Reg) returns Count
-		return try (try defs.get(ir.regIndex(r)) otherwise panic("defs: index out of range")) as Count otherwise panic("backend: a register that no instruction defines is matched")
+		return try definitionAt(defs, r: r) otherwise panic("backend: a register that no instruction defines is matched")
 	end 'defOf'
 
 	// edgeTo is the edge to an IR block that passes it the arguments args[start] on, count of them.
@@ -1346,31 +1336,33 @@ extension MReg
 	end 'keptWhen'
 end 'MReg'
 
-// definitionsOf is the instruction that defines each register of f, noDefAt for a register that none does (a parameter).
-export function definitionsOf(f ir.IrFunction) returns DefAtList
-	var defs = DefAtList.create(0)
-	for _ in 0 upto f.regs.count() 'regs'
-		defs.push(noDefAt)
-	end 'regs'
-	for k in 0 upto f.instrs.count() 'instrs'
-		let ins = f.instrAt(k)
-		let dst = try ir.instrDef(ins) otherwise continue 'instrs'
-		try defs.set(ir.regIndex(dst), value: try k as DefAt otherwise panic("backend: more instructions than a register names")) otherwise panic("defs: index out of range")
-	end 'instrs'
+function definitionAt(defs ir.DefAtList, r ir.Reg) returns Count throws Miss
+	return try table.readIndex(table.itemAt(defs, at: ir.regIndex(r))) otherwise throw Miss.notFound
+end 'definitionAt'
+
+function constantWord(f ir.IrFunction, defs ir.DefAtList, r ir.Reg) returns ir.Word throws Miss
+	let at = try definitionAt(defs, r: r)
+	let x = f.instrAt(at)
+	if x.op != ir.Opcode.opConst then throw Miss.notFound
+	return ir.constValue(x)
+end 'constantWord'
+
+export function definitionsOf(f ir.IrFunction) returns ir.DefAtList
+	var defs = ir.DefAtList.create(0)
+	ir.instructionDefinitions(f, defs: defs)
 	return defs
 end 'definitionsOf'
 
 // runtimeConstantsOf are the constants that define the operands of a call of a runtime entry from the third on, the operands
 // from start in f's pool, count of them, found through defs, the definitions of f's registers (definitionsOf).
-export function runtimeConstantsOf(f ir.IrFunction, defs DefAtList, start Count, count Count) returns RuntimeConstants
+export function runtimeConstantsOf(f ir.IrFunction, defs ir.DefAtList, start Count, count Count) returns RuntimeConstants
 	var constants = RuntimeConstants.new()
 	for i in 0 upto constantOperands 'operands'
 		let at = firstConstantOperand + i
 		if at >= count then break 'operands'
 		let r = f.argAt(try start + at otherwise panic("backend: an argument past the pool"))
-		let defined = try defs.get(ir.regIndex(r)) otherwise panic("defs: index out of range")
-		if defined != noDefAt and f.instrAt(defined as Count).op == ir.Opcode.opConst 'constant'
-			constants.operands.push(RuntimeOperand.constant(f.instrAt(defined as Count).imm))
+		if let value = try constantWord(f, defs: defs, r: r) 'constant'
+			constants.operands.push(RuntimeOperand.constant(value))
 		end 'constant' else 'other'
 			constants.operands.push(RuntimeOperand.variable)
 		end 'other'
@@ -1687,9 +1679,6 @@ end 'carryGivesWord'
 
 // harvestKeptInstrs is about the most instructions of a function whose harvest's room is kept for any function after it.
 let harvestKeptInstrs = 4096 as Count
-
-// noInstrBefore is an instruction that no instruction of the block comes before with only constants between.
-let noInstrBefore = 4294967295 as Count
 
 function argAt(f ir.IrFunction, start Count, index Count) returns MReg
 	return vregOf(f.argAt(try start + index otherwise panic("backend: an argument past the pool")))
@@ -2086,14 +2075,14 @@ end 'OwnedArray'
 // between (ir.passedOver). The test it makes is then the slow arm's alone: rt.array.empty has no
 // room, so the arm that has room never runs with it, and nothing between reads what the own gives. defs is where fn defines
 // each register.
-function ownedBefore(fn ir.IrFunction, defs DefAtList, first Count, at Count) returns Count throws Miss
+function ownedBefore(fn ir.IrFunction, defs ir.DefAtList, first Count, at Count) returns Count throws Miss
 	let x = fn.instrAt(at)
 	if x.op != ir.Opcode.opCallRuntime then throw Miss.notFound
 	let start = ir.callRuntimeArgsStart(x)
 	if ir.callRuntimeArgsCount(x) == 0 or ir.callFailure(fn, x: x) != ir.noFailure then throw Miss.notFound
-	let d = try defs.get(ir.regIndex(fn.argAt(start))) otherwise panic("defs: index out of range")
-	if d == noDefAt or (d as Count) < first or (d as Count) >= at or not ir.makesOwned(fn.instrAt(d as Count)) then throw Miss.notFound
-	if not ir.allPassedOver(fn, first: table.successor(d as Count), endAt: at) then throw Miss.notFound
+	let d = try definitionAt(defs, r: fn.argAt(start))
+	if d < first or d >= at or not ir.makesOwned(fn.instrAt(d)) then throw Miss.notFound
+	if not ir.allPassedOver(fn, first: table.successor(d), endAt: at) then throw Miss.notFound
 	let constants = runtimeConstantsOf(fn, defs: defs, start: start, count: ir.callRuntimeArgsCount(x))
 	let grows = match consumes runtimeShape(fn, ins: x, constants: constants) 'shape'
 		inPlace(entry, _, _) gives growsInPlace(entry)
@@ -2109,11 +2098,11 @@ function ownedBefore(fn ir.IrFunction, defs DefAtList, first Count, at Count) re
 		entry gives false
 	end 'shape'
 	if not grows then throw Miss.notFound
-	return d as Count
+	return d
 end 'ownedBefore'
 
 // isOwnedLater is whether the instruction own of fn is made in the slow arm of the call after it, before endAt (ownedBefore).
-function isOwnedLater(fn ir.IrFunction, defs DefAtList, own Count, endAt Count) returns bool
+function isOwnedLater(fn ir.IrFunction, defs ir.DefAtList, own Count, endAt Count) returns bool
 	var at = table.successor(own)
 	while at < endAt and ir.passedOver(fn.instrAt(at)) 'between'
 		at = table.successor(at)
@@ -2124,7 +2113,7 @@ end 'isOwnedLater'
 
 // noteLatePlaces sets late, by instruction of fn, to whether it computes the address of a place whose own is made in the
 // slow arm of the call after it (isOwnedLater), so that the arm that has room computes none of it.
-function noteLatePlaces(fn ir.IrFunction, defs DefAtList, readCount project.CountList, mutates late Array with bool)
+function noteLatePlaces(fn ir.IrFunction, defs ir.DefAtList, readCount project.CountList, mutates late Array with bool)
 	ir.resetFlags(late, n: fn.instrs.count())
 	for b in 0 upto fn.blocks.count() 'blocks'
 		let first = fn.blockAt(b).first

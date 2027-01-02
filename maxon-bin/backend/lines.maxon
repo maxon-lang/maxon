@@ -267,11 +267,6 @@ function describeGlobals(mutates lines CodeLines, links LinkUnitList, symbols Sy
 	end 'readables'
 end 'describeGlobals'
 
-typealias SiteIndexes = Array with ir.Index
-
-// noSite is a unit's site that no live row names, which the description leaves out.
-let noSite = -1 as ir.Index
-
 // describeUnit adds to unit the live functions of unit u, the rows of their code and the sites those rows are in.
 function describeUnit(mutates unit UnitLines, l LinkUnit, u CodeUnit)
 	var symbol = 0 as Count
@@ -305,13 +300,14 @@ function describeUnit(mutates unit UnitLines, l LinkUnit, u CodeUnit)
 	for (i, span) in u.debugChained.enumerated() 'chained'
 		if table.itemAt(chained, at: i as Count) then markSitesUp(used, marked: usedSites, origins: u.lineOrigins, calls: u.siteCalls, field: ir.spanSite(u.lineOrigins, s: span))
 	end 'chained'
-	var siteAt = SiteIndexes.filled(u.siteCallees.count(), value: noSite)
+	var siteAt = IndexList.filled(u.siteCallees.count(), value: table.vacant)
 	// A site's call is in a site before it, so that site's place in the description is known when the call's origin is named.
-	var originAt = SiteIndexes.filled(u.lineOrigins.count(), value: noSite)
+	var originAt = IndexList.filled(u.lineOrigins.count(), value: table.vacant)
 	for t in 0 upto siteAt.count() 'sites'
 		let isUsed = try used.get(t) otherwise panic("used: index out of range")
 		if isUsed 'kept'
-			siteAt.set(t, value: try (unit.lines.siteCallees.count()) as ir.Index otherwise panic("link: more inline sites than an index names"))
+			let mapped = try unit.lines.siteCallees.count() as ir.Index otherwise panic("link: more inline sites than an index names")
+			siteAt.set(t, value: table.indexWord(mapped as Count))
 			unit.lines.siteCallees.push(table.itemAt(u.siteCallees, at: t).clone())
 			let call = globalSpan(unit.lines, originAt: originAt, siteAt: siteAt, u: u, span: u.siteCallAt(t))
 			unit.lines.siteCalls.push(call)
@@ -442,7 +438,7 @@ end 'keptWindow'
 
 // keepUnsettled adds to unit's list the names of u's that a window of one of unit's places holds and whose body the
 // description keeps, and makes those windows, which are of u's list, windows of unit's.
-function keepUnsettled(mutates unit UnitLines, u CodeUnit, siteAt SiteIndexes)
+function keepUnsettled(mutates unit UnitLines, u CodeUnit, siteAt IndexList)
 	var named = WindowCover.of(u.debugUnsettled.count())
 	for place in unit.lines.places 'windows'
 		named.add(place.unsettledFirst, count: place.unsettledCount)
@@ -563,24 +559,24 @@ end 'markSitesUp'
 
 // globalSpan is a span of u as the description names it: by the description's origin that originAt gives for its origin
 // among u's, which is added the first time one names it, with the site the description made of the unit's (siteAt).
-function globalSpan(mutates lines CodeLines, mutates originAt SiteIndexes, siteAt SiteIndexes, u CodeUnit, span ir.Word) returns ir.Word
+function globalSpan(mutates lines CodeLines, mutates originAt IndexList, siteAt IndexList, u CodeUnit, span ir.Word) returns ir.Word
 	if span == ir.noSpan then return span
 	let o = ir.spanOrigin(span)
-	if (try originAt.get(o) otherwise panic("originAt: index out of range")) == noSite 'first'
+	if not table.hasIndex(table.itemAt(originAt, at: o)) 'first'
 		let site = try describedSite(siteAt, site: ir.spanSite(u.lineOrigins, s: span)) otherwise panic("link: a row in a site the description left out")
-		try originAt.set(o, value: try (lines.origins.count()) as ir.Index otherwise panic("link: more origins of spans than an index names")) otherwise panic("originAt: index out of range")
+		let mapped = try lines.origins.count() as ir.Index otherwise panic("link: more origins of spans than an index names")
+		table.setItemAt(originAt, at: o, value: table.indexWord(mapped as Count))
 		lines.origins.push(ir.SpanOrigin.make(ir.spanModule(u.lineOrigins, s: span), anchor: ir.spanAnchor(u.lineOrigins, s: span), site: site))
 	end 'first'
-	let global = try (try originAt.get(o) otherwise panic("originAt: index out of range")) as Count otherwise panic("link: a span of an origin the description left out")
+	let global = try table.readIndex(table.itemAt(originAt, at: o)) otherwise panic("link: a span of an origin the description left out")
 	return ir.atOriginOf(span, origin: global)
 end 'globalSpan'
 
 // Site numbers reserve ownBody and count the unit's sites from one.
-function describedSite(siteAt SiteIndexes, site Count) returns Count throws Miss
+function describedSite(siteAt IndexList, site Count) returns Count throws Miss
 	if site == ir.ownBody then return ir.ownBody
 	let kept = try siteAt.get(site - 1) otherwise panic("siteAt: index out of range")
-	if kept == noSite then throw Miss.notFound
-	return table.successor(kept as Count)
+	return table.successor(try table.readIndex(kept) otherwise throw Miss.notFound)
 end 'describedSite'
 
 // SectionPlace is the section of a unit's code in which the last offset lies that was asked for, from begin up to finish, and what the image

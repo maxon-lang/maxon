@@ -51,15 +51,6 @@ export type UnsettledNames
 	end 'renumber'
 end 'UnsettledNames'
 
-// noEvent is no event, and in covered an event that no run takes.
-let noEvent = 4294967295 as Count
-
-// coveredBy is covered of an event that the event one before after says as much as, where after is 0 for none.
-function coveredBy(after Count) returns Count
-	if after == 0 then return 0
-	return try noEvent - table.predecessor(after) otherwise panic("backend: an event past the last")
-end 'coveredBy'
-
 // heldKey is the key of the held elements, which a place names as one and not by name.
 let heldKey = 0 as Count
 
@@ -67,13 +58,13 @@ let heldKey = 0 as Count
 // events. Of a function with more, many places name most of them, and those of one run of events and the next mostly alike.
 let maxNamedAsMet = 16 as Count
 
-// RunLows finds in a list the items from a place on that are at most a bound, through a tree of the least of each half.
-type RunLows
-	var least as project.CountList
+// Each subtree records the latest run end for which any event in it still contributes.
+type RunHighs
+	var greatest as project.CountList
 	var leaves as Count
 
-	static function new() returns RunLows
-		return RunLows{least: project.CountList.create(0), leaves: 1}
+	static function new() returns RunHighs
+		return RunHighs{greatest: project.CountList.create(0), leaves: 1}
 	end 'new'
 
 	function build(mutates self, items project.CountList)
@@ -81,37 +72,39 @@ type RunLows
 		while leaves < items.count() 'grow'
 			leaves = addCounts(leaves, b: leaves)
 		end 'grow'
-		table.resetCounts(least, n: addCounts(leaves, b: leaves))
+		table.resetCounts(greatest, n: addCounts(leaves, b: leaves))
 		for i in 0 upto leaves 'leaves'
-			table.setItemAt(least, at: addCounts(leaves, b: i), value: table.itemAt(items, at: i) if i < items.count() else noEvent)
+			table.setItemAt(greatest, at: addCounts(leaves, b: i), value: table.itemAt(items, at: i) if i < items.count() else 0)
 		end 'leaves'
 		var node = leaves
 		while node > 1 'nodes'
 			node = table.predecessor(node)
-			let left = table.itemAt(least, at: addCounts(node, b: node))
-			let right = table.itemAt(least, at: table.successor(addCounts(node, b: node)))
-			table.setItemAt(least, at: node, value: min(left, right))
+			let left = table.itemAt(greatest, at: addCounts(node, b: node))
+			let right = table.itemAt(greatest, at: table.successor(addCounts(node, b: node)))
+			table.setItemAt(greatest, at: node, value: left if left > right else right)
 		end 'nodes'
 	end 'build'
 
-	// next is the first item from from on, before to, that is at most bound, or to.
-	function next(from Count, to Count, bound Count) returns Count
-		if from >= to then return to
+	// A later event exactly at the exclusive end is outside this run.
+	function next(from Count, to Count) returns Count throws Miss
+		if from >= to then throw Miss.notFound
 		var node = addCounts(leaves, b: from)
-		while table.itemAt(least, at: node) > bound 'right'
+		while table.itemAt(greatest, at: node) < to 'right'
 			while node > 1 and node mod 2 == 1 'up'
 				node = node / 2
 			end 'up'
-			if node == 1 then return to
+			if node == 1 then throw Miss.notFound
 			node = table.successor(node)
 		end 'right'
 		while node < leaves 'down'
 			node = addCounts(node, b: node)
-			if table.itemAt(least, at: node) > bound then node = table.successor(node)
+			if table.itemAt(greatest, at: node) < to then node = table.successor(node)
 		end 'down'
-		return min(node - leaves, to)
+		let found = node - leaves
+		if found >= to then throw Miss.notFound
+		return found
 	end 'next'
-end 'RunLows'
+end 'RunHighs'
 
 // refill makes list the counts, in the room it has.
 function refill(mutates list project.CountList, counts project.CountList)
@@ -151,24 +144,23 @@ end 'NameGivings'
 // in that list, and the next giving of the run.
 type NamedRuns
 	// By run: the events from eventFrom up to eventTo, the names from firstName up to pastName, the event that gave it its held
-	// elements, or noEvent, and the first and the last of its givings, where it has names.
+	// elements if any, and the first and the last of its givings, where it has names.
 	var eventFrom as project.CountList
 	var eventTo as project.CountList
 	var firstName as project.CountList
 	var pastName as project.CountList
-	var elementsBy as project.CountList
+	var elementsBy as IndexList
 	var giving as project.CountList
 	var lastGiving as project.CountList
 	var givenBy as project.CountList
 	var givenStop as project.CountList
 	var givenNext as project.CountList
-	// By event, one past the last run that was named up to it, and one past the last from it, or 0. A run that is shortened or
-	// goes on is another from then on, so what one of them finds is looked at.
-	var ending as project.CountList
-	var starting as project.CountList
+	// A shortened or extended run can still be indexed by its old bounds.
+	var ending as IndexList
+	var starting as IndexList
 
 	static function new() returns NamedRuns
-		return NamedRuns{eventFrom: project.CountList.create(0), eventTo: project.CountList.create(0), firstName: project.CountList.create(0), pastName: project.CountList.create(0), elementsBy: project.CountList.create(0), giving: project.CountList.create(0), lastGiving: project.CountList.create(0), givenBy: project.CountList.create(0), givenStop: project.CountList.create(0), givenNext: project.CountList.create(0), ending: project.CountList.create(0), starting: project.CountList.create(0)}
+		return NamedRuns{eventFrom: project.CountList.create(0), eventTo: project.CountList.create(0), firstName: project.CountList.create(0), pastName: project.CountList.create(0), elementsBy: IndexList.create(0), giving: project.CountList.create(0), lastGiving: project.CountList.create(0), givenBy: project.CountList.create(0), givenStop: project.CountList.create(0), givenNext: project.CountList.create(0), ending: IndexList.create(0), starting: IndexList.create(0)}
 	end 'new'
 
 	// reset leaves no run, for a function of events events.
@@ -183,12 +175,12 @@ type NamedRuns
 		givenBy.clear()
 		givenStop.clear()
 		givenNext.clear()
-		table.resetCounts(ending, n: table.successor(events))
-		table.resetCounts(starting, n: table.successor(events))
+		table.resetIndices(ending, n: table.successor(events))
+		table.resetIndices(starting, n: table.successor(events))
 	end 'reset'
 
 	// add is a new run, of no event until span says which, whose names are to be given from first on.
-	function add(mutates self, first Count, heldAt Count) returns Count
+	function add(mutates self, first Count, heldAt table.IndexWord) returns Count
 		let run = eventFrom.count()
 		eventFrom.push(0)
 		eventTo.push(0)
@@ -222,8 +214,8 @@ type NamedRuns
 	function span(mutates self, run Count, from Count, to Count)
 		table.setItemAt(eventFrom, at: run, value: from)
 		table.setItemAt(eventTo, at: run, value: to)
-		table.setItemAt(starting, at: from, value: table.successor(run))
-		table.setItemAt(ending, at: to, value: table.successor(run))
+		table.setItemAt(starting, at: from, value: table.indexWord(run))
+		table.setItemAt(ending, at: to, value: table.indexWord(run))
 	end 'span'
 
 	function nameCount(run Count) returns Count
@@ -232,14 +224,14 @@ type NamedRuns
 
 	// endedAt is the run that was named last up to to, where it starts at from or ahead of it.
 	function endedAt(to Count, from Count) returns Count throws Miss
-		let run = try table.itemAt(ending, at: to) - 1 otherwise throw Miss.notFound
+		let run = try table.readIndex(table.itemAt(ending, at: to)) otherwise throw Miss.notFound
 		if table.itemAt(eventTo, at: run) != to or table.itemAt(eventFrom, at: run) > from then throw Miss.notFound
 		return run
 	end 'endedAt'
 
 	// startedAt is the run that was named last from from, where it has names and ends at to or ahead of it.
 	function startedAt(from Count, to Count) returns Count throws Miss
-		let run = try table.itemAt(starting, at: from) - 1 otherwise throw Miss.notFound
+		let run = try table.readIndex(table.itemAt(starting, at: from)) otherwise throw Miss.notFound
 		if table.itemAt(eventFrom, at: run) != from or table.itemAt(eventTo, at: run) > to or self.nameCount(run) == 0 then throw Miss.notFound
 		return run
 	end 'startedAt'
@@ -253,7 +245,9 @@ type NamedRuns
 			table.setItemAt(giving, at: run, value: table.itemAt(givenNext, at: given))
 			read = table.successor(read)
 		end 'gone'
-		if table.itemAt(elementsBy, at: run) < from then table.setItemAt(elementsBy, at: run, value: noEvent)
+		if let event = try table.readIndex(table.itemAt(elementsBy, at: run)) 'held'
+			if event < from then table.setItemAt(elementsBy, at: run, value: table.vacant)
+		end 'held'
 		self.span(run, from: from, to: table.itemAt(eventTo, at: run))
 		return read
 	end 'dropBefore'
@@ -264,10 +258,10 @@ end 'NamedRuns'
 // earlier one of its body that ends from no deeper.
 type UnsettledEvents
 	var built as bool
-	// covered is, by event, noEvent less the first later event that says as much, or 0 where none does: a run up to hi
-	// takes the events that are at most noEvent less hi. A joined entry says nothing, and no run takes it.
+	// An event contributes through the first later event that says as much. A joined entry
+	// contributes to no nonempty run, so its latest end is zero.
 	var covered as project.CountList
-	var lows as RunLows
+	var highs as RunHighs
 	// A key stands for a local's name and body: names numbers the names, keys the pairs of one and a body, and keyLocal is
 	// the entry of the debug list of the first local of each key. keyDepth is, by key, one past the depth of the deepest of
 	// its locals that an end of scopes can end, or 0. keyOf is, by event that is no end of scopes, its key.
@@ -289,12 +283,12 @@ type UnsettledEvents
 	var bodyFrom as project.CountList
 	var ended as project.CountList
 	// What the place being named has so far: the keys of its names and the naming that gave each, the latest first until
-	// the run is read, then the names by what gave them, and the event that gave its held elements, noEvent where none did.
+	// the run is read, then the names by what gave them, and the event that gave its held elements if any.
 	// taken is the events of one run.
 	var found as project.CountList
 	var foundBy as project.CountList
 	var givings as NameGivings
-	var heldAt as Count
+	var heldAt as table.IndexWord
 	var taken as project.CountList
 	// How many events and names the place being named has read.
 	var read as Count
@@ -324,7 +318,7 @@ type UnsettledEvents
 	var notedAt as Count
 
 	static function new() returns UnsettledEvents
-		return UnsettledEvents{built: false, covered: project.CountList.create(0), lows: RunLows.new(), names: table.StringMap.new(), keys: table.IntMap.new(), keyLocal: project.CountList.create(0), keyDepth: project.CountList.create(0), keyOf: project.CountList.create(0), scopedAt: project.CountList.create(0), scopedLocal: project.CountList.create(0), scopedLocalKey: project.CountList.create(0), place: 0, keyPlace: project.CountList.create(0), bodies: table.IntMap.new(), bodyPlace: project.CountList.create(0), bodyFrom: project.CountList.create(0), ended: project.CountList.create(0), found: project.CountList.create(0), foundBy: project.CountList.create(0), givings: NameGivings.new(), heldAt: noEvent, taken: project.CountList.create(0), read: 0, deferred: false, namingFirst: project.CountList.create(0), namingStop: project.CountList.create(0), namingAt: project.CountList.create(0), listed: project.CountList.create(0), listedFrom: 0, listedAt: project.CountList.create(0), listedPrior: project.CountList.create(0), runs: NamedRuns.new(), lastAt: 0, lastCount: 0, notedFirst: project.CountList.create(0), notedStop: project.CountList.create(0), notedGivings: NameGivings.new(), notedAt: 0}
+		return UnsettledEvents{built: false, covered: project.CountList.create(0), highs: RunHighs.new(), names: table.StringMap.new(), keys: table.IntMap.new(), keyLocal: project.CountList.create(0), keyDepth: project.CountList.create(0), keyOf: project.CountList.create(0), scopedAt: project.CountList.create(0), scopedLocal: project.CountList.create(0), scopedLocalKey: project.CountList.create(0), place: 0, keyPlace: project.CountList.create(0), bodies: table.IntMap.new(), bodyPlace: project.CountList.create(0), bodyFrom: project.CountList.create(0), ended: project.CountList.create(0), found: project.CountList.create(0), foundBy: project.CountList.create(0), givings: NameGivings.new(), heldAt: table.vacant, taken: project.CountList.create(0), read: 0, deferred: false, namingFirst: project.CountList.create(0), namingStop: project.CountList.create(0), namingAt: project.CountList.create(0), listed: project.CountList.create(0), listedFrom: 0, listedAt: project.CountList.create(0), listedPrior: project.CountList.create(0), runs: NamedRuns.new(), lastAt: 0, lastCount: 0, notedFirst: project.CountList.create(0), notedStop: project.CountList.create(0), notedGivings: NameGivings.new(), notedAt: 0}
 	end 'new'
 
 	function forget(mutates self)
@@ -350,7 +344,7 @@ type UnsettledEvents
 		table.resetCounts(keyPlace, n: keyLocal.count())
 		place = 0
 		deferred = scopedAt.count() > maxNamedAsMet
-		lows.build(covered)
+		highs.build(covered)
 		listed.clear()
 		listedPrior.clear()
 		table.resetCounts(listedAt, n: keyLocal.count())
@@ -406,37 +400,36 @@ type UnsettledEvents
 		let total = flow.eventsOf.rowEnd(table.predecessor(rows)) if rows > 0 else 0
 		table.resetCounts(covered, n: total)
 		table.resetCounts(keyOf, n: total)
-		// next is, by key, one more than the next event of it; nextEnd, by body, one more than the end of scopes that the
-		// one before is held against, and over, by event, the one of the same body after it that ends from no deeper.
+		// A shallower end of scopes also covers deeper ends in the same body.
 		var next = table.IntMap.new() as table.IntMap with Count
-		var nextEnd = table.IntMap.new() as table.IntMap with Count
-		var over = project.CountList.create(0)
-		table.resetCounts(over, n: total)
+		var nextEnd = table.IntMap.new() as table.IntMap with table.IndexWord
+		var over = IndexList.filled(total, value: table.vacant)
 		var x = total
 		while x > 0 'events'
 			x = table.predecessor(x)
 			let e = flow.eventsOf.entryAt(x)
 			if f.debugAt(e).endsScopes() 'scopes'
 				let body = f.debugAt(e).body
-				var after = nextEnd.getOr(body, fallback: 0)
-				while after != 0 and f.debugAt(flow.eventsOf.entryAt(table.predecessor(after))).depth > f.debugAt(e).depth 'deeper'
-					after = table.itemAt(over, at: table.predecessor(after))
+				var after = nextEnd.getOr(body, fallback: table.vacant)
+				while true 'deeper'
+					let at = try table.readIndex(after) otherwise break 'deeper'
+					if f.debugAt(flow.eventsOf.entryAt(at)).depth <= f.debugAt(e).depth then break 'deeper'
+					after = table.itemAt(over, at: at)
 				end 'deeper'
 				table.setItemAt(over, at: x, value: after)
-				nextEnd.insert(body, value: table.successor(x))
-				table.setItemAt(covered, at: x, value: coveredBy(after))
+				nextEnd.insert(body, value: table.indexWord(x))
+				table.setItemAt(covered, at: x, value: try table.readIndex(after) otherwise total)
 				table.setItemAt(keyOf, at: x, value: heldKey)
 				continue 'events'
 			end 'scopes'
 			if f.debugAt(e).joined 'joined'
-				table.setItemAt(covered, at: x, value: noEvent)
 				table.setItemAt(keyOf, at: x, value: heldKey)
 				continue 'events'
 			end 'joined'
 			let binding = f.debugAt(e).binding
 			let key = heldKey if f.debugAt(binding).kind == ir.DebugKind.debugHeld else self.keyFor(f, local: binding)
-			table.setItemAt(covered, at: x, value: coveredBy(next.getOr(key, fallback: 0)))
-			next.insert(key, value: table.successor(x))
+			table.setItemAt(covered, at: x, value: next.getOr(key, fallback: total))
+			next.insert(key, value: x)
 			table.setItemAt(keyOf, at: x, value: key)
 		end 'events'
 	end 'coverEvents'
@@ -449,7 +442,7 @@ type UnsettledEvents
 		lastAt = table.itemAt(runs.firstName, at: run)
 		lastCount = runs.nameCount(run)
 		into.leaves(addCounts(listedFrom, b: lastAt), count: lastCount)
-		into.elements = table.itemAt(runs.elementsBy, at: run) != noEvent
+		into.elements = table.hasIndex(table.itemAt(runs.elementsBy, at: run))
 		return read
 	end 'leave'
 
@@ -479,7 +472,7 @@ type UnsettledEvents
 			self.listFrom(past, u: u, f: f)
 			runs.giveEach(run, from: past, givings: givings, events: namingAt)
 		end 'more'
-		if heldAt != noEvent then table.setItemAt(runs.elementsBy, at: run, value: heldAt)
+		if table.hasIndex(heldAt) then table.setItemAt(runs.elementsBy, at: run, value: heldAt)
 		runs.span(run, from: from, to: to)
 		return run
 	end 'goOn'
@@ -516,7 +509,7 @@ type UnsettledEvents
 		namingFirst.clear()
 		namingStop.clear()
 		namingAt.clear()
-		heldAt = noEvent
+		heldAt = table.vacant
 	end 'startNaming'
 
 	// endNaming makes found what the events read name, the latest last.
@@ -573,12 +566,12 @@ type UnsettledEvents
 	// it has not had from a later one. The definitions and ends of a binding that it reads for that and that say nothing new are
 	// counted here, and the others with the names.
 	function nameRun(mutates self, f ir.IrFunction, flow ReachFlow, from Count, to Count)
-		let bound = try noEvent - to otherwise panic("backend: a run of events that ends past the last")
 		taken.clear()
-		var x = lows.next(from, to: to, bound: bound)
-		while x < to 'events'
+		var start = from
+		while start < to 'events'
+			let x = try highs.next(start, to: to) otherwise break 'events'
 			taken.push(x)
-			x = lows.next(table.successor(x), to: to, bound: bound)
+			start = table.successor(x)
 		end 'events'
 		var n = taken.count()
 		while n > 0 'latest'
@@ -593,7 +586,7 @@ type UnsettledEvents
 					read = table.successor(read)
 					continue 'latest'
 				end 'had'
-				if key == heldKey then heldAt = at
+				if key == heldKey then heldAt = table.indexWord(at)
 				let by = self.note(key, stop: 0, at: at)
 				if deferred 'atEnd'
 					table.setItemAt(keyPlace, at: key, value: place)

@@ -393,12 +393,12 @@ type WordSharing
 	var dueReg as MOperandList
 	var dueValue as Array with FullRangeInt
 	// The constants that write such a word, by instruction and word, and whether each is placed yet. nextSame is the next
-	// site of the same word, and noWordSite past the last; dueFirst is the first site of each word due.
+	// site of the same word. dueFirst is the first site of each word due.
 	var siteAt as project.CountList
 	var siteValue as Array with FullRangeInt
 	var placed as Array with bool
-	var siteGroup as project.CountList
-	var nextSame as project.CountList
+	var siteGroup as IndexList
+	var nextSame as IndexList
 	var dueFirst as project.CountList
 	// dueByAt holds in row k the words due before the instruction, or the block's end, numbered k.
 	var dueByAt as table.Csr
@@ -407,7 +407,7 @@ type WordSharing
 	var loops as ir.GraphLoops
 
 	static function new() returns WordSharing
-		return WordSharing{flow: ir.Flow.new(), shared: MOperandList.create(0), dueBlock: project.CountList.create(0), dueAt: project.CountList.create(0), dueReg: MOperandList.create(0), dueValue: Array.create(0), siteAt: project.CountList.create(0), siteValue: Array.create(0), placed: Array.create(0), siteGroup: project.CountList.create(0), nextSame: project.CountList.create(0), dueFirst: project.CountList.create(0), dueByAt: table.Csr.new(), steps: 0, loops: ir.GraphLoops.new()}
+		return WordSharing{flow: ir.Flow.new(), shared: MOperandList.create(0), dueBlock: project.CountList.create(0), dueAt: project.CountList.create(0), dueReg: MOperandList.create(0), dueValue: Array.create(0), siteAt: project.CountList.create(0), siteValue: Array.create(0), placed: Array.create(0), siteGroup: IndexList.create(0), nextSame: IndexList.create(0), dueFirst: project.CountList.create(0), dueByAt: table.Csr.new(), steps: 0, loops: ir.GraphLoops.new()}
 	end 'new'
 
 	// sharedOf is the register that holds the word of the constant register r when shared.
@@ -441,12 +441,13 @@ type WordSharing
 		end 'due'
 	end 'duesBefore'
 
-	// outermostHeader is the header of the outermost loop that holds the segment s, or noLoop.
-	function outermostHeader(s Count) returns Count
+	function outermostHeader(s Count) returns Count throws Miss
 		var l = loops.loopOfAt(s)
-		if l == ir.noLoop then return noLoop
-		while loops.parentAt(countOfIndex(l)) != ir.noLoop 'out'
-			l = loops.parentAt(countOfIndex(l))
+		if l == ir.noLoop then throw Miss.notFound
+		while true 'out'
+			let parent = loops.parentAt(countOfIndex(l))
+			if parent == ir.noLoop then break 'out'
+			l = parent
 		end 'out'
 		return loops.headerAt(countOfIndex(l))
 	end 'outermostHeader'
@@ -461,6 +462,11 @@ type WordSharing
 		return table.itemAt(siteValue, at: i)
 	end 'siteValueOf'
 
+	function siteRegister(f ir.IrFunction, j Count) returns Count
+		let k = table.itemAt(siteAt, at: j)
+		return ir.regIndex(f.instrAt(k).requiredResult())
+	end 'siteRegister'
+
 	// linkSites finds the next site of each site's word (nextSame): the sites ordered by their words, those of one word in
 	// the order they were added.
 	function linkSites(mutates self)
@@ -470,21 +476,16 @@ type WordSharing
 			order.push(i)
 		end 'sites'
 		order.sortBy(function(a Count, b Count) gives table.countOrderAfter(wordOrder(self.siteValueOf(a) as ir.Word, b: self.siteValueOf(b) as ir.Word), a: a, b: b))
-		table.resetCounts(nextSame, n: count)
-		for k in 0 upto count 'links'
-			let i = try order.get(k) otherwise panic("order: index out of range")
-			var next = noWordSite
-			let after = table.successor(k)
-			if after < count 'later'
-				let other = try order.get(after) otherwise panic("order: index out of range")
-				if self.siteValueOf(other) == self.siteValueOf(i) then next = other
-			end 'later'
-			try nextSame.set(i, value: next) otherwise panic("nextSame: index out of range")
+		table.resetIndices(nextSame, n: count)
+		for k in 1 upto count 'links'
+			let i = table.itemAt(order, at: table.predecessor(k))
+			let other = table.itemAt(order, at: k)
+			if self.siteValueOf(i) == self.siteValueOf(other) then table.setItemAt(nextSame, at: i, value: table.indexWord(other))
 		end 'links'
 	end 'linkSites'
 
 	// place finds where each word of the sites is made once, for the words that are, and leaves their registers to
-	// give: siteGroup is the word due of each site, or noLoop for one written in place.
+	// give. A site written in place has no group.
 	function place(mutates self, f ir.IrFunction)
 		for _ in 0 upto f.regs.count() 'regs'
 			shared.push(MOperand.absent)
@@ -492,40 +493,46 @@ type WordSharing
 		flow.build(f)
 		loops.find(flow.graph)
 		ir.resetFlags(placed, n: siteAt.count())
-		table.resetCounts(siteGroup, n: siteAt.count())
+		table.resetIndices(siteGroup, n: siteAt.count())
 		self.linkSites()
 		for i in 0 upto siteAt.count() 'words'
 			if (try placed.get(i) otherwise panic("placed: index out of range")) then continue 'words'
-			var at = noLoop
+			var common = table.vacant
+			let group = table.indexWord(dueAt.count())
 			var sites = 0 as Count
 			var j = i
-			while j != noWordSite 'same'
+			while true 'same'
 				steps = table.successor(steps)
 				try placed.set(j, value: true) otherwise panic("placed: index out of range")
-				try siteGroup.set(j, value: noLoop) otherwise panic("siteGroup: index out of range")
-				let s = flow.defs.segAt(ir.regIndex(f.instrAt(try siteAt.get(j) otherwise panic("siteAt: index out of range")).requiredResult()))
+				let s = flow.defs.segAt(self.siteRegister(f, j: j))
 				if flow.graph.reachedAt(s) 'live'
-					at = s if at == noLoop else flow.graph.commonDominatorOf(at, other: s)
+					if let prior = try table.readIndex(common) 'more'
+						common = table.indexWord(flow.graph.commonDominatorOf(prior, other: s))
+					end 'more' else 'first'
+						common = table.indexWord(s)
+					end 'first'
 					sites = table.successor(sites)
-					try siteGroup.set(j, value: dueAt.count()) otherwise panic("siteGroup: index out of range")
+					table.setItemAt(siteGroup, at: j, value: group)
 				end 'live'
-				j = try nextSame.get(j) otherwise panic("nextSame: index out of range")
+				j = try table.readIndex(table.itemAt(nextSame, at: j)) otherwise break 'same'
 			end 'same'
 			// A loop's header is dominated by the segment before the loop, its immediate dominator, unless the header is the
 			// entry, which nothing comes before.
+			var at = try table.readIndex(common) otherwise continue 'words'
 			var hoisted = false
-			while at != noLoop 'out'
-				let head = self.outermostHeader(at)
-				if head == noLoop or flow.graph.idomAt(head) == head then break 'out'
-				at = flow.graph.idomAt(head)
+			while true 'out'
+				let head = try self.outermostHeader(at) otherwise break 'out'
+				let before = flow.graph.idomAt(head)
+				if before == head then break 'out'
+				at = before
 				hoisted = true
 			end 'out'
-			if at == noLoop or (sites < 2 and not hoisted) 'inPlace'
+			if sites < 2 and not hoisted 'inPlace'
 				var k = i
-				while k != noWordSite 'unname'
+				while true 'unname'
 					steps = table.successor(steps)
-					try siteGroup.set(k, value: noLoop) otherwise panic("siteGroup: index out of range")
-					k = try nextSame.get(k) otherwise panic("nextSame: index out of range")
+					table.setItemAt(siteGroup, at: k, value: table.vacant)
+					k = try table.readIndex(table.itemAt(nextSame, at: k)) otherwise break 'unname'
 				end 'unname'
 				continue 'words'
 			end 'inPlace'
@@ -545,21 +552,18 @@ type WordSharing
 	// give makes held the register of the word due g, which each of its sites copies.
 	function give(mutates self, f ir.IrFunction, g Count, held MReg)
 		try dueReg.set(g, value: held.operand()) otherwise panic("dueReg: index out of range")
+		let group = table.indexWord(g)
 		var j = try dueFirst.get(g) otherwise panic("dueFirst: index out of range")
-		while j != noWordSite 'sites'
+		while true 'sites'
 			steps = table.successor(steps)
-			if (try siteGroup.get(j) otherwise panic("siteGroup: index out of range")) == g then try shared.set(ir.regIndex(f.instrAt(try siteAt.get(j) otherwise panic("siteAt: index out of range")).requiredResult()), value: held.operand()) otherwise panic("shared: index out of range")
-			j = try nextSame.get(j) otherwise panic("nextSame: index out of range")
+			if table.itemAt(siteGroup, at: j) == group 'assigned'
+				let r = self.siteRegister(f, j: j)
+				table.setItemAt(shared, at: r, value: held.operand())
+			end 'assigned'
+			j = try table.readIndex(table.itemAt(nextSame, at: j)) otherwise break 'sites'
 		end 'sites'
 	end 'give'
 end 'WordSharing'
-
-// noLoop is the header of a segment that no loop holds, no segment, and the word due of a site written in place: no
-// function has so many segments.
-let noLoop = 2147483647 as Count
-
-// noWordSite is the next site of the last site of a word: no function has so many instructions.
-let noWordSite = 4294967295 as Count
 
 extension Selector
 	// planWords finds the words that no one move sets which f makes once (WordSharing), and gives each a register.
@@ -978,7 +982,7 @@ end 'emitArm64Sha'
 // row's high word and its carry in alone does.
 function arm64CarryOperand(sel Selector, fn ir.IrFunction, ins ir.Instr, index Count) returns MReg
 	let r = try fn.args.get(carryArgAt(ins, index: index)) otherwise panic("backend: an argument past the pool")
-	if sel.definedBy(fn, r: r, op: ir.Opcode.opConst) and ir.constValue(fn.instrAt(sel.defOf(r))) == 0 then return arm64PhysReg(arm64ZeroRegister)
+	if (try (constantWord(fn, defs: sel.defs, r: r) == 0) otherwise false) then return arm64PhysReg(arm64ZeroRegister)
 	return vregOf(r)
 end 'arm64CarryOperand'
 

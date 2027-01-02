@@ -51,10 +51,6 @@ export typealias DebugHeldList = Array with DebugHeld
 
 typealias HeldFolds = Array with LocalFold
 
-// noElement is what ends a chain of the elements of one buffer and offset, and noBaseRegister a buffer's address that no
-// definition names a register for.
-let noElement = 4294967295 as Count
-
 // regStride puts an element's offset past every register's number in the key of its buffer and offset.
 let regStride = 4294967296 as Count
 
@@ -232,30 +228,32 @@ type HeldHarvest
 		// inside the loop of a later one, whose own record of the word holds only where the earlier one's does not. Those of an index
 		// are of calls, and two that one address and offset name are two elements.
 		var lastOfKey = table.IntMap.new() as table.IntMap with Count
-		var earlier = project.CountList.filled(nodes, value: noElement)
+		var earlier = IndexList.filled(nodes, value: table.vacant)
 		var spans = Array.create(0) as Array with HeldSpans
-		var spanOf = project.CountList.filled(nodes, value: noElement)
+		var spanOf = IndexList.filled(nodes, value: table.vacant)
 		var records = exchange(placed, value: DebugHeldList.create(0))
 		for h in 0 upto nodes 'elements'
 			if not f.debugAt(h).isHeldElement() then continue 'elements'
 			var own = HeldSpans.merged(stretches, row: h, starts: placedStart, stops: placedStop)
 			let base = f.debugAt(h).binding
-			let register = table.itemAt(registers, at: base)
-			let index = try ir.heldIndexOf(f, word: h) otherwise noElement
-			if register != noElement and index == noElement 'chained'
+			var index = table.vacant
+			if let at = try ir.heldIndexOf(f, word: h) 'indexed'
+				index = table.indexWord(at)
+			end 'indexed' else if let register = try table.readIndex(table.itemAt(registers, at: base)) 'chained'
 				let key = try f.debugAt(h).piece * regStride + register otherwise panic("backend: a held element past a count")
 				if let slot = try lastOfKey.find(key) 'chain'
-					table.setItemAt(earlier, at: h, value: lastOfKey.valueAt(slot))
+					table.setItemAt(earlier, at: h, value: table.indexWord(lastOfKey.valueAt(slot)))
 				end 'chain'
 				lastOfKey.insert(key, value: h)
-				var inner = table.itemAt(earlier, at: h)
-				while inner != noElement 'inner'
-					own.subtract(try spans.get(table.itemAt(spanOf, at: inner)) otherwise panic("backend: a held element with no stretches"))
-					inner = table.itemAt(earlier, at: inner)
+				var link = table.itemAt(earlier, at: h)
+				while true 'inner'
+					let inner = try takeLink(link, prior: earlier) otherwise break 'inner'
+					let at = try table.readIndex(table.itemAt(spanOf, at: inner)) otherwise panic("backend: a held element with no stretches")
+					own.subtract(try spans.get(at) otherwise panic("backend: held stretches past the list"))
 				end 'inner'
 			end 'chained'
 			self.cut(records, f: f, pieces: pieces, h: h, index: index, spans: own)
-			table.setItemAt(spanOf, at: h, value: spans.count())
+			table.setItemAt(spanOf, at: h, value: table.indexWord(spans.count()))
 			spans.push(own)
 		end 'elements'
 		var order = project.CountList.create(0)
@@ -274,11 +272,11 @@ type HeldHarvest
 	// cut adds to records the records of the element h over its spans: each stretch over which the record of its buffer's
 	// address and that of its value are one place each, and that of its index, whose entry is index, where it has one, optimized out where
 	// none says.
-	function cut(mutates records DebugHeldList, f ir.IrFunction, pieces table.Csr, h Count, index Count, spans HeldSpans)
+	function cut(mutates records DebugHeldList, f ir.IrFunction, pieces table.Csr, h Count, index table.IndexWord, spans HeldSpans)
 		let element = f.debugAt(h)
 		var base = PieceCursor.of(pieces, row: element.binding)
 		var value = PieceCursor.of(pieces, row: h)
-		var which = PieceCursor.of(pieces, row: h if index == noElement else index)
+		var which = PieceCursor.of(pieces, row: try table.readIndex(index) otherwise h)
 		for i in 0 upto spans.starts.count() 'spans'
 			var at = spans.starts.get(i)
 			let stop = table.itemAt(spans.stops, at: i)
@@ -286,7 +284,7 @@ type HeldHarvest
 				var next = stop
 				let address = self.pieceAt(base, pieces: pieces, at: at, next: next)
 				let word = self.pieceAt(value, pieces: pieces, at: at, next: next)
-				if index == noElement 'fixed'
+				if not table.hasIndex(index) 'fixed'
 					pushHeld(records, held: DebugHeld.make(at, stop: next, offset: element.piece, bits: element.bits, base: address, element: word, index: HeldIndex.none, overwritten: element.overwritten))
 					at = next
 					continue 'records'
@@ -443,15 +441,14 @@ function rowsInOrder(bindings project.CountList, starts project.CountList, nodes
 	return rows
 end 'rowsInOrder'
 
-// baseRegisters is, by entry of f's debug list that is a held buffer's address, the register one of its definitions names, and
-// noElement for every other entry.
-function baseRegisters(f ir.IrFunction) returns project.CountList
-	var registers = project.CountList.filled(f.debug.count(), value: noElement)
+// Elements sharing a register and offset shadow one another only when both indices are fixed.
+function baseRegisters(f ir.IrFunction) returns IndexList
+	var registers = IndexList.filled(f.debug.count(), value: table.vacant)
 	for i in 0 upto f.debug.count() 'definitions'
 		let entry = f.debugAt(i)
 		if not entry.holdsRegister() then continue 'definitions'
 		let base = f.debugAt(entry.binding)
-		if base.kind == ir.DebugKind.debugHeld and base.piece == ir.noPiece then table.setItemAt(registers, at: entry.binding, value: ir.regIndex(entry.reg.required()))
+		if base.kind == ir.DebugKind.debugHeld and base.piece == ir.noPiece then table.setItemAt(registers, at: entry.binding, value: table.indexWord(ir.regIndex(entry.reg.required())))
 	end 'definitions'
 	return registers
 end 'baseRegisters'

@@ -126,7 +126,7 @@ type Colourer
 	var queue as project.CountList
 	var ops as Operands
 	// The function before colouring, and for each of its instructions where its output starts and the instruction it
-	// became (noDef where it disappeared).
+	// became if retained.
 	var origInstrs as MInstrList
 	var origBlocks as MBlockList
 	var origEdges as MEdgeList
@@ -185,10 +185,7 @@ type Colourer
 		winFrom.clear()
 		winTo.clear()
 		winReg.clear()
-		openWin.clear()
-		for v in 0 upto regs 'windows'
-			openWin.push(noDef)
-		end 'windows'
+		table.resetIndices(openWin, n: regs)
 		ir.resetFlags(homeless, n: regs)
 		insAt.clear()
 		insInstr.clear()
@@ -497,7 +494,7 @@ type Colourer
 		let last = fn.instrAt(table.predecessor(fn.blockAt(b).endAt)).ref
 		for i in 0 upto flagged.count() 'closed'
 			let v = try flagged.get(i) otherwise panic("flagged: index out of range")
-			if (try openWin.get(v) otherwise panic("openWin: index out of range")) != noDef and self.isPlaced(v) 'open'
+			if table.hasIndex(table.itemAt(openWin, at: v)) and self.isPlaced(v) 'open'
 				if last == MRef.edge or last == MRef.table then panic("backend: virtual register {vregAt(v).number()} leaves block {b} out of its register")
 				self.closeWindow(v, stop: fn.blockAt(b).endAt)
 			end 'open'
@@ -520,7 +517,7 @@ type Colourer
 			for p in 0 upto fn.blockAt(b).paramCount 'params'
 				let v = vregIndex(fn.paramOf(fn.blockAt(b), i: p))
 				if lv.usesOf.rowLength(v) != 0 and not (try coloured.get(v) otherwise panic("coloured: index out of range")) and maskCount(self.allowed(fn, v: v, k: first, avail: allocatable(arch, class: fn.classAt(v)))) <= room 'due'
-					self.colourAt(fn, v: v, b: b, k: first, avail: allocatable(arch, class: fn.classAt(v)), reads: 0, operand: noDef, atEntry: true)
+					self.colourAt(fn, v: v, b: b, k: first, avail: allocatable(arch, class: fn.classAt(v)), reads: 0, operand: table.vacant, atEntry: true)
 					left = table.predecessor(left)
 				end 'due'
 			end 'params'
@@ -566,7 +563,7 @@ type Colourer
 					continue
 				end 'virtual'
 			end 'reuse'
-			self.colourAt(fn, v: v, b: b, k: k, avail: allocatable(arch, class: fn.classAt(v)), reads: useMask, operand: noDef, atEntry: false)
+			self.colourAt(fn, v: v, b: b, k: k, avail: allocatable(arch, class: fn.classAt(v)), reads: useMask, operand: table.vacant, atEntry: false)
 		end 'defs'
 		self.retireDying(k, defined: true)
 	end 'step'
@@ -662,7 +659,7 @@ type Colourer
 		if self.dyingAt(operand, k: k) 'dying'
 			shared = maskOfCount(try loc.get(operand) otherwise panic("backend: an operand past the function's registers"))
 		end 'dying'
-		self.colourAt(fn, v: v, b: b, k: k, avail: allocatable(arch, class: fn.classAt(v)) and not (useMask and not shared), reads: useMask, operand: indexOfCount(operand), atEntry: false)
+		self.colourAt(fn, v: v, b: b, k: k, avail: allocatable(arch, class: fn.classAt(v)) and not (useMask and not shared), reads: useMask, operand: table.indexWord(operand), atEntry: false)
 		// Started in the other use's register, the uses swapped (swapToOther).
 		if table.itemAt(commuted, at: k) then return
 		let from = try loc.get(operand) otherwise panic("loc: index out of range")
@@ -733,14 +730,16 @@ type Colourer
 	// repairing the point when none is free; failing that, it gives v a home of its own that it starts outside of, or that
 	// it is moved out of where it may not be in it. atEntry says that v is a parameter of b, which edges deliver into its
 	// home beside the values live into b: nothing can be moved there, and v starts in its home.
-	function colourAt(mutates self, mutates fn MirFunction, v Count, b Count, k Count, avail RegMask, reads RegMask, operand ir.Index, atEntry bool)
+	function colourAt(mutates self, mutates fn MirFunction, v Count, b Count, k Count, avail RegMask, reads RegMask, operand table.IndexWord, atEntry bool)
 		let want = self.allowed(fn, v: v, k: k, avail: avail)
 		var free = want and not busy and not (homes and not self.lentHomes())
 		if free == 0 and want != 0 and not atEntry 'stuck'
 			free = self.repair(fn, v: v, b: b, k: k, want: want, reads: reads)
 		end 'stuck'
 		if free == 0 'elsewhere'
-			if operand != noDef and self.takeDyingAtRisk(v, k: k, operand: countOfIndex(operand)) then return
+			if let reused = try table.readIndex(operand) 'reuse'
+				if self.takeDyingAtRisk(v, k: k, operand: reused) then return
+			end 'reuse'
 			self.homeElsewhere(fn, v: v, b: b, k: k, avail: avail, atEntry: atEntry)
 			return
 		end 'elsewhere'
@@ -1085,14 +1084,14 @@ type Colourer
 		winFrom.push(from)
 		winTo.push(from)
 		winReg.push(r)
-		try openWin.set(w, value: indexOfCount(at)) otherwise panic("openWin: index out of range")
+		try openWin.set(w, value: table.indexWord(at)) otherwise panic("openWin: index out of range")
 	end 'openWindow'
 
 	// closeWindow ends w's open window, if it has one, before the instruction at stop.
 	function closeWindow(mutates self, w Count, stop Count)
-		if (try openWin.get(w) otherwise panic("openWin: index out of range")) == noDef then return
-		try winTo.set(countOfIndex(try openWin.get(w) otherwise panic("openWin: index out of range")), value: stop) otherwise panic("winTo: index out of range")
-		try openWin.set(w, value: noDef) otherwise panic("openWin: index out of range")
+		let window = try table.readIndex(table.itemAt(openWin, at: w)) otherwise return
+		table.setItemAt(winTo, at: window, value: stop)
+		try openWin.set(w, value: table.vacant) otherwise panic("openWin: index out of range")
 	end 'closeWindow'
 
 	function insertCopy(mutates self, k Count, dst Count, src Count)
@@ -1118,17 +1117,17 @@ type Colourer
 	end 'indexWindows'
 
 	// registerOf is the register that holds the value v at instruction k, a window's or its own, and the first
-	// place past k where another may, or noValue.
-	function registerOf(v Count, k Count) returns (Count, Count)
-		if winValue.count() == 0 then return (self.regAt(v), noValue)
+	// place before limit where another may, or limit.
+	function registerOf(v Count, k Count, limit Count) returns (Count, Count)
+		if winValue.count() == 0 then return (self.regAt(v), limit)
 		let e = windowStops.firstAtLeast(v, value: table.successor(k))
 		if e < windowStops.rowEnd(v) 'window'
 			let w = windowsOf.entryAt(e)
 			let from = table.itemAt(winFrom, at: w)
-			if from <= k then return (table.itemAt(winReg, at: w), windowStops.entryAt(e))
-			return (self.regAt(v), from)
+			if from <= k then return (table.itemAt(winReg, at: w), minCount(windowStops.entryAt(e), b: limit))
+			return (self.regAt(v), minCount(from, b: limit))
 		end 'window'
-		return (self.regAt(v), noValue)
+		return (self.regAt(v), limit)
 	end 'registerOf'
 
 	// physAt is r, or the register its value is in at instruction k.
@@ -1136,7 +1135,7 @@ type Colourer
 		if not isVirtual(r) then return r.clone()
 		let v = vregIndex(r)
 		if not self.colouredAt(v) then panic("backend: virtual register {r.number()} is read but has no register")
-		let (held, _) = self.registerOf(v, k: k)
+		let (held, _) = self.registerOf(v, k: k, limit: k)
 		return physOfCount(held)
 	end 'physAt'
 
@@ -1153,10 +1152,7 @@ type Colourer
 		self.indexWindows()
 		table.resetCounts(outStart, n: n)
 		table.resetCounts(outEnd, n: n)
-		outSelf.clear()
-		for k in 0 upto n 'self'
-			outSelf.push(noDef)
-		end 'self'
+		table.resetIndices(outSelf, n: n)
 		emitted.clear()
 		emitted.reserve(n)
 		for o in 0 upto fn.order.count() 'blocks'
@@ -1189,7 +1185,9 @@ type Colourer
 				end 'instrs'
 			end 'reached'
 			for k in 0 upto n 'kept'
-				if (try outSelf.get(k) otherwise panic("outSelf: index out of range")) != noDef then try spans.set(countOfIndex(try outSelf.get(k) otherwise panic("outSelf: index out of range")), value: fn.spanAt(k)) otherwise panic("spans: index out of range")
+				if let keptAt = try table.readIndex(self.outSelfAt(k)) 'present'
+					table.setItemAt(spans, at: keptAt, value: fn.spanAt(k))
+				end 'present'
 			end 'kept'
 			moves.apply(fn, spans: spans)
 		end 'spans'
@@ -1227,7 +1225,7 @@ type Colourer
 	end 'rewriteSpillCode'
 
 	function emitAt(mutates self, mutates out MInstrList, consumes x MInstr, k Count)
-		try outSelf.set(k, value: indexOfCount(out.count())) otherwise panic("outSelf: index out of range")
+		try outSelf.set(k, value: table.indexWord(out.count())) otherwise panic("outSelf: index out of range")
 		out.push(x)
 	end 'emitAt'
 
@@ -1341,7 +1339,7 @@ type Colourer
 		return table.itemAt(outEnd, at: at)
 	end 'outEndAt'
 
-	function outSelfAt(at Count) returns borrowed ir.Index
+	function outSelfAt(at Count) returns table.IndexWord
 		return table.itemAt(outSelf, at: at)
 	end 'outSelfAt'
 

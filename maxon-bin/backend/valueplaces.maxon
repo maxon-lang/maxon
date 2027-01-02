@@ -39,11 +39,11 @@ type ValuePlaces
 	var moving as BoolList
 	var mark as Count
 	// The values described, by the virtual register that roots the family, and the key of each, where its definition is in the
-	// layout; by virtual register, its place among them, or noValue. A holding of each by its slot is numbered with its
+	// layout; by virtual register, its place among them when described. A holding of each by its slot is numbered with its
 	// pieces in the order they are added, which is a piece's rank: of two that would hold the value at a place, the one added last does.
 	var roots as project.CountList
 	var rootKey as project.CountList
-	var described as project.CountList
+	var described as IndexList
 	var heldRoot as project.CountList
 	var heldHolding as project.CountList
 	var heldRank as project.CountList
@@ -51,18 +51,13 @@ type ValuePlaces
 	var ranks as Count
 	var rankRoom as Count
 	// The pieces staged while the values are described, and then those in blocks that have code, by value from first up to
-	// past and in it by spot and rank: the block and the instructions from lo up to hi, the virtual register whose register holds
-	// the value (or noValue for its slot, at disp, or for the fixed register a copy put it in). Both a member and a fixed
-	// register name what a member leaves behind after its last read. The member then names the root whose form governs
-	// the record, since the same copy can occur in more than one family.
+	// past and in it by spot and rank: the block and the instructions from lo up to hi with their source.
 	var stRoot as project.CountList
 	var stRank as project.CountList
 	var stBlock as project.CountList
 	var stLo as project.CountList
 	var stHi as project.CountList
-	var stMember as project.CountList
-	var stDisp as Array with FullRangeInt
-	var stFixed as project.CountList
+	var stSource as Array with PieceSource
 	var piecesOf as table.Csr
 	var pieceSpot as project.CountList
 	// The pairs of a described value and the number of a value of the debug list that it is (ReachFlow.numberOf); by the
@@ -79,7 +74,7 @@ type ValuePlaces
 	var tally as project.CountList
 
 	static function new() returns ValuePlaces
-		return ValuePlaces{rootOf: project.CountList.create(0), reloads: project.CountList.create(0), bracketValue: project.CountList.create(0), bracketFrom: project.CountList.create(0), bracketTo: project.CountList.create(0), copyFrom: project.CountList.create(0), copyTo: project.CountList.create(0), edgesInto: project.CountList.create(0), family: project.CountList.create(0), familyOf: project.CountList.create(0), reloadsByRoot: table.Csr.new(), holdingsByValue: table.Csr.new(), copiesByRoot: table.Csr.new(), bracketsByValue: table.Csr.new(), bracketStops: table.Csr.new(), slots: SlotFlow.new(), outStamp: project.CountList.create(0), liveWalk: LiveWalk.new(), useStamp: project.CountList.create(0), lastUse: project.CountList.create(0), writes: table.Csr.new(), moving: BoolList.create(0), mark: 0, roots: project.CountList.create(0), rootKey: project.CountList.create(0), described: project.CountList.create(0), heldRoot: project.CountList.create(0), heldHolding: project.CountList.create(0), heldRank: project.CountList.create(0), heldOf: table.Csr.new(), ranks: 0, rankRoom: 0, stRoot: project.CountList.create(0), stRank: project.CountList.create(0), stBlock: project.CountList.create(0), stLo: project.CountList.create(0), stHi: project.CountList.create(0), stMember: project.CountList.create(0), stDisp: Array.create(0), stFixed: project.CountList.create(0), piecesOf: table.Csr.new(), pieceSpot: project.CountList.create(0), namedKeys: project.CountList.create(0), namedPairs: project.CountList.create(0), located: project.CountList.create(0), keys: project.CountList.create(0), targets: project.CountList.create(0), order: project.CountList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0)}
+		return ValuePlaces{rootOf: project.CountList.create(0), reloads: project.CountList.create(0), bracketValue: project.CountList.create(0), bracketFrom: project.CountList.create(0), bracketTo: project.CountList.create(0), copyFrom: project.CountList.create(0), copyTo: project.CountList.create(0), edgesInto: project.CountList.create(0), family: project.CountList.create(0), familyOf: project.CountList.create(0), reloadsByRoot: table.Csr.new(), holdingsByValue: table.Csr.new(), copiesByRoot: table.Csr.new(), bracketsByValue: table.Csr.new(), bracketStops: table.Csr.new(), slots: SlotFlow.new(), outStamp: project.CountList.create(0), liveWalk: LiveWalk.new(), useStamp: project.CountList.create(0), lastUse: project.CountList.create(0), writes: table.Csr.new(), moving: BoolList.create(0), mark: 0, roots: project.CountList.create(0), rootKey: project.CountList.create(0), described: IndexList.create(0), heldRoot: project.CountList.create(0), heldHolding: project.CountList.create(0), heldRank: project.CountList.create(0), heldOf: table.Csr.new(), ranks: 0, rankRoom: 0, stRoot: project.CountList.create(0), stRank: project.CountList.create(0), stBlock: project.CountList.create(0), stLo: project.CountList.create(0), stHi: project.CountList.create(0), stSource: Array.create(0), piecesOf: table.Csr.new(), pieceSpot: project.CountList.create(0), namedKeys: project.CountList.create(0), namedPairs: project.CountList.create(0), located: project.CountList.create(0), keys: project.CountList.create(0), targets: project.CountList.create(0), order: project.CountList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0)}
 	end 'new'
 
 	// findFamilies finds the value each spill slot holds, the value each reload reloads, the brackets and the copies.
@@ -99,18 +94,16 @@ type ValuePlaces
 			if kind == MKind.reload or kind == MKind.restore then slots.noteRead(spillSlotOf(c.origInstrs.get(k)) as Count, at: k)
 			if kind != MKind.spill then continue 'spills'
 			let stored = c.origInstrs.get(k).a.required()
-			let v = vregIndex(stored) if isVirtual(stored) else mixedSlot
-			slots.noteStore(spillSlotOf(c.origInstrs.get(k)) as Count, at: k, value: v)
-			if v == mixedSlot or not table.itemAt(c.opens, at: k) then continue 'spills'
-			bracketValue.push(v)
+			slots.noteStore(spillSlotOf(c.origInstrs.get(k)) as Count, at: k, reg: stored)
+			if isPhysical(stored) or not table.itemAt(c.opens, at: k) then continue 'spills'
+			bracketValue.push(vregIndex(stored))
 			bracketFrom.push(table.successor(k))
 			bracketTo.push(table.itemAt(c.bracketEnd, at: k))
 		end 'spills'
 		pool.start(slots.slots.count())
 		slots.findHoldings(s.graph, pool: pool)
 		for e in 0 upto slots.slots.count() 'reloads'
-			let h = table.itemAt(slots.holding, at: e)
-			if h == noValue then continue 'reloads'
+			let h = try table.readIndex(table.itemAt(slots.holding, at: e)) otherwise continue 'reloads'
 			let x = c.origInstrAt(table.itemAt(slots.places, at: e))
 			if x.kind != MKind.reload then continue 'reloads'
 			let reg = x.a.required()
@@ -177,11 +170,7 @@ type ValuePlaces
 	function describe(mutates self, named MNamedList, operands MNamedList, f ir.IrFunction, fn MirFunction, s Spiller, c Colourer)
 		let vregs = s.lv.vregCount()
 		table.resetCounts(familyOf, n: vregs)
-		described.clear()
-		described.reserve(vregs)
-		for _ in 0 upto vregs 'none'
-			described.push(noValue)
-		end 'none'
+		table.resetIndices(described, n: vregs)
 		mark = 0
 		table.resetCounts(outStamp, n: s.graph.blockCount())
 		table.resetCounts(useStamp, n: s.graph.blockCount())
@@ -196,9 +185,7 @@ type ValuePlaces
 		stBlock.clear()
 		stLo.clear()
 		stHi.clear()
-		stMember.clear()
-		stDisp.clear()
-		stFixed.clear()
+		stSource.clear()
 		rankRoom = 1
 		ir.resetFlags(moving, n: vregs)
 		if not named.isEmpty() or not operands.isEmpty() then self.findWrites(fn, convs: s.convs)
@@ -224,8 +211,8 @@ type ValuePlaces
 			let reg = try entry.reg.read() otherwise continue 'words'
 			if not definedIn(s, r: reg) then continue 'words'
 			let v = vregIndex(reg)
-			if table.itemAt(rootOf, at: v) != v or table.itemAt(described, at: v) != noValue then continue 'words'
-			table.setItemAt(described, at: v, value: roots.count())
+			if table.itemAt(rootOf, at: v) != v or table.hasIndex(table.itemAt(described, at: v)) then continue 'words'
+			table.setItemAt(described, at: v, value: table.indexWord(roots.count()))
 			roots.push(v)
 			rootKey.push(self.defKey(s, c: c, v: v))
 			ranks = 0
@@ -234,9 +221,13 @@ type ValuePlaces
 		end 'words'
 	end 'describeWords'
 
-	// describedAs is the place among the values described of the one r holds, or noValue for none.
-	function describedAs(s Spiller, r MReg) returns Count
-		return table.itemAt(described, at: vregIndex(r)) if definedIn(s, r: r) else noValue
+	function hasDescription(s Spiller, r MReg) returns bool
+		return definedIn(s, r: r) and table.hasIndex(table.itemAt(described, at: vregIndex(r)))
+	end 'hasDescription'
+
+	function describedAs(s Spiller, r MReg) returns Count throws Miss
+		if not definedIn(s, r: r) then throw Miss.notFound
+		return try table.readIndex(table.itemAt(described, at: vregIndex(r))) otherwise throw Miss.notFound
 	end 'describedAs'
 
 	// addFamily stages the pieces of the value v and of each copy of it where it, or a reload of it, is live, and lists the
@@ -274,11 +265,11 @@ type ValuePlaces
 	// defKey is where the value v is defined in the layout: a parameter of a block after the instructions before the block
 	// and before its own, an instruction's value after the instruction, each key twice the place plus one for an instruction.
 	function defKey(s Spiller, c Colourer, v Count) returns Count
-		let at = s.lv.defAtAt(v)
-		if at == noDef 'param'
-			return try c.origBlockAt(countOfIndex(s.lv.defBlockAt(v))).first * 2 otherwise panic("backend: a key past memory")
-		end 'param'
-		return try countOfIndex(at) * 2 + 1 otherwise panic("backend: a key past memory")
+		return match s.lv.definition(v) 'definition'
+			absent gives panic("backend: a described register without a definition")
+			parameter(b) gives try c.origBlockAt(b).first * 2 otherwise panic("backend: a key past memory")
+			instruction(_, at) gives definitionKey(at)
+		end 'definition'
 	end 'defKey'
 
 	// addStretches adds the stretches where the value m is live: after its definition in its block, and in each block it is
@@ -301,16 +292,19 @@ type ValuePlaces
 				table.setItemAt(lastUse, at: b, value: table.successor(k))
 			end 'later'
 		end 'uses'
-		self.stretchIn(fn, s: s, c: c, m: m, b: countOfIndex(s.lv.defBlockAt(m)), defined: true)
+		let (home, start) = match s.lv.definition(m) 'definition'
+			absent gives panic("backend: a coloured register without a definition")
+			parameter(block) gives (block, c.origBlockAt(block).first)
+			instruction(block, at) gives (block, table.successor(at))
+		end 'definition'
+		self.stretchIn(fn, s: s, c: c, m: m, b: home, lo: start)
 		for i in 0 upto liveWalk.blocks.count() 'live'
 			let b = table.itemAt(liveWalk.blocks, at: i)
-			self.stretchIn(fn, s: s, c: c, m: m, b: b, defined: false)
+			self.stretchIn(fn, s: s, c: c, m: m, b: b, lo: c.origBlockAt(b).first)
 		end 'live'
 	end 'addStretches'
 
-	function stretchIn(mutates self, fn MirFunction, s Spiller, c Colourer, m Count, b Count, defined bool)
-		var lo = c.origBlockAt(b).first
-		if defined and s.lv.defAtAt(m) != noDef then lo = table.successor(countOfIndex(s.lv.defAtAt(m)))
+	function stretchIn(mutates self, fn MirFunction, s Spiller, c Colourer, m Count, b Count, lo Count)
 		var hi = lo
 		if table.itemAt(outStamp, at: b) == mark 'out'
 			hi = c.origBlockAt(b).endAt
@@ -319,14 +313,14 @@ type ValuePlaces
 			self.addForwarded(fn, s: s, c: c, m: m, b: b, at: table.predecessor(hi))
 			if hi < c.origBlockAt(b).endAt 'after'
 				let at = table.predecessor(hi)
-				let (number, _) = c.registerOf(m, k: at)
+				let (number, _) = c.registerOf(m, k: at, limit: hi)
 				let root = table.predecessor(roots.count())
 				let v = table.itemAt(roots, at: root)
 				let stop = self.heldUntil(c, b: b, at: at, number: number, v: v)
-				self.stage(root, rank: ranks, b: b, lo: hi, hi: stop, member: v, disp: 0, fixed: number)
+				self.stage(root, rank: ranks, b: b, lo: hi, hi: stop, source: PieceSource.released(table.pairKey(v, value: number)))
 			end 'after'
 		end 'dies'
-		self.stage(table.predecessor(roots.count()), rank: ranks, b: b, lo: lo, hi: hi, member: m, disp: 0, fixed: noValue)
+		self.stage(table.predecessor(roots.count()), rank: ranks, b: b, lo: lo, hi: hi, source: PieceSource.member(m))
 		ranks = table.successor(ranks)
 	end 'stretchIn'
 
@@ -386,20 +380,18 @@ type ValuePlaces
 			if readsRegister(c.origInstrAt(k), fn: fn, number: number) then reach = table.successor(k)
 			if writesRegister(c.origInstrAt(k), fn: fn, convs: s.convs, number: number) then break 'after'
 		end 'after'
-		self.stage(table.predecessor(roots.count()), rank: ranks, b: b, lo: table.successor(at), hi: reach, member: noValue, disp: 0, fixed: number as Count)
+		self.stage(table.predecessor(roots.count()), rank: ranks, b: b, lo: table.successor(at), hi: reach, source: PieceSource.fixed(number as Count))
 		ranks = table.successor(ranks)
 	end 'addForwarded'
 
-	function stage(mutates self, root Count, rank Count, b Count, lo Count, hi Count, member Count, disp FullRangeInt, fixed Count)
+	function stage(mutates self, root Count, rank Count, b Count, lo Count, hi Count, consumes source PieceSource)
 		if hi <= lo then return
 		stRoot.push(root)
 		stRank.push(rank)
 		stBlock.push(b)
 		stLo.push(lo)
 		stHi.push(hi)
-		stMember.push(member)
-		stDisp.push(disp)
-		stFixed.push(fixed)
+		stSource.push(source)
 	end 'stage'
 
 	// nameValues lists which described value each value of the debug list that has pairs in reach is.
@@ -407,10 +399,9 @@ type ValuePlaces
 		namedKeys.clear()
 		for entry in named 'named'
 			let reg = try entry.reg.read() otherwise continue 'named'
-			let v = reach.numberOf(entry.value)
-			if v == noValue then continue 'named'
-			let root = self.describedAs(s, r: reg)
-			if root != noValue then namedKeys.push(table.pairKey(root, value: v))
+			let v = try reach.numberOf(entry.value) otherwise continue 'named'
+			let root = try self.describedAs(s, r: reg) otherwise continue 'named'
+			namedKeys.push(table.pairKey(root, value: v))
 		end 'named'
 		sortOnce(namedKeys, scratch: scratch)
 		table.resetCounts(namedPairs, n: namedKeys.count())
@@ -459,7 +450,7 @@ type ValuePlaces
 			let h = table.itemAt(heldHolding, at: i)
 			for x in slots.piecesOf.rowStart(h) upto slots.piecesOf.rowEnd(h) 'each'
 				let p = slots.piecesOf.entryAt(x)
-				self.stage(table.itemAt(heldRoot, at: i), rank: table.itemAt(heldRank, at: i), b: table.itemAt(slots.pieceBlock, at: p), lo: table.itemAt(slots.pieceLo, at: p), hi: table.itemAt(slots.pieceHi, at: p), member: noValue, disp: self.dispOf(fn, h: h), fixed: noValue)
+				self.stage(table.itemAt(heldRoot, at: i), rank: table.itemAt(heldRank, at: i), b: table.itemAt(slots.pieceBlock, at: p), lo: table.itemAt(slots.pieceLo, at: p), hi: table.itemAt(slots.pieceHi, at: p), source: PieceSource.slot(self.dispOf(fn, h: h)))
 			end 'each'
 		end 'pieces'
 		self.orderPieces(spots)
@@ -474,8 +465,7 @@ type ValuePlaces
 		keys.clear()
 		targets.clear()
 		for i in 0 upto stRoot.count() 'pieces'
-			let spot = table.itemAt(spots.spotOf, at: table.itemAt(stBlock, at: i))
-			if spot == noValue then continue 'pieces'
+			let spot = try table.readIndex(table.itemAt(spots.spotOf, at: table.itemAt(stBlock, at: i))) otherwise continue 'pieces'
 			keys.push(try (table.itemAt(stRoot, at: i) * spots.count() + spot) * rankRoom + table.itemAt(stRank, at: i) otherwise panic("backend: a piece's key past a count"))
 			targets.push(i)
 		end 'pieces'
@@ -486,7 +476,7 @@ type ValuePlaces
 			let p = table.itemAt(targets, at: table.itemAt(order, at: i))
 			table.setItemAt(order, at: i, value: p)
 			keys.push(table.itemAt(stRoot, at: p))
-			pieceSpot.push(table.itemAt(spots.spotOf, at: table.itemAt(stBlock, at: p)))
+			pieceSpot.push(try table.readIndex(table.itemAt(spots.spotOf, at: table.itemAt(stBlock, at: p))) otherwise panic("backend: an ordered piece without a spot"))
 		end 'ordered'
 		piecesOf.buildAscending(keys, targets: order, nodes: roots.count())
 	end 'orderPieces'
@@ -501,13 +491,11 @@ end 'ValuePlaces'
 // definedIn is whether the register r holds a value that the function defines: not a word of a parameter that it never
 // reads, whose copy out of its argument register is gone.
 function definedIn(s Spiller, r MReg) returns bool
-	return isVirtual(r) and vregIndex(r) < s.lv.vregCount() and s.lv.defBlockAt(vregIndex(r)) != noBlock
+	return isVirtual(r) and vregIndex(r) < s.lv.vregCount() and s.lv.defined(vregIndex(r))
 end 'definedIn'
 
 // A parameter whose word the function never reads can lose its copy out of the argument register.
 function copyOut(s Spiller, r MReg) returns Count throws Miss
 	if not definedIn(s, r: r) then throw Miss.notFound
-	let at = s.lv.defAtAt(vregIndex(r))
-	if at == noDef then panic("backend: a parameter's register that no copy out of its argument register defines")
-	return countOfIndex(at)
+	return try s.lv.defAtAt(vregIndex(r)) otherwise panic("backend: a parameter's register that no copy out of its argument register defines")
 end 'copyOut'

@@ -1015,11 +1015,36 @@ type MirMoves
 	end 'apply'
 end 'MirMoves'
 
-// noMachineEdge is a slot of an IR terminator that selection wrote no machine edge for.
-let noMachineEdge = 4294967295 as Count
+function omitAnchor(mutates fn MirFunction)
+	fn.anchorBlock.push(ir.noAnchor)
+	fn.anchorOffset.push(0)
+	fn.anchorEdge.push(ir.noAnchor)
+	fn.anchorRank.push(0)
+end 'omitAnchor'
 
-// twoMachineEdges is one of two slots whose edges are alike in their target and arguments, which selection cannot tell apart.
-let twoMachineEdges = 4294967294 as Count
+typealias MEdgeID = int(0 to 2147483647)
+
+union SlotEdge
+	unclaimed
+	unique(edge MEdgeID)
+	ambiguous
+
+	function available() returns bool
+		return match self 'state'
+			unclaimed gives true
+			unique(_) gives false
+			ambiguous gives false
+		end 'state'
+	end 'available'
+
+	function selected() returns Count throws Miss
+		match self 'state'
+			unclaimed then throw Miss.notFound
+			unique(e) then return e as Count
+			ambiguous then panic("backend: selection cannot distinguish the anchored edge from another edge")
+		end 'state'
+	end 'selected'
+end 'SlotEdge'
 
 // edgeEntryRank is the rank (MirFunction.anchorRank) of an entry of an edge at the start of the block the edge enters,
 // which happens before anything of the block; joinedEntryRank of a definition that names a parameter of its block
@@ -1041,7 +1066,7 @@ type MirPlaces
 	var termBlock as Count
 	var termSwitch as bool
 	var slotFirst as project.CountList
-	var slotEdge as project.CountList
+	var slotEdge as Array with SlotEdge
 	var slotBlock as project.CountList
 	var slotOffset as project.CountList
 	var startBlock as project.CountList
@@ -1058,7 +1083,7 @@ type MirPlaces
 	var lateAt as table.IntMap with Count
 
 	static function new() returns MirPlaces
-		return MirPlaces{active: false, slots: ir.SuccessorVisitor.new(), termBlock: ir.noAnchor, termSwitch: false, slotFirst: project.CountList.create(0), slotEdge: project.CountList.create(0), slotBlock: project.CountList.create(0), slotOffset: project.CountList.create(0), startBlock: project.CountList.create(0), startOffset: project.CountList.create(0), endBlock: project.CountList.create(0), endOffset: project.CountList.create(0), afterBlock: project.CountList.create(0), afterOffset: project.CountList.create(0), heldTo: project.CountList.create(0), lateAt: table.IntMap.new()}
+		return MirPlaces{active: false, slots: ir.SuccessorVisitor.new(), termBlock: ir.noAnchor, termSwitch: false, slotFirst: project.CountList.create(0), slotEdge: Array.create(0), slotBlock: project.CountList.create(0), slotOffset: project.CountList.create(0), startBlock: project.CountList.create(0), startOffset: project.CountList.create(0), endBlock: project.CountList.create(0), endOffset: project.CountList.create(0), afterBlock: project.CountList.create(0), afterOffset: project.CountList.create(0), heldTo: project.CountList.create(0), lateAt: table.IntMap.new()}
 	end 'new'
 
 	function begin(mutates self, f ir.IrFunction)
@@ -1108,7 +1133,7 @@ type MirPlaces
 		ir.visitBlock(slots, f: f, b: b)
 		table.setItemAt(slotFirst, at: b, value: slotEdge.count())
 		for _ in 0 upto slots.out.count() 'slots'
-			slotEdge.push(noMachineEdge)
+			slotEdge.push(SlotEdge.unclaimed)
 			slotBlock.push(0)
 			slotOffset.push(0)
 		end 'slots'
@@ -1124,26 +1149,28 @@ type MirPlaces
 	// be taken where fn is being written. A switch's lowering names the slot itself (claim): its fallback's edge comes first.
 	function edgeMade(mutates self, fn MirFunction, target ir.BlockID, start Count, count Count, edge Imm32)
 		if not active or termBlock == ir.noAnchor or termSwitch then return
-		var found = noMachineEdge
+		var found = table.vacant
+		let first = table.itemAt(slotFirst, at: termBlock)
 		for s in 0 upto slots.out.count() 'slots'
 			if slots.outAt(s) != target or slots.argsStartAt(s) != start or slots.argsCountAt(s) != count then continue 'slots'
-			if table.itemAt(slotEdge, at: try table.itemAt(slotFirst, at: termBlock) + s otherwise panic("backend: a slot past memory")) != noMachineEdge then continue 'slots'
-			if found != noMachineEdge 'alike'
-				self.record(fn, slot: found, value: twoMachineEdges)
-				self.record(fn, slot: s, value: twoMachineEdges)
+			if not table.itemAt(slotEdge, at: addCounts(first, b: s)).available() then continue 'slots'
+			if let prior = try table.readIndex(found) 'alike'
+				self.record(fn, slot: prior, value: SlotEdge.ambiguous)
+				self.record(fn, slot: s, value: SlotEdge.ambiguous)
 				return
 			end 'alike'
-			found = s
+			found = table.indexWord(s)
 		end 'slots'
-		if found != noMachineEdge then self.claim(fn, slot: found, edge: edge)
+		let slot = try table.readIndex(found) otherwise return
+		self.claim(fn, slot: slot, edge: edge)
 	end 'edgeMade'
 
 	// claim says that slot slot of the terminator being written became machine edge edge, taken where fn is being written.
 	function claim(mutates self, fn MirFunction, slot Count, edge Imm32)
-		self.record(fn, slot: slot, value: try edge as Count otherwise panic("backend: an edge before the first"))
+		self.record(fn, slot: slot, value: SlotEdge.unique(try edge as MEdgeID otherwise panic("backend: an edge before the first")))
 	end 'claim'
 
-	function record(mutates self, fn MirFunction, slot Count, value Count)
+	function record(mutates self, fn MirFunction, slot Count, consumes value SlotEdge)
 		if not active or termBlock == ir.noAnchor then return
 		let at = try table.itemAt(slotFirst, at: termBlock) + slot otherwise panic("backend: a slot past memory")
 		let b = fn.writing()
@@ -1169,25 +1196,22 @@ type MirPlaces
 		let lastRank = f.instrs.count() + firstPlaceRank + 1
 		for i in 0 upto f.debug.count() 'entries'
 			let b = f.debugAt(i).block
-			let placed = f.debugAt(i).anchored() and b != ir.noAnchor
-			var edge = ir.noAnchor
-			var at = 0 as Count
-			let onEdge = placed and f.debugAt(i).edge != ir.noAnchor
-			// A jump's one edge is taken by the jump itself, so what happens on it happens past the jump's code.
-			let jumps = placed and f.blockAt(b).term.kind == ir.TermKind.termJump
-			if onEdge and not jumps 'onEdge'
-				at = try table.itemAt(slotFirst, at: b) + f.debugAt(i).edge otherwise panic("backend: a slot past memory")
-				edge = table.itemAt(slotEdge, at: at)
-				if edge == twoMachineEdges then panic("backend: entry {i} of {ir.panicName(f)} happens on one of two edges of b{b} that selection cannot tell apart")
-			end 'onEdge'
-			// Selection writes no edge for a slot that its terminator never takes.
-			if not placed or (onEdge and not jumps and edge == noMachineEdge) 'none'
-				fn.anchorBlock.push(ir.noAnchor)
-				fn.anchorOffset.push(0)
-				fn.anchorEdge.push(ir.noAnchor)
-				fn.anchorRank.push(0)
+			if not f.debugAt(i).anchored() or b == ir.noAnchor 'none'
+				omitAnchor(fn)
 				continue 'entries'
 			end 'none'
+			var edge = ir.noAnchor
+			var at = 0 as Count
+			let onEdge = f.debugAt(i).edge != ir.noAnchor
+			// A jump's one edge is taken by the jump itself, so what happens on it happens past the jump's code.
+			let jumps = f.blockAt(b).term.kind == ir.TermKind.termJump
+			if onEdge and not jumps 'onEdge'
+				at = try table.itemAt(slotFirst, at: b) + f.debugAt(i).edge otherwise panic("backend: a slot past memory")
+				edge = try table.itemAt(slotEdge, at: at).selected() otherwise 'untaken'
+					omitAnchor(fn)
+					continue 'entries'
+				end 'untaken'
+			end 'onEdge'
 			fn.anchorEdge.push(edge)
 			let offset = self.offsetOf(f, i: i)
 			if onEdge 'onItsEdge'
@@ -1202,7 +1226,7 @@ type MirPlaces
 				// The prologue, which takes the parameters out of where they are passed, is a block of its own, the first.
 				fn.anchorBlock.push(fn.orderAt(0) as Count)
 				fn.anchorOffset.push(0)
-			end 'entered' else if edge != ir.noAnchor 'edge'
+			end 'entered' else if onEdge and not jumps 'edge'
 				fn.anchorBlock.push(table.itemAt(slotBlock, at: at))
 				fn.anchorOffset.push(table.itemAt(slotOffset, at: at))
 			end 'edge' else if jumps and (onEdge or self.endsAfterJump(f, i: i)) 'jumped'

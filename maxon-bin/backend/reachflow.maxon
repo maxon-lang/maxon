@@ -7,10 +7,10 @@ type ReachFlow
 	// tracked is whether f's list defines a binding.
 	var tracked as BoolList
 	// The definitions and the ends of the list that have a place in the code, by block in the order they take effect in, those of each binding in that order too, and
-	// by entry of the list the pair a definition gives, or noValue.
+	// by entry of the list the pair a definition gives.
 	var eventsOf as table.Csr
 	var eventsByBinding as table.Csr
-	var pairOf as project.CountList
+	var pairOf as IndexList
 	// The pairs, by value and then by binding (pairKey), the values that have any, and where the pairs of each start, with
 	// where those of the last end.
 	var pairs as project.CountList
@@ -71,26 +71,29 @@ type ReachFlow
 	var tally as project.CountList
 
 	static function new() returns ReachFlow
-		return ReachFlow{tracked: BoolList.create(0), eventsOf: table.Csr.new(), eventsByBinding: table.Csr.new(), pairOf: project.CountList.create(0), pairs: project.CountList.create(0), values: project.CountList.create(0), pairFirst: project.CountList.create(0), scopedKeys: project.CountList.create(0), pairAt: project.CountList.create(0), scopedAt: project.CountList.create(0), depths: 0, endsFrom: project.CountList.create(0), endsPast: project.CountList.create(0), located: project.CountList.create(0), outPairs: project.CountList.create(0), outScoped: project.CountList.create(0), outKnown: BoolList.create(0), inPairs: project.CountList.create(0), inScoped: project.CountList.create(0), through: project.CountList.create(0), heldPairs: emptySet, heldScoped: emptySet, taken: Marks.new(), takenFrom: project.CountList.create(0), adding: false, steps: 0, partPair: project.CountList.create(0), partBlock: project.CountList.create(0), partLo: project.CountList.create(0), partHi: project.CountList.create(0), partsOf: table.Csr.new(), stretches: SpotStretches.new(), placedStart: project.CountList.create(0), placedDef: project.CountList.create(0), placedStops: table.Csr.new(), pending: PendingBlocks.new(), keys: project.CountList.create(0), order: project.CountList.create(0), targets: project.CountList.create(0), starts: project.CountList.create(0), stops: project.CountList.create(0), lost: project.CountList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0)}
+		return ReachFlow{tracked: BoolList.create(0), eventsOf: table.Csr.new(), eventsByBinding: table.Csr.new(), pairOf: IndexList.create(0), pairs: project.CountList.create(0), values: project.CountList.create(0), pairFirst: project.CountList.create(0), scopedKeys: project.CountList.create(0), pairAt: project.CountList.create(0), scopedAt: project.CountList.create(0), depths: 0, endsFrom: project.CountList.create(0), endsPast: project.CountList.create(0), located: project.CountList.create(0), outPairs: project.CountList.create(0), outScoped: project.CountList.create(0), outKnown: BoolList.create(0), inPairs: project.CountList.create(0), inScoped: project.CountList.create(0), through: project.CountList.create(0), heldPairs: emptySet, heldScoped: emptySet, taken: Marks.new(), takenFrom: project.CountList.create(0), adding: false, steps: 0, partPair: project.CountList.create(0), partBlock: project.CountList.create(0), partLo: project.CountList.create(0), partHi: project.CountList.create(0), partsOf: table.Csr.new(), stretches: SpotStretches.new(), placedStart: project.CountList.create(0), placedDef: project.CountList.create(0), placedStops: table.Csr.new(), pending: PendingBlocks.new(), keys: project.CountList.create(0), order: project.CountList.create(0), targets: project.CountList.create(0), starts: project.CountList.create(0), stops: project.CountList.create(0), lost: project.CountList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0)}
 	end 'new'
 
 	// findPairs lists the events of f, whose places are in fn, and the pairs its definitions give: paramOfReg is, by IR
-	// register, the parameter a loadParam reads into it, or noValue.
-	function findPairs(mutates self, f ir.IrFunction, fn MirFunction, paramOfReg project.CountList)
+	// register, the parameter a loadParam reads into it.
+	function findPairs(mutates self, f ir.IrFunction, fn MirFunction, paramOfReg IndexList)
 		self.orderEvents(f, fn: fn)
 		let n = f.debug.count()
-		pairOf.clear()
+		table.resetIndices(pairOf, n: n)
+		keys.clear()
+		order.clear()
 		pairs.clear()
 		for i in 0 upto n 'entries'
-			let given = f.debug.get(i).kind == ir.DebugKind.debugValue and table.itemAt(fn.anchorBlock, at: i) != ir.noAnchor
-			let key = table.pairKey(definedValue(f, entry: i, paramOfReg: paramOfReg), value: f.debug.get(i).binding) if given else noKey
-			pairOf.push(key)
-			if given then pairs.push(key)
+			if f.debug.get(i).kind != ir.DebugKind.debugValue or table.itemAt(fn.anchorBlock, at: i) == ir.noAnchor then continue 'entries'
+			let key = table.pairKey(definedValue(f, entry: i, paramOfReg: paramOfReg), value: f.debug.get(i).binding)
+			keys.push(key)
+			order.push(i)
+			pairs.push(key)
 		end 'entries'
 		sortOnce(pairs, scratch: scratch)
-		for i in 0 upto n 'numbers'
-			let key = table.itemAt(pairOf, at: i)
-			table.setItemAt(pairOf, at: i, value: noValue if key == noKey else self.placeOf(key))
+		for (j, entry) in order.enumerated() 'numbers'
+			let place = self.placeOf(table.itemAt(keys, at: j as Count))
+			table.setItemAt(pairOf, at: entry, value: table.indexWord(place))
 		end 'numbers'
 		values.clear()
 		pairFirst.clear()
@@ -108,11 +111,12 @@ type ReachFlow
 		return firstAtLeast(pairs, from: 0, to: pairs.count(), value: key)
 	end 'placeOf'
 
-	// pairFor is the pair of binding and the value v, or noValue where no definition gives it.
-	function pairFor(binding Count, v Count) returns Count
+	// pairFor is the pair of binding and the value v.
+	function pairFor(binding Count, v Count) returns Count throws Miss
 		let key = table.pairKey(v, value: binding)
 		let q = self.placeOf(key)
-		return q if q < pairs.count() and table.itemAt(pairs, at: q) == key else noValue
+		if q >= pairs.count() or table.itemAt(pairs, at: q) != key then throw Miss.notFound
+		return q
 	end 'pairFor'
 
 	function valueOf(q Count) returns Count
@@ -123,10 +127,11 @@ type ReachFlow
 		return table.pairValue(table.itemAt(pairs, at: q))
 	end 'bindingOf'
 
-	// numberOf is the place of the value v among those that have pairs, or noValue.
-	function numberOf(v Count) returns Count
+	// numberOf is the place of the value v among those that have pairs.
+	function numberOf(v Count) returns Count throws Miss
 		let i = firstAtLeast(values, from: 0, to: values.count(), value: v)
-		return i if i < values.count() and table.itemAt(values, at: i) == v else noValue
+		if i >= values.count() or table.itemAt(values, at: i) != v then throw Miss.notFound
+		return i
 	end 'numberOf'
 
 	// orderEvents lists the events in the order they take effect in: by their place in the code, and at one place by
@@ -317,12 +322,16 @@ type ReachFlow
 				self.carry(g, b: b, from: edge, past: next, pool: pool)
 				edge = next
 			end 'edges'
-			let given = table.itemAt(pairOf, at: i)
-			if given != noValue and (pool.holds(heldPairs, number: given) or taken.has(table.itemAt(scopedAt, at: given))) then continue 'events'
-			self.endHeld(fn, b: b, at: at, from: table.itemAt(endsFrom, at: i), past: table.itemAt(endsPast, at: i), pool: pool)
-			if given == noValue then continue 'events'
-			taken.add(table.itemAt(scopedAt, at: given))
-			table.setItemAt(takenFrom, at: f.debugAt(i).binding, value: at)
+			let word = table.itemAt(pairOf, at: i)
+			if let given = try table.readIndex(word) 'defined'
+				let scope = table.itemAt(scopedAt, at: given)
+				if pool.holds(heldPairs, number: given) or taken.has(scope) then continue 'events'
+				self.endHeld(fn, b: b, at: at, entry: i, pool: pool)
+				taken.add(scope)
+				table.setItemAt(takenFrom, at: f.debugAt(i).binding, value: at)
+			end 'defined' else 'ended'
+				self.endHeld(fn, b: b, at: at, entry: i, pool: pool)
+			end 'ended'
 		end 'events'
 		if not adding 'last'
 			self.carry(g, b: b, from: edge, past: edges, pool: pool)
@@ -368,19 +377,23 @@ type ReachFlow
 		end 'edges'
 	end 'carry'
 
-	// endHeld ends, at instruction at of block b, the pairs held of those from from up to past of the order by scopes.
-	function endHeld(mutates self, fn MirFunction, b Count, at Count, from Count, past Count, mutates pool SharedSets)
-		var z = pool.firstFrom(heldScoped, from: from)
-		while z < past 'held'
+	// endHeld ends the held pairs in the scope range of this event.
+	function endHeld(mutates self, fn MirFunction, b Count, at Count, entry Count, mutates pool SharedSets)
+		let from = table.itemAt(endsFrom, at: entry)
+		let past = table.itemAt(endsPast, at: entry)
+		var start = from
+		while start < past 'held'
+			let z = try pool.firstFrom(heldScoped, from: start) otherwise break 'held'
+			if z >= past then break 'held'
 			steps = table.successor(steps)
 			let q = table.itemAt(pairAt, at: z)
 			heldScoped = pool.minus(heldScoped, number: z)
 			heldPairs = pool.minus(heldPairs, number: q)
 			if adding then table.setItemAt(through, at: b, value: pool.minus(table.itemAt(through, at: b), number: q))
 			self.addPart(q, b: b, lo: fn.blockAt(b).first, hi: at)
-			z = pool.firstFrom(heldScoped, from: z)
+			start = z
 		end 'held'
-		z = taken.firstFrom(from)
+		var z = taken.firstFrom(from)
 		while z < past 'taken'
 			steps = table.successor(steps)
 			let q = table.itemAt(pairAt, at: z)
@@ -462,18 +475,14 @@ let placeSides = 2 as Count
 // branchEdges is how many edges a branch that ends a block has.
 let branchEdges = 2 as Count
 
-// noKey is no pairKey.
-let noKey = 18446744073709551615 as Count
-
 // definedValue is the value the definition entry i gives its binding.
-function definedValue(f ir.IrFunction, entry Count, paramOfReg project.CountList) returns Count
+function definedValue(f ir.IrFunction, entry Count, paramOfReg IndexList) returns Count
 	let r = try f.debugAt(entry).reg.read() otherwise return heldInFrame
 	return valueOfReg(f, r: ir.regIndex(r), paramOfReg: paramOfReg)
 end 'definedValue'
 
 // valueOfReg is the value the IR register r holds: the parameter's where a loadParam reads it into r.
-function valueOfReg(f ir.IrFunction, r Count, paramOfReg project.CountList) returns Count
-	let place = table.itemAt(paramOfReg, at: r)
-	if place == noValue then return r
+function valueOfReg(f ir.IrFunction, r Count, paramOfReg IndexList) returns Count
+	let place = try table.readIndex(table.itemAt(paramOfReg, at: r)) otherwise return r
 	return paramValue(f, place: place)
 end 'valueOfReg'

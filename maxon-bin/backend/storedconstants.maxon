@@ -3,9 +3,15 @@
 // takes more bytes than a register, so a register that something else reads is kept. arm64's zero register costs no byte,
 // so every store of a 0 takes it, whatever else reads the constant's register.
 
-// storeConstant rewrites instruction k of fn where it is a store that needs no register for the constant it stores, and is
-// the register that it then reads no more. defAt and readCount are dead code removal's.
-function storeConstant(mutates fn MirFunction, k Count, defAt project.CountList, readCount project.CountList) returns MReg throws Miss
+function storedSource(defAt IndexList, src MReg) returns (Count, Count) throws Miss
+	if not isVirtual(src) then throw Miss.notFound
+	let v = vregIndex(src)
+	let definition = try table.readIndex(table.itemAt(defAt, at: v)) otherwise throw Miss.notFound
+	return (v, definition)
+end 'storedSource'
+
+// A folded store releases one read of its source. Return the virtual register index and its defining instruction.
+function storeConstant(mutates fn MirFunction, k Count, defAt IndexList, readCount project.CountList) returns (Count, Count) throws Miss
 	return match fn.arch 'arch'
 		x64 gives try x64StoreImmediate(fn, k: k, defAt: defAt, readCount: readCount)
 		arm64 gives try arm64StoreZero(fn, k: k, defAt: defAt)
@@ -46,13 +52,12 @@ end 'x64ImmediateStore'
 
 // x64StoreImmediate is storeConstant on x64: a form of the store's width holds the constant. A store of less than a word
 // takes the constant's low bytes, as it takes its register's.
-function x64StoreImmediate(mutates fn MirFunction, k Count, defAt project.CountList, readCount project.CountList) returns MReg throws Miss
+function x64StoreImmediate(mutates fn MirFunction, k Count, defAt IndexList, readCount project.CountList) returns (Count, Count) throws Miss
 	let x = fn.instrAt(k)
 	let store = try x64ImmediateStore(x)
 	let src = x.c.required() if store.indexed else x.b.required()
-	if not isVirtual(src) or table.itemAt(readCount, at: vregIndex(src)) != 1 then throw Miss.notFound
-	let definition = table.itemAt(defAt, at: vregIndex(src))
-	if definition == noDefinition or not x64MovesConstant(fn.instrAt(definition)) then throw Miss.notFound
+	let (v, definition) = try storedSource(defAt, src: src)
+	if table.itemAt(readCount, at: v) != 1 or not x64MovesConstant(fn.instrAt(definition)) then throw Miss.notFound
 	let value = fn.instrAt(definition).imm
 	if store.field == StoreField.word and (value < imm32Min or value > imm32Max) then throw Miss.notFound
 	var stored = x.clone()
@@ -65,7 +70,7 @@ function x64StoreImmediate(mutates fn MirFunction, k Count, defAt project.CountL
 		byte gives signedLow(value, most: imm8Max)
 	end 'field'
 	try fn.instrs.set(k, value: stored) otherwise panic("backend: an instruction past the function's")
-	return src
+	return (v, definition)
 end 'x64StoreImmediate'
 
 // x64MovesConstant is whether x sets its register to the word that is its immediate.
@@ -83,17 +88,16 @@ function signedLow(value FullRangeInt, most FullRangeInt) returns FullRangeInt
 end 'signedLow'
 
 // arm64StoreZero is storeConstant on arm64: the zero register takes the place of a register that holds 0.
-function arm64StoreZero(mutates fn MirFunction, k Count, defAt project.CountList) returns MReg throws Miss
+function arm64StoreZero(mutates fn MirFunction, k Count, defAt IndexList) returns (Count, Count) throws Miss
 	if not arm64StoresRegister(fn.instrAt(k)) then throw Miss.notFound
 	let src = fn.instrAt(k).a.required()
-	if not isVirtual(src) then throw Miss.notFound
-	let definition = table.itemAt(defAt, at: vregIndex(src))
+	let (v, definition) = try storedSource(defAt, src: src)
 	// A movz is the one move that makes a 0 (arm64ConstantInto).
-	if definition == noDefinition or not isArm64Form(fn.instrAt(definition), form: Arm64Form.movzRegImm) or fn.instrAt(definition).imm != 0 then throw Miss.notFound
+	if not isArm64Form(fn.instrAt(definition), form: Arm64Form.movzRegImm) or fn.instrAt(definition).imm != 0 then throw Miss.notFound
 	var stored = fn.instrAt(k).clone()
 	stored.a = arm64PhysReg(arm64ZeroRegister).operand()
 	try fn.instrs.set(k, value: stored) otherwise panic("backend: an instruction past the function's")
-	return src
+	return (v, definition)
 end 'arm64StoreZero'
 
 // arm64StoresRegister is whether x is a store of a general register.

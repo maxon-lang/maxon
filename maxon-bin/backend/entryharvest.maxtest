@@ -94,15 +94,15 @@ test 'adjacent definitions in one register keep separate incoming addresses at t
 	let fn = MirFunction.new("redefined", canThrow: false, arch: ast.TargetArch.x64)
 	var calls = SuspendedCalls.find(fn, lay: BlockLayout.new(ast.TargetSystem.windows), needed: false)
 	var harvest = LocalHarvest.new(false)
-	harvest.nameOf.push(0)
+	harvest.nameOf.push(table.indexWord(0))
 	let direct = internalArg(fn.arch, index: 0) as FullRangeInt
 	var u = CodeUnit.new()
 	var start = 0 as Count
 	for i in 0 upto b.f.paramCount 'definitions'
 		let stop = addCounts(start, b: callNearBytes)
 		calls.spans.join(table.successor(start), stop: stop)
-		harvest.remakes.entries.inputs.push(internalArg(fn.arch, index: i) as Count)
-		harvest.pendWhole(binding, def: paramValue(b.f, place: i), kind: mxdbg.MxdbgLocKind.register, value: direct, start: start, stop: stop)
+		harvest.remakes.entries.inputs.push(table.indexWord(internalArg(fn.arch, index: i) as Count))
+		harvest.pendWhole(binding, def: table.indexWord(paramValue(b.f, place: i)), kind: mxdbg.MxdbgLocKind.register, value: direct, start: start, stop: stop)
 		harvest.pendingType.push(0)
 		start = stop
 	end 'definitions'
@@ -124,8 +124,8 @@ test 'the copy used to pass an operand cannot hide an intact spill from the susp
 	let c = Colourer.new(ast.TargetArch.x64)
 	for suspended in [false, true] 'uses'
 		words.begin(forCall: suspended)
-		words.addPiece(0, lo: 0, hi: 1, member: noValue, key: entryKey, binding: 0, disp: 0, fixed: noValue, value: 0, rank: 0)
-		words.addPiece(0, lo: 0, hi: 1, member: noValue, key: entryKey, binding: 0, disp: 0, fixed: target.X64Register.rcx.rawValue as Count, value: 0, rank: 1)
+		words.addPiece(0, lo: 0, hi: 1, source: PieceSource.slot(0), key: entryKey, binding: 0, value: 0, rank: 0)
+		words.addPiece(0, lo: 0, hi: 1, source: PieceSource.fixed(target.X64Register.rcx.rawValue as Count), key: entryKey, binding: 0, value: 0, rank: 1)
 		words.over.clear()
 		words.here.clear()
 		for i in 0 upto words.pieceBinding.count() 'pieces'
@@ -134,8 +134,14 @@ test 'the copy used to pass an operand cannot hide an intact spill from the susp
 		for i in 0 upto words.here.count() 'places'
 			words.pushOver(i, places: places, c: c)
 		end 'places'
-		let fixed = table.itemAt(words.pieceFixed, at: words.bestOver())
-		if (fixed == noValue) != suspended then panic("wrong source for the operand with suspended = {suspended}")
+		let piece = table.itemAt(words.here, at: words.bestOver())
+		let spilled = match table.itemAt(words.pieceSource, at: piece) 'source'
+			slot(_) gives true
+			fixed(_) gives false
+			member(_) gives panic("unexpected virtual operand source")
+			released(_) gives panic("unexpected released operand source")
+		end 'source'
+		if spilled != suspended then panic("wrong source for the operand with suspended = {suspended}")
 	end 'uses'
 end 'the copy used to pass an operand cannot hide an intact spill from the suspended caller'
 

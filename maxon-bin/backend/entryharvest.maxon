@@ -1,25 +1,48 @@
+typealias EntryStorePosition = int(0 to 9223372036854775807)
+
+union EntryWrite
+	unseen
+	sole(at EntryStorePosition)
+	disqualified
+
+	function isUnseen() returns bool
+		return match self 'state'
+			unseen gives true
+			sole(_) gives false
+			disqualified gives false
+		end 'state'
+	end 'isUnseen'
+
+	function storedAt() returns Count throws Miss
+		return match self 'state'
+			unseen or
+			disqualified throws Miss.notFound
+			sole(at) gives at as Count
+		end 'state'
+	end 'storedAt'
+end 'EntryWrite'
+
 // Only loads of a parameter and the parameter itself share its entry word. A register's colour alone says nothing
 // about which word was there on entry.
 type EntryHarvest
-	var inputs as project.CountList
+	var inputs as IndexList
 	var hasInputs as bool
-	var loadSlot as project.CountList
-	var writes as project.CountList
+	var loadSlot as IndexList
+	var writes as Array with EntryWrite
 
 	static function new() returns EntryHarvest
-		return EntryHarvest{inputs: project.CountList.create(0), hasInputs: false, loadSlot: project.CountList.create(0), writes: project.CountList.create(0)}
+		return EntryHarvest{inputs: IndexList.create(0), hasInputs: false, loadSlot: IndexList.create(0), writes: Array.create(0)}
 	end 'new'
 
 	function find(mutates self, f ir.IrFunction, fn MirFunction, paramWordAt project.CountList, paramPlaces project.CountList)
 		hasInputs = false
-		inputs.clear()
+		table.resetIndices(inputs, n: f.paramCount)
 		for p in 0 upto f.paramCount 'parameters'
 			if f.passes.holdsAt(p, wide: f.wideArgs) == ir.Representation.dataAddress 'address'
-				inputs.push(table.itemAt(paramPlaces, at: table.itemAt(paramWordAt, at: p)))
+				let place = table.itemAt(paramPlaces, at: table.itemAt(paramWordAt, at: p))
+				table.setItemAt(inputs, at: p, value: table.indexWord(place))
 				hasInputs = true
-			end 'address' else 'other'
-				inputs.push(noValue)
-			end 'other'
+			end 'address'
 		end 'parameters'
 		loadSlot.clear()
 		if fn.entryArgs.isEmpty() or f.slots.isEmpty() then return
@@ -29,31 +52,39 @@ type EntryHarvest
 	// A slot's address can be passed under another name. Exclude every such slot, even when the call also takes a
 	// load of its old pointer. A single store before the load in its block must run through the load on every lap.
 	function findSlots(mutates self, f ir.IrFunction)
-		fillNone(loadSlot, n: f.regs.count())
-		fillNone(writes, n: f.slots.count())
+		table.resetIndices(loadSlot, n: f.regs.count())
+		writes.clear()
+		writes.reserve(f.slots.count())
+		for _ in 0 upto f.slots.count() 'slots'
+			writes.push(EntryWrite.unseen)
+		end 'slots'
 		for k in 0 upto f.instrs.count() 'accesses'
 			let x = f.instrAt(k)
 			if not ir.instrNamesSlot(x) or x.op == ir.Opcode.opLoadSlot then continue 'accesses'
 			let slot = ir.instrSlot(x)
-			let sole = x.op == ir.Opcode.opStoreSlot and table.itemAt(writes, at: slot) == noValue
-			table.setItemAt(writes, at: slot, value: k if sole else f.instrs.count())
+			let sole = x.op == ir.Opcode.opStoreSlot and table.itemAt(writes, at: slot).isUnseen()
+			table.setItemAt(writes, at: slot, value: EntryWrite.sole(k as EntryStorePosition) if sole else EntryWrite.disqualified)
 		end 'accesses'
 		for block in f.blocks 'blocks'
 			for k in block.first upto block.endAt 'loads'
 				let x = f.instrAt(k)
 				if x.op != ir.Opcode.opLoadSlot or f.holdsAt(x.requiredResult()) != ir.Representation.dataAddress then continue 'loads'
 				let slot = ir.loadSlotSlot(x)
-				let write = table.itemAt(writes, at: slot)
-				if write >= block.first and write < k then table.setItemAt(loadSlot, at: ir.regIndex(x.requiredResult()), value: slot)
+				let write = try table.itemAt(writes, at: slot).storedAt() otherwise continue 'loads'
+				if write >= block.first and write < k then table.setItemAt(loadSlot, at: ir.regIndex(x.requiredResult()), value: table.indexWord(slot))
 			end 'loads'
 		end 'blocks'
 	end 'findSlots'
 
-	function inputPlace(f ir.IrFunction, fn MirFunction, value Count, paramOfReg project.CountList) returns mxdbg.MxdbgWordPlace throws Miss
-		let param = table.itemAt(paramOfReg, at: value) if value < f.regs.count() else value - f.regs.count()
+	function inputPlace(f ir.IrFunction, fn MirFunction, value Count, paramOfReg IndexList) returns mxdbg.MxdbgWordPlace throws Miss
+		var param as Count
+		if value < f.regs.count() 'register'
+			param = try table.readIndex(table.itemAt(paramOfReg, at: value)) otherwise throw Miss.notFound
+		end 'register' else 'other'
+			param = value - f.regs.count()
+		end 'other'
 		if param >= inputs.count() then throw Miss.notFound
-		let place = table.itemAt(inputs, at: param)
-		if place == noValue then throw Miss.notFound
+		let place = try table.readIndex(table.itemAt(inputs, at: param)) otherwise throw Miss.notFound
 		if isStackPlace(fn.arch, place: place) 'stack'
 			return mxdbg.MxdbgWordPlace.make(mxdbg.MxdbgLocKind.stackSlot, figure: try incomingStackDisp(fn, place: place) as mxdbg.MxdbgRecordFigure otherwise panic("backend: a parameter past the sidecar's figure"))
 		end 'stack'
@@ -68,29 +99,33 @@ extension Remakes
 		return i
 	end 'heldRecord'
 
-	function sourceOf(operand Count, f ir.IrFunction, fn MirFunction, slots FrameSlots, calls SuspendedCalls, paramOfReg project.CountList, areaCode AreaStretches, start Count, stop Count) returns mxdbg.MxdbgWordPlace throws Miss
+	function sourceOf(operand Count, f ir.IrFunction, fn MirFunction, slots FrameSlots, calls SuspendedCalls, paramOfReg IndexList, areaCode AreaStretches, start Count, stop Count) returns mxdbg.MxdbgWordPlace throws Miss
 		if let held = try self.heldRecord(operand, start: start, stop: stop, calls: calls) 'held'
 			return self.placeAt(held)
 		end 'held'
 		let value = table.itemAt(operands, at: operand).value
-		if value < entries.loadSlot.count() and table.itemAt(entries.loadSlot, at: value) != noValue 'loaded'
-			let slot = slotFold(fn, slots: slots, slot: table.itemAt(entries.loadSlot, at: value))
-			if areaCode.limits(slot.kind) 'limited'
-				let i = firstAtLeast(areaCode.stops, from: 0, to: areaCode.stops.count(), value: stop)
-				if i == areaCode.stops.count() or table.itemAt(areaCode.starts, at: i) > start then throw Miss.notFound
-			end 'limited'
-			return mxdbg.MxdbgWordPlace.make(slot.kind, figure: slot.value)
-		end 'loaded'
+		if value < entries.loadSlot.count() 'register'
+			if let source = try table.readIndex(table.itemAt(entries.loadSlot, at: value)) 'loaded'
+				let slot = slotFold(fn, slots: slots, slot: source)
+				if areaCode.limits(slot.kind) 'limited'
+					let i = firstAtLeast(areaCode.stops, from: 0, to: areaCode.stops.count(), value: stop)
+					if i == areaCode.stops.count() or table.itemAt(areaCode.starts, at: i) > start then throw Miss.notFound
+				end 'limited'
+				return mxdbg.MxdbgWordPlace.make(slot.kind, figure: slot.value)
+			end 'loaded'
+		end 'register'
 		return try entries.inputPlace(f, fn: fn, value: value, paramOfReg: paramOfReg)
 	end 'sourceOf'
 
 	function suspendedRecipe(way Remake, consumes base mxdbg.MxdbgWordPlace, start Count, stop Count, calls SuspendedCalls) returns mxdbg.MxdbgRemade throws Miss
-		var index = noValue
-		if way.index != noValue then index = try self.heldRecord(way.index, start: start, stop: stop, calls: calls)
+		var index = table.vacant
+		if let operand = try table.readIndex(way.index) 'indexed'
+			index = table.indexWord(try self.heldRecord(operand, start: start, stop: stop, calls: calls))
+		end 'indexed'
 		return self.recipe(way, base: base, index: index)
 	end 'suspendedRecipe'
 
-	function passArguments(mutates u CodeUnit, f ir.IrFunction, fn MirFunction, slots FrameSlots, calls SuspendedCalls, paramOfReg project.CountList, areaCode AreaStretches)
+	function passArguments(mutates u CodeUnit, f ir.IrFunction, fn MirFunction, slots FrameSlots, calls SuspendedCalls, paramOfReg IndexList, areaCode AreaStretches)
 		for call in calls.arguments 'calls'
 			let start = call.start
 			let stop = call.stop
@@ -98,15 +133,17 @@ extension Remakes
 			for i in call.first upto call.past 'arguments'
 				let arg = table.itemAt(fn.entryArgs, at: i)
 				let value = ir.regIndex(arg.reg) as Count
-				if let held = try self.sourceOf(table.itemAt(operandOf, at: value), f: f, fn: fn, slots: slots, calls: calls, paramOfReg: paramOfReg, areaCode: areaCode, start: start, stop: stop) 'direct'
+				let operand = try table.readIndex(table.itemAt(operandOf, at: value)) otherwise panic("backend: a call argument without an operand")
+				if let held = try self.sourceOf(operand, f: f, fn: fn, slots: slots, calls: calls, paramOfReg: paramOfReg, areaCode: areaCode, start: start, stop: stop) 'direct'
 					u.addEntry(pc, place: arg.place, kind: held.kind, figure: held.figure)
 					continue 'arguments'
 				end 'direct'
-				for w in table.itemAt(wayFirst, at: value) upto table.itemAt(wayPast, at: value) 'ways'
+				let (begin, endAt) = try self.wayBounds(value) otherwise panic("backend: unsearched call argument")
+				for w in begin upto endAt 'ways'
 					let way = table.itemAt(ways, at: w)
 					// Unlike a scoped loan, an arbitrary argument gives no proof that a second load reads the same box.
-					if way.through != noValue or way.beyond != noValue then continue 'ways'
-					let base = try self.sourceOf(way.base, f: f, fn: fn, slots: slots, calls: calls, paramOfReg: paramOfReg, areaCode: areaCode, start: start, stop: stop) otherwise continue 'ways'
+					if way.readsMemory() then continue 'ways'
+					let base = try self.sourceOf(table.itemAt(wayBase, at: w), f: f, fn: fn, slots: slots, calls: calls, paramOfReg: paramOfReg, areaCode: areaCode, start: start, stop: stop) otherwise continue 'ways'
 					let recipe = try self.suspendedRecipe(way, base: base, start: start, stop: stop, calls: calls) otherwise continue 'ways'
 					u.addEntryRecipe(pc, place: arg.place, recipe: recipe)
 					break 'ways'
@@ -115,14 +152,14 @@ extension Remakes
 		end 'calls'
 	end 'passArguments'
 
-	function entryFold(mutates u CodeUnit, f ir.IrFunction, fn MirFunction, paramOfReg project.CountList, value Count, calls SuspendedCalls, start Count, stop Count) returns LocalFold throws Miss
+	function entryFold(mutates u CodeUnit, f ir.IrFunction, fn MirFunction, paramOfReg IndexList, value Count, calls SuspendedCalls, start Count, stop Count) returns LocalFold throws Miss
 		if let input = try entries.inputPlace(f, fn: fn, value: value, paramOfReg: paramOfReg) 'direct'
 			return LocalFold.make(input.kind, value: input.figure, inData: false)
 		end 'direct'
-		if not self.isRemade(value) then throw Miss.notFound
-		for w in table.itemAt(wayFirst, at: value) upto table.itemAt(wayPast, at: value) 'ways'
+		let (begin, past) = try self.wayBounds(value)
+		for w in begin upto past 'ways'
 			let way = table.itemAt(ways, at: w)
-			let base = try entries.inputPlace(f, fn: fn, value: table.itemAt(operands, at: way.base).value, paramOfReg: paramOfReg) otherwise continue 'ways'
+			let base = try entries.inputPlace(f, fn: fn, value: table.itemAt(operands, at: table.itemAt(wayBase, at: w)).value, paramOfReg: paramOfReg) otherwise continue 'ways'
 			let recipe = try self.suspendedRecipe(way, base: base, start: start, stop: stop, calls: calls) otherwise continue 'ways'
 			return LocalFold.make(mxdbg.MxdbgLocKind.remade, value: figureOf(u.debugData.runOffset(recipe.words())), inData: true)
 		end 'ways'
@@ -136,7 +173,7 @@ extension LocalHarvest
 	function pendEntry(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, calls SuspendedCalls, p Count)
 		let binding = table.itemAt(pendingBinding, at: p)
 		if not f.debugAt(binding).lentForScope then return
-		let value = table.itemAt(pendingDef, at: p)
+		let value = try table.readIndex(table.itemAt(pendingDef, at: p)) otherwise return
 		let start = table.itemAt(pendingStart, at: p)
 		let stop = table.itemAt(pendingStop, at: p)
 		var taken = HeldSpans.none()
@@ -152,7 +189,7 @@ extension LocalHarvest
 				table.setItemAt(pendingValue, at: p, value: mxdbg.registerWithIncoming(number, incoming: held.value) as FullRangeInt)
 				return
 			end 'register'
-			self.pendWhole(binding, def: value, kind: held.kind, value: held.value as FullRangeInt, start: from, stop: to)
+			self.pendWhole(binding, def: table.indexWord(value), kind: held.kind, value: held.value as FullRangeInt, start: from, stop: to)
 			pendingType.push(table.itemAt(pendingType, at: p))
 			taken.join(from, stop: to)
 		end 'calls'

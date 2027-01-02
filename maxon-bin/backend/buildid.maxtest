@@ -89,9 +89,14 @@ function withField(consumes file ByteArray, text String, zeros Count) returns By
 end 'withField'
 
 function requireFieldAt(file ByteArray, expected Count, what String)
-	let at = buildIdField(file)
+	let at = try buildIdField(file) otherwise panic("build ID field missing")
 	if at != expected then panic("{what}: the field is at {at}, not {expected}")
 end 'requireFieldAt'
+
+function requireNoField(file ByteArray, what String)
+	let at = try buildIdField(file) otherwise return
+	panic("{what}: unexpected build ID field at {at}")
+end 'requireNoField'
 
 test 'the field of the build id is the first place where its prefix is followed by all its zeros, wherever it lies'
 	let width = buildIdPrefix.byteLength()
@@ -101,9 +106,9 @@ test 'the field of the build id is the first place where its prefix is followed 
 		requireFieldAt(withField(withField(filled(lead), text: buildIdPrefix, zeros: buildIdDigits), text: "tail{buildIdPrefix}", zeros: buildIdDigits), expected: at, what: "the first of two fields after {lead} bytes")
 		requireFieldAt(withField(filled(lead), text: buildIdPrefix, zeros: 3 * buildIdDigits), expected: at, what: "a field in a long run of zeros after {lead} bytes")
 		requireFieldAt(withField(withField(filled(lead), text: "", zeros: 3 * buildIdDigits), text: buildIdPrefix, zeros: buildIdDigits), expected: target.sum(at, b: 3 * buildIdDigits), what: "a field behind zeros that no prefix begins, after {lead} bytes")
-		requireFieldAt(withField(withField(filled(lead), text: buildIdPrefix, zeros: buildIdDigits - 1), text: "x", zeros: 0), expected: noBuildIdField, what: "a prefix with a zero too few after {lead} bytes")
-		requireFieldAt(withField(filled(lead), text: "maxon build if ", zeros: buildIdDigits), expected: noBuildIdField, what: "zeros after another text after {lead} bytes")
+		requireNoField(withField(withField(filled(lead), text: buildIdPrefix, zeros: buildIdDigits - 1), text: "x", zeros: 0), what: "a prefix with a zero too few after {lead} bytes")
+		requireNoField(withField(filled(lead), text: "maxon build if ", zeros: buildIdDigits), what: "zeros after another text after {lead} bytes")
 	end 'leads'
-	requireFieldAt(filled(0), expected: noBuildIdField, what: "an empty file")
-	requireFieldAt(withField(filled(0), text: "", zeros: buildIdDigits), expected: noBuildIdField, what: "a file that is zeros alone")
+	requireNoField(filled(0), what: "an empty file")
+	requireNoField(withField(filled(0), text: "", zeros: buildIdDigits), what: "a file that is zeros alone")
 end 'the field of the build id is the first place where its prefix is followed by all its zeros, wherever it lies'

@@ -1,18 +1,31 @@
+// Each case carries one number so the whole source stays unboxed in both piece lists.
+union PieceSource implements Cloneable
+	slot(disp FullRangeInt)
+	member(v Count)
+	fixed(number Count)
+	// The same copy can occur in several families. Its root determines whether it moves at a call.
+	released(rootAndRegister Count)
+
+	function isReleased() returns bool
+		return match self 'source'
+			slot(_) gives false
+			member(_) gives false
+			fixed(_) gives false
+			released(_) gives true
+		end 'source'
+	end 'isReleased'
+end 'PieceSource'
+
 // WordSweep finds where one word of a name is, for the records of a function's locals (LocalHarvest), from the pieces of
 // its values and the runs of blocks that a slot holds one through. Blocks without a piece are gone over a run at a time.
 type WordSweep
-	// The pieces of the word being swept: the binding, a block, the instructions from lo up to hi, the value whose register
-	// holds it (or noValue for its slot, at disp, or for the fixed register a copy put it in), the key of the value it is, where
-	// its definition is in the layout, the value of the debug list it is, and its rank: of two pieces of values defined at one
-	// place, both in a register or both not, the one of the higher rank holds the word.
+	// Of two pieces defined at the same place and equally preferred, the higher rank wins.
 	var pieceBinding as project.CountList
 	var pieceBlock as project.CountList
 	var pieceLo as project.CountList
 	var pieceHi as project.CountList
-	var pieceMember as project.CountList
+	var pieceSource as Array with PieceSource
 	var pieceKey as project.CountList
-	var pieceDisp as Array with FullRangeInt
-	var pieceFixed as project.CountList
 	var pieceValue as project.CountList
 	var pieceRank as project.CountList
 	// The runs: from one spot up to another that a slot at disp holds the word through.
@@ -55,7 +68,7 @@ type WordSweep
 	var tally as project.CountList
 
 	static function new() returns WordSweep
-		return WordSweep{pieceBinding: project.CountList.create(0), pieceBlock: project.CountList.create(0), pieceLo: project.CountList.create(0), pieceHi: project.CountList.create(0), pieceMember: project.CountList.create(0), pieceKey: project.CountList.create(0), pieceDisp: Array.create(0), pieceFixed: project.CountList.create(0), pieceValue: project.CountList.create(0), pieceRank: project.CountList.create(0), runBinding: project.CountList.create(0), runFrom: project.CountList.create(0), runTo: project.CountList.create(0), runKey: project.CountList.create(0), runDisp: Array.create(0), runValue: project.CountList.create(0), runRank: project.CountList.create(0), byPlace: project.CountList.create(0), spotsOf: project.CountList.create(0), byStart: project.CountList.create(0), byRank: project.CountList.create(0), rankPlace: project.CountList.create(0), runsOver: KeyHeap.new(), here: project.CountList.create(0), startKeys: project.CountList.create(0), over: KeyHeap.new(), returning: KeyHeap.new(), steps: 0, moves: RecordMoves.new(), outBinding: project.CountList.create(0), outKind: Array.create(0), outValue: Array.create(0), outDef: project.CountList.create(0), outStart: project.CountList.create(0), outStop: project.CountList.create(0), firstRecord: 0, preferHeld: false, keys: project.CountList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0)}
+		return WordSweep{pieceBinding: project.CountList.create(0), pieceBlock: project.CountList.create(0), pieceLo: project.CountList.create(0), pieceHi: project.CountList.create(0), pieceSource: Array.create(0), pieceKey: project.CountList.create(0), pieceValue: project.CountList.create(0), pieceRank: project.CountList.create(0), runBinding: project.CountList.create(0), runFrom: project.CountList.create(0), runTo: project.CountList.create(0), runKey: project.CountList.create(0), runDisp: Array.create(0), runValue: project.CountList.create(0), runRank: project.CountList.create(0), byPlace: project.CountList.create(0), spotsOf: project.CountList.create(0), byStart: project.CountList.create(0), byRank: project.CountList.create(0), rankPlace: project.CountList.create(0), runsOver: KeyHeap.new(), here: project.CountList.create(0), startKeys: project.CountList.create(0), over: KeyHeap.new(), returning: KeyHeap.new(), steps: 0, moves: RecordMoves.new(), outBinding: project.CountList.create(0), outKind: Array.create(0), outValue: Array.create(0), outDef: project.CountList.create(0), outStart: project.CountList.create(0), outStop: project.CountList.create(0), firstRecord: 0, preferHeld: false, keys: project.CountList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0)}
 	end 'new'
 
 	function clearRecords(mutates self)
@@ -75,10 +88,8 @@ type WordSweep
 		pieceBlock.clear()
 		pieceLo.clear()
 		pieceHi.clear()
-		pieceMember.clear()
+		pieceSource.clear()
 		pieceKey.clear()
-		pieceDisp.clear()
-		pieceFixed.clear()
 		pieceValue.clear()
 		pieceRank.clear()
 		runBinding.clear()
@@ -90,16 +101,14 @@ type WordSweep
 		runRank.clear()
 	end 'begin'
 
-	function addPiece(mutates self, b Count, lo Count, hi Count, member Count, key Count, binding Count, disp FullRangeInt, fixed Count, value Count, rank Count)
+	function addPiece(mutates self, b Count, lo Count, hi Count, consumes source PieceSource, key Count, binding Count, value Count, rank Count)
 		if hi <= lo then return
 		pieceBinding.push(binding)
 		pieceBlock.push(b)
 		pieceLo.push(lo)
 		pieceHi.push(hi)
-		pieceMember.push(member)
+		pieceSource.push(source)
 		pieceKey.push(key)
-		pieceDisp.push(disp)
-		pieceFixed.push(fixed)
 		pieceValue.push(value)
 		pieceRank.push(rank)
 	end 'addPiece'
@@ -120,7 +129,7 @@ type WordSweep
 	function sweep(mutates self, places ValuePlaces, spots CodeSpots, fn MirFunction, c Colourer, lay BlockLayout)
 		if pieceBlock.count() == 1 and runFrom.count() == 0 'alone'
 			let b = table.itemAt(pieceBlock, at: 0)
-			if table.itemAt(spots.spotOf, at: b) >= spots.count() then return
+			if not table.hasIndex(table.itemAt(spots.spotOf, at: b)) then return
 			self.sweepOne(places, fn: fn, c: c, lay: lay, b: b, piece: 0)
 			return
 		end 'alone'
@@ -132,7 +141,7 @@ type WordSweep
 			table.setItemAt(rankPlace, at: table.itemAt(byRank, at: i), value: i)
 		end 'places'
 		runsOver.clear()
-		let none = spots.count()
+		let pastSpots = spots.count()
 		var nextPiece = 0 as Count
 		var nextRun = 0 as Count
 		var p = 0 as Count
@@ -147,9 +156,9 @@ type WordSweep
 				runsOver.pop()
 				steps = table.successor(steps)
 			end 'past'
-			let pieceAt = table.itemAt(spotsOf, at: nextPiece) if nextPiece < spotsOf.count() else none
-			let runAt = table.itemAt(runFrom, at: table.itemAt(byStart, at: nextRun)) if nextRun < byStart.count() else none
-			if pieceAt == p and p < none 'block'
+			let pieceAt = table.itemAt(spotsOf, at: nextPiece) if nextPiece < spotsOf.count() else pastSpots
+			let runAt = table.itemAt(runFrom, at: table.itemAt(byStart, at: nextRun)) if nextRun < byStart.count() else pastSpots
+			if pieceAt == p and p < pastSpots 'block'
 				let from = nextPiece
 				while nextPiece < spotsOf.count() and table.itemAt(spotsOf, at: nextPiece) == p 'here'
 					nextPiece = table.successor(nextPiece)
@@ -166,7 +175,7 @@ type WordSweep
 			end 'block'
 			let next = min(pieceAt, runAt)
 			if runsOver.isEmpty() 'nothing'
-				if next >= none then return
+				if next >= pastSpots then return
 				p = next
 				continue 'spots'
 			end 'nothing'
@@ -188,7 +197,7 @@ type WordSweep
 		end 'ranks'
 		keys.clear()
 		for i in 0 upto pieceBlock.count() 'keys'
-			let spot = min(spots.count(), table.itemAt(spots.spotOf, at: table.itemAt(pieceBlock, at: i)))
+			let spot = try table.readIndex(table.itemAt(spots.spotOf, at: table.itemAt(pieceBlock, at: i))) otherwise spots.count()
 			keys.push(try spot * ranks + table.itemAt(pieceRank, at: i) otherwise panic("backend: a piece's key past a count"))
 		end 'keys'
 		orderByCount(byPlace, counts: keys, moved: scratch, tally: tally)
@@ -205,24 +214,22 @@ type WordSweep
 	// gather lists in here, by rank, the pieces of block b, those of byPlace from from up to past, with one for the run
 	// that would hold the word through it: no other run holds it anywhere there.
 	function gather(mutates self, from Count, past Count, b Count, c Colourer)
-		var run = noValue
-		var rank = noValue
+		here.clear()
+		var i = from
 		if not runsOver.isEmpty() 'run'
 			let best = self.bestRun()
-			rank = table.itemAt(runRank, at: best)
-			run = pieceBlock.count()
-			self.addPiece(b, lo: c.origBlockAt(b).first, hi: c.origBlockAt(b).endAt, member: noValue, key: table.itemAt(runKey, at: best), binding: table.itemAt(runBinding, at: best), disp: table.itemAt(runDisp, at: best), fixed: noValue, value: table.itemAt(runValue, at: best), rank: rank)
-		end 'run'
-		here.clear()
-		for i in from upto past 'pieces'
-			let p = table.itemAt(byPlace, at: i)
-			if run != noValue and table.itemAt(pieceRank, at: p) > rank 'before'
-				here.push(run)
-				run = noValue
+			let rank = table.itemAt(runRank, at: best)
+			while i < past and table.itemAt(pieceRank, at: table.itemAt(byPlace, at: i)) <= rank 'before'
+				here.push(table.itemAt(byPlace, at: i))
+				i = table.successor(i)
 			end 'before'
-			here.push(p)
+			let run = pieceBlock.count()
+			self.addPiece(b, lo: c.origBlockAt(b).first, hi: c.origBlockAt(b).endAt, source: PieceSource.slot(table.itemAt(runDisp, at: best)), key: table.itemAt(runKey, at: best), binding: table.itemAt(runBinding, at: best), value: table.itemAt(runValue, at: best), rank: rank)
+			here.push(run)
+		end 'run'
+		for x in i upto past 'pieces'
+			here.push(table.itemAt(byPlace, at: x))
 		end 'pieces'
-		if run != noValue then here.push(run)
 	end 'gather'
 
 	// sweepBlock goes through block b, whose pieces here has, in the order of the code, from each place where what holds the word can change to the
@@ -236,8 +243,7 @@ type WordSweep
 		var k = 0 as Count
 		while true 'places'
 			if over.isEmpty() 'nothing'
-				let from = self.nextComing(next)
-				if from == noValue then return
+				let from = try self.nextComing(next) otherwise return
 				k = max(k, from)
 			end 'nothing'
 			while next < startKeys.count() and self.startAt(next) <= k 'starts'
@@ -257,7 +263,7 @@ type WordSweep
 				over.pop()
 				continue 'places'
 			end 'past'
-			let (until, out) = self.emitPiece(places, fn: fn, c: c, lay: lay, b: b, best: best, k: k, limit: min(stop, self.nextComing(next)))
+			let (until, out) = self.emitPiece(places, fn: fn, c: c, lay: lay, b: b, best: best, k: k, limit: min(stop, try self.nextComing(next) otherwise stop))
 			if out 'bracket'
 				over.pop()
 				returning.push(until, minor: place)
@@ -279,38 +285,38 @@ type WordSweep
 
 	// Inside a bracket only this piece can advance to its return. Other pieces may hold the word in the gap.
 	function emitPiece(mutates self, places ValuePlaces, fn MirFunction, c Colourer, lay BlockLayout, b Count, best Count, k Count, limit Count) returns (Count, bool)
+		let source = table.itemAt(pieceSource, at: best).clone()
+		let lo = newIndex(c, k: k)
+		match source 'source'
+			member(m) then return self.emitMember(places, fn: fn, c: c, lay: lay, b: b, best: best, k: k, limit: limit, m: m, lo: lo)
+			slot(disp) then self.recordIn(fn, places: places, lay: lay, b: b, lo: lo, hi: sweepStop(fn, c: c, b: b, stop: limit), binding: table.itemAt(pieceBinding, at: best), kind: placeKind(disp), value: placeFigure(disp), def: table.itemAt(pieceValue, at: best))
+			fixed(r) then self.emitRegister(places, fn: fn, c: c, lay: lay, b: b, best: best, lo: lo, stop: limit, number: r, fixed: true)
+			released(pair) then self.emitRegister(places, fn: fn, c: c, lay: lay, b: b, best: best, lo: lo, stop: limit, number: table.pairValue(pair), fixed: true, released: table.indexWord(table.pairFirst(pair)))
+		end 'source'
+		return (limit, false)
+	end 'emitPiece'
+
+	function emitMember(mutates self, places ValuePlaces, fn MirFunction, c Colourer, lay BlockLayout, b Count, best Count, k Count, limit Count, m Count, lo Count) returns (Count, bool)
 		var stop = limit
-		let m = table.itemAt(pieceMember, at: best)
-		let fixed = table.itemAt(pieceFixed, at: best)
-		var number = fixed
-		if fixed == noValue and m != noValue 'register'
-			let bracket = places.bracketStops.firstAtLeast(m, value: table.successor(k))
-			if bracket < places.bracketStops.rowEnd(m) 'bracket'
-				let from = table.itemAt(places.bracketFrom, at: places.bracketsByValue.entryAt(bracket))
-				if from <= k then return (places.bracketStops.entryAt(bracket), true)
-				stop = min(stop, from)
-			end 'bracket'
-			let (held, changes) = c.registerOf(m, k: k)
-			number = held
-			stop = min(stop, changes)
-		end 'register'
+		let bracket = places.bracketStops.firstAtLeast(m, value: table.successor(k))
+		if bracket < places.bracketStops.rowEnd(m) 'bracket'
+			let from = table.itemAt(places.bracketFrom, at: places.bracketsByValue.entryAt(bracket))
+			if from <= k then return (places.bracketStops.entryAt(bracket), true)
+			stop = min(stop, from)
+		end 'bracket'
+		let (number, until) = c.registerOf(m, k: k, limit: stop)
+		self.emitRegister(places, fn: fn, c: c, lay: lay, b: b, best: best, lo: lo, stop: until, number: number, fixed: false)
+		return (until, false)
+	end 'emitMember'
+
+	function emitRegister(mutates self, places ValuePlaces, fn MirFunction, c Colourer, lay BlockLayout, b Count, best Count, lo Count, stop Count, number Count, fixed bool, released table.IndexWord = table.vacant)
 		let binding = table.itemAt(pieceBinding, at: best)
 		let def = table.itemAt(pieceValue, at: best)
-		// The pieces are in the numbering of the function before colouring, and the records in the coloured one's: an
-		// instruction that disappeared is where the next one is, and a block's end its end.
-		let lo = newIndex(c, k: k)
-		let hi = fn.blockAt(b).endAt if stop == c.origBlockAt(b).endAt else newIndex(c, k: stop)
-		if number == noValue 'slot'
-			self.recordIn(fn, places: places, lay: lay, b: b, lo: lo, hi: hi, binding: binding, kind: placeKind(table.itemAt(pieceDisp, at: best)), value: placeFigure(table.itemAt(pieceDisp, at: best)), def: def)
-		end 'slot' else 'held'
-			moves.follow(fn, c: c, lo: lo, hi: hi, r: number, fixed: fixed != noValue)
-			let released = m if fixed != noValue else noValue
-			for i in 0 upto moves.runLo.count() 'runs'
-				self.recordIn(fn, places: places, lay: lay, b: b, lo: table.itemAt(moves.runLo, at: i), hi: table.itemAt(moves.runHi, at: i), binding: binding, kind: mxdbg.MxdbgLocKind.register, value: try table.itemAt(moves.runReg, at: i) as FullRangeInt otherwise panic("backend: a register past a figure"), def: def, released: released)
-			end 'runs'
-		end 'held'
-		return (stop, false)
-	end 'emitPiece'
+		moves.follow(fn, c: c, lo: lo, hi: sweepStop(fn, c: c, b: b, stop: stop), r: number, fixed: fixed)
+		for i in 0 upto moves.runLo.count() 'runs'
+			self.recordIn(fn, places: places, lay: lay, b: b, lo: table.itemAt(moves.runLo, at: i), hi: table.itemAt(moves.runHi, at: i), binding: binding, kind: mxdbg.MxdbgLocKind.register, value: try table.itemAt(moves.runReg, at: i) as FullRangeInt otherwise panic("backend: a register past a figure"), def: def, released: released)
+		end 'runs'
+	end 'emitRegister'
 
 	// listStarts lists the places in here by where their pieces start: startAt is where one does, startingPlace which it is.
 	function listStarts(mutates self)
@@ -329,11 +335,13 @@ type WordSweep
 		return try table.itemAt(startKeys, at: i) - self.startAt(i) * here.count() otherwise panic("backend: a piece past its key")
 	end 'startingPlace'
 
-	// nextComing is the first place from which a piece that is not over yet will be, those of startKeys from next on and those
-	// that return to their register, or noValue.
-	function nextComing(next Count) returns Count
-		let start = self.startAt(next) if next < startKeys.count() else noValue
-		return start if returning.isEmpty() else min(start, returning.leastMajor())
+	function nextComing(next Count) returns Count throws Miss
+		if next < startKeys.count() 'start'
+			let start = self.startAt(next)
+			return start if returning.isEmpty() else min(start, returning.leastMajor())
+		end 'start'
+		if returning.isEmpty() then throw Miss.notFound
+		return returning.leastMajor()
 	end 'nextComing'
 
 	// pushOver puts the piece at a place in here among those over, behind each that holds the word before it does; bestOver
@@ -341,24 +349,26 @@ type WordSweep
 	function pushOver(mutates self, place Count, places ValuePlaces, c Colourer)
 		let n = here.count()
 		let p = table.itemAt(here, at: place)
-		let member = table.itemAt(pieceMember, at: p) != noValue
-		let fixed = table.itemAt(pieceFixed, at: p) != noValue
 		let later = try n - table.successor(place) otherwise panic("backend: a piece past the pieces")
-		// A live register wins over a slot, and either over a register the allocator has released. For a
-		// suspended operand even the slot wins over the fixed copy used to pass it, which the call overwrites.
-		var priority = later
-		if member == fixed then priority = addCounts(priority, b: n)
-		if preferHeld and fixed and not member then priority = addCounts(priority, b: addCounts(n, b: n))
-		if member and fixed 'released'
-			// Two copies can both die in one parallel move. Prefer the one the move overwrites last.
-			let first = c.outStartAt(table.itemAt(pieceLo, at: p))
-			let last = c.outEndAt(table.predecessor(table.itemAt(pieceHi, at: p)))
-			let write = places.nextWrite(table.itemAt(pieceFixed, at: p), from: first, stop: last)
-			let past = c.outEndAt(table.predecessor(c.origBlockAt(table.itemAt(pieceBlock, at: p)).endAt))
-			priority = try priority + n * (past - write + 1) otherwise panic("backend: a register's priority past a count")
-		end 'released'
+		// For a suspended operand even the slot wins over a fixed copy the call overwrites.
+		let priority = match table.itemAt(pieceSource, at: p) 'source'
+			member(_) gives later
+			slot(_) gives addCounts(later, b: n)
+			fixed(_) gives addCounts(later, b: addCounts(n, b: n)) if preferHeld else later
+			released(pair) gives self.releasePriority(places, c: c, p: p, number: table.pairValue(pair), later: later)
+		end 'source'
 		over.push(lastKey - table.itemAt(pieceKey, at: p), minor: priority)
 	end 'pushOver'
+
+	// Two copies can both die in one parallel move. Prefer the one the move overwrites last.
+	function releasePriority(places ValuePlaces, c Colourer, p Count, number Count, later Count) returns Count
+		let first = c.outStartAt(table.itemAt(pieceLo, at: p))
+		let last = c.outEndAt(table.predecessor(table.itemAt(pieceHi, at: p)))
+		let write = places.nextWrite(number, from: first, stop: last)
+		let past = c.outEndAt(table.predecessor(c.origBlockAt(table.itemAt(pieceBlock, at: p)).endAt))
+		let n = here.count()
+		return try later + n + n * (past - write + 1) otherwise panic("backend: a register's priority past a count")
+	end 'releasePriority'
 
 	function bestOver() returns Count
 		let n = here.count()
@@ -368,11 +378,11 @@ type WordSweep
 	end 'bestOver'
 
 	// recordIn records the instructions of block b of the coloured function from lo up to hi, where the encoder put their code.
-	function recordIn(mutates self, fn MirFunction, places ValuePlaces, lay BlockLayout, b Count, lo Count, hi Count, binding Count, kind mxdbg.MxdbgLocKind, value FullRangeInt, def Count, released Count = noValue)
+	function recordIn(mutates self, fn MirFunction, places ValuePlaces, lay BlockLayout, b Count, lo Count, hi Count, binding Count, kind mxdbg.MxdbgLocKind, value FullRangeInt, def Count, released table.IndexWord = table.vacant)
 		(let start, var stop) = try placeStretch(fn, lay: lay, b: b, lo: lo, hi: hi) otherwise return
-		if released != noValue 'released'
+		if let root = try table.readIndex(released) 'released'
 			let last = table.predecessor(hi)
-			if table.itemAt(places.moving, at: released) and isCallInstr(fn.instrAt(last)) 'call'
+			if table.itemAt(places.moving, at: root) and isCallInstr(fn.instrAt(last)) 'call'
 				let (suspended, _) = suspendedRange(fn, lay: lay, b: b, k: last)
 				stop = min(stop, suspended)
 			end 'call' else if fn.arch == ast.TargetArch.arm64 'arm64'
@@ -406,3 +416,8 @@ type WordSweep
 		outStop.push(stop)
 	end 'record'
 end 'WordSweep'
+
+// Pieces use the numbering before colouring. At a block boundary the next instruction may belong to another block.
+function sweepStop(fn MirFunction, c Colourer, b Count, stop Count) returns Count
+	return fn.blockAt(b).endAt if stop == c.origBlockAt(b).endAt else newIndex(c, k: stop)
+end 'sweepStop'

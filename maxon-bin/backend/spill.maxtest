@@ -341,6 +341,33 @@ end 'refusalOfShape'
 // The fourteen general registers x64 gives values: rsp and rbp hold the stack and the frame.
 let x64Pool = 14
 
+test 'a backedge passing one memory parameter twice copies it once'
+	var fn = newTestMir("twice", arch: ast.TargetArch.x64)
+	let head = 1 as MBlockID
+	var initial = MRegList.create(0)
+	for i in 0 upto table.successor(x64Pool) 'inputs'
+		initial.push(mirValue(fn, n: i as FullRangeInt))
+	end 'inputs'
+	let params = mirEnter(fn, target: head, args: initial)
+	let last = params.get(x64Pool).clone()
+	var args = MRegList.create(0)
+	for i in 0 upto x64Pool 'next'
+		let r = params.get(i)
+		let sum = mirAdd(fn, left: r, right: r)
+		args.push(last.clone() if i == 0 else sum)
+	end 'next'
+	args.push(last.clone())
+	mirJump(fn, target: head, args: args)
+	fn.endBlock()
+	var s = Spiller.new(ast.Target.windowsX64())
+	prepareBlocks(fn, g: s.graph, moves: s.moves)
+	let regs = fn.vregCount()
+	let moved = paramsToMemory(fn, g: s.graph, convs: s.convs, moves: s.moves)
+	expectCount("twice", what: "memory parameters", got: moved.values.count(), want: 1)
+	if moved.values.get(0).number() != last.number() then panic("twice: the last tied parameter must move")
+	expectCount("twice", what: "registers after the copy", got: fn.vregCount(), want: table.successor(regs))
+end 'a backedge passing one memory parameter twice copies it once'
+
 function testSpillFits(mutates p ast.Project)
 	// Six accumulators, the counter, the bound and the half in flight: nine values, no spill at all.
 	_ = runSpilledLoop(p, label: "fits", shape: LoopShape.make(6, memory: 0, idle: 0), spills: 0, reloads: 0, hotSpills: 0, hotReloads: 0, restores: 0)
@@ -2752,3 +2779,37 @@ test 'an address is not folded into an access at which its base or its index is 
 		_ = colourUnder("{held} values held, {fixed} arguments set", fn: fn, convs: Conventions.make(ast.Target.linuxX64()), arch: ast.TargetArch.x64, spilled: false)
 	end 'shapes'
 end 'an address is not folded into an access at which its base or its index is out of its register'
+
+test 'a slot survives deletion of its own store'
+	var fn = newTestMir("reuse", arch: ast.TargetArch.x64)
+	let r = mirValue(fn, n: 7)
+	mirReturn(fn, value: r)
+	fn.endBlock()
+	var s = Spiller.new(ast.Target.windowsX64())
+	prepareBlocks(fn, g: s.graph, moves: s.moves)
+	s.start(fn)
+	s.analyze(fn)
+	let v = vregIndex(r)
+	s.storeAtDef(fn, rootReg: r, reachesUse: false)
+	if let slot = try s.assignedSlot(v) 'unused'
+		panic("unused spill claimed {slot}")
+	end 'unused'
+	s.storeAtDef(fn, rootReg: r)
+	s.apply(fn)
+	s.analyze(fn)
+	for e in s.lv.usesOf.rowStart(v) upto s.lv.usesOf.rowEnd(v) 'uses'
+		if fn.kindAt(s.entryAt(e)) != MKind.spill then continue 'uses'
+		if s.takesUse(fn, e: e, r: r) then panic("a spill reads its own reload")
+	end 'uses'
+	match s.spillHome(v) 'home'
+		unassigned then panic("lost the slot")
+		assigned(slot) then expectCount("reuse", what: "first slot", got: slot as Count, want: 0)
+		stored(_) then panic("kept the deleted store")
+	end 'home'
+	s.storeAtDef(fn, rootReg: r, reachesUse: false)
+	s.storeAtDef(fn, rootReg: r)
+	s.apply(fn)
+	expectCount("reuse", what: "slots", got: s.slots, want: 1)
+	expectCount("reuse", what: "stores inserted", got: s.result.stores, want: 2)
+	expectSlotCode("reuse", fn: fn, value: r, stores: 1, reloads: 0)
+end 'a slot survives deletion of its own store'

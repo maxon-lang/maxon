@@ -9,34 +9,34 @@
 // ChainAnchors are the chained statements that the function being described has windows of, its members by their place in
 // IrFunction.chained, and those windows.
 type ChainAnchors
-	// By member: its line, the member before it of that line plus 1, or 0, and whether it heads the line; fresh, the member itself
+	// By member: its line, the member before it of that line, and whether it heads the line; fresh, the member itself
 	// where no window met so far holds it, and else one past it, or further, that may be.
-	var lines as project.CountList
-	var prior as project.CountList
+	var lines as IndexList
+	var prior as IndexList
 	var heads as BoolList
 	var fresh as project.CountList
 	// headsBefore is how many of the members before each one, and last of all, head their lines.
 	var headsBefore as project.CountList
 	// By window: its entry of the debug list, where its parts start among partFrom and partTo, what is left of it without the
 	// members that have anchors of their own, whether each way from it stops at its place, and the window before it in its block
-	// plus 1, or 0, of which blockLast has the last of each block.
+	// where blockLast has the last of each block.
 	var entries as project.CountList
 	var partsFirst as project.CountList
 	var partFrom as project.CountList
 	var partTo as project.CountList
 	var all as BoolList
-	var priorIn as project.CountList
-	var blockLast as table.IntMap with Count
+	var priorIn as IndexList
+	var blockLast as table.IntMap with table.IndexWord
 
 	static function new() returns ChainAnchors
-		return ChainAnchors{lines: project.CountList.create(0), prior: project.CountList.create(0), heads: BoolList.create(0), fresh: project.CountList.create(0), headsBefore: project.CountList.create(0), entries: project.CountList.create(0), partsFirst: project.CountList.create(0), partFrom: project.CountList.create(0), partTo: project.CountList.create(0), all: BoolList.create(0), priorIn: project.CountList.create(0), blockLast: table.IntMap.new()}
+		return ChainAnchors{lines: IndexList.create(0), prior: IndexList.create(0), heads: BoolList.create(0), fresh: project.CountList.create(0), headsBefore: project.CountList.create(0), entries: project.CountList.create(0), partsFirst: project.CountList.create(0), partFrom: project.CountList.create(0), partTo: project.CountList.create(0), all: BoolList.create(0), priorIn: IndexList.create(0), blockLast: table.IntMap.new()}
 	end 'new'
 
 	function reset(mutates self, members Count)
 		if lines.count() == 0 and members == 0 then return
-		lines.clear()
-		prior.clear()
-		heads.clear()
+		table.resetIndices(lines, n: members)
+		table.resetIndices(prior, n: members)
+		ir.resetFlags(heads, n: members)
 		headsBefore.clear()
 		entries.clear()
 		partsFirst.clear()
@@ -46,11 +46,6 @@ type ChainAnchors
 		priorIn.clear()
 		blockLast = table.IntMap.new()
 		table.fillPlaces(fresh, n: table.successor(members))
-		for _ in 0 upto members 'members'
-			lines.push(noItem)
-			prior.push(0)
-			heads.push(false)
-		end 'members'
 	end 'reset'
 
 	function isEmpty() returns bool
@@ -68,17 +63,21 @@ type ChainAnchors
 		return at
 	end 'freshFrom'
 
-	function noteMember(mutates self, m Count, on Count, before Count)
-		table.setItemAt(lines, at: m, value: on)
+	function noteMember(mutates self, m Count, on Count, before table.IndexWord)
+		table.setItemAt(lines, at: m, value: table.indexWord(on))
 		table.setItemAt(prior, at: m, value: before)
 		table.setItemAt(fresh, at: m, value: table.successor(m))
 	end 'noteMember'
 
+	function memberLine(m Count) returns Count
+		return try table.readIndex(table.itemAt(lines, at: m)) otherwise panic("backend: window member without a statement line")
+	end 'memberLine'
+
 	function addWindow(mutates self, entry Count, block Count)
-		priorIn.push(blockLast.getOr(block, fallback: 0))
+		priorIn.push(blockLast.getOr(block, fallback: table.vacant))
+		blockLast.insert(block, value: table.indexWord(entries.count()))
 		entries.push(entry)
 		all.push(false)
-		blockLast.insert(block, value: entries.count())
 	end 'addWindow'
 
 	// addParts gives the next window its parts: the members from first up to stop but those of apart, which ascend.
@@ -135,7 +134,7 @@ extension StatementPlaces
 			steps = table.successor(steps)
 			let on = self.noteStatement(u, p: p, span: ir.movedSpan(table.itemAt(f.chained, at: m), base: u.originBase))
 			chains.noteMember(m, on: on, before: self.line(on).lastMember)
-			self.line(on).lastMember = table.successor(m)
+			self.line(on).lastMember = table.indexWord(m)
 			m = chains.freshFrom(table.successor(m))
 		end 'fresh'
 		if not f.debugAt(i).bypassed 'window'
@@ -143,9 +142,9 @@ extension StatementPlaces
 			return
 		end 'window'
 		for each in first upto stop 'apart'
-			let on = table.itemAt(chains.lines, at: each)
+			let on = chains.memberLine(each)
 			self.line(on).bypassed = true
-			self.noteAnchor(i, on: on, member: each)
+			self.noteAnchor(i, on: on, member: table.indexWord(each))
 		end 'apart'
 	end 'noteWindow'
 
@@ -156,8 +155,8 @@ extension StatementPlaces
 		var before = 0 as Count
 		for m in 0 upto chains.lines.count() 'heads'
 			chains.headsBefore.push(before)
-			let on = table.itemAt(chains.lines, at: m)
-			if on == noItem or self.line(on).head != ir.movedSpan(table.itemAt(f.chained, at: m), base: u.originBase) then continue 'heads'
+			let on = try table.readIndex(table.itemAt(chains.lines, at: m)) otherwise continue 'heads'
+			if self.line(on).head != ir.movedSpan(table.itemAt(f.chained, at: m), base: u.originBase) then continue 'heads'
 			table.setItemAt(chains.heads, at: m, value: true)
 			before = table.successor(before)
 		end 'heads'
@@ -176,16 +175,15 @@ extension StatementPlaces
 			apart.clear()
 			for on in near 'near'
 				var m = self.line(on).lastMember
-				while m != 0 'members'
-					let member = table.predecessor(m)
+				while true 'members'
+					let member = try takeLink(m, prior: chains.prior) otherwise break 'members'
 					if member >= first and member < stop then apart.push(member)
-					m = table.itemAt(chains.prior, at: member)
 				end 'members'
 			end 'near'
 			apart.sort()
 			chains.addParts(first, stop: stop, apart: apart)
 			for member in apart 'apart'
-				self.noteAnchor(i, on: table.itemAt(chains.lines, at: member), member: member)
+				self.noteAnchor(i, on: chains.memberLine(member), member: table.indexWord(member))
 			end 'apart'
 		end 'windows'
 		// openHeadingAnchors adds rows, which a later walk reads.
@@ -197,13 +195,13 @@ extension StatementPlaces
 	function nearOnward(mutates self, u CodeUnit, p ast.Project, fn MirFunction, lay BlockLayout, i Count)
 		let b = table.itemAt(fn.anchorBlock, at: i)
 		if lay.codeEndAt(b) == notPlaced 'jumped'
-			let lands = try landingOf(lay, b: b) as Count otherwise panic("backend: a block that lands in none")
+			let lands = landingOf(lay, b: b)
 			self.noteNearRows(u, p: p, at: codeFrom(fn, lay: lay, b: lands, k: fn.blockFirst(lands)))
 			return
 		end 'jumped'
 		let start = anchorPlace(fn, i: i)
 		if start >= fn.blockEnd(b) 'left'
-			if runsOn(fn, lay: lay, b: b) and lay.nextOf(positionIn(lay, b: b)) != noNextBlock then self.noteNearRows(u, p: p, at: lay.codeEndAt(b))
+			if runsOn(fn, lay: lay, b: b) and lay.hasNext(positionIn(lay, b: b)) then self.noteNearRows(u, p: p, at: lay.codeEndAt(b))
 			return
 		end 'left'
 		for k in start upto fn.blockEnd(b) 'walk'
@@ -214,8 +212,7 @@ extension StatementPlaces
 			let own = ir.movedSpan(fn.spanAt(k), base: u.originBase)
 			_ = self.noteNear(u, p: p, span: own)
 			if at >= codeFrom(fn, lay: lay, b: b, k: table.successor(k)) then continue 'walk'
-			let other = lineOf.getOr(spanMapKey(own), fallback: noItem)
-			if other != noItem and self.line(other).anchored then return
+			if self.hasAnchoredLine(own) then return
 		end 'walk'
 	end 'nearOnward'
 
@@ -264,13 +261,17 @@ extension StatementPlaces
 		var all = true
 		var at = span
 		while at != ir.noSpan 'calls'
-			let on = self.lineHeld(u, p: p, span: at)
-			if on == noItem or not self.line(on).anchored 'unanchored'
-				all = false
-			end 'unanchored' else if self.line(on).lastMember != 0 and not near.contains(on) 'member'
-				near.push(on)
-			end 'member'
+			let spanHere = at
 			at = ir.calledFrom(u.lineOrigins, calls: u.siteCalls, s: at)
+			if let on = try self.lineHeld(u, p: p, span: spanHere) 'held'
+				if not self.line(on).anchored 'unanchored'
+					all = false
+				end 'unanchored' else if table.hasIndex(self.line(on).lastMember) and not near.contains(on) 'member'
+					near.push(on)
+				end 'member'
+			end 'held' else 'unknown'
+				all = false
+			end 'unknown'
 		end 'calls'
 		return all
 	end 'noteNear'
@@ -283,10 +284,9 @@ extension StatementPlaces
 		for w in 0 upto chains.entries.count() 'windows'
 			if not chains.placesAny(w) then continue 'windows'
 			let before = u.debugPlaces.count()
-			placing = table.itemAt(chains.entries, at: w)
-			placingWindow = w
+			placing = StatementPlacement.window(w)
 			blocksApart = 0
-			let all = self.place(u, f: f, fn: fn, lay: lay, reach: reach, i: placing, span: ir.noSpan)
+			let all = self.place(u, f: f, fn: fn, lay: lay, reach: reach, i: table.itemAt(chains.entries, at: w), span: ir.noSpan)
 			table.setItemAt(chains.all, at: w, value: all)
 			if u.debugPlaces.count() == before then continue 'windows'
 			for part in table.itemAt(chains.partsFirst, at: w) upto chains.partsStop(w) 'parts'
@@ -294,9 +294,8 @@ extension StatementPlaces
 				placed.add(from, count: try table.itemAt(chains.partTo, at: part) - from otherwise panic("backend: a part of a window that ends before it starts"))
 			end 'parts'
 		end 'windows'
-		placingWindow = noItem
 		for (m, held) in placed.covered().enumerated() 'members'
-			if held and table.itemAt(chains.heads, at: m as Count) then self.line(table.itemAt(chains.lines, at: m as Count)).placed = true
+			if held and table.itemAt(chains.heads, at: m as Count) then self.line(chains.memberLine(m as Count)).placed = true
 		end 'members'
 	end 'placeWindows'
 
@@ -305,16 +304,17 @@ extension StatementPlaces
 	function placeRest(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, reach ReachFlow)
 		if chains.isEmpty() then return
 		var rest = project.CountList.create(0)
-		for (m, on) in chains.lines.enumerated() 'members'
-			if on != noItem and not table.itemAt(chains.heads, at: m as Count) and self.line(on).lastStop == noItem and not self.line(on).placed then rest.push(m as Count)
+		for (m, word) in chains.lines.enumerated() 'members'
+			let on = try table.readIndex(word) otherwise continue 'members'
+			if not table.itemAt(chains.heads, at: m as Count) and not table.hasIndex(self.line(on).lastStop) and not self.line(on).placed then rest.push(m as Count)
 		end 'members'
 		for m in rest 'rest'
-			let on = table.itemAt(chains.lines, at: m)
+			let on = chains.memberLine(m)
 			for w in 0 upto chains.entries.count() 'windows'
 				if self.line(on).placed then continue 'rest'
 				if not chains.holds(w, m: m) then continue 'windows'
 				let i = table.itemAt(chains.entries, at: w)
-				_ = self.placeFor(u, f: f, fn: fn, lay: lay, reach: reach, i: i, member: m, on: on)
+				_ = self.placeFor(u, f: f, fn: fn, lay: lay, reach: reach, i: i, member: table.indexWord(m), on: on)
 				if self.line(on).placed then self.cutPlacesAt(m, i: i, u: u)
 			end 'windows'
 		end 'rest'
@@ -326,14 +326,15 @@ extension StatementPlaces
 		let placed = placedBy.count()
 		let ahead = try u.debugPlaces.count() - placed otherwise panic("backend: more places of a function than its unit's")
 		for n in 0 upto placed 'places'
-			let first = table.itemAt(placedMember, at: n)
 			let at = addCounts(ahead, b: n)
 			var place = table.itemAt(u.debugPlaces, at: at).clone()
-			if table.itemAt(placedBy, at: n) != i or place.chainCount == 0 or first > m then continue 'places'
+			if table.itemAt(placedBy, at: n) != i or place.chainCount == 0 then continue 'places'
+			let first = try table.readIndex(table.itemAt(placedMember, at: n)) otherwise panic("backend: chained place without a first member")
+			if first > m then continue 'places'
 			let kept = try table.itemAt(chains.headsBefore, at: m) - table.itemAt(chains.headsBefore, at: first) otherwise panic("backend: fewer members ahead of one than ahead of an earlier")
 			if kept >= place.chainCount then continue 'places'
 			if kept == 0 'behind'
-				table.setItemAt(placedMember, at: n, value: table.successor(m))
+				table.setItemAt(placedMember, at: n, value: table.indexWord(table.successor(m)))
 				continue 'places'
 			end 'behind'
 			var behind = place.clone()
@@ -342,7 +343,7 @@ extension StatementPlaces
 			table.setItemAt(u.debugPlaces, at: at, value: place)
 			u.debugPlaces.push(behind)
 			placedBy.push(i)
-			placedMember.push(table.successor(m))
+			placedMember.push(table.indexWord(table.successor(m)))
 			placedApart.push(table.itemAt(placedApart, at: n))
 		end 'places'
 	end 'cutPlacesAt'
@@ -350,20 +351,17 @@ extension StatementPlaces
 	// heldOn leaves in heldWindows and heldMembers each window of block b at a point from from up to to with each member on the line on that
 	// it holds, and is whether there is one.
 	function heldOn(mutates self, fn MirFunction, b Count, from Count, to Count, on Count) returns bool
-		if chains.isEmpty() or self.line(on).lastMember == 0 then return false
+		if chains.isEmpty() or not table.hasIndex(self.line(on).lastMember) then return false
 		heldWindows.clear()
 		heldMembers.clear()
-		var next = chains.blockLast.getOr(b, fallback: 0)
-		while next != 0 'windows'
-			steps = table.successor(steps)
-			let w = table.predecessor(next)
-			next = table.itemAt(chains.priorIn, at: w)
+		var next = chains.blockLast.getOr(b, fallback: table.vacant)
+		while true 'windows'
+			let w = try countedLink(next, prior: chains.priorIn, steps: steps) otherwise break 'windows'
 			let point = table.itemAt(fn.anchorOffset, at: table.itemAt(chains.entries, at: w))
 			if point < from or point >= to then continue 'windows'
 			var m = self.line(on).lastMember
-			while m != 0 'members'
-				let member = table.predecessor(m)
-				m = table.itemAt(chains.prior, at: member)
+			while true 'members'
+				let member = try takeLink(m, prior: chains.prior) otherwise break 'members'
 				if not chains.holds(w, m: member) then continue 'members'
 				heldWindows.push(w)
 				heldMembers.push(member)
@@ -376,7 +374,7 @@ extension StatementPlaces
 	function heldAhead(mutates self, fn MirFunction, b Count, point Count, on Count, n Count) returns bool
 		if not self.heldOn(fn, b: b, from: point, to: table.successor(point), on: on) then return false
 		for (at, w) in heldWindows.enumerated() 'held'
-			if memberBefore(fn, i: table.itemAt(chains.entries, at: w), member: table.itemAt(heldMembers, at: at as Count), other: table.itemAt(anchorAt, at: n), otherMember: table.itemAt(anchorMember, at: n)) then return true
+			if memberBefore(fn, i: table.itemAt(chains.entries, at: w), member: table.indexWord(table.itemAt(heldMembers, at: at as Count)), other: table.itemAt(anchorAt, at: n), otherMember: table.itemAt(anchorMember, at: n)) then return true
 		end 'held'
 		return false
 	end 'heldAhead'

@@ -104,20 +104,18 @@ end 'minCount'
 
 // lightestParam is the parameter of class c of block b, not in memory yet, whose uses weigh least, the last on a tie.
 function lightestParam(fn MirFunction, b Count, c Count, weights project.CountList, memory BoolList) returns Count
-	var best = noDef
+	var best = table.vacant
 	var bestWeight = 0 as Count
 	for p in 0 upto fn.blockAt(b).paramCount 'params'
 		let v = vregIndex(fn.paramOf(fn.blockAt(b), i: p))
 		if (try memory.get(v) otherwise panic("memory: index out of range")) or classIndex(fn.classAt(v)) != c then continue 'params'
-		if best == noDef or (try weights.get(v) otherwise panic("weights: index out of range")) <= bestWeight 'lighter'
-			best = indexOfCount(v)
-			bestWeight = try weights.get(v) otherwise panic("weights: index out of range")
+		let weight = table.itemAt(weights, at: v)
+		if not table.hasIndex(best) or weight <= bestWeight 'lighter'
+			best = table.indexWord(v)
+			bestWeight = weight
 		end 'lighter'
 	end 'params'
-	if best == noDef 'none'
-		panic("backend: block {b} has more parameters of a class than registers, and none of them left to move")
-	end 'none'
-	return countOfIndex(best)
+	return try table.readIndex(best) otherwise panic("backend: no parameter left to move for an overfull register class")
 end 'lightestParam'
 
 // rewriteMemoryParams writes fn with its memory parameters taken off: each block over its registers starts with the
@@ -192,7 +190,8 @@ function storeMemoryArgs(mutates fn MirFunction, edge Count, memory BoolList, sl
 	let count = fn.edgeAt(edge).argCount
 	for i in 0 upto count 'own'
 		let a = fn.edgeArgAt(addCounts(args, b: i)).clone()
-		if isVirtual(a) and (try memory.get(vregIndex(a)) otherwise panic("memory: index out of range")) and isParamOf(fn, r: a, b: target) 'memory'
+		// Copies substituted into later arguments are past the original parameters' table.
+		if isVirtual(a) and vregIndex(a) < memory.count() and table.itemAt(memory, at: vregIndex(a)) and isParamOf(fn, r: a, b: target) 'memory'
 			let copied = fn.newVRegLike(a)
 			fn.instrs.push(newCopy(copied, src: a))
 			for j in i upto count 'same'

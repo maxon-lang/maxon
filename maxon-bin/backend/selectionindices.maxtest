@@ -1,0 +1,32 @@
+test 'word group zero excludes single uses and unreachable copies'
+	var b = ir.FnBuilder.new(0 as ast.FuncID, name: "words", paramCount: 0)
+	_ = b.constant(0x123456)
+	_ = b.constant(0x123457)
+	let result = b.constant(0x123457)
+	b.finish(ir.newRet(result))
+	let unreachable = b.constant(0x123457)
+	b.finish(ir.newRet(unreachable))
+	let f = b.f
+	let words = placeTestWords(f, expected: 1)
+	for i in 0 upto f.instrs.count() 'groups'
+		let shared = i == 1 or i == 2
+		if table.hasIndex(table.itemAt(words.siteGroup, at: i)) != shared then panic("wrong group at site {i}")
+		let r = ir.regIndex(f.instrAt(i).requiredResult())
+		if table.itemAt(words.shared, at: r).present() != shared then panic("wrong shared register at site {i}")
+	end 'groups'
+end 'word group zero excludes single uses and unreachable copies'
+
+test 'a new function rebuilds the pair index even at the same block number'
+	var pairs = BlockPairs.new()
+	for high in [true, false] as BoolList 'functions'
+		var b = ir.FnBuilder.new(0 as ast.FuncID, name: "product", paramCount: 0)
+		let x = b.constant(3)
+		let low = b.bin(ir.BinOp.binMul, left: x, right: x, unsigned: true, fail: ir.noBlock)
+		if high then _ = b.bin(ir.BinOp.binMulHi, left: x, right: x, unsigned: true, fail: ir.noBlock)
+		b.finish(ir.newRet(low))
+		let f = b.f
+		let defs = definitionsOf(f)
+		if pairs.hasPartner(f, defs: defs, b: 0, at: 1) != high then panic("wrong product pairing in block zero")
+		pairs.forget()
+	end 'functions'
+end 'a new function rebuilds the pair index even at the same block number'
