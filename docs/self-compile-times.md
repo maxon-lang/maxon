@@ -2606,6 +2606,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-02 03:05:33 | ea6b65b7 | Recover lent addresses while a call can change their registers | 527244 | 9040 | 8293 | 6858 | 22905792 | 1507.1 | 1523.9 | eric-pc x64-windows | Cached +4.2% since 0a53bf7c, Lint +1.9% since 3f425811, Instructions +2.00% since 0a53bf7c | 4615 | 128758 | 4.5 | 1.5 | 0.6 | 27049 | — | 252065256679 (index 89.212890, e9dc14e9) |
 | 2027-01-02 03:24:35 | f41fb8a4 | Judge a breakpoint's condition where its name is known | 527297 | 9486 | 10938 | 7060 | 22914688 | 1515.1 | 1532.4 | eric-pc x64-windows | busy machine | 4731 | 128758 | 4.8 | 12.2 | 0.8 | 27179 | — | 251501385083 (index 89.533269, e9dc14e9) |
 | 2027-01-02 03:53:50 | 06ed1331 | Keep a debug local in its register until the first overwrite | 527398 | 8941 | 8340 | 6785 | 22913728 | 1511.9 | 1531.4 | eric-pc x64-windows | Lint +2.2% since 562b0364, Instructions +1.95% since 0a53bf7c | 4586 | 128758 | 1.9 | 1.7 | 1.9 | 27120 | — | 252373602710 (index 89.170620, e9dc14e9) |
+| 2027-01-02 04:49:14 | 6eb6fc85 | Walk again only the green threads whose memory changed at a hit | 527658 | 9973 | 10266 | 7847 | 22934016 | 1521.1 | 1541.0 | eric-pc x64-windows | C2 +14.6%, Cached +6.5% since 0a53bf7c, Lint +11.6%, Instructions +2.07% since 0a53bf7c | 4719 | 128858 | 2.9 | 4.6 | 2.1 | 29650 | — | 251935791760 (index 89.271684, e9dc14e9) |
 
 ## Accepted rises
 
@@ -4414,6 +4415,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-02 03:05:33 | ea6b65b7 | eric-pc x64-windows | 6 | 52028895 | 10867.8 | 19281 | 1284.4 | 1.997 | 2.16 | 1.83 | — | 36089717 | 1.999 |
 | 2027-01-02 03:24:35 | f41fb8a4 | eric-pc x64-windows | 6 | 52028895 | 10867.8 | 22875 | 1286.5 | 1.997 | 7.18 | 2.15 | — | 36089717 | 1.999 |
 | 2027-01-02 03:53:50 | 06ed1331 | eric-pc x64-windows | 6 | 52035403 | 10983.9 | 18609 | 1303.6 | 1.997 | 2.36 | 1.87 | — | 36089717 | 1.999 |
+| 2027-01-02 04:49:14 | 6eb6fc85 | eric-pc x64-windows | 6 | 52035989 | 10983.9 | 19812 | 1296.5 | 1.997 | 1.99 | 1.83 | — | 36090295 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
