@@ -1,0 +1,373 @@
+// The places of the statements of a chain of tests that switch lowering took apart (statements.maxon). Each way out of the chain
+// has run its statements up to one of them, which one entry of the debug list says as a window of them (ir.DebugKind.debugChained),
+// and one place says for all of the window (DebugPlace.chainCount): a place for each would take the square of the chain.
+//
+// What a place of a statement turns on is whose code is around it: a way that lands on a row of its line, or whose code of its line
+// comes last before it, needs none. Few statements of a window have code of their lines there, so those become anchors of their
+// own, which are placed as any other (splitWindows), and the others share all that the walks from the anchor find.
+
+// ChainAnchors are the chained statements that the function being described has windows of, its members by their place in
+// IrFunction.chained, and those windows.
+type ChainAnchors
+	// By member: its line, the member before it of that line plus 1, or 0, and whether it heads the line; fresh, the member itself
+	// where no window met so far holds it, and else one past it, or further, that may be.
+	var lines as project.CountList
+	var prior as project.CountList
+	var heads as BoolList
+	var fresh as project.CountList
+	// headsBefore is how many of the members before each one, and last of all, head their lines.
+	var headsBefore as project.CountList
+	// By window: its entry of the debug list, where its parts start among partFrom and partTo, what is left of it without the
+	// members that have anchors of their own, whether each way from it stops at its place, and the window before it in its block
+	// plus 1, or 0, of which blockLast has the last of each block.
+	var entries as project.CountList
+	var partsFirst as project.CountList
+	var partFrom as project.CountList
+	var partTo as project.CountList
+	var all as BoolList
+	var priorIn as project.CountList
+	var blockLast as table.IntMap with Count
+
+	static function new() returns ChainAnchors
+		return ChainAnchors{lines: project.CountList.create(0), prior: project.CountList.create(0), heads: BoolList.create(0), fresh: project.CountList.create(0), headsBefore: project.CountList.create(0), entries: project.CountList.create(0), partsFirst: project.CountList.create(0), partFrom: project.CountList.create(0), partTo: project.CountList.create(0), all: BoolList.create(0), priorIn: project.CountList.create(0), blockLast: table.IntMap.new()}
+	end 'new'
+
+	function reset(mutates self, members Count)
+		if lines.count() == 0 and members == 0 then return
+		lines.clear()
+		prior.clear()
+		heads.clear()
+		headsBefore.clear()
+		entries.clear()
+		partsFirst.clear()
+		partFrom.clear()
+		partTo.clear()
+		all.clear()
+		priorIn.clear()
+		blockLast = table.IntMap.new()
+		table.fillPlaces(fresh, n: table.successor(members))
+		for _ in 0 upto members 'members'
+			lines.push(noItem)
+			prior.push(0)
+			heads.push(false)
+		end 'members'
+	end 'reset'
+
+	function isEmpty() returns bool
+		return entries.isEmpty()
+	end 'isEmpty'
+
+	// freshFrom is the first member from m on that no window met so far holds, or one past the last.
+	function freshFrom(mutates self, m Count) returns Count
+		var at = m
+		while table.itemAt(fresh, at: at) != at 'on'
+			let next = table.itemAt(fresh, at: at)
+			table.setItemAt(fresh, at: at, value: table.itemAt(fresh, at: next))
+			at = next
+		end 'on'
+		return at
+	end 'freshFrom'
+
+	function noteMember(mutates self, m Count, on Count, before Count)
+		table.setItemAt(lines, at: m, value: on)
+		table.setItemAt(prior, at: m, value: before)
+		table.setItemAt(fresh, at: m, value: table.successor(m))
+	end 'noteMember'
+
+	function addWindow(mutates self, entry Count, block Count)
+		priorIn.push(blockLast.getOr(block, fallback: 0))
+		entries.push(entry)
+		all.push(false)
+		blockLast.insert(block, value: entries.count())
+	end 'addWindow'
+
+	// addParts gives the next window its parts: the members from first up to stop but those of apart, which ascend.
+	function addParts(mutates self, first Count, stop Count, apart project.CountList)
+		partsFirst.push(partFrom.count())
+		var from = first
+		for m in apart 'apart'
+			self.addPart(from, to: m)
+			from = table.successor(m)
+		end 'apart'
+		self.addPart(from, to: stop)
+	end 'addParts'
+
+	function addPart(mutates self, from Count, to Count)
+		if from >= to then return
+		partFrom.push(from)
+		partTo.push(to)
+	end 'addPart'
+
+	function partsStop(w Count) returns Count
+		let next = table.successor(w)
+		return table.itemAt(partsFirst, at: next) if next < partsFirst.count() else partFrom.count()
+	end 'partsStop'
+
+	// holds is whether the member m is in a part of window w.
+	function holds(w Count, m Count) returns bool
+		for part in table.itemAt(partsFirst, at: w) upto self.partsStop(w) 'parts'
+			if m >= table.itemAt(partFrom, at: part) and m < table.itemAt(partTo, at: part) then return true
+		end 'parts'
+		return false
+	end 'holds'
+
+	// headsIn is how many members of a part head their lines.
+	function headsIn(part Count) returns Count
+		return try table.itemAt(headsBefore, at: table.itemAt(partTo, at: part)) - table.itemAt(headsBefore, at: table.itemAt(partFrom, at: part)) otherwise panic("backend: a part of a window that ends before it starts")
+	end 'headsIn'
+
+	function placesAny(w Count) returns bool
+		for part in table.itemAt(partsFirst, at: w) upto self.partsStop(w) 'parts'
+			if self.headsIn(part) > 0 then return true
+		end 'parts'
+		return false
+	end 'placesAny'
+end 'ChainAnchors'
+
+extension StatementPlaces
+	// noteWindow notes the entry i of the debug list, a window of chained statements, and the lines of those that no window before it
+	// holds. One on a way past a block that ran them opens rows for each (openRowsPast), so its statements have anchors of their own.
+	function noteWindow(mutates self, u CodeUnit, p ast.Project, f ir.IrFunction, fn MirFunction, i Count)
+		let first = f.debugAt(i).chainFirst()
+		let stop = f.debugAt(i).chainStop()
+		var m = chains.freshFrom(first)
+		while m < stop 'fresh'
+			steps = table.successor(steps)
+			let on = self.noteStatement(u, p: p, span: ir.movedSpan(table.itemAt(f.chained, at: m), base: u.originBase))
+			chains.noteMember(m, on: on, before: self.line(on).lastMember)
+			self.line(on).lastMember = table.successor(m)
+			m = chains.freshFrom(table.successor(m))
+		end 'fresh'
+		if not f.debugAt(i).bypassed 'window'
+			chains.addWindow(i, block: table.itemAt(fn.anchorBlock, at: i))
+			return
+		end 'window'
+		for each in first upto stop 'apart'
+			let on = table.itemAt(chains.lines, at: each)
+			self.line(on).bypassed = true
+			self.noteAnchor(i, on: on, member: each)
+		end 'apart'
+	end 'noteWindow'
+
+	// splitWindows finds which members head their lines, and gives an anchor of its own to each member of a window that code at the
+	// window may be of: landsOnStop, runBegan and openHeadingAnchors say no of every other.
+	function splitWindows(mutates self, u CodeUnit, p ast.Project, f ir.IrFunction, fn MirFunction, lay BlockLayout)
+		if chains.isEmpty() then return
+		var before = 0 as Count
+		for m in 0 upto chains.lines.count() 'heads'
+			chains.headsBefore.push(before)
+			let on = table.itemAt(chains.lines, at: m)
+			if on == noItem or self.line(on).head != ir.movedSpan(table.itemAt(f.chained, at: m), base: u.originBase) then continue 'heads'
+			table.setItemAt(chains.heads, at: m, value: true)
+			before = table.successor(before)
+		end 'heads'
+		chains.headsBefore.push(before)
+		self.findEntries(fn, lay: lay)
+		var apart = project.CountList.create(0)
+		for w in 0 upto chains.entries.count() 'windows'
+			let i = table.itemAt(chains.entries, at: w)
+			let first = f.debugAt(i).chainFirst()
+			let stop = f.debugAt(i).chainStop()
+			near.clear()
+			self.nearOnward(u, p: p, fn: fn, lay: lay, i: i)
+			self.nearBehind(u, p: p, fn: fn, lay: lay, i: i)
+			clearFlags(seen, set: seenBlocks)
+			pending.clear()
+			apart.clear()
+			for on in near 'near'
+				var m = self.line(on).lastMember
+				while m != 0 'members'
+					let member = table.predecessor(m)
+					if member >= first and member < stop then apart.push(member)
+					m = table.itemAt(chains.prior, at: member)
+				end 'members'
+			end 'near'
+			apart.sort()
+			chains.addParts(first, stop: stop, apart: apart)
+			for member in apart 'apart'
+				self.noteAnchor(i, on: table.itemAt(chains.lines, at: member), member: member)
+			end 'apart'
+		end 'windows'
+		// openHeadingAnchors adds rows, which a later walk reads.
+		saying = table.IntMap.new()
+	end 'splitWindows'
+
+	// nearOnward notes the lines of the rows, and of the code, that the way from the anchor of entry i may run before it comes to code of
+	// another statement with an anchor, as landsOnStop and openHeadingAnchors go over them.
+	function nearOnward(mutates self, u CodeUnit, p ast.Project, fn MirFunction, lay BlockLayout, i Count)
+		let b = table.itemAt(fn.anchorBlock, at: i)
+		if lay.codeEndAt(b) == notPlaced 'jumped'
+			let lands = try landingOf(lay, b: b) as Count otherwise panic("backend: a block that lands in none")
+			self.noteNearRows(u, p: p, at: codeFrom(fn, lay: lay, b: lands, k: fn.blockFirst(lands)))
+			return
+		end 'jumped'
+		let start = anchorPlace(fn, i: i)
+		if start >= fn.blockEnd(b) 'left'
+			if runsOn(fn, lay: lay, b: b) and lay.nextOf(positionIn(lay, b: b)) != noNextBlock then self.noteNearRows(u, p: p, at: lay.codeEndAt(b))
+			return
+		end 'left'
+		for k in start upto fn.blockEnd(b) 'walk'
+			steps = table.successor(steps)
+			let at = lay.codeAtAt(k)
+			self.noteNearRows(u, p: p, at: at)
+			if not startsStatement(fn.spanAt(k)) then continue 'walk'
+			let own = ir.movedSpan(fn.spanAt(k), base: u.originBase)
+			_ = self.noteNear(u, p: p, span: own)
+			if at >= codeFrom(fn, lay: lay, b: b, k: table.successor(k)) then continue 'walk'
+			let other = lineOf.getOr(spanMapKey(own), fallback: noItem)
+			if other != noItem and self.line(other).anchored then return
+		end 'walk'
+	end 'nearOnward'
+
+	function noteNearRows(mutates self, u CodeUnit, p ast.Project, at Count)
+		var r = table.firstPlace(u.lineOffsets, key: at)
+		while r < u.lineOffsets.count() and table.itemAt(u.lineOffsets, at: r) == at 'rows'
+			if startsStatement(u.lineSpanAt(r)) then _ = self.noteNear(u, p: p, span: u.lineSpanAt(r))
+			r = table.successor(r)
+		end 'rows'
+	end 'noteNearRows'
+
+	// nearBehind notes the lines of the code that comes last on one way to the anchor of entry i. The run of a statement has begun ahead
+	// of an anchor only where code of its line does on every way (codeComesFirst), so the lines of any one way hold all those.
+	function nearBehind(mutates self, u CodeUnit, p ast.Project, fn MirFunction, lay BlockLayout, i Count)
+		pending.clear()
+		pending.push(table.pairKey(table.itemAt(fn.anchorBlock, at: i), value: table.itemAt(fn.anchorOffset, at: i)))
+		while pending.count() > 0 'ways'
+			let way = pending.pop()
+			let b = table.pairFirst(way)
+			var at = table.pairValue(way)
+			while at > 0 'back'
+				let said = self.saidBefore(u, p: p, fn: fn, lay: lay, b: b, point: at)
+				if said == 0 then break 'back'
+				at = table.predecessor(said)
+				let row = rowHolding(u, at: lay.codeAtAt(addCounts(fn.blockFirst(b), b: at)))
+				if self.noteNear(u, p: p, span: u.lineSpanAt(row)) then return
+			end 'back'
+			if b == fn.orderAt(0) as Count 'start'
+				if u.firstRow < u.lineOffsets.count() and self.namesLine(u, p: p, r: u.firstRow) then _ = self.noteNear(u, p: p, span: u.lineSpanAt(u.firstRow))
+				return
+			end 'start'
+			if entries.rowLength(b) == 0 then return
+			for x in entries.rowStart(b) upto entries.rowEnd(b) 'entries'
+				steps = table.successor(steps)
+				let e = entries.entryAt(x)
+				let from = table.itemAt(entryBlock, at: e)
+				if not table.markOnce(seen, listed: seenBlocks, at: from) then continue 'entries'
+				let (past, _) = self.pointPast(fn, e: e)
+				pending.push(table.pairKey(from, value: past))
+			end 'entries'
+		end 'ways'
+	end 'nearBehind'
+
+	// noteNear adds to near the line of span, and those of the calls that the copies holding it stand for, where a member is on them. It
+	// is whether each of them has an anchor: a line with none may be passed over as no statement's code (spanClass).
+	function noteNear(mutates self, u CodeUnit, p ast.Project, span ir.Word) returns bool
+		var all = true
+		var at = span
+		while at != ir.noSpan 'calls'
+			let on = self.lineHeld(u, p: p, span: at)
+			if on == noItem or not self.line(on).anchored 'unanchored'
+				all = false
+			end 'unanchored' else if self.line(on).lastMember != 0 and not near.contains(on) 'member'
+				near.push(on)
+			end 'member'
+			at = ir.calledFrom(u.lineOrigins, calls: u.siteCalls, s: at)
+		end 'calls'
+		return all
+	end 'noteNear'
+
+	// placeWindows gives the members of each window that head their lines, but for those with anchors of their own, the places that one
+	// of them alone would get, and lines so placed the mark of it.
+	function placeWindows(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, reach ReachFlow)
+		if chains.isEmpty() then return
+		var placed = WindowCover.of(chains.lines.count())
+		for w in 0 upto chains.entries.count() 'windows'
+			if not chains.placesAny(w) then continue 'windows'
+			let before = u.debugPlaces.count()
+			placing = table.itemAt(chains.entries, at: w)
+			placingWindow = w
+			blocksApart = 0
+			let all = self.place(u, f: f, fn: fn, lay: lay, reach: reach, i: placing, span: ir.noSpan)
+			table.setItemAt(chains.all, at: w, value: all)
+			if u.debugPlaces.count() == before then continue 'windows'
+			for part in table.itemAt(chains.partsFirst, at: w) upto chains.partsStop(w) 'parts'
+				let from = table.itemAt(chains.partFrom, at: part)
+				placed.add(from, count: try table.itemAt(chains.partTo, at: part) - from otherwise panic("backend: a part of a window that ends before it starts"))
+			end 'parts'
+		end 'windows'
+		placingWindow = noItem
+		for (m, held) in placed.covered().enumerated() 'members'
+			if held and table.itemAt(chains.heads, at: m as Count) then self.line(table.itemAt(chains.lines, at: m as Count)).placed = true
+		end 'members'
+	end 'placeWindows'
+
+	// placeRest gives each member that does not head its line, where the line has no stop and no place yet, a place at a window that
+	// holds it.
+	function placeRest(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, reach ReachFlow)
+		if chains.isEmpty() then return
+		var rest = project.CountList.create(0)
+		for (m, on) in chains.lines.enumerated() 'members'
+			if on != noItem and not table.itemAt(chains.heads, at: m as Count) and self.line(on).lastStop == noItem and not self.line(on).placed then rest.push(m as Count)
+		end 'members'
+		for m in rest 'rest'
+			let on = table.itemAt(chains.lines, at: m)
+			for w in 0 upto chains.entries.count() 'windows'
+				if self.line(on).placed then continue 'rest'
+				if not chains.holds(w, m: m) then continue 'windows'
+				_ = self.placeFor(u, f: f, fn: fn, lay: lay, reach: reach, i: table.itemAt(chains.entries, at: w), member: m, on: on)
+			end 'windows'
+		end 'rest'
+	end 'placeRest'
+
+	// heldOn leaves in heldWindows and heldMembers each window of block b at a point from from up to to with each member on the line on that
+	// it holds, and is whether there is one.
+	function heldOn(mutates self, fn MirFunction, b Count, from Count, to Count, on Count) returns bool
+		if chains.isEmpty() or self.line(on).lastMember == 0 then return false
+		heldWindows.clear()
+		heldMembers.clear()
+		var next = chains.blockLast.getOr(b, fallback: 0)
+		while next != 0 'windows'
+			steps = table.successor(steps)
+			let w = table.predecessor(next)
+			next = table.itemAt(chains.priorIn, at: w)
+			let point = table.itemAt(fn.anchorOffset, at: table.itemAt(chains.entries, at: w))
+			if point < from or point >= to then continue 'windows'
+			var m = self.line(on).lastMember
+			while m != 0 'members'
+				let member = table.predecessor(m)
+				m = table.itemAt(chains.prior, at: member)
+				if not chains.holds(w, m: member) then continue 'members'
+				heldWindows.push(w)
+				heldMembers.push(member)
+			end 'members'
+		end 'windows'
+		return heldWindows.count() > 0
+	end 'heldOn'
+
+	// heldAhead is whether a window at a point of block b holds a member on the line on that happens before the anchor n, which is there too.
+	function heldAhead(mutates self, fn MirFunction, b Count, point Count, on Count, n Count) returns bool
+		if not self.heldOn(fn, b: b, from: point, to: table.successor(point), on: on) then return false
+		for (at, w) in heldWindows.enumerated() 'held'
+			if memberBefore(fn, i: table.itemAt(chains.entries, at: w), member: table.itemAt(heldMembers, at: at as Count), other: table.itemAt(anchorAt, at: n), otherMember: table.itemAt(anchorMember, at: n)) then return true
+		end 'held'
+		return false
+	end 'heldAhead'
+
+	// marksAt are the marks of the line on at a point of block b, those of the members that head it among them.
+	function marksAt(mutates self, fn MirFunction, b Count, point Count, on Count) returns Count
+		var bits = marks.getOr(table.pairKey(b, value: point), fallback: 0)
+		if not self.heldOn(fn, b: b, from: point, to: table.successor(point), on: on) then return bits
+		for (at, w) in heldWindows.enumerated() 'held'
+			if table.itemAt(chains.heads, at: table.itemAt(heldMembers, at: at as Count)) then bits = bits or (atPlaced if table.itemAt(chains.all, at: w) else atAnchor)
+		end 'held'
+		return bits
+	end 'marksAt'
+
+	// addChained gives u the members that head their lines, which the places of windows are of, as debugChained.
+	function addChained(mutates u CodeUnit, f ir.IrFunction)
+		if chains.isEmpty() then return
+		for (m, heads) in chains.heads.enumerated() 'members'
+			if heads then u.debugChained.push(ir.movedSpan(table.itemAt(f.chained, at: m as Count), base: u.originBase))
+		end 'members'
+	end 'addChained'
+end 'StatementPlaces'

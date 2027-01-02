@@ -148,6 +148,72 @@ test 'the places of a statement copied to many blocks take near-linear work'
 	if large / 8 >= small then panic("four times the copies took {large} steps against {small}: more than near-linear growth")
 end 'the places of a statement copied to many blocks take near-linear work'
 
+// passedChain is a selector that has harvested a function of count blocks, each of which jumps to the next, as a way out of a chain of
+// tests does: each is anchored in by the statements of the chain up to its own, as one entry of them or, with each, as an entry of
+// each. With mixed the code of some blocks is that of a statement of the chain, and else all is that of a statement ahead of it.
+function passedChain(mutates p ast.Project, count Count, each bool, mixed bool) returns Selector
+	let codeLine = 1 as diag.U32
+	(var f, let param, _) = addingChain(p, name: "passed", count: count, codeLine: codeLine)
+	let kept = ir.declaredLocal(f, name: "kept", slot: ir.noBinding)
+	f.debug.push(ir.DebugEntry.statement(ir.ownSpan(f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: codeLine), block: 0, offset: 0))
+	for i in 0 upto count 'statements'
+		let delta = try (i + 2) as diag.U32 otherwise panic("a statement past a span")
+		let span = ir.ownSpan(f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: delta)
+		f.chained.push(span)
+	end 'statements'
+	for i in 0 upto count 'chain'
+		if mixed and i mod 3 == 1 then table.setItemAt(f.spans, at: table.predecessor(f.blockAt(i).endAt), value: table.itemAt(f.chained, at: i / 2))
+		ir.holdIn(f, binding: kept, r: param, block: i, offset: 0)
+		if each 'apart'
+			for j in 0 to i 'passed'
+				f.debug.push(ir.DebugEntry.statement(table.itemAt(f.chained, at: j), block: i, offset: 0))
+			end 'passed'
+		end 'apart' else 'together'
+			f.debug.push(ir.DebugEntry.chainedStatements(0, count: table.successor(i), block: i, offset: 0))
+		end 'together'
+	end 'chain'
+	return harvested(p, f: f, symbol: "passed")
+end 'passedChain'
+
+// statementPlacesText is a line for each statement that a place of u is of, in their order.
+function statementPlacesText(u CodeUnit) returns String
+	var lines = ast.StringList.create(0)
+	for place in u.debugPlaces 'places'
+		let said = "{place.when.name} {place.unsettledCount}"
+		if place.chainCount == 0 then lines.push("{place.at} {place.span} {said}")
+		for at in place.chainFirst upto addCounts(place.chainFirst, b: place.chainCount) 'chain'
+			lines.push("{place.at} {table.itemAt(u.debugChained, at: at)} {said}")
+		end 'chain'
+	end 'places'
+	return lines.joined(separator: "\n")
+end 'statementPlacesText'
+
+test 'the statements of a chain that one entry anchors get the places that an entry each gives them'
+	for count in [2 as Count, 9, 24] 'sizes'
+		for mixed in [false, true] 'mixed'
+			var p = ir.irProject()
+			let together = passedChain(p, count: count, each: false, mixed: mixed)
+			var q = ir.irProject()
+			let apart = passedChain(q, count: count, each: true, mixed: mixed)
+			table.assertEqStr(statementPlacesText(together.u), expected: statementPlacesText(apart.u), label: "{count} statements, some with code of their own: {mixed}")
+		end 'mixed'
+	end 'sizes'
+end 'the statements of a chain that one entry anchors get the places that an entry each gives them'
+
+test 'the places of the statements of a chain at each way out of it take near-linear work and as many records'
+	var steps = Array.create(0) as Array with Count
+	for count in [300 as Count, 1200] 'sizes'
+		var p = ir.irProject()
+		let sel = passedChain(p, count: count, each: false, mixed: false)
+		if sel.u.debugPlaces.count() > count * 2 then panic("{count} ways out of a chain have {sel.u.debugPlaces.count()} places")
+		if sel.u.debugChained.count() != count then panic("{count} statements of a chain are listed as {sel.u.debugChained.count()}")
+		steps.push(sel.allocator.spiller.clock.placeSteps)
+	end 'sizes'
+	let small = table.itemAt(steps, at: 0)
+	let large = table.itemAt(steps, at: 1)
+	if large / 8 >= small then panic("four times the statements took {large} steps against {small}: more than near-linear growth")
+end 'the places of the statements of a chain at each way out of it take near-linear work and as many records'
+
 // AnchorSpot is where a debug entry is anchored: the block, how many instructions of it are ahead, and its rank among
 // those at that point.
 type AnchorSpot

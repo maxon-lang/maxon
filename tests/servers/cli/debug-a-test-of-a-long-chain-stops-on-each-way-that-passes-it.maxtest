@@ -1,0 +1,58 @@
+// A chain of tests of one value against constants far apart is compiled to a tree of comparisons that runs few of them. Each way out of
+// the tree has passed the tests up to its own, so a breakpoint on the line of a test stops on each of those ways and on no other.
+let ChainCase = "cli-debug-chain"
+
+// ChainNumber counts the tests of a chain, the calls and the rounds.
+typealias ChainNumber = int(0 to 100)
+
+// ChainTests is how many tests the chain has that is in no loop, and RoundTests the one in the body of a loop of ChainRounds rounds,
+// which the optimizer writes out one after another, each with a chain of its own.
+let ChainTests = 20 as ChainNumber
+
+let RoundTests = 8 as ChainNumber
+
+let ChainRounds = 3 as ChainNumber
+
+// chainOf is the lines of a chain of tests tests of value, the first of them the line of the first test, and each two lines past the one before.
+function chainOf(value String, tests ChainNumber, indent String) returns String
+	var source = ""
+	var before = "if"
+	for i in 0 upto tests 'tests'
+		source = "{source}{indent}{before} {value} == {i * 1000} 't{i}'\n{indent}\ts = (s * 3 + {i}) mod 1000\n"
+		before = "end 't{i}' else if"
+	end 'tests'
+	return "{source}{indent}{before.replace(" else if", with: "")}\n"
+end 'chainOf'
+
+function chainSource() returns String
+	let once = "function once(n Count, a Count) returns Count\n\tvar s = n\n{chainOf("a", tests: ChainTests, indent: "\t")}\treturn (s + n) mod 1000\nend 'once'\n"
+	let rounds = "function rounds(n Count, a Count) returns Count\n\tvar s = n\n\tfor k in 0 upto {ChainRounds} 'each'\n\t\tlet v = (a + k * 1000) mod 100000\n{chainOf("v", tests: RoundTests, indent: "\t\t")}\tend 'each'\n\treturn (s + n) mod 1000\nend 'rounds'\n"
+	return "typealias Count = int(0 to 1000000)\n\n{once}\n{rounds}\nfunction main() returns ExitCode\n\tvar total = 0 as Count\n\tfor n in 0 to {ChainTests} 'calls'\n\t\ttotal = (total + once(n, a: n * 1000) mod 1000 + (rounds(n, a: n * 1000) mod 1000)) mod 1000\n\tend 'calls'\n\tprint(\"\{total\}\\n\")\n\treturn 0\nend 'main'\n"
+end 'chainSource'
+
+// expectPassingStops holds the stops on each test of the chain whose first test is the line that starts with first to the calls that
+// pass it: call n comes to the chain once in each round, with the value that the test n + round is of.
+function expectPassingStops(executable FilePath, staged FilePath, source String, first String, tests ChainNumber, rounds ChainNumber) throws TestFailure
+	var line = sourceLineStarting(source, text: first)
+	for i in 0 upto tests 'tests'
+		var expected = ""
+		for n in 0 to ChainTests 'calls'
+			for round in 0 upto rounds 'rounds'
+				if n + round >= i then expected = "{expected}stop {line},{n},"
+			end 'rounds'
+		end 'calls'
+		let shown = shownBy(executable, staged: staged, commands: "break main.maxon:{line};run{";print n;continue".repeated((ChainTests + 2) * ChainRounds)}", pastTheEnd: true)
+		try Expect.equal(shown, expected: expected, message: "the stops on test {i} of {tests} in {rounds} rounds")
+		line = try line + 2 otherwise panic("a line past a count")
+	end 'tests'
+end 'expectPassingStops'
+
+test 'a breakpoint on a test of a chain that is compiled to a tree stops in each call that passes it'
+	if not (try harness.sessionsRun()) then return
+	let source = chainSource()
+	let executable = harness.debuggeeIn(ChainCase, source: source, extraArguments: ["--verify-ir"])
+	let caseDir = harness.testScratchDir().join(ChainCase)
+	try expectPassingStops(executable, staged: caseDir, source: source, first: "if a == 0", tests: ChainTests, rounds: 1)
+	try expectPassingStops(executable, staged: caseDir, source: source, first: "if v == 0", tests: RoundTests, rounds: ChainRounds)
+	harness.discardStagedDir(caseDir)
+end 'a breakpoint on a test of a chain that is compiled to a tree stops in each call that passes it'

@@ -5391,6 +5391,12 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   its block, where that one neither calls nor stores, which the place is *behind*; or else each branch into its block, with the way the branch goes to reach
   it (`mxdbg.MxdbgPlaceWhen`), so that a folded `if` in a loop stops on none of the rounds that pass it by. A place takes no
   instruction and no byte of the executable.
+  Each way out of a chain of tests that switch lowering took apart has run the statements of the tests up to one of them. The function
+  lists those statements once, in the chain's order (`IrFunction.chained`), and one entry anchors the way with a window of that list
+  (`ir.DebugKind.debugChained`), or one for each stretch of them where a local's value or end stands between two tests. So n sparse
+  tests take about n entries and n statements, not a statement for each way and test. `backend/chainwindows.maxon` finds the places of a
+  window's statements by the walks of one, apart from the few whose line has code near the anchor, which are placed each by itself. The
+  unit and the sidecar hold a place of a window as one record, which `MxdbgReader` reads as a place of each of its statements.
   A statement that has a row needs places too where jump threading takes a way past the block that ran it: after
   `let c = a and b`, the way on which `a` is false goes past the branch of `if c`. The anchors that move to such a way are marked
   (`ir.DebugEntry.bypassed`), and each gets a place, unless the code that its way runs next is a stop of the statement; which of
@@ -5694,7 +5700,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   is the variable's address, which `byAddress` (this compiler's) says. `payload` (this compiler's) says of a union that its location has
   the payload of the case that carries one, as a call has it, from which the debugger makes the word (`carryingWord`). `parameter` (this compiler's) marks each record of a
   parameter of the function, and none of a body inlined into it: what a closure captured is no parameter of its body.
-- **The sidecar** uses version 28 of maxon's layout (`maxon-bin/mxdbg/format.maxon`, its figures the `sidecar` rows of `abi.tsv`). It holds a 192-byte header (the target, the
+- **The sidecar** uses version 29 of maxon's layout (`maxon-bin/mxdbg/format.maxon`, its figures the `sidecar` rows of `abi.tsv`). It holds a 200-byte header (the target, the
   build id, the root as an absolute path whatever its spelling on the command line, the image base, the compiler), the files (each named by `mxdbg.MxdbgSourcePlaces.recordedName` and read back by its
   `sourcePath`, one pair over `mxdbg.rootDirectory`: a file of a tier of the library by the tier's directory and its path below it,
   `runtime/<file>`, `stdlib/<path>` or `scriptlib/<path>` as maxon names them, read from that tier of the compiler that reads the
@@ -5726,7 +5732,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   records holding the code offset, the file, line and column, the inline site, whether the statement precedes the instruction
   there, follows it or holds on one way of a branch, whether a place before the instruction also ends a step (`--dump-info`
   marks it `[line entry]`), whether the held elements are unsettled, and the window of the unsettled
-  locals, each a 12-byte record of its name and inline site), the sources of incoming addresses, the globals and the layout figures.
+  locals, each a 12-byte record of its name and inline site; a record with the flag `MxdbgPlaceFlagChained` has, in place of a line and a
+  column, a window of the chained statements, each a 16-byte record of its file, line, column and inline site, and is a place of each of
+  them in their order), the sources of incoming addresses, the globals and the layout figures.
   An `incoming` location in a local or a recipe names the integer register that supplied the address on entry.
   A local with a `register-incoming` location holds the current register number in the low byte of its figure and the
   incoming register number in the next byte. The upper two bytes are zero. The debugger reads the current register
@@ -5754,7 +5762,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   String's second word as such, one by reference `(by reference)`, one by address `(by address)` too, a
   constant as `constant 7`, and with the constant words that hold it, `words [first, end) = ...`, one past its figure, a
   constant address as `constant-address +0x<offset>`, an address made again as `remade [rbx+0x0010]+rcx*8 *`, and a split piece marked `+<hex>` before any inline-site mark by `localLine`), the held elements (`held`, each
-  `[start, end)  <address of the buffer> +0x<offset> = <word>  in <function>`, with ` [<index>]` behind the offset of one at an index and ` as i16` or the like behind that of one that takes fewer bytes than a word, and ` overwritten` behind the word of one whose store is gone), the types with their fields, the line table (`lines`, with each row's code offset; `statements`, the same rows without it), the places of statements with no code (`places`, each
+  `[start, end)  <address of the buffer> +0x<offset> = <word>  in <function>`, with ` [<index>]` behind the offset of one at an index and ` as i16` or the like behind that of one that takes fewer bytes than a word, and ` overwritten` behind the word of one whose store is gone), the types with their fields, the line table (`lines`, with each row's code offset; `statements`, the same rows without it), the places of statements with no code (`places`, one line for each statement,
   `0x<offset>  <file:line:column>`, `[behind the instruction]`, `[branch taken]` or `[branch not taken]` and its unsettled locals), the constant words
   (`consts`, each `[i] word=<n>`) and the globals (`globals`, each `[i] <name>  imageOffset=0x<hex>  slotBytes=<n>`). A spec test with `<!-- DebugInfo -->` is built with debug info (as is one that states the calls of a `Stack trace:`, "Tests") and its sidecar walked as
   maxon's runner walks it: it loads, names some type, and gives the functions windows of locals with no gap or overlap.

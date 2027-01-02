@@ -220,6 +220,15 @@ export type Switches
 	var outcomesByArm as table.Csr
 	var outGroup as Array with Count
 	var outsByArm as table.Csr
+	// The open run of statements that the outcomes from one on ran (listRan), the last so many of f.chained: the first of those outcomes
+	// for each, in order, the entry of the first statement, and its number, which outRun has of the last run that each out got; and the
+	// greatest leastOutcome of an out that got the open one. leastCase is the first outcome that does not go where the fallback does.
+	var runRanFrom as Array with Count
+	var runEntry as Count
+	var runNumber as Count
+	var outRun as Array with Count
+	var runSettled as Count
+	var leastCase as Count
 	// By instruction the head plus 1 whose chain last went through its block past the head.
 	var chainOf as Array with Count
 	// The cases and the arms that a map holds, past maxScanned: the first casesMapped cases, and the last arm of each edgeHash
@@ -234,7 +243,7 @@ export type Switches
 	export var work as Count
 
 	export static function new() returns Switches
-		return Switches{editor: Editor.new(), reads: Array.create(0), definedAt: Array.create(0), isConst: Array.create(0), constant: ir.WordList.create(0), entries: Array.create(0), pure: Array.create(0), inner: Array.create(0), testsReg: Array.create(0), value: ir.noReg, arms: SwitchEdges.create(0), pool: ir.RegList.create(0), fallback: SwitchEdge.make(ir.noBlock, start: 0, count: 0), caseValue: ir.WordList.create(0), caseArm: Array.create(0), order: Array.create(0), scratch: Array.create(0), runs: SwitchRuns.create(0), regs: ir.RegList.create(0), none: ir.RegList.create(0), before: 0, origin: ir.originUnmarked, counters: Array.create(0), caseCounted: Array.create(0), fallbackCounted: 0, rungs: Array.create(0), countersCopied: Array.create(0), chain: Array.create(0), anchors: ir.PastAnchors.new(), heldEntry: Array.create(0), heldSlot: Array.create(0), outs: Array.create(0), yieldBody: ir.noBlock, outcomeArm: Array.create(0), listed: Array.create(0), outcomesByArm: table.Csr.new(), outGroup: Array.create(0), outsByArm: table.Csr.new(), chainOf: Array.create(0), casePlaces: table.IntMap.new(), casesMapped: 0, armByHash: table.IntMap.new(), armSameHash: Array.create(0), armsMapped: 0, listedArm: Array.create(0), work: 0}
+		return Switches{editor: Editor.new(), reads: Array.create(0), definedAt: Array.create(0), isConst: Array.create(0), constant: ir.WordList.create(0), entries: Array.create(0), pure: Array.create(0), inner: Array.create(0), testsReg: Array.create(0), value: ir.noReg, arms: SwitchEdges.create(0), pool: ir.RegList.create(0), fallback: SwitchEdge.make(ir.noBlock, start: 0, count: 0), caseValue: ir.WordList.create(0), caseArm: Array.create(0), order: Array.create(0), scratch: Array.create(0), runs: SwitchRuns.create(0), regs: ir.RegList.create(0), none: ir.RegList.create(0), before: 0, origin: ir.originUnmarked, counters: Array.create(0), caseCounted: Array.create(0), fallbackCounted: 0, rungs: Array.create(0), countersCopied: Array.create(0), chain: Array.create(0), anchors: ir.PastAnchors.new(), heldEntry: Array.create(0), heldSlot: Array.create(0), outs: Array.create(0), yieldBody: ir.noBlock, outcomeArm: Array.create(0), listed: Array.create(0), outcomesByArm: table.Csr.new(), outGroup: Array.create(0), outsByArm: table.Csr.new(), runRanFrom: Array.create(0), runEntry: 0, runNumber: 1, outRun: Array.create(0), runSettled: 0, leastCase: 0, chainOf: Array.create(0), casePlaces: table.IntMap.new(), casesMapped: 0, armByHash: table.IntMap.new(), armSameHash: Array.create(0), armsMapped: 0, listedArm: Array.create(0), work: 0}
 	end 'new'
 
 	// lower lowers the chains and the switches of f. f is in SSA form, and is left as the edit makes it, with no fold after:
@@ -524,6 +533,7 @@ export type Switches
 				self.carryFromChain(f, i: i, head: head, endOffset: endOffset, k: k, slot: f.debugAt(i).edge)
 			end 'entries'
 		end 'chain'
+		self.closeRun(f, head: head, endOffset: endOffset)
 		if yieldBody == ir.noBlock then return
 		for arm in self.armsOfRuns() 'arms'
 			anchors.carryUnsure(f, from: ir.blockIndex(table.itemAt(arms, at: table.predecessor(arm)).target), block: ir.blockIndex(yieldBody), offset: 0)
@@ -563,6 +573,10 @@ export type Switches
 			outcomeArm.push(0 if self.sameEdge(table.itemAt(arms, at: table.predecessor(arm)), other: fallback) else arm)
 		end 'cases'
 		outcomeArm.push(0)
+		leastCase = 0
+		while leastCase < caseValue.count() and table.itemAt(outcomeArm, at: leastCase) == 0 'missed'
+			leastCase = table.successor(leastCase)
+		end 'missed'
 		outcomesByArm.buildIndexes(outcomeArm, nodes: table.successor(arms.count()))
 	end 'countOutcomes'
 
@@ -587,16 +601,24 @@ export type Switches
 			wide = group == self.wideOuts()
 			outGroup.push(group)
 		end 'outs'
+		table.resetCounts(outRun, n: outs.count())
+		runNumber = 1
 		outsByArm.buildIndexes(outGroup, nodes: table.successor(self.wideOuts()))
 	end 'groupOuts'
 
 	// carryOut carries entry i, which the outcomes from lo to hi ran (the cases by their place, the fallback after them), to
 	// each of the outs some of them take: at the end of head, or the start of a block the lowering added. One outcome is of one
-	// arm, whose outs and the wide ones are all that may take it.
+	// arm, whose outs and the wide ones are all that may take it. A statement that every outcome from lo on ran waits for the others
+	// of its run (listRan).
 	function carryOut(mutates self, mutates f ir.IrFunction, i Count, head Count, endOffset Count, lo Count, hi Count)
+		if lo != hi and f.debugAt(i).kind == ir.DebugKind.debugStatement and not f.debugAt(i).loops and not f.debugAt(i).bypassed 'statement'
+			self.listRan(f, i: i, lo: lo, head: head, endOffset: endOffset)
+			return
+		end 'statement'
 		let upTo = table.successor(hi)
 		let lost = self.lost(f, r: f.debugAt(i).reg, head: head)
 		if lo != hi 'range'
+			self.closeRun(f, head: head, endOffset: endOffset)
 			for o in 0 upto outs.count() 'outs'
 				self.carryTo(f, i: i, o: o, head: head, endOffset: endOffset, lo: lo, upTo: upTo, lost: lost)
 			end 'outs'
@@ -622,8 +644,61 @@ export type Switches
 		let ran = self.takers(kind, arm: arm, lo: lo, upTo: upTo)
 		if ran == 0 then return
 		let exact = ran == self.takers(kind, arm: arm, lo: 0, upTo: outcomeArm.count()) and not lost
+		if exact or not f.debugAt(i).marksStatements() then self.settleOut(f, o: o, head: head, endOffset: endOffset)
 		anchors.carry(f, i: i, block: block, offset: endOffset if block == head else 0, edge: slot, exact: exact, reg: f.debugAt(i).reg, joined: false)
 	end 'carryTo'
+
+	// listRan adds the statement i, which the outcomes from lo on ran, to the run of them that no other entry to every out comes
+	// between. Each out then has those that all its outcomes ran, the first so many of the run (settleOut), as one entry: naming each
+	// statement at each out would take the square of the chain.
+	function listRan(mutates self, mutates f ir.IrFunction, i Count, lo Count, head Count, endOffset Count)
+		if runRanFrom.count() > 0 and (lo < table.itemAt(runRanFrom, at: table.predecessor(runRanFrom.count())) or lo <= runSettled) then self.closeRun(f, head: head, endOffset: endOffset)
+		if runRanFrom.count() == 0 then runEntry = i
+		runRanFrom.push(lo)
+		f.chained.push(f.debugAt(i).call)
+	end 'listRan'
+
+	// closeRun gives the outs that have not got them yet the statements of the run listed.
+	function closeRun(mutates self, mutates f ir.IrFunction, head Count, endOffset Count)
+		if runRanFrom.count() == 0 then return
+		for o in 0 upto outs.count() 'outs'
+			self.settleOut(f, o: o, head: head, endOffset: endOffset)
+		end 'outs'
+		if runRanFrom.count() == 1 then f.chained.truncate(table.predecessor(f.chained.count()))
+		runRanFrom.clear()
+		runSettled = 0
+		runNumber = table.successor(runNumber)
+	end 'closeRun'
+
+	// settleOut gives the out numbered o the statements of the open run, ahead of what its outcomes come to next.
+	function settleOut(mutates self, mutates f ir.IrFunction, o Count, head Count, endOffset Count)
+		if runRanFrom.count() == 0 or table.itemAt(outRun, at: o) == runNumber then return
+		table.setItemAt(outRun, at: o, value: runNumber)
+		self.work = table.successor(work)
+		let least = self.leastOutcome(table.itemAt(outs, at: o).kind, arm: table.itemAt(outs, at: o).arm)
+		if least > runSettled then runSettled = least
+		let ran = table.countAtMost(runRanFrom, at: least)
+		if ran == 0 then return
+		let block = table.itemAt(outs, at: o).block
+		let slot = table.itemAt(outs, at: o).slot
+		let offset = endOffset if block == head else 0
+		if ran == 1 'one'
+			anchors.carry(f, i: runEntry, block: block, offset: offset, edge: slot, exact: true, reg: ir.noReg, joined: false)
+			return
+		end 'one'
+		let first = try f.chained.count() - runRanFrom.count() otherwise panic("opt: a run of more statements than are chained")
+		anchors.anchorChained(f, first: first, count: ran, block: block, offset: offset, edge: slot)
+	end 'settleOut'
+
+	// leastOutcome is the first outcome that takes an out of kind and arm, which ran the fewest of the chain's tests.
+	function leastOutcome(kind SwitchOutKind, arm Count) returns Count
+		return match kind 'kind'
+			armOut or
+			fallbackOut gives outcomesByArm.entryAt(outcomesByArm.rowStart(arm))
+			everyOut gives 0
+			casesOut gives leastCase
+		end 'kind'
+	end 'leastOutcome'
 
 	// takers is how many of the outcomes from lo up to upTo take an out of kind and arm.
 	function takers(mutates self, kind SwitchOutKind, arm Count, lo Count, upTo Count) returns Count

@@ -38,8 +38,10 @@ function sidecarBytes(p ast.Project, modules ast.ModuleIndexes, shells ShellSour
 	let callPlaces = PlacedSpans.of(p, shells: shells, spans: described.siteCalls, origins: described.origins, firstFile: firstFile, shares: shares)
 	var covered = CoveredSpans.new()
 	let statementPlaces = PlacedSpans.of(p, shells: shells, spans: statementSpansOf(described), origins: described.origins, firstFile: firstFile, shares: shares)
+	let chainedPlaces = PlacedSpans.of(p, shells: shells, spans: described.chained, origins: described.origins, firstFile: firstFile, shares: shares)
 	// writeRows notes the first live row of each point's span, which writeCoverage reads.
-	writeRows(w, p: p, lines: described, rowPlaces: rowPlaces, callPlaces: callPlaces, statementPlaces: statementPlaces, covered: covered)
+	writeRows(w, p: p, lines: described, rowPlaces: rowPlaces, callPlaces: callPlaces, covered: covered)
+	writePlaces(w, lines: described, at: statementPlaces, chainedAt: chainedPlaces)
 	writeCoverage(w, p: p, shells: shells, firstFile: firstFile, covered: covered)
 	var calleeNames = ast.StringList.filled(described.siteCallees.count(), value: "")
 	parallel (s, name) in calleeNames.enumerated() 'names'
@@ -425,8 +427,8 @@ end 'isShell'
 // coverage point's span is a coverage row, and the first is that point's code (covered). An arm's row is a coverage row
 // alone, no statement and no line entry, and the row after it is compared with the row before it, so an arm's counter adds
 // no step or stop for a debugger. At the first row of an inline site's code, before the body's row, each site that begins
-// there, outermost first, has a call-entry row at its call's place, where a stop shows the caller's line. Then come the places of the statements.
-function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, lines CodeLines, consumes rowPlaces PlacedSpans, callPlaces PlacedSpans, statementPlaces PlacedSpans, mutates covered CoveredSpans)
+// there, outermost first, has a call-entry row at its call's place, where a stop shows the caller's line.
+function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, lines CodeLines, consumes rowPlaces PlacedSpans, callPlaces PlacedSpans, mutates covered CoveredSpans)
 	var f = 0 as Count
 	var lastFunction = lines.functions.count()
 	var rule = LineEntryRule.new()
@@ -475,20 +477,33 @@ function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, lines CodeLines, 
 		let flags = rule.flagsOf(place, span: span, arrival: lines.rowArrivalAt(r))
 		writePlacedLine(w, offset: offset, place: place, flags: flags or coverageBit)
 	end 'rows'
-	writePlaces(w, lines: lines, at: statementPlaces)
 end 'writeRows'
 
-// writePlaces writes the places of the statements (CodeLines.places) that are in a file.
-function writePlaces(mutates w mxdbg.MxdbgWriter, lines CodeLines, at PlacedSpans)
+// writePlaces writes the places of the statements (CodeLines.places) that are in a file, and the chained statements that the
+// places of chains have windows of.
+function writePlaces(mutates w mxdbg.MxdbgWriter, lines CodeLines, at PlacedSpans, chainedAt PlacedSpans)
 	let unsettledBase = w.unsettledCount()
 	for i in 0 upto lines.unsettled.count() 'unsettled'
 		w.addUnsettled(lines.unsettled.nameAt(i), site: sidecarSite(lines.unsettled.bodyAt(i)))
 	end 'unsettled'
+	var before = project.CountList.create(0)
+	for i in 0 upto lines.chained.count() 'chained'
+		before.push(w.chainedCount())
+		let statement = chainedAt.placeAt(i)
+		if statement.file == mxdbg.MxdbgNoSourceFile then continue 'chained'
+		w.addChained(statement.file, line: statement.line, column: statement.column, site: sidecarSite(ir.spanSite(lines.origins, s: table.itemAt(lines.chained, at: i))))
+	end 'chained'
+	before.push(w.chainedCount())
 	for i in 0 upto lines.places.count() 'places'
-		let place = at.placeAt(i)
-		if place.file == mxdbg.MxdbgNoSourceFile then continue 'places'
 		let held = lines.places.get(i)
 		let first = try unsettledBase + held.unsettledFirst otherwise panic("backend: more unsettled names than memory")
+		if held.chainCount > 0 'chain'
+			let (chainFirst, chainCount) = keptWindow(before, first: held.chainFirst, count: held.chainCount)
+			if chainCount > 0 then w.addChainPlace(mxdbg.mxdbgWord(held.at), chainFirst: mxdbg.mxdbgWord(chainFirst), chainCount: mxdbg.mxdbgWord(chainCount), when: held.when, elements: held.elements, unsettledFirst: mxdbg.mxdbgWord(first), unsettledCount: mxdbg.mxdbgWord(held.unsettledCount))
+			continue 'places'
+		end 'chain'
+		let place = at.placeAt(i)
+		if place.file == mxdbg.MxdbgNoSourceFile then continue 'places'
 		w.addPlace(mxdbg.mxdbgWord(held.at), fileId: place.file, line: place.line, column: place.column, site: sidecarSite(ir.spanSite(lines.origins, s: held.span)), when: held.when, elements: held.elements, unsettledFirst: mxdbg.mxdbgWord(first), unsettledCount: mxdbg.mxdbgWord(held.unsettledCount))
 	end 'places'
 end 'writePlaces'

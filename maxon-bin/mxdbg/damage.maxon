@@ -52,6 +52,7 @@ enum DamageCheck
 	calls
 	held
 	places
+	chained
 	unsettled
 	coverage
 	figures
@@ -68,6 +69,7 @@ enum DamageCheck
 			calls then try callsDamage(r, bounds: bounds)
 			held then try heldDamage(r, bounds: bounds)
 			places then try placesDamage(r)
+			chained then try chainedDamage(r)
 			unsettled then try unsettledDamage(r)
 			coverage then try coverageDamage(r, bounds: bounds)
 			figures then try figuresDamage(r)
@@ -337,8 +339,14 @@ end 'heldDamage'
 
 function placesDamage(r MxdbgReader) throws MxdbgFlaw
 	for i in 0 upto r.places.count 'places'
-		try mxdbgIndexRefusal("statement place", i: i, index: r.word(r.places, i: i, field: MxdbgPlaceFileId), count: r.files.count, past: "names a file past the file table")
-		try optionalSiteRefusal(r, records: r.places, i: i, field: MxdbgPlaceSite, what: "statement place")
+		if r.isChainPlace(i) 'chain'
+			let window = r.chainWindow(i)
+			if window.stop > r.chained.count then throw MxdbgFlaw.broken("statement place {i} has chained statements past their table")
+			if window.first == window.stop then throw MxdbgFlaw.broken("statement place {i} is of a chain and has none of its statements")
+		end 'chain' else 'one'
+			try mxdbgIndexRefusal("statement place", i: i, index: r.word(r.places, i: i, field: MxdbgPlaceFileId), count: r.files.count, past: "names a file past the file table")
+			try optionalSiteRefusal(r, records: r.places, i: i, field: MxdbgPlaceSite, what: "statement place")
+		end 'one'
 		let flags = r.word(r.places, i: i, field: MxdbgPlaceFlags)
 		if not mxdbgNamesPlaceWhen(flags) then throw MxdbgFlaw.broken("statement place {i} has flags {flags}, which this compiler does not read")
 		if r.windowOf(r.places, i: i, firstField: MxdbgPlaceUnsettledFirst, countField: MxdbgPlaceUnsettledCount).stop > r.unsettled.count then throw MxdbgFlaw.broken("statement place {i} has unsettled locals past their table")
@@ -346,6 +354,13 @@ function placesDamage(r MxdbgReader) throws MxdbgFlaw
 		if not r.holdsCodeAt(offset as Count) then throw MxdbgFlaw.broken("statement place {i} is at {offset}, in no function")
 	end 'places'
 end 'placesDamage'
+
+function chainedDamage(r MxdbgReader) throws MxdbgFlaw
+	for i in 0 upto r.chained.count 'chained'
+		try mxdbgIndexRefusal("chained statement", i: i, index: r.word(r.chained, i: i, field: MxdbgChainedFileId), count: r.files.count, past: "names a file past the file table")
+		try optionalSiteRefusal(r, records: r.chained, i: i, field: MxdbgChainedSite, what: "chained statement")
+	end 'chained'
+end 'chainedDamage'
 
 function unsettledDamage(r MxdbgReader) throws MxdbgFlaw
 	for i in 0 upto r.unsettled.count 'unsettled'

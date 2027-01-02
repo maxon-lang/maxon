@@ -102,16 +102,17 @@ enum WorkArms
 	constants
 end 'WorkArms'
 
-// WorkAnchors is where a test's chain has statements anchored: on each test block's every path, or on its true edge alone.
+// WorkAnchors is where a test's chain has statements anchored: on each test block's every path, alone or with a local of the test's
+// constant, or on its true edge alone.
 enum WorkAnchors
+	statements
 	blocks
 	trueEdges
 end 'WorkAnchors'
 
 // chainWork lowers an else-if chain of count tests of one value, its cases stride apart, with a statement anchored in the
-// block of each test, and where that is on every path a local of the test's constant too, and gives the work of the
-// lowering.
-function chainWork(count ShapeSize, stride ir.Word, arms WorkArms, entries WorkAnchors) returns Count
+// block of each test as entries says, and gives the work of the lowering and how many entries the debug list then has.
+function chainWork(count ShapeSize, stride ir.Word, arms WorkArms, entries WorkAnchors) returns (Count, Count)
 	var p = ir.irProject()
 	var b = ir.BpFn.ofTwoWords(p)
 	var test = b.block()
@@ -145,16 +146,22 @@ function chainWork(count ShapeSize, stride ir.Word, arms WorkArms, entries WorkA
 	ir.spanEach(f, span: ir.noSpan)
 	var switches = Switches.new()
 	switches.lower(f)
-	return switches.work
+	return (switches.work, f.debug.count())
 end 'chainWork'
 
-function expectNearLinear(label String, small Count, large Count)
-	if large / 8 >= small then panic("{label}: four times the cases took {large} steps against {small}: more than near-linear growth")
+// expectNearLinear holds the work of chainWork, and the entries it leaves, at four times the cases to near-linear growth.
+function expectNearLinear(label String, stride ir.Word, arms WorkArms, entries WorkAnchors)
+	let (smallWork, smallList) = chainWork(500, stride: stride, arms: arms, entries: entries)
+	let (largeWork, largeList) = chainWork(2000, stride: stride, arms: arms, entries: entries)
+	for (what, small, large) in [("steps", smallWork, largeWork), ("debug entries", smallList, largeList)] 'grown'
+		if large / 8 >= small then panic("{label}: four times the cases took {large} {what} against {small}: more than near-linear growth")
+	end 'grown'
 end 'expectNearLinear'
 
 test 'lowering a long chain with statements in its blocks takes near-linear work'
-	expectNearLinear("a table", small: chainWork(500, stride: 3, arms: WorkArms.sums, entries: WorkAnchors.blocks), large: chainWork(2000, stride: 3, arms: WorkArms.sums, entries: WorkAnchors.blocks))
-	expectNearLinear("computed constants", small: chainWork(500, stride: 3, arms: WorkArms.constants, entries: WorkAnchors.blocks), large: chainWork(2000, stride: 3, arms: WorkArms.constants, entries: WorkAnchors.blocks))
+	expectNearLinear("a table", stride: 3, arms: WorkArms.sums, entries: WorkAnchors.blocks)
+	expectNearLinear("computed constants", stride: 3, arms: WorkArms.constants, entries: WorkAnchors.blocks)
+	expectNearLinear("a tree", stride: 1000, arms: WorkArms.sums, entries: WorkAnchors.statements)
 end 'lowering a long chain with statements in its blocks takes near-linear work'
 
 // The markers that the blocks a limit's chain leaves to return a constant of their own: its fallback, and the arm of the
@@ -179,6 +186,17 @@ end 'limitKey'
 function statementSpan(i Count) returns ir.Word
 	return try table.successor(i) as ir.Word otherwise panic("switches: a test past a word")
 end 'statementSpan'
+
+// statementsOf are the spans of the statements that entry i of f's debug list marks the place of, in their order.
+function statementsOf(f ir.IrFunction, i Count) returns ir.SpanList
+	var spans = ir.SpanList.create(0)
+	if f.debugAt(i).kind == ir.DebugKind.debugStatement then spans.push(f.debugAt(i).call)
+	if f.debugAt(i).kind != ir.DebugKind.debugChained then return spans
+	for at in f.debugAt(i).chainFirst() upto f.debugAt(i).chainStop() 'chained'
+		spans.push(table.itemAt(f.chained, at: at))
+	end 'chained'
+	return spans
+end 'statementsOf'
 
 // LimitChain is a lowered chain: cases tests of values apart, each with a statement of its own, whose arms are arms blocks
 // in turn, each returning a sum with its number; where repeats is set one more test of the second value follows.
@@ -280,9 +298,11 @@ type LimitChain
 	// passAt marks the statements whose places are block b on the edge in slot edge, or on its every path for ir.noAnchor.
 	function passAt(mutates passed Array with bool, b Count, edge Count)
 		for i in 0 upto f.debug.count() 'entries'
-			if f.debugAt(i).kind != ir.DebugKind.debugStatement or f.debugAt(i).block != b or f.debugAt(i).edge != edge then continue 'entries'
-			let statement = try f.debugAt(i).call as Count otherwise panic("switches: a statement of no test")
-			table.setItemAt(passed, at: table.predecessor(statement), value: true)
+			if f.debugAt(i).block != b or f.debugAt(i).edge != edge then continue 'entries'
+			for span in statementsOf(f, i: i) 'statements'
+				let statement = try span as Count otherwise panic("switches: a statement of no test")
+				table.setItemAt(passed, at: table.predecessor(statement), value: true)
+			end 'statements'
 		end 'entries'
 	end 'passAt'
 
@@ -325,8 +345,59 @@ test 'a chain whose cases or arms are one past what is scanned lowers as one at 
 	LimitChain.lowered(18, arms: 17, repeats: false).expectPaths()
 end 'a chain whose cases or arms are one past what is scanned lowers as one at the limit does'
 
+// The statements of a chain's tests stand together at each way out of it, but where a local of a test, or a statement on one edge of
+// one, stands between: what each way passes is in the order that the tests ran.
+test 'a way out of a chain passes the statements of its tests and what stands between them in their order'
+	var p = ir.irProject()
+	var b = ir.BpFn.ofTwoWords(p)
+	var test = b.block()
+	let input = b.loadedParam(test, param: 0)
+	let other = b.loadedParam(test, param: 1)
+	for i in 0 upto 9 'tests'
+		let arm = b.block()
+		let next = b.block()
+		let own = b.konst(arm, value: i as ir.Word)
+		let sum = b.bin(arm, op: ir.BinOp.binAdd, left: other, right: own, fail: ir.noBlock)
+		b.b.terminate(arm, t: ir.newRet(sum))
+		let key = b.konst(test, value: limitKey(i))
+		if i == 4 then _ = b.holdsNamed("between", r: key, block: test, offset: 1)
+		ir.pushDebug(b.b.f, entry: ir.DebugEntry.statement(statementSpan(i), block: ir.blockIndex(test), offset: 1))
+		if i == 6 'edges'
+			for (number, slot) in [(20 as Count, ir.trueSlot), (21 as Count, ir.falseSlot)] 'edge'
+				var alone = ir.DebugEntry.statement(statementSpan(number), block: ir.blockIndex(test), offset: 1)
+				alone.edge = slot
+				ir.pushDebug(b.b.f, entry: alone)
+			end 'edge'
+		end 'edges'
+		b.branchOn(test, op: ir.CmpOp.cmpEq, left: input, right: key, ifTrue: arm, ifFalse: next)
+		test = next
+	end 'tests'
+	b.returnsConstant(test, value: missedMarker)
+	var f = b.b.finish()
+	f.keepsSpans = true
+	ir.spanEach(f, span: ir.noSpan)
+	var switches = Switches.new()
+	switches.lower(f)
+	// By the constant that the arm the place leads to adds, what the place passes. Two ways lead past every test.
+	var passed = Array.filled(9, value: "") as Array with String
+	for i in 0 upto f.debug.count() 'entries'
+		let entry = f.debugAt(i)
+		if entry.edge == ir.noAnchor or entry.block == ir.noAnchor then continue 'entries'
+		let t = f.blockAt(entry.block).term.clone()
+		let into = f.blockAt(ir.blockIndex(ir.branchIfTrue(t) if entry.edge == ir.trueSlot else ir.branchIfFalse(t)))
+		let arm = ir.constValue(f.instrAt(into.first)) as Count
+		if arm >= passed.count() then continue 'entries'
+		var said = "end" if entry.kind == ir.DebugKind.debugEnd else "local"
+		if entry.marksStatements() then said = statementsOf(f, i: i).joined(separator: ",")
+		table.setItemAt(passed, at: arm, value: "{table.itemAt(passed, at: arm)}{said} ")
+	end 'entries'
+	for (arm, want) in [(0 as Count, ""), (1 as Count, "2 "), (2 as Count, "2,3 "), (3 as Count, "2,3,4 "), (4 as Count, "2,3,4 end 5 "), (6 as Count, "2,3,4 end 5,6,7 21 "), (8 as Count, "2,3,4 end 5,6,7,22,8,9 ")] 'arms'
+		table.assertEqStr(table.itemAt(passed, at: arm), expected: want, label: "what the way to arm {arm} passes")
+	end 'arms'
+end 'a way out of a chain passes the statements of its tests and what stands between them in their order'
+
 // A tree of comparisons decides a case in a place of its own, so what is on one edge of a test goes to its case's places
 // alone.
 test 'lowering a sparse chain with statements on its edges takes near-linear work'
-	expectNearLinear("a tree", small: chainWork(500, stride: 1000, arms: WorkArms.sums, entries: WorkAnchors.trueEdges), large: chainWork(2000, stride: 1000, arms: WorkArms.sums, entries: WorkAnchors.trueEdges))
+	expectNearLinear("a tree", stride: 1000, arms: WorkArms.sums, entries: WorkAnchors.trueEdges)
 end 'lowering a sparse chain with statements on its edges takes near-linear work'

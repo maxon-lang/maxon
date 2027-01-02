@@ -218,8 +218,8 @@ function stopPlaces(reader mxdbg.MxdbgReader, of String, line Count) returns Cou
 		if isRowOf(reader, r: r, of: of, line: line) and mxdbg.mxdbgBreaksOnLine(flags) then stops = try stops + 1 otherwise panic("more rows than a count")
 	end 'rows'
 	for p in 0 upto reader.placeCount() 'places'
-		if reader.word(reader.places, i: p, field: mxdbg.MxdbgPlaceLine) as Count != line then continue 'places'
-		if reader.nameOf(reader.files, i: reader.word(reader.places, i: p, field: mxdbg.MxdbgPlaceFileId) as Count) == "{of}.maxon" then stops = try stops + 1 otherwise panic("more places than a count")
+		if reader.placeLine(p) as Count != line then continue 'places'
+		if reader.nameOf(reader.files, i: reader.placeFile(p) as Count) == "{of}.maxon" then stops = try stops + 1 otherwise panic("more places than a count")
 	end 'places'
 	return stops
 end 'stopPlaces'
@@ -231,6 +231,39 @@ test 'a breakpoint on a nested search plants once in each of its four turns'
 	let stops = stopPlaces(reader, of: "search", line: line)
 	if stops != 4 then panic("a breakpoint on the search plants at {stops} places, expected four")
 end 'a breakpoint on a nested search plants once in each of its four turns'
+
+// chainSidecar is the sidecar of a program of a chain of arms tests of one value, each against a constant far from the others, and how
+// many bytes it takes. The first test is on line 3, and each two lines past the one before.
+function chainSidecar(arms Count) returns (mxdbg.MxdbgReader, Count)
+	var source = "function pick(a Num, b Num) returns Num\n\tvar s = b\n"
+	var before = "if"
+	for i in 0 upto arms 'arms'
+		source = "{source}\t{before} a == {i}000 'e{i}'\n\t\ts = (b + {i mod 17}) mod {1000 + i mod 13}\n"
+		before = "end 'e{i}' else if"
+	end 'arms'
+	source = "{source}\t{before.replace(" else if", with: "")}\n\treturn s\nend 'pick'\n\nfunction main() returns ExitCode\n\tlet args = CommandLine.args()\n\tprint(\"\{pick((args.count() mod 1000) as Num, b: 9)\}\\n\")\n\treturn 0\nend 'main'\n\ntypealias Num = int(0 to 10000000)\n"
+	var made = TestDirectory.make("sidecar-chain", of: "chain")
+	let target = ast.Target.linuxX64()
+	let reader = sidecarBuildIn(made, source: source, of: "chain", target: target, coverage: false, switches: ast.RuntimeSwitches.none())
+	let path = mxdbg.sidecarPathOf(stagedExecutable(made.path, name: "chain", target: target))
+	let bytes = (try File.readBinary(FilePath.init(path)) otherwise panic("cannot read {path}")).count()
+	made.ended()
+	return (reader, bytes)
+end 'chainSidecar'
+
+// Each way out of the chain has passed the tests up to its own, which named at each would take the square of them.
+test 'the sidecar of a long chain of tests grows with its tests'
+	let (_, small) = chainSidecar(10)
+	let (_, middle) = chainSidecar(500)
+	let (reader, large) = chainSidecar(1000)
+	let first = try middle - small otherwise panic("a chain of 500 tests takes less than one of 10")
+	let second = try large - middle otherwise panic("a chain of 1000 tests takes less than one of 500")
+	if second > first * 3 / 2 then panic("500 tests add {first} bytes to a sidecar, and 500 more {second}")
+	// The last test is passed by its own arm and by each way that no arm is on, and the one before it by one arm more.
+	let last = stopPlaces(reader, of: "chain", line: 2001)
+	let beforeIt = stopPlaces(reader, of: "chain", line: 1999)
+	if last < 2 or beforeIt != table.successor(last) then panic("a breakpoint on the last test stands at {last} places, and on the one before it at {beforeIt}")
+end 'the sidecar of a long chain of tests grows with its tests'
 
 test 'each unrolled round on one line gets a line entry and a wrapped call keeps one'
 	let reader = builtSidecar(unrolledLineProgram, of: "unrolledline", coverage: false, target: ast.Target.linuxX64())

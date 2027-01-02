@@ -123,7 +123,7 @@ test 'a local register and its incoming fallback share one figure'
 end 'a local register and its incoming fallback share one figure'
 
 test 'a sidecar of another version of the format is refused'
-	for version in [17, 25, 26, 27] 'versions'
+	for version in [17, 25, 26, 27, 28] 'versions'
 		var w = addressWriter()
 		requirePatchedRefused(w, inLocals: false, at: MxdbgOffVersion, value: version as MxdbgIndex, want: "it is version {version} of the format, and this compiler reads version {MxdbgFormatVersion}")
 	end 'versions'
@@ -251,12 +251,39 @@ test 'the places of statements with no code round-trip from the writer to the re
 	let r = readOf(built(w))
 	if r.placeCount() != 4 then panic("expected 4 places, got {r.placeCount()}")
 	if r.placeWhen(3) != MxdbgPlaceWhen.lineEntry or not r.placeWhen(3).isReachedBy(MxdbgPlaceWhen.always) then panic("a step target must also accept a breakpoint")
-	if r.word(r.places, i: 0, field: MxdbgPlaceCodeOffset) != 4 or r.word(r.places, i: 0, field: MxdbgPlaceLine) != 7 or r.word(r.places, i: 1, field: MxdbgPlaceCol) != 3 then panic("where the statements are")
+	if r.placeOffset(0) != 4 or r.placeLine(0) != 7 or r.placeColumn(1) != 3 then panic("where the statements are")
 	if r.placeWhen(0) != MxdbgPlaceWhen.always or r.placeWhen(1) != MxdbgPlaceWhen.fallen or r.placeWhen(2) != MxdbgPlaceWhen.behind then panic("when each place is at its statement")
 	if not r.leavesUnsettled(0, name: "v", site: MxdbgNoInlineSite) or not r.leavesUnsettled(0, name: "w", site: MxdbgNoInlineSite) then panic("the first place leaves v and w unsettled")
 	if r.leavesUnsettled(0, name: "v", site: 0) or r.leavesUnsettled(1, name: "v", site: MxdbgNoInlineSite) then panic("another body's v, and the second place's, are settled")
 	if r.leavesElementsUnsettled(0) or not r.leavesElementsUnsettled(1) then panic("the second place alone leaves the held elements unsettled")
 end 'the places of statements with no code round-trip from the writer to the reader'
+
+// chainWriter is placeWriter's sidecar with the four statements of a chain, two of them on one line, a place of the first three at
+// 12, whose branch goes to them, one of the last three behind the instruction at 14, and a place of a statement alone between.
+function chainWriter() returns MxdbgWriter
+	var w = placeWriter()
+	for (at, line) in ([20, 21, 21, 23] as Array with MxdbgIndex).enumerated() 'chained'
+		w.addChained(0, line: line, column: mxdbgWord(at as Count), site: MxdbgNoInlineSite)
+	end 'chained'
+	w.addChainPlace(12, chainFirst: 0, chainCount: 3, when: MxdbgPlaceWhen.taken, elements: false, unsettledFirst: 0, unsettledCount: 1)
+	w.addPlace(12, fileId: 0, line: 21, column: 9, site: MxdbgNoInlineSite, when: MxdbgPlaceWhen.taken, elements: false, unsettledFirst: 2, unsettledCount: 0)
+	w.addChainPlace(14, chainFirst: 1, chainCount: 3, when: MxdbgPlaceWhen.behind, elements: true, unsettledFirst: 2, unsettledCount: 0)
+	return w
+end 'chainWriter'
+
+test 'the places of a chain are read as one of each of its statements, in their order'
+	var w = chainWriter()
+	let r = readOf(built(w))
+	var read = ""
+	for i in 3 upto r.placeCount() 'places'
+		read = "{read}{r.placeOffset(i)}:{r.placeLine(i)}:{r.placeColumn(i)} {r.placeWhen(i).name}{" v" if r.leavesUnsettled(i, name: "v", site: MxdbgNoInlineSite) else ""}{" held" if r.leavesElementsUnsettled(i) else ""}; "
+	end 'places'
+	table.assertEqStr(read, expected: "12:20:0 taken v; 12:21:1 taken v; 12:21:2 taken v; 12:21:9 taken; 14:21:1 behind held; 14:21:2 behind held; 14:23:3 behind held; ", label: "the places of the chain")
+	for (line, want) in [(21 as Count, "4 5 6 7 8"), (23 as Count, "9"), (7 as Count, "0"), (8 as Count, "")] 'lines'
+		table.assertEqStr(r.placesOnLine(line, of: [0]).joined(separator: " "), expected: want, label: "the places on line {line}")
+	end 'lines'
+	if r.placesOnLine(21, of: [1]).count() != 0 then panic("a place on a line of another file")
+end 'the places of a chain are read as one of each of its statements, in their order'
 
 test 'a place of a statement that names what its tables do not hold is refused'
 	for (field, value, want) in [(MxdbgPlaceFileId, 1 as MxdbgIndex, "statement place 0 names a file past the file table"), (MxdbgPlaceSite, 0 as MxdbgIndex, "statement place 0 names a site past the table"), (MxdbgPlaceFlags, 3 as MxdbgIndex, "statement place 0 has flags 3, which this compiler does not read"), (MxdbgPlaceUnsettledCount, 3 as MxdbgIndex, "statement place 0 has unsettled locals past their table")] 'fields'

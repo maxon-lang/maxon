@@ -33,6 +33,8 @@ export let closureEnvParam = 0 as Count
 // until a definition. A statement is the place where control reaches one of the source, whatever is left of its code, so that
 // a breakpoint on its line has where to stand (backend's StatementPlaces). A lent word is the place behind a call that takes back
 // the word of a binding (WordPlan): while the call runs, the callee has the binding's value and what holds it here is old.
+// The chained statements are those of a chain of tests that a way has run, in the chain's order, as a window of IrFunction.chained:
+// each way out of the lowered chain ran the chain's statements up to one of them, and naming them each there would take the square of them.
 // A definition, an end and a statement are anchored where the source puts them, as a place
 // among the instructions of a block, which no pass moves with an instruction (AnchorMoves).
 export enum DebugKind
@@ -43,6 +45,7 @@ export enum DebugKind
 	debugHeldElsewhere
 	debugHeld
 	debugStatement
+	debugChained
 	debugLent
 end 'DebugKind'
 
@@ -76,7 +79,8 @@ end 'DebugKind'
 // ended as a local is, and its memory is not current from its first definition or end until it is released (a debugEnd with released), whatever its definitions
 // say in between. For debugStatement, the span of the statement (call), the anchor, whether the statement is a loop (loops), whose way back to its head
 // runs it again, and whether the anchor is on a way that goes past a block that ran the statement (bypassed), which needs a
-// place though another way has the statement's code; for debugLent, the binding, the anchor and
+// place though another way has the statement's code; for debugChained, the anchor, bypassed, and the window of IrFunction.chained: how
+// many statements come before it there (depth) and how many it holds (given); for debugLent, the binding, the anchor and
 // which of the words that the callee gives back is the binding's (param), and byRef where the call passes the address of the binding's
 // slot, so that only a stub (ast.addressStub) has the word apart from it, and isPayload where the word is the payload of the union that the
 // binding holds, beside its case (ast.CaseImage), and payloadCase, where it is, the index of the case, as it is in the
@@ -136,6 +140,7 @@ export type DebugEntry
 	function marksPlace() returns bool
 		return match kind 'kind'
 			debugStatement or
+			debugChained or
 			debugLent gives true
 			debugSite or
 			debugLocal or
@@ -145,6 +150,11 @@ export type DebugEntry
 			debugHeld gives false
 		end 'kind'
 	end 'marksPlace'
+
+	// marksStatements is whether the entry is the place of a statement, or of those of a chain.
+	export function marksStatements() returns bool
+		return kind == DebugKind.debugStatement or kind == DebugKind.debugChained
+	end 'marksStatements'
 
 	// changesBinding is whether the entry says something of what a binding holds from its anchor on: a definition or an end.
 	export function changesBinding() returns bool
@@ -281,6 +291,29 @@ export type DebugEntry
 		entry.offset = offset
 		return entry
 	end 'statement'
+
+	// chainedStatements is the place where control has run the count statements from first on of IrFunction.chained.
+	export static function chainedStatements(first Count, count Count, block Count, offset Count) returns DebugEntry
+		var entry = DebugEntry.unset(DebugKind.debugChained)
+		entry.takeWindow(first, count: count)
+		entry.block = block
+		entry.offset = offset
+		return entry
+	end 'chainedStatements'
+
+	function takeWindow(mutates self, first Count, count Count)
+		depth = first
+		given = count
+	end 'takeWindow'
+
+	// chainFirst and chainStop are where the window of a debugChained entry starts and ends.
+	export function chainFirst() returns Count
+		return depth
+	end 'chainFirst'
+
+	export function chainStop() returns Count
+		return try depth + given otherwise panic("ir: a window of chained statements past memory")
+	end 'chainStop'
 
 	// lent is the place behind a call that takes back the word of binding as the one at word of those that the callee gives.
 	export static function lent(binding Count, word Count, block Count, offset Count) returns DebugEntry
@@ -804,6 +837,65 @@ export type AnchorMoves
 	end 'endPlace'
 end 'AnchorMoves'
 
+// ChainedIndex finds the chained statements of one function (IrFunction.chained) by their spans, indexed when something first asks:
+// by the span's bits the last place of it in the list plus 1, and by place the one before it of the same span plus 1, or 0.
+export type ChainedIndex
+	var last as table.IntMap with Count
+	var prior as Array with Count
+	var twice as bool
+
+	export static function new() returns ChainedIndex
+		return ChainedIndex{last: table.IntMap.new(), prior: Array.create(0), twice: false}
+	end 'new'
+
+	// forget readies the index for another function.
+	export function forget(mutates self)
+		if prior.count() == 0 then return
+		last = table.IntMap.new()
+		prior.clear()
+		twice = false
+	end 'forget'
+
+	function index(mutates self, f IrFunction)
+		for at in prior.count() upto f.chained.count() 'statements'
+			let key = bitsOfWord(table.itemAt(f.chained, at: at))
+			let before = last.getOr(key, fallback: 0)
+			if before != 0 then twice = true
+			prior.push(before)
+			last.insert(key, value: table.successor(at))
+		end 'statements'
+	end 'index'
+
+	// repeats is whether a statement is in the list twice, as where a pass copied a chain.
+	function repeats(mutates self, f IrFunction) returns bool
+		self.index(f)
+		return twice
+	end 'repeats'
+
+	// placesOf gives out the places of the statement of span in the list.
+	function placesOf(mutates self, f IrFunction, span Word, mutates out Array with Count)
+		self.index(f)
+		out.clear()
+		var place = last.getOr(bitsOfWord(span), fallback: 0)
+		while place != 0 'places'
+			out.push(table.predecessor(place))
+			place = table.itemAt(prior, at: table.predecessor(place))
+		end 'places'
+	end 'placesOf'
+
+	// isIn is whether the statement of span is in the window of entry, one of chained statements.
+	export function isIn(mutates self, f IrFunction, entry DebugEntry, span Word) returns bool
+		self.index(f)
+		var place = last.getOr(bitsOfWord(span), fallback: 0)
+		while place != 0 'places'
+			let at = table.predecessor(place)
+			if at >= entry.chainFirst() and at < entry.chainStop() then return true
+			place = table.itemAt(prior, at: at)
+		end 'places'
+		return false
+	end 'isIn'
+end 'ChainedIndex'
+
 // PathHeld is where a path that PastAnchors.joinPaths walks leaves a binding it says something of: a register, its slot, or
 // no known value.
 enum PathHeld
@@ -859,9 +951,13 @@ export type PastAnchors
 	var edges as SuccessorVisitor
 	var split as Array with Count
 	var slotted as Array with Count
+	// The scratch of joinStatements for the chained statements of f.
+	var chained as ChainedIndex
+	var chainedPlaces as Array with Count
+	var sharedParts as Array with Count
 
 	export static function new() returns PastAnchors
-		return PastAnchors{head: Array.create(0), tail: Array.create(0), next: Array.create(0), listed: Array.create(0), scopesEnded: Array.create(0), stamps: Array.create(0), mark: 0, ordered: Array.create(0), atBranch: PathBindings.create(0), keptPath: PathBindings.create(0), otherPath: PathBindings.create(0), keptParams: RegList.create(0), keptValues: RegList.create(0), pathParams: RegList.create(0), pathValues: RegList.create(0), bound: RegList.create(0), edges: SuccessorVisitor.new(), split: Array.create(0), slotted: Array.create(0)}
+		return PastAnchors{head: Array.create(0), tail: Array.create(0), next: Array.create(0), listed: Array.create(0), scopesEnded: Array.create(0), stamps: Array.create(0), mark: 0, ordered: Array.create(0), atBranch: PathBindings.create(0), keptPath: PathBindings.create(0), otherPath: PathBindings.create(0), keptParams: RegList.create(0), keptValues: RegList.create(0), pathParams: RegList.create(0), pathValues: RegList.create(0), bound: RegList.create(0), edges: SuccessorVisitor.new(), split: Array.create(0), slotted: Array.create(0), chained: ChainedIndex.new(), chainedPlaces: Array.create(0), sharedParts: Array.create(0)}
 	end 'new'
 
 	// begin indexes the anchored entries f's debug list has.
@@ -869,6 +965,7 @@ export type PastAnchors
 		head.clear()
 		tail.clear()
 		next.clear()
+		chained.forget()
 		for i in 0 upto f.debug.count() 'entries'
 			self.index(f, i: i)
 		end 'entries'
@@ -904,7 +1001,7 @@ export type PastAnchors
 			while i != noDefinition 'entries'
 				if f.debugAt(i).edge == (leftBy if onTheEdge else noAnchor) 'ran'
 					self.carry(f, i: i, block: block, offset: amongCopies(f.debugAt(i), offset: offset, copied: copied), edge: edge, exact: true, reg: passedFor(f, past: past, r: f.debugAt(i).reg, argsStart: argsStart, argsCount: argsCount), joined: false)
-					if f.debugAt(i).kind == DebugKind.debugStatement then bypass(f, i: table.predecessor(f.debug.count()))
+					if f.debugAt(i).marksStatements() then bypass(f, i: table.predecessor(f.debug.count()))
 				end 'ran'
 				i = table.itemAt(next, at: i)
 			end 'entries'
@@ -930,6 +1027,15 @@ export type PastAnchors
 			i = table.itemAt(next, at: i)
 		end 'entries'
 	end 'carryUnsure'
+
+	// anchorChained anchors at offset of block, on the edge in slot edge alone or on every path (noAnchor), the count statements
+	// from first on of f.chained.
+	export function anchorChained(mutates self, mutates f IrFunction, first Count, count Count, block Count, offset Count, edge Count)
+		var ran = DebugEntry.chainedStatements(first, count: count, block: block, offset: offset)
+		ran.edge = edge
+		pushDebug(f, entry: ran)
+		self.index(f, i: table.predecessor(f.debug.count()))
+	end 'anchorChained'
 
 	// entriesIn gives out the entries anchored in block b when begin indexed f, and those carried into it since, in their order.
 	export function entriesIn(b Count, mutates out Array with Count)
@@ -1080,7 +1186,7 @@ export type PastAnchors
 	// joinStatements drops each statement on the path along the edge in slot kept of block b's terminator, as edges holds it,
 	// that another edge's path does not run too: the kept path then runs for every path, and a stop on the statement would be
 	// one that the program never made.
-	function joinStatements(mutates f IrFunction, b Count, kept Count, lands Count)
+	function joinStatements(mutates self, mutates f IrFunction, b Count, kept Count, lands Count)
 		var keptStatements = Array.create(0) as Array with Count
 		var otherStatements = Array.create(0) as Array with Count
 		self.statementsOn(f, b: b, slot: kept, lands: lands, out: keptStatements)
@@ -1091,17 +1197,84 @@ export type PastAnchors
 			while at > 0 'kept'
 				at = table.predecessor(at)
 				let i = table.itemAt(keptStatements, at: at)
-				var shared = false
-				for other in otherStatements 'others'
-					shared = shared or f.debugAt(other).call == f.debugAt(i).call
-				end 'others'
-				if shared then continue 'kept'
+				if self.keepsShared(f, i: i, others: otherStatements, kept: keptStatements) then continue 'kept'
 				dropEntry(f, i: i)
 				table.setItemAt(keptStatements, at: at, value: table.itemAt(keptStatements, at: table.predecessor(keptStatements.count())))
 				_ = try keptStatements.pop() otherwise panic("ir: a statement past the kept path's")
 			end 'kept'
 		end 'edges'
 	end 'joinStatements'
+
+	// keepsShared is whether others, entries of statements, have a statement of entry i, which it leaves only those that they have:
+	// where a window falls apart, i is the first part and kept gets the entries of the rest.
+	function keepsShared(mutates self, mutates f IrFunction, i Count, others Array with Count, mutates kept Array with Count) returns bool
+		if f.debugAt(i).kind == DebugKind.debugStatement 'one'
+			for other in others 'others'
+				if f.debugAt(other).kind == DebugKind.debugStatement 'alone'
+					if f.debugAt(other).call == f.debugAt(i).call then return true
+				end 'alone' else if chained.isIn(f, entry: f.debugAt(other), span: f.debugAt(i).call) 'chained'
+					return true
+				end 'chained'
+			end 'others'
+			return false
+		end 'one'
+		self.shareWindow(f, first: f.debugAt(i).chainFirst(), stop: f.debugAt(i).chainStop(), others: others)
+		var parts = 0 as Count
+		var past = 0 as Count
+		var at = 0 as Count
+		while at < sharedParts.count() 'parts'
+			let first = table.pairFirst(table.itemAt(sharedParts, at: at))
+			past = table.pairValue(table.itemAt(sharedParts, at: at))
+			at = table.successor(at)
+			while at < sharedParts.count() and table.pairFirst(table.itemAt(sharedParts, at: at)) <= past 'joined'
+				let ends = table.pairValue(table.itemAt(sharedParts, at: at))
+				if ends > past then past = ends
+				at = table.successor(at)
+			end 'joined'
+			let held = try past - first otherwise panic("ir: a part of a window that ends before it starts")
+			if parts == 0 'first'
+				(try f.debug.get(i) otherwise panic("ir: a statement past the debug list")).takeWindow(first, count: held)
+			end 'first' else 'apart'
+				var part = f.debugAt(i).clone()
+				part.takeWindow(first, count: held)
+				kept.push(f.debug.count())
+				pushDebug(f, entry: part)
+				self.index(f, i: table.predecessor(f.debug.count()))
+			end 'apart'
+			parts = table.successor(parts)
+		end 'parts'
+		return parts > 0
+	end 'keepsShared'
+
+	// shareWindow leaves in sharedParts, ascending, the windows of the chained statements from first up to stop that others have. Two
+	// windows of one chain share what they overlap in, and nothing else where no statement is listed twice.
+	function shareWindow(mutates self, f IrFunction, first Count, stop Count, others Array with Count)
+		sharedParts.clear()
+		for other in others 'others'
+			if f.debugAt(other).kind == DebugKind.debugStatement 'one'
+				self.shareEach(f, span: f.debugAt(other).call, from: first, upTo: stop)
+				continue 'others'
+			end 'one'
+			let from = f.debugAt(other).chainFirst()
+			let upTo = f.debugAt(other).chainStop()
+			let start = first if first > from else from
+			let ends = stop if stop < upTo else upTo
+			if start < ends then sharedParts.push(table.pairKey(start, value: ends))
+			if not chained.repeats(f) then continue 'others'
+			for at in from upto upTo 'copies'
+				self.shareEach(f, span: table.itemAt(f.chained, at: at), from: first, upTo: stop)
+			end 'copies'
+		end 'others'
+		sharedParts.sort()
+	end 'shareWindow'
+
+	// shareEach adds to sharedParts each place from from up to upTo where the statement of span is chained.
+	function shareEach(mutates self, f IrFunction, span Word, from Count, upTo Count)
+		chained.placesOf(f, span: span, out: chainedPlaces)
+		for at in chainedPlaces 'places'
+			if at >= from and at < upTo then sharedParts.push(table.pairKey(at, value: table.successor(at)))
+		end 'places'
+	end 'shareEach'
 
 	// statementsOn lists in out the statements that the path along the edge in slot of block b's terminator, as edges holds
 	// it, runs before it reaches lands.
@@ -1121,7 +1294,7 @@ export type PastAnchors
 		var i = self.firstIn(block)
 		while i != noDefinition 'entries'
 			let entry = f.debugAt(i)
-			if entry.kind == DebugKind.debugStatement and entry.block == block and (entry.edge == slot or (onBlock and entry.edge == noAnchor)) then out.push(i)
+			if entry.marksStatements() and entry.block == block and (entry.edge == slot or (onBlock and entry.edge == noAnchor)) then out.push(i)
 			i = table.itemAt(next, at: i)
 		end 'entries'
 	end 'addStatements'
@@ -1938,6 +2111,7 @@ end 'heldIndexOf'
 // the copy laid each instruction and block of callee, which its anchors move to. A binding that the call lent (lent) has within the
 // copy what the parameter has: the copy changes a register of its own, which the call took back only at its end.
 export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocation, copy InlineCopy, arguments RegList, lent LentWords, mutates places AnchorMoves)
+	if callee.chained.count() > 0 then panic("ir: {panicName(callee)} is copied after its chains of tests were lowered")
 	var carried = CarriedBindings.create(0)
 	for i in 0 upto callee.debug.count() 'locals'
 		if not callee.debugAt(i).isBinding() 'other'
