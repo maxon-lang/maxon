@@ -2603,6 +2603,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-02 01:21:12 | 36fbbb99 | Name absent types in checker requests and declaration contexts | 527044 | 9020 | 8652 | 6726 | 22898752 | 1518.9 | 1538.1 | eric-pc x64-windows | Lint +2.0% since 3f425811, Instructions +2.31% since 0a53bf7c | 4580 | 128758 | 5.4 | 0.3 | 2.7 | 27050 | — | 253016421387 (index 89.478409, e9dc14e9) |
 | 2027-01-02 02:26:00 | fc77d4cd | Let each loop pay for the calls that flatten it | 527050 | 9302 | 8487 | 7004 | 22898752 | 1519.3 | 1535.8 | eric-pc x64-windows | Cached +7.1% since 0a53bf7c, Lint +2.7% since 3f425811, Instructions +2.02% since 0a53bf7c | 4741 | 128758 | 5.6 | 2.0 | 1.3 | 27247 | — | 251624788431 (index 89.229556, e9dc14e9) |
 | 2027-01-02 02:54:52 | f7c2e49f | A local whose value was moved away is not live in the debugger | 527171 | 9487 | 8405 | 6840 | 22902336 | 1510.2 | 1529.3 | eric-pc x64-windows | Lint +2.2% since 3f425811, Instructions +2.08% since 0a53bf7c | 4660 | 128758 | 5.0 | 5.6 | 2.1 | 27108 | — | 252896126568 (index 89.281889, e9dc14e9) |
+| 2027-01-02 03:05:33 | ea6b65b7 | Recover lent addresses while a call can change their registers | 527244 | 9040 | 8293 | 6858 | 22905792 | 1507.1 | 1523.9 | eric-pc x64-windows | Cached +4.2% since 0a53bf7c, Lint +1.9% since 3f425811, Instructions +2.00% since 0a53bf7c | 4615 | 128758 | 4.5 | 1.5 | 0.6 | 27049 | — | 252065256679 (index 89.212890, e9dc14e9) |
 
 ## Accepted rises
 
@@ -4408,6 +4409,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-02 01:21:12 | 36fbbb99 | eric-pc x64-windows | 6 | 51618228 | 10950.6 | 17921 | 1302.0 | 1.995 | 2.29 | 1.83 | — | 36089717 | 1.999 |
 | 2027-01-02 02:26:00 | fc77d4cd | eric-pc x64-windows | 6 | 51652299 | 10963.3 | 17984 | 1311.0 | 1.997 | 2.25 | 1.83 | — | 36089717 | 1.999 |
 | 2027-01-02 02:54:52 | f7c2e49f | eric-pc x64-windows | 6 | 51703136 | 10862.8 | 18515 | 1288.2 | 1.997 | 2.29 | 1.86 | — | 36089717 | 1.999 |
+| 2027-01-02 03:05:33 | ea6b65b7 | eric-pc x64-windows | 6 | 52028895 | 10867.8 | 19281 | 1284.4 | 1.997 | 2.16 | 1.83 | — | 36089717 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
