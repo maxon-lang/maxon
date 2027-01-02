@@ -145,6 +145,11 @@ release's version as its heading when the release is cut.
   assignment to it does: `written(slot, v: ys)` into `mutates slot Ys`, or `exchange(slot, value: ys)`, makes `slot` a
   `Ys`, so a use of it where an `Xs` is wanted, and a later store of an `Xs`, is `E3005`. 0.8.0 accepted both.
   Fix: declare the variable of the typealias that it holds (`var slot = Xs from [1]`), or re-brand the value with `as`.
+- A `var` of no brand is of the brand that it takes wherever it is used, before the store that brands it too: with
+  `slot = ys` below, `takesXs(slot)` is `E3005`, as it is in a closure made above that store, on an earlier line of the
+  loop that holds the store, through a copy of `slot`, or through another `var` that holds it. 0.8.0 accepted these,
+  and the `Ys` of a loop's first lap, or of another `var`, was read as an `Xs`.
+  Fix: declare a second variable for the other value, or re-brand the use with `as`.
 - A test that contradicts what is known of how two values compare makes its branch one that can never run: there the test
   holds, and what it contradicts is no longer known. After `if a > b then return 0`, the code of `if a > b` needs no guard for
   `a - b - 1`, and `b - a` in it is `E3057`. Where more than that one comparison contradicts the test, arithmetic there that

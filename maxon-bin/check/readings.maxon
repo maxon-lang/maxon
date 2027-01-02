@@ -163,8 +163,8 @@ function leftCount(c Checker, left Left) returns Count
 		awaitedWideLets gives c.awaitedWideLets.count()
 		wideLets gives c.wideLets.count()
 		wideAdmissions gives c.wideAdmissions.count()
-		brandLinks gives c.brandLinks.count()
-		brandStores gives c.brandStores.count()
+		brandLinks gives c.brandLinks.list.count()
+		brandStores gives c.brandStores.list.count()
 		brandsTaken gives c.brandsTaken.count()
 		lentReturns gives c.lentReturns.count()
 		recorded gives c.recorded.count()
@@ -242,8 +242,8 @@ function changeLeft(mutates c Checker, left Left, change LeftChange)
 		awaitedWideLets then rearrange(c.awaitedWideLets, change: change)
 		wideLets then rearrange(c.wideLets, change: change)
 		wideAdmissions then rearrange(c.wideAdmissions, change: change)
-		brandLinks then rearrange(c.brandLinks, change: change)
-		brandStores then rearrange(c.brandStores, change: change)
+		brandLinks then c.brandLinks.rearranged(change)
+		brandStores then c.brandStores.rearranged(change)
 		brandsTaken then rearrange(c.brandsTaken, change: change)
 		lentReturns then rearrange(c.lentReturns, change: change)
 		recorded then rearrange(c.recorded, change: change)
@@ -431,11 +431,38 @@ end 'forgetReading'
 // between them and after them stays. A forgotten reading moves what others left after it, so readings that are all to be made
 // again are forgotten in one call, and then made.
 function forgetReadings(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, readings Readings) returns LeftMarksList
-	let written = share(p.moduleAt(c.modIdx).tree)
 	var roots = ast.NodeIDList.create(0)
 	for reading in readings 'roots'
 		roots.push(reading.node)
 	end 'roots'
+	forgetChecked(c, p: p, ms: ms, roots: roots, readings: readings)
+	return standings(readings)
+end 'forgetReadings'
+
+// forgetBody leaves nothing of the check of the statements of body, which began at Checker.bodyMarks, so that they may be
+// checked as for the first time. One run of each list holds what they left.
+function forgetBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, body diag.U32)
+	var roots = ast.NodeIDList.create(0)
+	for i in 0 upto ms.tree().listLen(body) 'statements'
+		roots.push(ms.tree().listAt(body, index: i) as ast.NodeID)
+	end 'statements'
+	var readings = Readings.create(0)
+	let first = try roots.first() otherwise panic("forgetBody: a body of no statement is checked again")
+	readings.push(Reading.since(first, from: c.bodyMarks.clone(), c: c))
+	forgetChecked(c, p: p, ms: ms, roots: roots, readings: readings)
+	c.failedReadings = FailedReadings.new()
+	c.resultsFound = ResultsFound.new()
+	c.joinsMade = JoinsMade.new()
+	c.partsKnown = PartsKnown.new()
+	c.partsStated.truncate(0)
+	c.refusedAlone = BoolIntMap.new()
+	c.standingArms.truncate(0)
+	c.lateBrands.reads = OpenReads.new()
+end 'forgetBody'
+
+// forgetChecked takes out of the lists what readings left, and drops what is held of the nodes under roots.
+function forgetChecked(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, roots ast.NodeIDList, readings Readings)
+	let written = share(p.moduleAt(c.modIdx).tree)
 	let read = nodesRead(c, p: p, ms: ms, roots: roots)
 	let firstStore = (try readings.first() otherwise panic("forgetReadings: no reading to forget")).from.of(Left.brandsTaken)
 	withdrawBrands(c, run: LeftRun.make(firstStore, until: c.brandsTaken.count()))
@@ -447,7 +474,7 @@ function forgetReadings(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	restoreBrands(c, p: p, ms: ms, run: LeftRun.make(firstStore, until: c.brandsTaken.count()))
 	c.partStated = LastStated.unstated
 	forgetLoopReads(c, read: read)
-	forgetClosedMarks(c, t: ms.tree(), readings: readings, read: read)
+	forgetClosedMarks(c, t: ms.tree(), roots: roots, read: read)
 	for node in read.list 'nodes'
 		let key = node as Count
 		c.typing.forgetNode(node)
@@ -460,8 +487,7 @@ function forgetReadings(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 			nameDeferredTarget(c, ms: ms, target: node, local: c.deferredTargets.valueAt(slot))
 		end 'held'
 	end 'nodes'
-	return standings(readings)
-end 'forgetReadings'
+end 'forgetChecked'
 
 // standings are where what each of readings, which are forgotten, left stood in what the lists hold without them.
 function standings(readings Readings) returns LeftMarksList
@@ -566,12 +592,12 @@ end 'keepClosures'
 
 // forgetClosedMarks drops the marks of the literals that give the results of the closures read (markResultLiterals), which
 // a closure read with a stated result does not make. A mark outside them was made for a closure that the expression is in.
-function forgetClosedMarks(mutates c Checker, t ast.Tree, readings Readings, read ast.CodeNodes)
+function forgetClosedMarks(mutates c Checker, t ast.Tree, roots ast.NodeIDList, read ast.CodeNodes)
 	if c.resultLiterals.isEmpty() then return
 	var open = ast.NodeIDList.create(0)
-	for reading in readings 'readings'
-		ast.nodesOutsideClosures(t, root: reading.node, out: open)
-	end 'readings'
+	for root in roots 'roots'
+		ast.nodesOutsideClosures(t, root: root, out: open)
+	end 'roots'
 	var outside = BoolIntMap.new()
 	for node in open 'open'
 		outside.insert(node as Count, value: true)

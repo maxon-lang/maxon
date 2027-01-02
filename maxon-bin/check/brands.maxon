@@ -2512,13 +2512,13 @@ function refusesAssignedBrand(mutates c Checker, p ast.Project, mutates ms ast.M
 	let variable = writtenVariable(c, local: named)
 	let held = c.typing.localAt(variable as Count).brand.clone()
 	if isOpenToBrand(c, p: p, ms: ms, variable: variable) 'adopts'
-		if hasLink(c, target: variable) 'linked'
-			c.brandStores.push(BrandStore.make(variable, given: StoredBrand.assigned(value), place: ast.nodeType(c.typing, node: target), wrong: wrong.clone(), at: at))
+		if c.brandLinks.has(variable as Count) 'linked'
+			c.brandStores.note(BrandStore.make(variable, given: StoredBrand.assigned(value), place: ast.nodeType(c.typing, node: target), wrong: wrong.clone(), at: at))
 			return false
 		end 'linked'
 		if let source = try unbrandedVar(c, p: p, ms: ms, e: value) 'source'
 			if source != variable 'link'
-				c.brandLinks.push(BrandLink.make(variable, source: source))
+				c.brandLinks.note(BrandLink.make(variable, source: source))
 				return false
 			end 'link'
 		end 'source'
@@ -2528,16 +2528,21 @@ function refusesAssignedBrand(mutates c Checker, p ast.Project, mutates ms ast.M
 	return refusesBrand(c, p: p, ms: ms, e: value, expected: held, place: ast.nodeType(c.typing, node: target), wrong: wrong, at: at, errs: errs)
 end 'refusesAssignedBrand'
 
-// takesLentBrand gives the variable that the argument value of a 'mutates' parameter, of the type place and of the brand
-// expected at the call, names the brand of that parameter, as an assignment of a value of it would (refusesAssignedBrand):
-// the callee stores one. A parameter of no brand gives none.
-function takesLentBrand(mutates c Checker, p ast.Project, ms ast.ModuleState, value ast.NodeID, expected ast.Branding, place ast.TypeID, consumes wrong Mismatch, at diag.U32)
+// takesLentBrand gives the variable that the argument value of the parameter spec of callee names the brand of that
+// parameter, where it is a 'mutates' one that may write the variable: as an assignment of a value of it would
+// (refusesAssignedBrand), since the callee stores one. A parameter of no brand gives none.
+function takesLentBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, value ast.NodeID, callee String, spec ast.ParamSpec)
+	if spec.conv != ast.Convention.convMutates or not writableAs(p, ms: ms, t: ast.nodeType(c.typing, node: value), want: spec.ty, targetReads: c.reads) then return
+	let written = paramBrand(c, p: p, ms: ms, call: call, spec: spec)
+	let expected = lentParamBrand(c, p: p, ms: ms, call: call, spec: spec, written: written)
 	if not expected.isBranded() then return
 	let named = try namedLocal(c, e: ast.throughPlace(ms.tree(), typing: c.typing, e: value)) otherwise return
 	let variable = writtenVariable(c, local: named)
 	if not isOpenToBrand(c, p: p, ms: ms, variable: variable) then return
-	if hasLink(c, target: variable) 'linked'
-		c.brandStores.push(BrandStore.make(variable, given: StoredBrand.lent(value, brand: expected.clone()), place: place, wrong: wrong, at: at))
+	dropOpenRead(c, variable: variable)
+	if c.brandLinks.has(variable as Count) 'linked'
+		let wrong = argumentMismatch(spec, callee: callee, element: false)
+		c.brandStores.note(BrandStore.make(variable, given: StoredBrand.lent(value, brand: expected.clone()), place: spec.ty, wrong: wrong, at: offsetOf(c, p: p, ms: ms, node: call)))
 	end 'linked' else 'now'
 		takeBrand(c, local: named, given: expected)
 	end 'now'
@@ -2774,7 +2779,7 @@ end 'LinkState'
 
 // BrandLink is a var of no brand, target, whose first store is of source, another var of no brand: its brand is the one
 // source settles on.
-type BrandLink
+type BrandLink implements Keyed
 	var target as ast.LocalID
 	var source as ast.LocalID
 	var state as LinkState
@@ -2782,9 +2787,14 @@ type BrandLink
 	static function make(target ast.LocalID, source ast.LocalID) returns Self
 		return Self{target: target, source: source, state: LinkState.unresolved}
 	end 'make'
+
+	function key() returns Count
+		return target as Count
+	end 'key'
 end 'BrandLink'
 
-typealias BrandLinkList = Array with BrandLink
+// BrandLinks are the links of the body being checked, found by their targets: a target has one, its first store.
+typealias BrandLinks = KeyedList with BrandLink
 
 // StoredBrand is what a store into a linked var after its first gives it: a value assigned, or the brand of the 'mutates'
 // parameter that the var is the argument of.
@@ -2795,7 +2805,7 @@ end 'StoredBrand'
 
 // BrandStore is a store into the linked var target, of the type place, after its first, checked at the end of the function
 // against the brand the var settles on.
-type BrandStore
+type BrandStore implements Keyed
 	var target as ast.LocalID
 	var given as StoredBrand
 	var place as ast.TypeID
@@ -2809,33 +2819,18 @@ type BrandStore
 	// brought is the brand that the store brings the var.
 	function brought(c Checker, p ast.Project, mutates ms ast.ModuleState) returns ast.Branding
 		return match self.given 'store'
-			assigned(value) gives settledValueBrand(c, p: p, ms: ms, e: value)
+			assigned(value) gives brandOf(c, p: p, ms: ms, e: value)
 			lent(_, brand) gives brand.clone()
 		end 'store'
 	end 'brought'
+
+	function key() returns Count
+		return target as Count
+	end 'key'
 end 'BrandStore'
 
-typealias BrandStoreList = Array with BrandStore
-
-// settledValueBrand is the brand of the value e once the vars it reads are settled (noteSettledMerges).
-function settledValueBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns ast.Branding
-	noteSettledMerges(c, p: p, ms: ms, e: e)
-	return brandOf(c, p: p, ms: ms, e: e)
-end 'settledValueBrand'
-
-// noteSettledMerges records the brand of each merge in the value e that had none where it was typed, as one whose values are
-// vars that were linked then does (recordUseBrand): a var has its brand from where it is settled (settledBrand).
-function noteSettledMerges(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
-	// A closure's body is checked as a function of its own.
-	var nodes = ast.NodeIDList.create(0)
-	ast.nodesOutsideClosures(ms.tree(), root: e, out: nodes)
-	// A merge within another is recorded first, as the outer one reads its brand.
-	while not nodes.isEmpty() 'merges'
-		let node = nodes.pop()
-		if not isBranching(ms.tree().kindOf(node)) or recordedBranding(p, ms: ms, module: ms.module, node: node, index: usedPart).isBranded() then continue 'merges'
-		recordUseBrand(c, p: p, ms: ms, e: node, t: ast.nodeType(c.typing, node: node))
-	end 'merges'
-end 'noteSettledMerges'
+// BrandStores are the stores into the linked vars of the body being checked, found by their vars.
+typealias BrandStores = KeyedList with BrandStore
 
 // unbrandedVar is the var that e names, through a capture by its address too, where it carries no brand that refuses yet
 // (isInertBrand). It misses otherwise.
@@ -2845,59 +2840,57 @@ function unbrandedVar(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID
 	return variable
 end 'unbrandedVar'
 
-// hasLink is whether the var target has a link in brandLinks.
-function hasLink(c Checker, target ast.LocalID) returns bool
-	for link in c.brandLinks 'links'
-		if link.target == target then return true
-	end 'links'
-	return false
-end 'hasLink'
-
-// findLink is the index in brandLinks of the link of the var target.
-function findLink(c Checker, target ast.LocalID) returns Count throws Miss
-	for i in 0 upto c.brandLinks.count() 'links'
-		if c.brandLinks.get(i).target == target then return i
-	end 'links'
-	throw Miss.notFound
-end 'findLink'
-
-// resolveBrandLinks settles the brand of each linked var, in the order of their first stores, and checks the stores into
-// them against it, as maxon does: a var's first store carries the brand its source settles on, nothing where the source is
-// the var being settled, and then the var takes the brand of its first store that carries one.
-function resolveBrandLinks(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
-	if c.brandLinks.count() == 0 then return
-	for i in 0 upto c.brandLinks.count() 'links'
-		let target = c.brandLinkAt(i).target
+// settleBrandLinks gives each linked var the brand it settles on, in the order of their first stores, as maxon does.
+function settleBrandLinks(mutates c Checker, p ast.Project, mutates ms ast.ModuleState)
+	for i in 0 upto c.brandLinks.list.count() 'links'
+		let target = c.brandLinks.at(i).target
 		_ = settledBrand(c, p: p, ms: ms, local: target)
 	end 'links'
-	let stores = exchange(c.brandStores, value: BrandStoreList.create(0))
-	for store in stores 'stores'
+end 'settleBrandLinks'
+
+// resolveBrandLinks settles the linked vars and checks the stores into them against what each settles on.
+function resolveBrandLinks(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
+	settleBrandLinks(c, p: p, ms: ms)
+	let checked = exchange(c.brandStores, value: BrandStores.new())
+	for store in checked.list 'stores'
 		let held = c.typing.localAt(store.target as Count).brand.clone()
 		// A value is held to the var's brand, and the var, as the argument of a parameter, to the parameter's.
 		let (value, expected) = match store.given 'store'
 			assigned(value) gives (value, held)
 			lent(argument, brand) gives (argument, brand.clone())
 		end 'store'
-		noteSettledMerges(c, p: p, ms: ms, e: value)
 		_ = refusesBrand(c, p: p, ms: ms, e: value, expected: expected, place: store.place, wrong: store.wrong, at: store.at, errs: errs)
 	end 'stores'
-	c.brandLinks = BrandLinkList.create(0)
+	c.brandLinks = BrandLinks.new()
 end 'resolveBrandLinks'
 
-// settledBrand is the brand the var local settles on (resolveBrandLinks).
+// storedVar is the var whose value store assigns. It misses where the store is of no var's value.
+function storedVar(c Checker, store BrandStore) returns ast.LocalID throws ast.Miss
+	match store.given 'store'
+		assigned(value) then return writtenVariable(c, local: try namedLocal(c, e: value))
+		lent(_, _) then throw ast.Miss.notFound
+	end 'store'
+end 'storedVar'
+
+// settledBrand is the brand the var local settles on: that of its first store that carries one. Its first store is of its
+// link's source, which settles first, as does a var that a later store is of. A var that is being settled brings nothing.
 function settledBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID) returns ast.Branding
-	let k = try findLink(c, target: local) otherwise return c.typing.localAt(local as Count).brand.clone()
-	if c.brandLinkAt(k).state == LinkState.resolved then return c.typing.localAt(local as Count).brand.clone()
-	if c.brandLinkAt(k).state == LinkState.resolving then return ast.Branding.unbranded
-	(try c.brandLinks.get(k) otherwise panic("check: no element {k} in brandLinks")).state = LinkState.resolving
-	let source = c.brandLinkAt(k).source
+	let k = try c.brandLinks.of(local as Count).first() otherwise return c.typing.localAt(local as Count).brand.clone()
+	if c.brandLinks.at(k).state == LinkState.resolved then return c.typing.localAt(local as Count).brand.clone()
+	if c.brandLinks.at(k).state == LinkState.resolving then return ast.Branding.unbranded
+	c.brandLinks.at(k).state = LinkState.resolving
+	let source = c.brandLinks.at(k).source
 	var b = settledBrand(c, p: p, ms: ms, local: source)
-	for store in c.brandStores 'stores'
+	for at in c.brandStores.of(local as Count) 'stores'
 		if not isInertBrand(c, p: p, ms: ms, b: b) then break 'stores'
-		if store.target == local then b = b.adopted(store.brought(c, p: p, ms: ms))
+		let store = c.brandStores.at(at).clone()
+		if let stored = try storedVar(c, store: store) 'var'
+			_ = settledBrand(c, p: p, ms: ms, local: stored)
+		end 'var'
+		b = b.adopted(store.brought(c, p: p, ms: ms))
 	end 'stores'
 	let settled = c.typing.localAt(local as Count).brand.adopted(b)
 	(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).brand = settled.clone()
-	(try c.brandLinks.get(k) otherwise panic("check: no element {k} in brandLinks")).state = LinkState.resolved
+	c.brandLinks.at(k).state = LinkState.resolved
 	return settled
 end 'settledBrand'

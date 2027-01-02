@@ -192,11 +192,19 @@ function refusesUnlabelledSurplus(c Checker, p ast.Project, ms ast.ModuleState, 
 	return false
 end 'refusesUnlabelledSurplus'
 
+// emptySlots is a list of count places that no expression is put in yet.
+function emptySlots(count Count) returns ast.NodeIDList
+	var slots = ast.NodeIDList.create(0)
+	for _ in 0 upto count 'slots'
+		slots.push(0 as ast.NodeID)
+	end 'slots'
+	return slots
+end 'emptySlots'
+
 // orderArgs puts a call's arguments in the order of the parameters, which labels name after the first.
 // names names specs, whose count it must agree with.
 function orderArgs(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, callee String, names ParamNames, specs ast.ParamSpecList, mutates errs diag.ErrorList) returns ast.NodeIDList throws Miss
 	if names.count(p, ms: ms) != specs.count() then panic("check: the call of {callee} has {specs.count()} parameters and {names.count(p, ms: ms)} names")
-	var ordered = ast.NodeIDList.create(0)
 	let argsRef = ast.callExprArgsRef(ms.tree(), id: call)
 	let total = ms.tree().listLen(argsRef)
 	let given = total
@@ -205,9 +213,7 @@ function orderArgs(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID
 		failArity(c, p: p, ms: ms, call: call, callee: callee, specs: specs, given: given, errs: errs)
 		throw Miss.notFound
 	end 'arity'
-	for _ in 0 upto specs.count() 'slots'
-		ordered.push(0 as ast.NodeID)
-	end 'slots'
+	var ordered = emptySlots(specs.count())
 	var seen = 0 as Count
 	for ai in 0 upto total 'args'
 		let arg = ms.tree().listAt(argsRef, index: ai) as ast.NodeID
@@ -759,10 +765,7 @@ function coerceArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 			checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: call), code: diag.errTypeMismatch, msg: msg, fix: fix, errs: errs)
 			return false
 		end 'different'
-		if spec.conv == ast.Convention.convMutates 'lent'
-			let lent = lentParamBrand(c, p: p, ms: ms, call: call, spec: spec, written: expected)
-			takesLentBrand(c, p: p, ms: ms, value: value, expected: lent, place: spec.ty, wrong: argumentMismatch(spec, callee: callee, element: false), at: offsetOf(c, p: p, ms: ms, node: call))
-		end 'lent'
+		takesLentBrand(c, p: p, ms: ms, call: call, value: value, callee: callee, spec: spec)
 		return true
 	end 'byAddress'
 	if isFrozenType(p, ms: ms, t: t) and typeHasKind(p, ms: ms, t: spec.ty, kind: ast.TypeKind.interfaceTy) and not ast.isInterfaceHandle(ms.types, reads: p.types, t: spec.ty) 'frozenBox'
@@ -1276,8 +1279,13 @@ function requireVisible(c Checker, p ast.Project, ms ast.ModuleState, node ast.N
 end 'requireVisible'
 
 // queuePending leaves a call of a function that another module declares to the verify phase, which binds its arguments to
-// the function's parameters once that module's signatures are known.
-function queuePending(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, specs ast.ParamSpecList)
+// the function's parameters once that module's signatures are known. ordered are the arguments by parameter. A variable
+// lent to one takes its brand here and not there, so that what follows in the body is judged by it.
+function queuePending(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, specs ast.ParamSpecList, ordered ast.NodeIDList)
+	for i in 0 upto specs.count() 'lent'
+		let value = try ordered.get(i) otherwise panic("ordered: index out of range")
+		if value != 0 then takesLentBrand(c, p: p, ms: ms, call: call, value: value, callee: callee, spec: specs.get(i))
+	end 'lent'
 	if c.hasUses then recordExpandedCall(c, p: p, ms: ms, call: call, fn: fn)
 	var pending = PendingCall.make(c.modID, callNode: call, calleeName: callee.clone(), fnID: fn, params: specs.clone())
 	pending.hasUses = c.hasUses

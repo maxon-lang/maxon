@@ -1375,9 +1375,10 @@ no cost, and `return` re-brands implicitly.
   the instance binds its type parameter to (`Array with Element`).
 - An unbranded `var` takes the brand of the first branded value stored into it, and keeps it: a later
   store of another brand is **E3005** (see [Variables](#rules)). Giving it to a `mutates` parameter is such a store, of
-  the brand that the parameter has at that call, written by the callee or brought by the arguments. One declared without
-  a value (`var a as Xs`) has the brand of its written type, and a field that writes a default and no type has that of its
-  default's value.
+  the brand that the parameter has at that call, written by the callee or brought by the arguments. Every use of the `var`
+  is judged by that brand, one that stands before the store too (see [Variables](#rules)). One declared without a value
+  (`var a as Xs`) has the brand of its written type, and a field that writes a default and no type has that of its default's
+  value.
 - Comparing values of two brands (`xs == ys`) is **E3005**: a `Self` parameter, as `equals`' operand is,
   takes the receiver's brand. Inside a generic type, a parameter spelled with the bare base (`other Box`)
   fits every brand of the instance.
@@ -3957,7 +3958,10 @@ and [Constant Data](#constant-data)).
 - **A `var` takes the brand of the first branded value stored into it** when its initializer has none:
   `var a = [1 as Item, 2 as Item]` followed by `a = xs` for an `Xs` makes `a` an `Xs` for its whole life,
   and a later store of a `Ys` is **E3005** (`cannot assign a value of type 'Ys' to variable 'a', which
-  holds 'Xs'`). The first store in source order decides; a `mutates` argument is such a store. See [Generic-Instance and Function-Type Aliases Are Brands](#generic-instance-and-function-type-aliases-are-brands).
+  holds 'Xs'`). The first store in source order decides; a `mutates` argument is such a store. The `var` is of that
+  brand wherever it is used: `takesXs(a)` above `a = ys` is **E3005**, and so is such a use in a closure, on an earlier
+  line of a loop, through a copy (`a.clone()`) or through another `var` that holds `a`. A `var` whose first store is
+  another `var` of no brand yet takes the brand that one settles on. See [Generic-Instance and Function-Type Aliases Are Brands](#generic-instance-and-function-type-aliases-are-brands).
 - Variables are block-scoped. A name is bound once in a scope: a second binding of it in the same scope is **E3006**.
   A binding in a block may shadow one of an enclosing block: inside the block the name means the inner binding, and
   after the block the outer one again.

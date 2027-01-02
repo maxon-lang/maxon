@@ -1,0 +1,183 @@
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+typealias Pair = (Xs, Count)
+
+typealias Reads = function() returns Count
+
+enum Fault implements Error
+	none
+
+	function message() returns String
+		return "none"
+	end 'message'
+end 'Fault'
+
+type Holder
+	export var xs as Xs
+
+	static function make(consumes xs Xs) returns Self
+		return Self{xs: xs}
+	end 'make'
+end 'Holder'
+
+function takesXs(xs Xs) returns Count
+	return xs.count()
+end 'takesXs'
+
+function takesPair(consumes p Pair) returns Count
+	return p.1
+end 'takesPair'
+
+function kept(consumes v T) uses T returns T where T implements Droppable
+	return v
+end 'kept'
+
+function plain(x Count) returns Count throws Fault
+	if x == 0 'none'
+		throw Fault.none
+	end 'none'
+	return x
+end 'plain'
+
+function before(consumes ys Ys) returns Count
+	var slot = [1 as Count]
+	let n = takesXs(slot)
+	slot = ys
+	return n
+end 'before'
+
+function inClosure(consumes ys Ys) returns Count
+	var slot = [1 as Count]
+	var f = (function() gives takesXs(slot)) as Reads
+	slot = ys
+	return f()
+end 'inClosure'
+
+function merged(consumes ys Ys, consumes xs Xs) returns Count
+	var slot = [1 as Count]
+	let m = slot if xs.count() > 0 else xs
+	slot = ys
+	return m.count()
+end 'merged'
+
+function inferred(consumes ys Ys) returns Count
+	var slot = [1 as Count]
+	let copy = kept(slot.clone())
+	slot = ys
+	return takesXs(copy)
+end 'inferred'
+
+function field(consumes ys Ys) returns Count
+	var slot = [1 as Count]
+	var holder = Holder.make(slot.clone())
+	slot = ys
+	return holder.xs.count()
+end 'field'
+
+function earlierInALoop(consumes ys Ys) returns Count
+	var slot = [1 as Count]
+	var n = 0 as Count
+	for _ in 0 upto 2 'laps'
+		n = takesXs(slot)
+		slot = ys.clone()
+	end 'laps'
+	return n
+end 'earlierInALoop'
+
+function inACondition(consumes ys Ys) returns Count
+	var slot = [1 as Count]
+	var n = 0 as Count
+	while takesXs(slot) > n 'laps'
+		n = 5
+		slot = ys.clone()
+	end 'laps'
+	return n
+end 'inACondition'
+
+function inAMatch(consumes ys Ys, k Count) returns Count
+	var slot = [1 as Count]
+	var n = 0 as Count
+	match k 'k'
+		0 then n = takesXs(slot)
+		default then n = 0
+	end 'k'
+	slot = ys
+	return n
+end 'inAMatch'
+
+function inAHandledCall(consumes ys Ys, k Count) returns Count
+	var slot = [1 as Count]
+	var n = 0 as Count
+	if let v = try plain(k) 'v'
+		n = takesXs(slot) + v
+	end 'v'
+	slot = ys
+	return n
+end 'inAHandledCall'
+
+function onAParameter(mutates slot Array with Count, consumes ys Ys) returns Count
+	let n = takesXs(slot)
+	slot = ys
+	return n
+end 'onAParameter'
+
+function anElementOfATuple(consumes ys Ys) returns Count
+	var (a, b) = ([1 as Count], [2 as Count])
+	let n = takesXs(a)
+	a = ys
+	return n + b.count()
+end 'anElementOfATuple'
+
+function aTuple(consumes ys Ys) returns Count
+	var slot = ([1 as Count], 2 as Count)
+	let n = takesPair(slot.clone())
+	slot = (ys, 1 as Count)
+	return n + slot.1
+end 'aTuple'
+
+function declaredWithNoValue(consumes ys Ys) returns Count
+	var slot as (Array with Count, Count)
+	slot = ([1 as Count], 2)
+	let n = takesPair(slot.clone())
+	slot = (ys, 1 as Count)
+	return n + slot.1
+end 'declaredWithNoValue'
+
+function stored(mutates slot Ys, consumes x Ys)
+	slot = x
+end 'stored'
+
+function lentLaterInALoop(consumes ys Ys) returns Count
+	var slot = [1 as Count]
+	var n = 0 as Count
+	for _ in 0 upto 2 'laps'
+		n = takesXs(slot)
+		stored(slot, x: ys.clone())
+	end 'laps'
+	return n
+end 'lentLaterInALoop'
+
+function main() returns ExitCode
+	var on = [1 as Count]
+	print("{before([1])} {inClosure([1])} {merged([1], xs: [2])} {inferred([1])} {field([1])} {earlierInALoop([1])}\n")
+	print("{inACondition([1])} {inAMatch([1], k: 0)} {inAHandledCall([1], k: 1)} {onAParameter(on, ys: [1])}\n")
+	print("{anElementOfATuple([1])} {aTuple([1])} {declaredWithNoValue([1])} {lentLaterInALoop([1])}\n")
+	return 0
+end 'main'
+
+// expect-error: E3005 at 46:10 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 53:28 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E2028 at 60:15 containing ternary expression type mismatch: true branch is 'Ys' but false branch is 'Xs'
+// expect-error: E3005 at 69:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 74:22 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 83:7 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 92:8 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 103:14 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 114:7 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 121:10 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 128:10 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 135:10 containing argument type mismatch for 'p': expected 'Pair', got '(Ys, Count)'
+// expect-error: E3005 at 143:10 containing argument type mismatch for 'p': expected 'Pair', got '(Ys, Count)'
+// expect-error: E3005 at 156:7 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'

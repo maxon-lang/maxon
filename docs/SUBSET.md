@@ -1462,9 +1462,12 @@ two tuple brands meet only through their items' brands, so one whose items carry
 promise records what it gives too, and is a brand as of any instance: two of one promise do not meet, and a promise of no
 typealias meets one by what it gives. A
 `var` of no brand takes the brand of its first branded store and keeps it, a `mutates` argument being a store of the brand
-that the parameter has at that call (`check.takesLentBrand`); where that first store is of another `var` of no
+that the parameter has at that call (`check.takesLentBrand`, in the check of the body, also where another module declares
+the callee and the verify binds the call); where that first store is of another `var` of no
 brand yet, it takes the brand that `var` settles on, settled at the end of the function in the order of the first stores (a
-`var` whose source is the one being settled takes the brand of its own first branded store). `return` re-brands as it
+`var` whose source is the one being settled takes the brand of its own first branded store). Each use of a `var` is judged
+by the brand that it takes, one before its store too: a body in which a `var` was read while it could still take a brand,
+and in which it then took one, is checked again with the `var` declared with it (`check.checkBrandedBody`). `return` re-brands as it
 converts. The elements of a typealias written through another, `typealias Rows = Array with Row`, are `Row`s: a `for`'s
 variable over a `Rows`, an element read out of one (`get`, `first`, `pop`) and what `push` and `set` store into one carry that brand, which the typealias records in declare
 (`ast.ModuleTables.elemBrands`), since brands share the instance. A view of a value (`xs.managed`) carries the view of its

@@ -248,7 +248,23 @@ enum BrandDoor
 	partMerged
 	// mutatedVar gives a `var` of no brand to a `mutates` parameter of a brand, which brands it.
 	mutatedVar
+	// linkedVar reads a `var` of no brand at the brand wanted before the store that brands it, or through another `var`.
+	linkedVar
 end 'BrandDoor'
+
+// LateRead is where the read of a `var` of no brand stands, which the store that brands it follows.
+enum LateRead
+	// before is a read above the store.
+	before
+	// linked is a read of a `var` that holds another, above the store into that one.
+	linked
+	// relinked is a read of a `var` that holds another, below a store of a brand into itself.
+	relinked
+	// captured is a read in a closure made above the store.
+	captured
+	// lap is a read in a loop's body above the store there, which the second lap follows.
+	lap
+end 'LateRead'
 
 typealias BrandDoors = Array with BrandDoor
 
@@ -264,7 +280,7 @@ end 'passesNested'
 
 // needsUnbranded is whether the door starts from a value of no brand, which only the arrays have.
 function needsUnbranded(door BrandDoor) returns bool
-	return door == BrandDoor.partMerged or door == BrandDoor.mutatedVar
+	return door == BrandDoor.partMerged or door == BrandDoor.mutatedVar or door == BrandDoor.linkedVar
 end 'needsUnbranded'
 
 function doorsOf(matter Matter) returns BrandDoors
@@ -538,6 +554,7 @@ type CaseWriter
 			conformerBound gives self.inferred(wanted, call: "{home}bounded({self.kind(given.had, word: "Giver")}.create({given.own})){given.cast}")
 			partMerged gives self.partMerged(wanted, made: made, owned: owned)
 			mutatedVar gives self.mutatedVar(wanted, given: given)
+			linkedVar gives self.linkedVar(wanted, given: given)
 		end 'door'
 	end 'pass'
 
@@ -568,6 +585,12 @@ type CaseWriter
 	// mutatedVar stores the value into a `var` of no brand through a `mutates` parameter, and takes it at the brand wanted.
 	function mutatedVar(mutates self, wanted Brand, given BrandGiven) returns String
 		let slot = self.bind("{home}plainInner()", keyword: kwVar)
+		self.lend(slot, given: given)
+		return self.bind("{self.named("passed", brand: wanted)}({slot}{given.cast})")
+	end 'mutatedVar'
+
+	// lend stores the value into the variable slot through a `mutates` parameter.
+	function lend(mutates self, slot String, given BrandGiven)
 		let stored = rng.pick(3)
 		if stored == 0 'generic'
 			self.put("{home}refill({slot}, x: {given.own})")
@@ -576,8 +599,73 @@ type CaseWriter
 		end 'written' else 'exchanged'
 			self.put("_ = exchange({slot}, value: {given.own})")
 		end 'exchanged'
-		return self.bind("{self.named("passed", brand: wanted)}({slot}{given.cast})")
-	end 'mutatedVar'
+	end 'lend'
+
+	// store stores the value into the variable slot, by an assignment or through a `mutates` parameter.
+	function store(mutates self, slot String, given BrandGiven)
+		if rng.chance(50) 'assigned'
+			self.put("{slot} = {given.own}")
+		end 'assigned' else 'lent'
+			self.lend(slot, given: given)
+		end 'lent'
+	end 'store'
+
+	// linkedVar reads a `var` of no brand at the brand wanted where the store that brands it comes later, or into another.
+	// A `var` that was given away or captured takes that store by assignment.
+	function linkedVar(mutates self, wanted Brand, given BrandGiven) returns String
+		let slot = self.bind("{home}plainInner()", keyword: kwVar)
+		let read = "{self.named("passed", brand: wanted)}({slot}{given.cast})"
+		return match chosen(rng, from: LateRead.allCases) 'read'
+			before gives self.readBefore(read, slot: slot, given: given)
+			linked gives self.readLinked(read, slot: slot, given: given)
+			relinked gives self.readRelinked(read, slot: slot, given: given)
+			captured gives self.readCaptured(read, slot: slot, wanted: wanted, given: given)
+			lap gives self.readOnALap(read, slot: slot, wanted: wanted, given: given)
+		end 'read'
+	end 'linkedVar'
+
+	function readBefore(mutates self, read String, slot String, given BrandGiven) returns String
+		let name = self.bind(read)
+		self.store(slot, given: given)
+		return name
+	end 'readBefore'
+
+	function linkTo(mutates self, slot String) returns String
+		let source = self.bind("{home}plainInner()", keyword: kwVar)
+		self.put("{slot} = {source}")
+		return source
+	end 'linkTo'
+
+	function readLinked(mutates self, read String, slot String, given BrandGiven) returns String
+		let source = self.linkTo(slot)
+		let name = self.bind(read)
+		self.put("{source} = {given.own}")
+		return name
+	end 'readLinked'
+
+	function readRelinked(mutates self, read String, slot String, given BrandGiven) returns String
+		_ = self.linkTo(slot)
+		self.store(slot, given: given)
+		return self.bind(read)
+	end 'readRelinked'
+
+	function readCaptured(mutates self, read String, slot String, wanted Brand, given BrandGiven) returns String
+		let reads = self.bind("{kwFunction}() {kwReturns} {self.typeOf(wanted)} {kwGives} {read}")
+		let name = self.bind("{reads}()")
+		self.put("{slot} = {given.own}")
+		return name
+	end 'readCaptured'
+
+	function readOnALap(mutates self, read String, slot String, wanted Brand, given BrandGiven) returns String
+		let seen = self.bind("{self.named("passed", brand: wanted)}({home}plainInner())", keyword: kwVar)
+		let label = "b{table.successor(locals)}"
+		locals = table.successor(locals)
+		self.put("{kwFor} _ {kwIn} 0 {kwUpto} 2 '{label}'")
+		self.put("\t{seen} = {read}")
+		self.put("\t{slot} = {given.own}")
+		self.put("{kwEnd} '{label}'")
+		return seen
+	end 'readOnALap'
 
 	// inferred binds what a function of the brand wanted gives of the result of the call.
 	function inferred(mutates self, wanted Brand, call String) returns String

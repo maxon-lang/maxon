@@ -394,9 +394,10 @@ no cost, and `return` re-brands implicitly.
   the instance binds its type parameter to (`Array with Element`).
 - An unbranded `var` takes the brand of the first branded value stored into it, and keeps it: a later
   store of another brand is **E3005** (see [Variables](/docs/language/variables/#rules)). Giving it to a `mutates` parameter is such a store, of
-  the brand that the parameter has at that call, written by the callee or brought by the arguments. One declared without
-  a value (`var a as Xs`) has the brand of its written type, and a field that writes a default and no type has that of its
-  default's value.
+  the brand that the parameter has at that call, written by the callee or brought by the arguments. Every use of the `var`
+  is judged by that brand, one that stands before the store too (see [Variables](/docs/language/variables/#rules)). One declared without a value
+  (`var a as Xs`) has the brand of its written type, and a field that writes a default and no type has that of its default's
+  value.
 - Comparing values of two brands (`xs == ys`) is **E3005**: a `Self` parameter, as `equals`' operand is,
   takes the receiver's brand. Inside a generic type, a parameter spelled with the bare base (`other Box`)
   fits every brand of the instance.

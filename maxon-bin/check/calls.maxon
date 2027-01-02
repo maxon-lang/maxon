@@ -1640,10 +1640,11 @@ function callFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	end 'declared'
 	c.typing.calls.insert(call as Count, value: freeze(info))
 	let mark = errs.count()
-	let typed = typeArgumentsOfOtherModule(c, p: p, ms: ms, call: call, fn: target, specs: specs, errs: errs)
+	var ordered = emptySlots(specs.count())
+	let typed = typeArgumentsOfOtherModule(c, p: p, ms: ms, call: call, fn: target, specs: specs, ordered: ordered, errs: errs)
 	if errs.count() != mark then callsRefused(c, p: p, ms: ms, call: call, target: target, mark: mark, errs: errs)
 	if not typed then return ast.failedType
-	queuePending(c, p: p, ms: ms, call: call, callee: callee, fn: target, specs: specs)
+	queuePending(c, p: p, ms: ms, call: call, callee: callee, fn: target, specs: specs, ordered: ordered)
 	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).retTy
 end 'callFunction'
 
@@ -1680,8 +1681,9 @@ end 'callsRefused'
 
 // typeArgumentsOfOtherModule types the arguments of a call that is verified later, each with the type of the parameter it
 // stands for as its expected type, as a call in the module does, so an argument means the same whichever module the
-// callee is in. One that stands for no parameter is an error that verify reports.
-function typeArgumentsOfOtherModule(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, fn ast.FuncID, specs ast.ParamSpecList, mutates errs diag.ErrorList) returns bool
+// callee is in. One that stands for no parameter is an error that verify reports. Each that stands for one is put in its
+// place of ordered.
+function typeArgumentsOfOtherModule(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, fn ast.FuncID, specs ast.ParamSpecList, mutates ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
 	let argsRef = ast.callExprArgsRef(ms.tree(), id: call)
 	let count = ms.tree().listLen(argsRef)
 	for i in 0 upto count 'each'
@@ -1695,6 +1697,7 @@ function typeArgumentsOfOtherModule(mutates c Checker, p ast.Project, mutates ms
 				continue 'each'
 			end 'refused'
 			want = expectedFor(specs, slot: at, given: count)
+			if at < specs.count() then try ordered.set(at, value: ast.argValue(ms.tree(), id: arg)) otherwise panic("ordered: index out of range")
 		end 'taken'
 		if checkArgExpecting(c, p: p, ms: ms, call: call, e: ast.argValue(ms.tree(), id: arg), want: want, errs: errs) == ast.failedType 'failed'
 			return false
@@ -1828,7 +1831,7 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		if failedSince(errs, mark: mark) then return ast.failedType
 	end 'checkAfter'
 	if not declares(p, ms: ms, from: c.modID, f: target) 'pending'
-		queuePending(c, p: p, ms: ms, call: call, callee: callee, fn: target, specs: specs)
+		queuePending(c, p: p, ms: ms, call: call, callee: callee, fn: target, specs: specs, ordered: ordered)
 	end 'pending' else if not bindOrdered(c, p: p, ms: ms, call: call, callee: callee, specs: specs, ordered: ordered, argsChecked: true, arguments: Arguments.parameters, errs: errs) 'bound'
 		return ast.failedType
 	end 'bound'

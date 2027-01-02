@@ -691,87 +691,104 @@ function dropPendingSince(mutates c Checker)
 	dropLeftSince(c, marks: marks, until: LeftUntil.verify)
 end 'dropPendingSince'
 
-// MadeInstances are the instances noted in list, in the order they were made and as often. index holds the first indexed of
-// them, so that a check that asks for none pays for no table.
-type MadeInstances
-	var list as ast.TypeIDList
-	var index as BoolIntMap
+// Keyed is an entry of a KeyedList, which key finds it by.
+interface Keyed
+	function key() returns Count
+end 'Keyed'
+
+typealias PlacesByKey = table.IntMap with table.Places
+
+// KeyedList is a list of what the check of a body notes, whose entries are found by their keys too. byKey holds the first
+// indexed of them, so that a check that asks for none pays for no table.
+type KeyedList uses Entry where Entry implements Keyed and Droppable
+	var list as Array with Entry
+	var byKey as PlacesByKey // where in list the entries of a key stand, in their order
 	var indexed as Count
 
 	static function new() returns Self
-		return Self{list: ast.TypeIDList.create(0), index: BoolIntMap.new(), indexed: 0}
+		return Self{list: Array.create(0), byKey: PlacesByKey.new(), indexed: 0}
 	end 'new'
 
-	function note(mutates self, instance ast.TypeID)
-		list.push(instance)
+	function note(mutates self, consumes entry Entry)
+		list.push(entry)
 	end 'note'
 
-	function has(mutates self, instance ast.TypeID) returns bool
-		while indexed < list.count() 'index'
-			index.insert(list.get(indexed) as Count, value: true)
-			indexed = indexed + 1
-		end 'index'
-		return index.has(instance as Count)
+	function has(mutates self, key Count) returns bool
+		self.index()
+		return byKey.has(key)
 	end 'has'
+
+	// of are the places in list of the entries of key.
+	function of(mutates self, key Count) returns table.Places
+		self.index()
+		return byKey.getOr(key, fallback: table.Places.create(0)).clone()
+	end 'of'
+
+	function at(mutates self, place Count) returns borrowed Entry
+		return try list.get(place) otherwise panic("table: index out of bounds")
+	end 'at'
 
 	// rearranged makes change in the list (rearrange).
 	function rearranged(mutates self, change LeftChange)
 		rearrange(list, change: change)
-		index = BoolIntMap.new()
+		byKey = PlacesByKey.new()
 		indexed = 0
 	end 'rearranged'
-end 'MadeInstances'
+
+	function index(mutates self)
+		while indexed < list.count() 'entries'
+			let key = self.at(indexed).key()
+			if not byKey.has(key) then byKey.insert(key, value: table.Places.create(0))
+			byKey.expect(key, what: "the places of a key").push(indexed)
+			indexed = table.successor(indexed)
+		end 'entries'
+	end 'index'
+end 'KeyedList'
+
+// MadeInstance is an instance noted where it is made.
+type MadeInstance implements Keyed
+	let instance as ast.TypeID
+
+	static function make(instance ast.TypeID) returns Self
+		return Self{instance: instance}
+	end 'make'
+
+	function key() returns Count
+		return instance as Count
+	end 'key'
+end 'MadeInstance'
+
+// MadeInstances are the instances made, in the order they were made and as often.
+typealias MadeInstances = KeyedList with MadeInstance
 
 // VarStore is a value that an assignment stores in the variable local.
-type VarStore
+type VarStore implements Keyed
 	let local as ast.LocalID
 	let value as ast.NodeID
 
 	static function make(local ast.LocalID, value ast.NodeID) returns Self
 		return Self{local: local, value: value}
 	end 'make'
+
+	function key() returns Count
+		return local as Count
+	end 'key'
 end 'VarStore'
-
-typealias VarStoreList = Array with VarStore
-
-typealias LocalStoresMap = table.IntMap with ast.NodeIDList
 
 // VarStores are the values that assignments store in the variables whose value may lend a place, wherever they stand: a step
 // of a tuple assignment and an assignment in a closure that captures the variable among them. What its initializer stores is
 // not. A soundness rule reads what a variable stands for off these, so every way of storing a value in one is here, or is
-// refused where the variable is followed. index holds the first indexed of them by their variable.
-type VarStores
-	var list as VarStoreList
-	var index as LocalStoresMap
-	var indexed as Count
+// refused where the variable is followed.
+typealias VarStores = KeyedList with VarStore
 
-	static function new() returns Self
-		return Self{list: VarStoreList.create(0), index: LocalStoresMap.new(), indexed: 0}
-	end 'new'
-
-	function note(mutates self, local ast.LocalID, value ast.NodeID)
-		list.push(VarStore.make(local, value: value))
-	end 'note'
-
-	// of are the values stored in the variable local, in the order of the stores.
-	function of(mutates self, local ast.LocalID) returns ast.NodeIDList
-		while indexed < list.count() 'index'
-			let store = list.get(indexed).clone()
-			if not index.has(store.local as Count) then index.insert(store.local as Count, value: ast.NodeIDList.create(0))
-			index.expect(store.local as Count, what: "stores of a variable").push(store.value)
-			indexed = indexed + 1
-		end 'index'
-		let slot = try index.find(local as Count) otherwise return ast.NodeIDList.create(0)
-		return index.valueAt(slot).clone()
-	end 'of'
-
-	// rearranged makes change in the list (rearrange).
-	function rearranged(mutates self, change LeftChange)
-		rearrange(list, change: change)
-		index = LocalStoresMap.new()
-		indexed = 0
-	end 'rearranged'
-end 'VarStores'
+// storedValues are the values stored in the variable local, in the order of the stores.
+function storedValues(mutates stores VarStores, local ast.LocalID) returns ast.NodeIDList
+	var values = ast.NodeIDList.create(0)
+	for at in stores.of(local as Count) 'stores'
+		values.push(stores.at(at).value)
+	end 'stores'
+	return values
+end 'storedValues'
 
 export type Checker
 	// parents answers what the fixes of the module's errors ask of its tree. A stage starts it anew (ModuleState.lend).
@@ -920,8 +937,9 @@ export type Checker
 	export var pendingDefaults as PendingDefaultList
 	// brandLinks are the vars of no brand whose first store is another such var, whose brand is settled at the end of the
 	// function, and brandStores the stores into them, checked against it then (resolveBrandLinks).
-	var brandLinks as BrandLinkList
-	var brandStores as BrandStoreList
+	var brandLinks as BrandLinks
+	var lateBrands as LateBrands
+	var brandStores as BrandStores
 	// brandsTaken are the brands that stores of the body being checked gave variables of none, in the order of the stores.
 	var brandsTaken as BrandsTaken
 	// heldMisfits are the assignments whose misfits the ownership pass reports (HeldMisfits).
@@ -1138,7 +1156,7 @@ export type Checker
 	export static function make(modID diag.ModuleID, consumes typing ast.Typing) returns Checker
 		let mIdx = ast.modIndex(modID)
 		let csMap = BoolIntMap.new()
-		return Checker{modID: modID, reads: ast.TargetReads.none(), placesNamed: ast.PlacesNamed.none(), modIdx: mIdx, halted: false, pastPlaces: false, reportsAll: false, typesPastHalt: false, reversesSettling: false, lints: false, cleansAcceptances: false, inactiveAcceptances: ast.Extents.create(0), bodyMarks: LeftMarks.make(0 as Count), typing: typing, pendingCalls: PendingCallList.create(0), pendingLenders: PendingLenderList.create(0), lentReturns: LentReturnList.create(0), pendingBounds: PendingBoundList.create(0), boundReaches: BoundArrivals.create(0), reachesJudged: 0 as Count, boundsOpen: false, heldInstances: HeldInstances.create(0), pendingBorrowFree: PendingBorrowFreeList.create(0), pendingPlaces: PendingPlaceList.create(0), pendingLayoutNames: PendingLayoutNameList.create(0), pendingBoxes: PendingBoxList.create(0), pendingHandles: PendingHandleList.create(0), pendingValueTypes: PendingValueTypeList.create(0), pendingKeys: PendingKeyList.create(0), callers: ast.FuncIDList.create(0), callersSeen: csMap, receiverWritten: BoolIntMap.new(), lookups: ast.FuncIDMap.new(), errorSites: ast.U32List.create(0), fn: ast.WithinFunction.outside, rootFn: ast.WithinFunction.outside, boundedFn: ast.BoundsInForce.unbounded, extensionScope: ScopeGuard.unguarded, boundCallee: ast.Callee.noCall, owner: WithinType.outside, allowCalls: false, constName: "", agreements: Agreements.new(), constNamesParams: false, deferredNames: ast.NodeIDList.create(0), deferredHeads: ast.NodeIDList.create(0), rawCase: 0 as ast.NodeID, rawOwner: RawOwner.outsideRawValue, dead: false, expect: Want.anything, expectBrand: ast.Branding.unbranded, expectIsHint: false, awaiting: 0 as ast.NodeID, returned: false, literalWide: false, resultLiterals: BoolIntMap.new(), wideLets: WideLetList.create(0), awaitedWideLets: WideLetList.create(0), wideAdmissions: AdmissionList.create(0), scopes: Scopes.new(), blocks: BlockFrameList.create(0), firstStmtLocal: FirstLocal.beforeAll, bodiesMade: 0 as Count, valueSite: ValueSite.inFunction, outers: Array.create(0), closureFrames: Array.create(0), bareNumbers: false, declaringAlias: false, aliasAt: 0 as diag.U32, inClosure: false, activeClosure: 0 as Count, defaultNode: 0 as ast.NodeID, defaultAt: 0 as diag.U32, defaultOwner: DefaultOwner.noDefault, defaultField: 0 as Count, pendingDefaults: PendingDefaultList.create(0), brandLinks: BrandLinkList.create(0), brandStores: BrandStoreList.create(0), brandsTaken: BrandsTaken.create(0), argNode: 0 as ast.NodeID, argCall: 0 as ast.NodeID, keeping: KeptArgument.plain, chainCall: 0 as ast.NodeID, tries: Array.create(0), passing: 0 as Count, bindings: Array.create(0), statement: 0 as ast.NodeID, statementCall: 0 as ast.NodeID, nameCalls: NameCallList.create(0), tables: true, assigned: 0 as ast.NodeID, usesNode: 0 as ast.NodeID, usesField: false, hasUses: false, recorded: ast.NodeIDList.create(0), fnLocals: ast.LocalIDList.create(0), deferred: DeferredFieldList.create(0), waitNotes: WaitNotes.create(0), waitCalls: WaitCallList.create(0), waitBounds: WaitBoundList.create(0), waitParams: ast.ParamIndexList.create(0), waitPasses: PassedValues.create(0), waitNamed: ast.FuncIDList.create(0), paramUses: ParamUses.new(), boundTargets: BoundTargets.new(), waits: WaitFacts.new(), closureWaits: WaitFacts.new(), closureHolders: ClosureHolders.new(), storedNow: CodeStored.unstored, storedWaits: WaitFacts.new(), storedCode: ast.StoredCodeList.create(0), storedOut: ast.StoredCodeList.create(0), waitSends: ast.FuncIDList.create(0), heldMisfits: HeldMisfitsList.create(0), targetMisses: TargetMisses.unread, serviceNodes: ast.NodeIDList.create(0), posted: PostedKindList.create(0), pendingPolicies: PendingPolicyList.create(0), entryPoints: ast.FuncIDList.create(0), pendingMembers: PendingMemberList.create(0), sendErrorsMade: false, awaitErrorsMade: false, blindVias: ast.TypeIDList.create(0), partyWhy: ast.PartyWhy.none(), pendingRequirements: PendingRequirementList.create(0), refusedPreconditions: ast.FuncIDList.create(0), pendingLends: PendingRequirementList.create(0), pendingKept: PendingKeptList.create(0), services: ast.TypeIDList.create(0), discardedSends: ast.NodeIDList.create(0), droppedReplies: ast.NodeIDList.create(0), functionBody: 0 as diag.U32, hasLevels: false, guardFn: ProbeGuard.unprobed, cycled: BoolIntMap.new(), existence: ast.Existence.new(), divergeCandidates: DivergeCandidates.create(0), runOffs: RunOffRefusals.create(0), divergingCalls: BoolIntMap.new(), crossingsRefused: ast.FuncIDList.create(0), refusedCasts: BoolIntMap.new(), madeInstances: MadeInstances.new(), closuresRead: ClosuresRead.new(), failedReadings: FailedReadings.new(), refusedAlone: BoolIntMap.new(), resultsFound: ResultsFound.new(), trials: 0 as Count, failuresUntold: 0 as Count, joinsMade: JoinsMade.new(), partsStated: StatedParts.create(0), partsKnown: PartsKnown.new(), partStated: LastStated.unstated, standingArms: StandingArms.create(0), deferredTargets: DeferredTargets.new(), constantCaptures: BoolIntMap.new(), varStores: VarStores.new(), captureSources: CaptureSources.new(), metConstants: BoolIntMap.new(), coroutineTemporaries: BoolIntMap.new(), changingCopies: BoolIntMap.new(), keyMatchSubjects: KeyMatches.new(), declMembers: ast.DeclMembersByDecl.new(), spareTyping: SpareTyping.unmade, spareReads: SpareReads.unmade, spareDeclMembers: SpareDeclMembers.unmade, extensionMethods: ExtensionMethods.none(), pastCauses: ast.PartyCauses.new(), sends: SendsMap.new(), storedSends: SendsMap.new(), pastSends: SendsMap.new(), storedCauses: ast.PartyCauses.new(), storedParks: ast.FuncFlagMap.new(), caps: ast.CapSearch.new(), boundSets: BoundsBySet.none(), givenAncestors: GivenAncestors.shut(), directives: ModuleDirectives.unmade(), recordedBlocks: RecordedBlocks.new(), exitsHang: false, brokenLoops: BoolIntMap.new(), grounded: BoolIntMap.new(), parents: ast.ParentIndex.new()}
+		return Checker{modID: modID, reads: ast.TargetReads.none(), placesNamed: ast.PlacesNamed.none(), modIdx: mIdx, halted: false, pastPlaces: false, reportsAll: false, typesPastHalt: false, reversesSettling: false, lints: false, cleansAcceptances: false, inactiveAcceptances: ast.Extents.create(0), bodyMarks: LeftMarks.make(0 as Count), typing: typing, pendingCalls: PendingCallList.create(0), pendingLenders: PendingLenderList.create(0), lentReturns: LentReturnList.create(0), pendingBounds: PendingBoundList.create(0), boundReaches: BoundArrivals.create(0), reachesJudged: 0 as Count, boundsOpen: false, heldInstances: HeldInstances.create(0), pendingBorrowFree: PendingBorrowFreeList.create(0), pendingPlaces: PendingPlaceList.create(0), pendingLayoutNames: PendingLayoutNameList.create(0), pendingBoxes: PendingBoxList.create(0), pendingHandles: PendingHandleList.create(0), pendingValueTypes: PendingValueTypeList.create(0), pendingKeys: PendingKeyList.create(0), callers: ast.FuncIDList.create(0), callersSeen: csMap, receiverWritten: BoolIntMap.new(), lookups: ast.FuncIDMap.new(), errorSites: ast.U32List.create(0), fn: ast.WithinFunction.outside, rootFn: ast.WithinFunction.outside, boundedFn: ast.BoundsInForce.unbounded, extensionScope: ScopeGuard.unguarded, boundCallee: ast.Callee.noCall, owner: WithinType.outside, allowCalls: false, constName: "", agreements: Agreements.new(), constNamesParams: false, deferredNames: ast.NodeIDList.create(0), deferredHeads: ast.NodeIDList.create(0), rawCase: 0 as ast.NodeID, rawOwner: RawOwner.outsideRawValue, dead: false, expect: Want.anything, expectBrand: ast.Branding.unbranded, expectIsHint: false, awaiting: 0 as ast.NodeID, returned: false, literalWide: false, resultLiterals: BoolIntMap.new(), wideLets: WideLetList.create(0), awaitedWideLets: WideLetList.create(0), wideAdmissions: AdmissionList.create(0), scopes: Scopes.new(), blocks: BlockFrameList.create(0), firstStmtLocal: FirstLocal.beforeAll, bodiesMade: 0 as Count, valueSite: ValueSite.inFunction, outers: Array.create(0), closureFrames: Array.create(0), bareNumbers: false, declaringAlias: false, aliasAt: 0 as diag.U32, inClosure: false, activeClosure: 0 as Count, defaultNode: 0 as ast.NodeID, defaultAt: 0 as diag.U32, defaultOwner: DefaultOwner.noDefault, defaultField: 0 as Count, pendingDefaults: PendingDefaultList.create(0), brandLinks: BrandLinks.new(), lateBrands: LateBrands.none(), brandStores: BrandStores.new(), brandsTaken: BrandsTaken.create(0), argNode: 0 as ast.NodeID, argCall: 0 as ast.NodeID, keeping: KeptArgument.plain, chainCall: 0 as ast.NodeID, tries: Array.create(0), passing: 0 as Count, bindings: Array.create(0), statement: 0 as ast.NodeID, statementCall: 0 as ast.NodeID, nameCalls: NameCallList.create(0), tables: true, assigned: 0 as ast.NodeID, usesNode: 0 as ast.NodeID, usesField: false, hasUses: false, recorded: ast.NodeIDList.create(0), fnLocals: ast.LocalIDList.create(0), deferred: DeferredFieldList.create(0), waitNotes: WaitNotes.create(0), waitCalls: WaitCallList.create(0), waitBounds: WaitBoundList.create(0), waitParams: ast.ParamIndexList.create(0), waitPasses: PassedValues.create(0), waitNamed: ast.FuncIDList.create(0), paramUses: ParamUses.new(), boundTargets: BoundTargets.new(), waits: WaitFacts.new(), closureWaits: WaitFacts.new(), closureHolders: ClosureHolders.new(), storedNow: CodeStored.unstored, storedWaits: WaitFacts.new(), storedCode: ast.StoredCodeList.create(0), storedOut: ast.StoredCodeList.create(0), waitSends: ast.FuncIDList.create(0), heldMisfits: HeldMisfitsList.create(0), targetMisses: TargetMisses.unread, serviceNodes: ast.NodeIDList.create(0), posted: PostedKindList.create(0), pendingPolicies: PendingPolicyList.create(0), entryPoints: ast.FuncIDList.create(0), pendingMembers: PendingMemberList.create(0), sendErrorsMade: false, awaitErrorsMade: false, blindVias: ast.TypeIDList.create(0), partyWhy: ast.PartyWhy.none(), pendingRequirements: PendingRequirementList.create(0), refusedPreconditions: ast.FuncIDList.create(0), pendingLends: PendingRequirementList.create(0), pendingKept: PendingKeptList.create(0), services: ast.TypeIDList.create(0), discardedSends: ast.NodeIDList.create(0), droppedReplies: ast.NodeIDList.create(0), functionBody: 0 as diag.U32, hasLevels: false, guardFn: ProbeGuard.unprobed, cycled: BoolIntMap.new(), existence: ast.Existence.new(), divergeCandidates: DivergeCandidates.create(0), runOffs: RunOffRefusals.create(0), divergingCalls: BoolIntMap.new(), crossingsRefused: ast.FuncIDList.create(0), refusedCasts: BoolIntMap.new(), madeInstances: MadeInstances.new(), closuresRead: ClosuresRead.new(), failedReadings: FailedReadings.new(), refusedAlone: BoolIntMap.new(), resultsFound: ResultsFound.new(), trials: 0 as Count, failuresUntold: 0 as Count, joinsMade: JoinsMade.new(), partsStated: StatedParts.create(0), partsKnown: PartsKnown.new(), partStated: LastStated.unstated, standingArms: StandingArms.create(0), deferredTargets: DeferredTargets.new(), constantCaptures: BoolIntMap.new(), varStores: VarStores.new(), captureSources: CaptureSources.new(), metConstants: BoolIntMap.new(), coroutineTemporaries: BoolIntMap.new(), changingCopies: BoolIntMap.new(), keyMatchSubjects: KeyMatches.new(), declMembers: ast.DeclMembersByDecl.new(), spareTyping: SpareTyping.unmade, spareReads: SpareReads.unmade, spareDeclMembers: SpareDeclMembers.unmade, extensionMethods: ExtensionMethods.none(), pastCauses: ast.PartyCauses.new(), sends: SendsMap.new(), storedSends: SendsMap.new(), pastSends: SendsMap.new(), storedCauses: ast.PartyCauses.new(), storedParks: ast.FuncFlagMap.new(), caps: ast.CapSearch.new(), boundSets: BoundsBySet.none(), givenAncestors: GivenAncestors.shut(), directives: ModuleDirectives.unmade(), recordedBlocks: RecordedBlocks.new(), exitsHang: false, brokenLoops: BoolIntMap.new(), grounded: BoolIntMap.new(), parents: ast.ParentIndex.new()}
 	end 'make'
 
 	// currentFunction is the function whose code is checked, for what only the code of a function writes: a statement, a
@@ -1155,10 +1173,6 @@ export type Checker
 	function blockAt(at Count) returns borrowed BlockFrame
 		return try blocks.get(at) otherwise panic("table: index out of bounds")
 	end 'blockAt'
-
-	function brandLinkAt(at Count) returns borrowed BrandLink
-		return table.itemAt(brandLinks, at: at)
-	end 'brandLinkAt'
 
 	function closureFrameAt(at Count) returns borrowed ClosureFrame
 		return try closureFrames.get(at) otherwise panic("table: index out of bounds")
@@ -2760,7 +2774,7 @@ end 'ownerInstance'
 // instance of method's generic type that they begin with (Checker.madeInstances).
 function noteMadeInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, method ast.FuncID, args ast.TypeIDList)
 	if let instance = try ownerInstance(p, ms: ms, method: method, args: args) 'instance'
-		c.madeInstances.note(instance)
+		c.madeInstances.note(MadeInstance.make(instance))
 	end 'instance'
 end 'noteMadeInstance'
 
@@ -2891,7 +2905,7 @@ function boundInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	if written != 0 then arguments = brandOfTypeRef(p, ms: ms, tr: written, t: instance)
 	queueInstanceChecks(c, p: p, ms: ms, off: off, callee: ast.Callee.noCall, params: params, args: args, arguments: arguments)
 	queueForeignFields(c, p: p, ms: ms, off: off, instance: instance, made: ForeignFields.written)
-	c.madeInstances.note(instance)
+	c.madeInstances.note(MadeInstance.make(instance))
 	return instance
 end 'boundInstance'
 

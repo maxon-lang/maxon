@@ -1,0 +1,92 @@
+// A `var` whose declaration gives it no brand takes that of the first branded value stored into it, for its whole life
+// (refusesAssignedBrand), so each use of it is judged by that brand. Where a use is read before the brand is known, its
+// body is checked again with the variable declared with it (checkBrandedBody).
+
+typealias OpenReads = table.IntMap with Count
+
+typealias SeededBrands = table.StringMap with ast.Branding
+
+// LateBrands is what tells whether a body is to be checked again: reads counts, by variable, the reads made of it while it
+// could still take a brand, and seeds holds, by declaration (seedKey), the brand that each such variable takes.
+type LateBrands
+	var reads as OpenReads
+	var seeds as SeededBrands
+
+	static function none() returns Self
+		return Self{reads: OpenReads.new(), seeds: SeededBrands.new()}
+	end 'none'
+end 'LateBrands'
+
+// checkBrandedBody checks the statements of the body that markBody began, and again for as long as a variable that was read
+// while it could take a brand took one. Each check seeds a declaration that the one before did not, so the checks end.
+function checkBrandedBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, body diag.U32, mutates errs diag.ErrorList)
+	let mark = errs.count()
+	let around = AroundReading.now(c)
+	let runOffs = c.runOffs.count()
+	while true 'check'
+		checkBlock(c, p: p, ms: ms, body: body, errs: errs)
+		settleBrandLinks(c, p: p, ms: ms)
+		if not seedsLateBrands(c, p: p, ms: ms) then return
+		forgetBody(c, p: p, ms: ms, body: body)
+		errs.truncate(mark)
+		c.runOffs.truncate(runOffs)
+		around.restore(c)
+		// The parameters are what remains declared.
+		for local in c.fnLocals.clone() 'params'
+			seedBrand(c, p: p, ms: ms, local: local)
+		end 'params'
+	end 'check'
+end 'checkBrandedBody'
+
+// noteOpenRead counts the read that the name e makes of a variable that may still take a brand, through a capture of it too.
+function noteOpenRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
+	var variable = try namedLocal(c, e: e) otherwise return
+	while c.typing.localAt(variable as Count).isCapture 'outward'
+		variable = capturedFrom(c, inner: variable)
+	end 'outward'
+	if not ast.mayCarryBrand(ms.types, reads: p.types, t: c.typing.localAt(variable as Count).ty) then return
+	if not isOpenToBrand(c, p: p, ms: ms, variable: variable) then return
+	let read = c.lateBrands.reads.getOr(variable as Count, fallback: 0)
+	c.lateBrands.reads.insert(variable as Count, value: try read + 1 otherwise panic("check: more reads than a count holds"))
+end 'noteOpenRead'
+
+// dropOpenRead takes back the count of one read of variable: that of the argument of a 'mutates' parameter which gives the
+// variable its brand, and is judged as the store it is.
+function dropOpenRead(mutates c Checker, variable ast.LocalID)
+	let slot = try c.lateBrands.reads.find(variable as Count) otherwise return
+	let read = c.lateBrands.reads.valueAt(slot)
+	if read > 0 then c.lateBrands.reads.insert(variable as Count, value: table.predecessor(read))
+end 'dropOpenRead'
+
+// seedKey names the declaration of local, which is the same in each check of its body, as its handle is not.
+function seedKey(c Checker, ms ast.ModuleState, local ast.LocalID) returns String
+	let entry = c.typing.localAt(local as Count)
+	return "{ms.tree().startOf(entry.definedAt)}:{entry.name}"
+end 'seedKey'
+
+// seedBrand declares local with the brand that an earlier check of its body found it takes, where the declaration gave it
+// none.
+function seedBrand(mutates c Checker, p ast.Project, ms ast.ModuleState, local ast.LocalID)
+	if c.lateBrands.seeds.count() == 0 or not isOpenToBrand(c, p: p, ms: ms, variable: local) then return
+	let slot = try c.lateBrands.seeds.find(seedKey(c, ms: ms, local: local)) otherwise return
+	c.typing.localAt(local as Count).brand = c.lateBrands.seeds.valueAt(slot).clone()
+end 'seedBrand'
+
+// seedsLateBrands seeds the brand of each variable that was read while it could take one and then took one, and is whether
+// there was such a variable. A seed is kept as a value that outlives the check of the expression that wrote it
+// (keptBrand), which forgetBody forgets.
+function seedsLateBrands(mutates c Checker, p ast.Project, mutates ms ast.ModuleState) returns bool
+	var seeded = false
+	// Each read is judged by its own variable alone, so the order changes nothing.
+	for slot in c.lateBrands.reads.inTableOrder() 'reads'
+		if c.lateBrands.reads.valueAt(slot) == 0 then continue 'reads'
+		let local = try c.lateBrands.reads.keyAt(slot) as ast.LocalID otherwise panic("check: a read of no local")
+		let held = c.typing.localAt(local as Count).brand.clone()
+		if isInertBrand(c, p: p, ms: ms, b: held) then continue 'reads'
+		let key = seedKey(c, ms: ms, local: local)
+		if c.lateBrands.seeds.has(key) then panic("check: the brand seeded for the declaration at {key} did not reach its variable")
+		c.lateBrands.seeds.insert(key, value: keptBrand(c, p: p, ms: ms, b: held))
+		seeded = true
+	end 'reads'
+	return seeded
+end 'seedsLateBrands'
