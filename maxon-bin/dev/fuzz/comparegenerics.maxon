@@ -594,12 +594,7 @@ function returningOne(name String, parameters String, has BoundedCapabilities, b
 	return generically(name, parameters: parameters, names: ["T"], needs: [has.clone()], result: "Num", body: joined(body, after: ["{kwReturn} 1"]))
 end 'returningOne'
 
-// typeBlock is a type with the fields and the methods, after its header.
-function typeBlock(name String, header String, body StringList) returns StringList
-	return block("{kwType} {name}{header}", label: name, body: body)
-end 'typeBlock'
-
-type BoundedWriter implements ComparedWriter
+type BoundedWriter implements ComparedWriter, StatementWriter
 	var rng as Rand
 	var namer as ComparedNames
 	var chances as ComparedChances
@@ -1694,16 +1689,13 @@ type BoundedWriter implements ComparedWriter
 		end 'kind'
 	end 'statement'
 
-	function statements(mutates self)
-		for _ in 0 upto self.rng.atLeast(boundedLeastStatements, extra: boundedExtraStatements) 'drawn'
-			var written = false
-			for _ in 0 upto boundedTries 'tries'
-				written = self.statement(drawnStatement(self.rng, kinds: BoundedStatement.allCases, nesting: false))
-				if written then break
-			end 'tries'
-			if not written then _ = self.madeValue()
-		end 'drawn'
-	end 'statements'
+	function drawStatement(mutates self) returns bool
+		return self.statement(drawnStatement(self.rng, kinds: BoundedStatement.allCases, nesting: false))
+	end 'drawStatement'
+
+	function drawFallback(mutates self)
+		_ = self.madeValue()
+	end 'drawFallback'
 
 	// lacking is a type that meets what the parameter's bounds ask but not the capability: a record that implements the
 	// other interfaces, one that is not Copyable, or a resource, which is neither Copyable nor Droppable.
@@ -2231,11 +2223,11 @@ type BoundedWriter implements ComparedWriter
 		self.primitives()
 		self.declaredTypes()
 		self.declaredFunctions()
-		self.statements()
+		let drawn = self.rng.atLeast(boundedLeastStatements, extra: boundedExtraStatements)
+		self.drawStatements(drawn, tries: boundedTries)
 		self.breaks()
 		self.writeWanted()
-		let main = block("{kwFunction} main() {kwReturns} ExitCode", label: "main", body: joined(self.body, after: ["{kwReturn} 0"]))
-		return programText(library, body: joined(self.declarations, after: main).joined(separator: "\n"))
+		return comparedProgram(library, declarations: self.declarations, body: self.body)
 	end 'program'
 end 'BoundedWriter'
 

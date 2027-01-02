@@ -262,9 +262,8 @@ end 'main'
   follows the same rules (see [Static Fields](/docs/language/composite-types/#static-fields)).
 - A struct literal at file scope is **E3076**; declare a `static let` holding the literal inside the type
   (`static let origin = Self{x: 0, y: 0}`), or build the record where it is used.
-- An initializer whose value has an interface type is **E2015**: an interface value is two addresses, a value's
-  and its witness's, and a global holds one. Return a concrete type from the initializer, or hold the interface
-  in a function's local.
+- A binding of an interface's type is read any number of times, so the interface must extend `Copyable`
+  (**E3918** otherwise). A `var` bound from it holds a value of its own.
 - A tuple literal is accepted in an initializer wherever a function body accepts one, with the same type.
   `let pair = (1, "one")` is a tuple of the types its elements have; a slot that states a tuple type —
   an element of `ArrayAlias from [...]` (`let steps = Steps from [(0, 1), (2, 3)]` over

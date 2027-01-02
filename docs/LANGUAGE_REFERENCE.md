@@ -2265,11 +2265,11 @@ end 'main'
 - A bare `float` or `float32` type argument is **E2062** (`Box with float`); a ranged alias of either,
   `FullRangeFloat` and `FullRangeFloat32` among them, is a type argument as any other. As the element of an `Array`
   or a `FixedArray` the bare word is **E2061**.
-- A container element at an interface type (`Array with Named`, `Box with Named`) is **E2015**: a value at an
-  interface type is two addresses (the value's and its witness table's), which no element holds.
-  It is reported once, where the instance is written, however many uses the typealias that names it has.
-  An interface base's arguments bind its associated types instead; one bound to an interface is
-  **E2015** only where a requirement takes that associated type as a parameter.
+- A type argument may be an interface type (`Array with Named`, `Box with Named`, `Map with (String, Named)`):
+  each element or field of that type is an interface value, which owns what it holds.
+- An interface base's arguments bind its associated types instead, and one may be bound to an interface. A value
+  whose conformance binds that associated type to another type, one that implements the interface, is put in it only
+  where every requirement that names the associated type returns it as its whole result (**E2015**).
 - A base may be written through the directory that declares it: `typealias Good = lib.Pair with (Integer,
   Integer)` instantiates the generic type `lib/` exports, and `Array with (lib.Pair with (Integer, Integer))`
   nests it as an argument. The qualifier names that directory's type whatever the bare name means in the
@@ -2588,15 +2588,6 @@ end 'Shape'
 - Associated types resolve to each conformer's binding. A member may take or return an associated type a
   conformer binds to an interface: for that conformer the parameter or result is held at the interface,
   as in a plain function declared with it.
-- A conformer's binding of an associated type to an interface is **E2015** where an extension of the
-  interface holds that associated type in a one-word slot. A container element (`typealias ItemArray = Array with Item`)
-  is **E2015** at the conformer's binding (`type Impl implements Source with Named`); a function type's
-  parameter or result and a tuple element are **E2015** at the extension's alias. Each is reported once,
-  however many bodies use the alias. The standard library's extensions count:
-  `extension Iterable` holds `Element` as a container element (`ElementArray`) and as a function type's
-  parameter (`ElementTransform`, `ElementPredicate`), so a conformer that binds `Element` to an interface
-  is **E2015** at that binding and at the library's alias. Bind a concrete type that implements the
-  interface.
 - Extensions of a parent interface apply to types conforming to a derived one.
 - A `static let` in an extension of an interface is **E2015**: a static belongs to no value.
 - An extension's member is a default. A conforming type that declares the member keeps its own, and so does
@@ -4049,9 +4040,8 @@ end 'main'
   follows the same rules (see [Static Fields](#static-fields)).
 - A struct literal at file scope is **E3076**; declare a `static let` holding the literal inside the type
   (`static let origin = Self{x: 0, y: 0}`), or build the record where it is used.
-- An initializer whose value has an interface type is **E2015**: an interface value is two addresses, a value's
-  and its witness's, and a global holds one. Return a concrete type from the initializer, or hold the interface
-  in a function's local.
+- A binding of an interface's type is read any number of times, so the interface must extend `Copyable`
+  (**E3918** otherwise). A `var` bound from it holds a value of its own.
 - A tuple literal is accepted in an initializer wherever a function body accepts one, with the same type.
   `let pair = (1, "one")` is a tuple of the types its elements have; a slot that states a tuple type —
   an element of `ArrayAlias from [...]` (`let steps = Steps from [(0, 1), (2, 3)]` over

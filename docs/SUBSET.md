@@ -2106,9 +2106,9 @@ end 'main'
   parameter, a field, an element, a `return`, an assignment, a branch) and is put in one there, and so does a cast to
   the interface (`sq as Shape`). Whether the type implements the interface is the conformance seen from the module where
   the value is put in it (see "Extensions"), checked in the verify stage (`E3005` with maxon's wording, `E3941` for two),
-  and the interface value keeps that conformance wherever it goes. A float cannot be put in one, an interface value is
-  not put in a value of another interface, even one it extends (`E3005`; a cast between two is maxon's `E3009`), and a
-  constant of an interface type is `E2015`.
+  and the interface value keeps that conformance wherever it goes. An interface value is not put in a value of another
+  interface, even one it extends (`E3005`; a cast between two is maxon's `E3009`), and a constant of an interface type
+  takes an interface that extends `Copyable` (`E3918`).
 - **Ownership.** A value that is consumed there (a binding, a `consumes` parameter, a field, a `return`) moves into the
   interface value under the rules of "Ownership", so a borrowed one is `E3900`; a `let` parameter is lent the caller's
   value for the call, in a box in the caller's frame, and the caller keeps it. A function that lends the parameter back
