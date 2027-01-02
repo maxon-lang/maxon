@@ -213,6 +213,7 @@ type RelatedKnown
 		return match fact 'fact'
 			apart(left, right, gap) gives self.knowsApart(left, right: right, gap: gap)
 			sumWithin(left, right, most) gives relatedSum(self.highOfOperand(left), more: self.highOfOperand(right)) <= most
+			middleFits(below, above) gives self.knowsApart(above, right: below, gap: 1) or self.highOfOperand(below) < relatedUnbounded
 			differenceWithin(left, right, most) gives self.spansWithin(left, right: right, most: most)
 			headroom(place, step) gives self.hasHeadroom(place, step: step)
 			unwalked gives false
@@ -362,6 +363,7 @@ type RelatedKnown
 			match fact 'fact'
 				apart(left, right, gap) then self.narrow(left, right: right, gap: gap)
 				sumWithin or
+				middleFits or
 				differenceWithin or
 				headroom or
 				unwalked then panic("fuzz: a test that is no difference")
@@ -372,11 +374,10 @@ type RelatedKnown
 	function assumeUnequal(mutates self, atom RelatedAtom)
 		let at = try atom.left.namedPlace() otherwise return
 		let value = try atom.right.constantValue() otherwise 'named'
-			if self.knowsApart(atom.left, right: atom.right, gap: atom.offset) and self.knowsApart(atom.right, right: atom.left, gap: relatedDifference(0, less: atom.offset)) 'equal'
-				self.forgetEverything()
-				return
-			end 'equal'
 			self.unfollowed(atom)
+			let other = try atom.right.namedPlace() otherwise panic("fuzz: an inequality with neither a number nor a name")
+			// The checker takes an inequality only of one value; that two names are the same tells it nothing of one.
+			if self.lowOf(other) == self.highOf(other) then self.exclude(at, value: relatedSum(self.lowOf(other), more: atom.offset))
 			return
 		end 'named'
 		self.exclude(at, value: relatedSum(value, more: atom.offset))
@@ -583,6 +584,7 @@ type RelatedKnown
 				match fact 'fact'
 					apart(left, right, gap) then raised = self.raiseBy(least, left: left, right: right, gap: gap) or raised
 					sumWithin or
+					middleFits or
 					differenceWithin or
 					headroom or
 					unwalked then panic("fuzz: a test that is no difference")
