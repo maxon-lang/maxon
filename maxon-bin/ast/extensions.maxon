@@ -178,7 +178,7 @@ export function conditionalStaticAt(p Project, ms ModuleState, module diag.Modul
 	throw Miss.notFound
 end 'conditionalStaticAt'
 
-// extensionGuard is the guard of the extension at site of the module if the declare stage accepted it.
+// extensionGuard is the guard of the extension at site of the module if the aliases stage accepted it.
 export function extensionGuard(p Project, ms ModuleState, module diag.ModuleID, site NodeID) returns FuncID throws Miss
 	return try tablesOf(p, ms: ms, module: module).extGuardAt(site)
 end 'extensionGuard'
@@ -204,7 +204,7 @@ end 'isExtensionAlias'
 
 // conformanceAt is the interface that an extension says t implements, which the extension writes over the parameters of t's
 // declaration, as t's type arguments bind them.
-export function conformanceAt(p Project, mutates ms ModuleState, written TypeID, t TypeID) returns TypeID
+function conformanceAt(p Project, mutates ms ModuleState, written TypeID, t TypeID) returns TypeID
 	let params = cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: t)).typeParams)
 	if params.count() == 0 then return written
 	return substituteType(ms.types, reads: p.types, t: written, params: params, args: typeArgsOf(ms.types, reads: p.types, t: t))
@@ -345,7 +345,7 @@ end 'givesConformance'
 // seesConformance is whether code sees the conformance of the type owner to iface that an extension of the module m declares:
 // everywhere in m, and outside it only one of a type or to an interface that m declares (Hylo's rule for orphans), so a
 // module cannot change what a type it does not own means to an interface it does not own anywhere but in itself.
-export function seesConformance(p Project, ms ModuleState, module diag.ModuleID, owner TypeID, iface TypeID, outside bool) returns bool
+function seesConformance(p Project, ms ModuleState, module diag.ModuleID, owner TypeID, iface TypeID, outside bool) returns bool
 	return not outside or declaringModuleIn(ms.types, reads: p.types, t: owner) == module or declaringModuleIn(ms.types, reads: p.types, t: iface) == module
 end 'seesConformance'
 
@@ -409,7 +409,7 @@ end 'conformsSeen'
 
 // conformancesDeclared is whether the declare stages gave every type that the module of ms reads its conformances, its own types
 // among them.
-export function conformancesDeclared(ms ModuleState) returns bool
+function conformancesDeclared(ms ModuleState) returns bool
 	return ms.tables.phase > Phase.declare.ordinal
 end 'conformancesDeclared'
 
@@ -1054,10 +1054,10 @@ end 'ClauseHead'
 
 // headBrandAt is the brand of the parts that the declaration of the type or interface origin writes of the interface at place
 // among those it says it implements or extends.
-export function headBrandAt(p Project, ms ModuleState, origin TypeID, place Count) returns Brand throws Miss
-	if not typeEntry(ms.types, reads: p.types, t: origin).hasDecl then throw Miss.notFound
+export function headBrandAt(p Project, ms ModuleState, origin TypeID, place Count) returns Branding
+	if not typeEntry(ms.types, reads: p.types, t: origin).hasDecl then return Branding.unbranded
 	let decl = typeEntry(ms.types, reads: p.types, t: origin).decl.clone()
-	return try recordedPartBrand(p, ms: ms, module: decl.module, node: declNodeID(p, ref: decl), index: place)
+	return Branding.branded(try recordedPartBrand(p, ms: ms, module: decl.module, node: declNodeID(p, ref: decl), index: place) otherwise return Branding.unbranded)
 end 'headBrandAt'
 
 export typealias ConformanceList = Array with Conformance
@@ -1148,21 +1148,190 @@ end 'conformanceSourceAsking'
 // of the questions of asked, which are all of the module from.
 export function conformancesSeen(p Project, mutates ms ModuleState, from diag.ModuleID, t TypeID, iface TypeID, mutates asked BoundsAsked) returns ConformanceList
 	var seen = ConformanceList.create(0)
-	if let at = try declaredHead(p, ms: ms, t: t, iface: iface) 'body'
+	if asked.readsHeads 'heads'
+		for head in ownHeads(p, ms: ms, t: t, iface: iface, asked: asked) 'body'
+			seen.push(Conformance.make(declaringModuleIn(ms.types, reads: p.types, t: t), inBody: true, conditions: ParamBoundList.create(0), reached: reachedInstance(p, ms: ms, t: t, written: oneType(head.iface), iface: iface), head: ClauseHead.written(head.iface), headBrand: head.brand))
+			break 'body'
+		end 'body'
+	end 'heads' else if let at = try declaredHead(p, ms: ms, t: t, iface: iface) 'body'
 		let origin = originOf(ms.types, reads: p.types, t: t)
-		var headBrand = Branding.unbranded
-		if let written = try headBrandAt(p, ms: ms, origin: origin, place: at) 'written'
-			headBrand = Branding.branded(written)
-		end 'written'
-		seen.push(Conformance.make(declaringModuleIn(ms.types, reads: p.types, t: t), inBody: true, conditions: ParamBoundList.create(0), reached: reachedInstance(p, ms: ms, t: t, written: declaredInterfaces(p, ms: ms, t: t), iface: iface), head: ClauseHead.written(typeEntry(ms.types, reads: p.types, t: origin).conformAt(at)), headBrand: headBrand))
+		seen.push(Conformance.make(declaringModuleIn(ms.types, reads: p.types, t: t), inBody: true, conditions: ParamBoundList.create(0), reached: reachedInstance(p, ms: ms, t: t, written: declaredInterfaces(p, ms: ms, t: t), iface: iface), head: ClauseHead.written(typeEntry(ms.types, reads: p.types, t: origin).conformAt(at)), headBrand: headBrandAt(p, ms: ms, origin: origin, place: at)))
 	end 'body'
-	for entry in conformsSeen(p, ms: ms, from: from, t: t, orphans: false) 'extensions'
+	let added = headConforms(p, ms: ms, from: from, t: t) if asked.readsHeads else conformsSeen(p, ms: ms, from: from, t: t, orphans: false)
+	for entry in added 'extensions'
 		if not conformanceHolds(p, ms: ms, from: from, conform: entry.conform, t: t, iface: iface, asked: asked) then continue 'extensions'
 		meetGiver(p, ms: ms, from: from, giver: entry.module, atHome: entry.conform.atHome)
 		seen.push(Conformance.make(entry.module, inBody: false, conditions: entry.conform.conditions.clone(), reached: reachedInstance(p, ms: ms, t: t, written: oneType(entry.conform.iface), iface: iface), head: ClauseHead.written(entry.conform.iface), headBrand: entry.conform.brand))
 	end 'extensions'
 	return seen
 end 'conformancesSeen'
+
+// SeenHead is an interface that a clause says a type implements, over the parameters of the type's declaration, and the brand of
+// the parts that it writes.
+export type SeenHead
+	export var iface as TypeID
+	export var brand as Branding
+
+	static function make(iface TypeID, brand Branding) returns SeenHead
+		return SeenHead{iface: iface, brand: brand.clone()}
+	end 'make'
+end 'SeenHead'
+
+export typealias SeenHeadList = Array with SeenHead
+
+// headsSeen are the heads by which code in the module from sees t implement iface, for what they say of the parts of iface: every
+// one of t's own declaration that reaches it, or else those of the extensions whose conditions t is known to meet best, as
+// isChosenOver ranks them. Which of several that rank alike says a part is for no order and no name to decide, so it is given them all.
+// The code that asks puts the bounds of boundedFn on its type parameters.
+export function headsSeen(p Project, mutates ms ModuleState, from diag.ModuleID, t TypeID, iface TypeID, boundedFn BoundsInForce) returns SeenHeadList
+	var asked = BoundsAsked.inStage(ms, given: ParamBoundList.create(0))
+	let own = ownHeads(p, ms: ms, t: t, iface: iface, asked: asked)
+	if not own.isEmpty() then return own
+	let seen = conformancesSeen(p, ms: ms, from: from, t: t, iface: iface, asked: asked)
+	var best = Unknown.none()
+	var heads = SeenHeadList.create(0)
+	// Most types have one head that reaches an interface, which nothing ranks.
+	if let giver = try boundedFn.giver() 'bounded'
+		if seen.count() > 1 then asked = BoundsAsked.inStage(ms, given: funcEntry(ms.funcs, funcReads: p.funcs, f: giver).bounds.clone())
+	end 'bounded'
+	for (i, each) in seen.enumerated() 'seen'
+		let unknown = Unknown.none() if seen.count() == 1 else conditionsUnknown(p, ms: ms, from: from, conditions: each.conditions, t: t, asked: asked)
+		if i > 0 and best.isBefore(unknown) then continue 'seen'
+		if not best.ties(unknown) 'better'
+			heads.truncate(0)
+			best = unknown
+		end 'better'
+		heads.push(SeenHead.make(try each.head.iface() otherwise panic("ast: a conformance that no clause says"), brand: each.headBrand))
+	end 'seen'
+	return heads
+end 'headsSeen'
+
+// ownHeads are the clauses of the declaration of t that say it implements iface, or an interface that extends it, in their order.
+function ownHeads(p Project, mutates ms ModuleState, t TypeID, iface TypeID, asked BoundsAsked) returns SeenHeadList
+	let origin = originOf(ms.types, reads: p.types, t: t)
+	let home = declaringModuleIn(ms.types, reads: p.types, t: t)
+	var written = SeenHeadList.create(0)
+	if asked.readsHeads and home != diag.stdlibID 'typed'
+		let owner = try extensionKey(p, ms: ms, t: t) otherwise return written
+		for place in headPlacesOf(p, ms: ms, owner: owner) 'heads'
+			let head = place.held(p, ms: ms)
+			if place.module == home and head.ordinal == typeEntry(ms.types, reads: p.types, t: owner).decl.ordinal then written.push(SeenHead.make(head.head, brand: head.brand))
+		end 'heads'
+	end 'typed' else 'declared'
+		for (i, conform) in declaredInterfaces(p, ms: ms, t: t).enumerated() 'clauses'
+			written.push(SeenHead.make(conform, brand: headBrandAt(p, ms: ms, origin: origin, place: i as Count)))
+		end 'clauses'
+	end 'declared'
+	var heads = SeenHeadList.create(0)
+	for head in written 'reaching'
+		let have = conformanceAt(p, ms: ms, written: head.iface, t: t)
+		if extendsInterface(ms.types, reads: p.types, have: have, want: iface) then heads.push(head.clone())
+	end 'reaching'
+	return heads
+end 'ownHeads'
+
+// headConforms is conformsSeen as the aliases stage typed the clauses, without the orphans. A clause under a 'where' that was
+// refused gives nothing.
+function headConforms(p Project, mutates ms ModuleState, from diag.ModuleID, t TypeID) returns SeenConforms
+	var out = SeenConforms.create(0)
+	if from != ms.module then panic("ast: module {ms.module} asks for the conformance heads that module {from} sees")
+	let owner = try extensionKey(p, ms: ms, t: t) otherwise return out
+	for place in headPlacesOf(p, ms: ms, owner: owner) 'heads'
+		let head = place.held(p, ms: ms)
+		let xd = try extensionOf(p.moduleAt(modIndex(place.module)).declAt(head.ordinal as Count)) otherwise continue 'heads'
+		if not ms.heads.sees(p, ms: ms, module: place.module, head: head) then continue 'heads'
+		var conditions = ParamBoundList.create(0)
+		if xd.whereList.count() > 0 'conditional'
+			let guard = try extensionGuard(p, ms: ms, module: place.module, site: xd.id) otherwise continue 'heads'
+			conditions = funcEntry(ms.funcs, funcReads: p.funcs, f: guard).bounds.clone()
+		end 'conditional'
+		let atHome = seesConformance(p, ms: ms, module: place.module, owner: owner, iface: head.iface, outside: true)
+		out.push(SeenConform.make(place.module, conform: ExtConform.make(owner, iface: head.head, site: xd.id, conditions: conditions, brand: head.brand, atHome: atHome)))
+	end 'heads'
+	return out
+end 'headConforms'
+
+export function extensionOf(decl Decl) returns ExtensionDecl throws Miss
+	return match decl 'k'
+		extensionDecl(xd) gives xd.clone()
+		funcDecl or
+		constDecl or
+		aliasDecl or
+		typeDecl or
+		enumDecl or
+		unionDecl or
+		interfaceDecl throws Miss.notFound
+	end 'k'
+end 'extensionOf'
+
+// HeadPlace is where the tables of module hold a conformance head: at at among those of their part part.
+type HeadPlace
+	var module as diag.ModuleID
+	var part as Count
+	var at as Count
+
+	static function make(module diag.ModuleID, part Count, at Count) returns Self
+		return Self{module: module, part: part, at: at}
+	end 'make'
+
+	function held(p Project, ms ModuleState) returns ConformanceHead
+		return table.itemAt(tablesOf(p, ms: ms, module: module).conformanceHeadsAt(part), at: at).clone()
+	end 'held'
+end 'HeadPlace'
+
+typealias HeadPlaces = Array with HeadPlace
+
+typealias ModulesMarked = table.IntMap with bool
+
+// HeadIndex finds the heads that the modules whose conformances a module sees typed, by the type they are of. It is read only
+// once the module's own are all typed (check.publishConformanceHeads).
+type HeadIndex
+	var modules as ModulesMarked
+	var sources as ModulesMarked
+	var byOwner as table.IntMap with table.Places
+	var places as HeadPlaces
+
+	static function new() returns Self
+		return Self{modules: ModulesMarked.new(), sources: ModulesMarked.new(), byOwner: table.IntMap.new(), places: HeadPlaces.create(0)}
+	end 'new'
+
+	// sees is whether code in the module of ms sees the conformance that an extension of module gives by head (seesConformance).
+	function sees(p Project, ms ModuleState, module diag.ModuleID, head ConformanceHead) returns bool
+		return sources.has(modIndex(module)) and seesConformance(p, ms: ms, module: module, owner: head.owner, iface: head.iface, outside: module != ms.module)
+	end 'sees'
+end 'HeadIndex'
+
+// headPlacesOf are the places of the heads of the type owner in the module of ms, in those whose extensions it sees and in
+// owner's own.
+function headPlacesOf(p Project, mutates ms ModuleState, owner TypeID) returns HeadPlaces
+	if not ms.heads.modules.has(modIndex(ms.module)) 'first'
+		indexHeads(p, ms: ms, module: ms.module)
+		ms.heads.sources.insert(modIndex(ms.module), value: true)
+		for source in extensionSources(p, ms: ms, from: ms.module) 'sources'
+			indexHeads(p, ms: ms, module: source.module)
+			ms.heads.sources.insert(modIndex(source.module), value: true)
+		end 'sources'
+	end 'first'
+	let home = declaringModuleIn(ms.types, reads: p.types, t: owner)
+	if home != diag.stdlibID then indexHeads(p, ms: ms, module: home)
+	var found = HeadPlaces.create(0)
+	for place in try ms.heads.byOwner.get(owner as Count).clone() otherwise table.Places.create(0) 'places'
+		found.push(table.itemAt(ms.heads.places, at: place).clone())
+	end 'places'
+	return found
+end 'headPlacesOf'
+
+function indexHeads(p Project, mutates ms ModuleState, module diag.ModuleID)
+	if ms.heads.modules.has(modIndex(module)) then return
+	ms.heads.modules.insert(modIndex(module), value: true)
+	for k in 0 upto tablesOf(p, ms: ms, module: module).partCount() 'parts'
+		for at in 0 upto tablesOf(p, ms: ms, module: module).conformanceHeadsAt(k).count() 'heads'
+			let owner = table.itemAt(tablesOf(p, ms: ms, module: module).conformanceHeadsAt(k), at: at).owner
+			table.pushPlace(ms.heads.byOwner, key: owner as Count, place: ms.heads.places.count())
+			ms.heads.places.push(HeadPlace.make(module, part: k, at: at))
+		end 'heads'
+	end 'parts'
+end 'indexHeads'
 
 // isChosenOver is whether of two conformances of t that extensions of one module give, a is taken and not b: the one with fewer
 // conditions that the type arguments are not known to meet, or else the one whose interface has the lesser name, so that the order
@@ -1171,8 +1340,7 @@ end 'conformancesSeen'
 function isChosenOver(p Project, mutates ms ModuleState, from diag.ModuleID, t TypeID, a Conformance, b Conformance, mutates asked BoundsAsked) returns bool
 	let ofA = conditionsUnknown(p, ms: ms, from: from, conditions: a.conditions, t: t, asked: asked)
 	let ofB = conditionsUnknown(p, ms: ms, from: from, conditions: b.conditions, t: t, asked: asked)
-	if ofA.bounds != ofB.bounds then return ofA.bounds < ofB.bounds
-	if ofA.capabilities != ofB.capabilities then return ofA.capabilities < ofB.capabilities
+	if not ofA.ties(ofB) then return ofA.isBefore(ofB)
 	return isLesserHead(p, ms: ms, a: a, b: b)
 end 'isChosenOver'
 
@@ -1193,6 +1361,15 @@ type Unknown
 	function allMet() returns bool
 		return bounds == 0 and capabilities == 0
 	end 'allMet'
+
+	function ties(other Unknown) returns bool
+		return bounds == other.bounds and capabilities == other.capabilities
+	end 'ties'
+
+	function isBefore(other Unknown) returns bool
+		if bounds != other.bounds then return bounds < other.bounds
+		return capabilities < other.capabilities
+	end 'isBefore'
 end 'Unknown'
 
 // conditionsUnknown are the conditions, of a conformance of t that conditionsMet lets pass, that the type arguments of t are not known

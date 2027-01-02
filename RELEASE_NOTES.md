@@ -144,7 +144,9 @@ release's version as its heading when the release is cut.
 - An instance written with a part of no typealias, `Hold with (YSrc, Array with Count)` under `where S implements Source with
   I`, has for that part the typealias that the bound gives it, `Ys` where `YSrc` implements `Source with Ys`, in a typealias,
   a parameter, a field, a result and wherever else a type is written. So its `I` where an `Xs` is wanted, and an `Xs` where
-  its `I` is, are `E3005`, as is an instance that two bounds give two typealiases for one part. 0.8.0 accepted each of these.
+  its `I` is, are `E3005`, as is an instance that two bounds give two typealiases for one part. It is so too where the
+  head, the interface's parent or the bound that gives the typealias is itself written by a typealias, `typealias
+  YSource = Source with Ys`, or stands under the `where` of an extension. 0.8.0 accepted each of these.
   Fix: take the value as the typealias that the bound gives, or re-brand it with `as` (`h.last as Xs`).
 - A merge of two values that each carry a part's brand that the other does not, as a conditional of `(xs, [1])` and
   `([1], ys)` or the errors of one type that a `try` block catches, carries both, in either order and within a merge that

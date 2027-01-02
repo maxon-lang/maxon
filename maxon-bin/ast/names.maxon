@@ -259,7 +259,7 @@ export type UnseenExtension
 	function namesHomeInterface(p Project, tree Tree, xd ExtensionDecl) returns bool throws NeedsResolve
 		if tree.listLen(xd.conforms) == 0 then return false
 		if p.heldResolutionAt(modIndex(module)).source == ResolutionSource.recalled then throw NeedsResolve.unreached
-		return clauseNamesOwnInterface(p, module: module, tree: tree, xd: xd)
+		return clauseNamesOwnInterface(p, module: module, tree: tree, tables: moduleWithId(p, modID: module).tables, xd: xd)
 	end 'namesHomeInterface'
 end 'UnseenExtension'
 
@@ -345,23 +345,27 @@ function ownerExtended(m Module, xd ExtensionDecl, owners diag.ExtendedOwners) r
 	throw Miss.notFound
 end 'ownerExtended'
 
-// clauseNamesOwnInterface is whether a clause of the 'implements' of the extension xd of the module, whose tree is tree, names
-// an interface that the module declares.
-export function clauseNamesOwnInterface(p Project, module diag.ModuleID, tree Tree, xd ExtensionDecl) returns bool
+// clauseNamesOwnInterface is whether a clause of the 'implements' of the extension xd of the module, whose tree is tree and whose
+// tables are tables, names an interface that the module declares.
+export function clauseNamesOwnInterface(p Project, module diag.ModuleID, tree Tree, tables ModuleTables, xd ExtensionDecl) returns bool
 	for i in 0 upto tree.listLen(xd.conforms) 'clauses'
-		if namesOwnInterface(p, module: module, clause: tree.listAt(xd.conforms, index: i) as NodeID) then return true
+		if namesOwnInterface(p, module: module, tables: tables, clause: tree.listAt(xd.conforms, index: i) as NodeID) then return true
 	end 'clauses'
 	return false
 end 'clauseNamesOwnInterface'
 
-export function clauseDecl(p Project, module diag.ModuleID, clause NodeID) returns DeclRef throws Miss
-	let bound = try p.resolutionAt(modIndex(module)).decls.copied(clause as Count) otherwise throw Miss.notFound
-	return bound
+// clauseDecl is the declaration that the type reference clause of the module, whose tables are tables, names, itself or through a
+// typealias of its instance: a typealias names no other, so one step finds it.
+export function clauseDecl(p Project, module diag.ModuleID, tables ModuleTables, clause NodeID) returns DeclRef throws Miss
+	let bound = try p.resolutionAt(modIndex(module)).decls.copied(clause as Count) otherwise try tables.memberDecl(clause as Count)
+	if bound.module == diag.stdlibID then return bound
+	let target = try aliasInstanceNode(p, ref: bound) otherwise return bound
+	return try p.resolutionAt(modIndex(bound.module)).decls.copied(target as Count) otherwise throw Miss.notFound
 end 'clauseDecl'
 
 // namesOwnInterface is whether the clause of the module names an interface the module declares.
-export function namesOwnInterface(p Project, module diag.ModuleID, clause NodeID) returns bool
-	let named = try clauseDecl(p, module: module, clause: clause) otherwise return false
+export function namesOwnInterface(p Project, module diag.ModuleID, tables ModuleTables, clause NodeID) returns bool
+	let named = try clauseDecl(p, module: module, tables: tables, clause: clause) otherwise return false
 	return named.module == module
 end 'namesOwnInterface'
 

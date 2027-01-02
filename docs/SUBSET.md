@@ -1412,12 +1412,13 @@ that a bound of the generic type gives it: under `where S implements Source with
 `Hold with (YSrc, Ys)` where `YSrc` implements `Source with Ys`. Each part is joined with what the bounds bring it until no part
 gains a brand, as a call's type parameters are, by the one function (`check.bringBounds`), where the instance is written
 (`check.filledBrand`), so that no read of it has to; a bound that conflicts with what is written, or with another bound, is
-`E3005`. The head of a conformance, an `extends`
-and a bound write brands as any type does (`ast.headBrandAt`, `ast.ExtConform.brand`, `ast.ParamBound.brand`), and a
-type that implements an interface has at it the brand of its head, seen through the value (`check.implementedThrough`),
-never that of its own arguments: a place of the interface, a bound, a merge and the requirement that a method meets are
-judged by it, and a generic body sees the members of its parameter through the bound's. A typealias of the interface's
-instance that a head, an `extends` or a bound names counts by the brands of its arguments alone
+`E3005`. The `where` of a conditional extension bounds what its clauses and its own bounds write as well. The head of a
+conformance, an `extends` and a bound write brands as any type does, by a typealias of the instance too (`ast.headBrandAt`,
+`ast.ExtConform.brand`, `ast.ParamBound.brand`), and a type that implements an interface has at it the brand of its head,
+seen through the value (`check.implementedThrough`), never that of its own arguments: a place of the interface, a bound, a
+merge and the requirement that a method meets are judged by it, and a generic body sees the members of its parameter through
+the bound's. A typealias of the interface's instance that a head, an `extends` or a bound names counts by the brands of its
+arguments alone
 (`check.argumentsAlone`), so what meets it is no other to a second typealias of that instance. A member that an
 extension of the interface adds is seen through the same brand, a written `Self` excepted, which stays the receiver's
 (`check.noteInterfaceThrough`), and the extension's `where` is held at the receiver's brand and then those
@@ -2978,12 +2979,16 @@ type's own methods and by the methods that extensions add under that `where`; a 
 none (`E3016`). A conformance to an interface that extends `Copyable` (`Cloneable`) holds under conditions that make every type
 parameter `Copyable`, as `extension Array implements Cloneable where Element implements Cloneable` does. A type has one conformance to an
 interface wherever it is used, so a second conditional conformance of it to the interface, whatever its condition, is `E3941`
-as a second unconditional one is (with a method of the same name, `E3006` first). The orphan rule above holds for them alike:
-a program may declare a conformance of a built-in type to an interface of the library, conditional or not, which holds in the
-module that writes it (`extension Array implements Stringable where Element implements Stringable`), and one that the library declares
-already, `Array`'s to `Hashable`, is `E3941`. maxon's parser and checker accept the same declarations and honour the library's
-conditions on `Array` (`E3017`, `E4006`); for a program's own generic type maxon's compiler checks no condition, and a use that does
-not meet one stops in its lowering (see "Where it differs from Maxon" in DIFFERENCES.md for two overlapping ones).
+as a second unconditional one is (with a method of the same name, `E3006` first). Two that reach one interface through two
+that extend it are legal. An instance that meets the conditions of both has at that interface the brands that their heads
+agree on: a part that they write with two typealiases is open, as one that none writes, so it fits either, and no bound
+fills another with it (`ast.headsSeen`, `check.agreedBrand`). Every stage gives this answer, whatever the order of the
+extensions. The orphan rule above holds for them alike: a program may declare a conformance of a built-in type to an
+interface of the library, conditional or not, which holds in the module that writes it (`extension Array implements
+Stringable where Element implements Stringable`), and one that the library declares already, `Array`'s to `Hashable`, is
+`E3941`. maxon's parser and checker accept the same declarations and honour the library's conditions on `Array` (`E3017`,
+`E4006`); for a program's own generic type maxon's compiler checks no condition, and a use that does not meet one stops in
+its lowering (see "Where it differs from Maxon" in DIFFERENCES.md for two overlapping ones).
 
 ### Primitives
 

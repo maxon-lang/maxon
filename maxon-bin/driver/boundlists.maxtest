@@ -128,17 +128,90 @@ function chainedPartsProgram(count Count, backwards bool) returns String
 	return "{writtenHead}\n{turningHead}\ntype Wide uses {names} where {bounds}\n\tvar v as Tag\nend 'Wide'\n\ntypealias Whole = Wide with ({given})\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
 end 'chainedPartsProgram'
 
-// openHeadsProgram is a program of count types whose heads leave a part open that the head of the type before fills, which are
-// declared in that order, or where backwards in the other.
-function openHeadsProgram(count Count, backwards bool) returns String
-	var heads = ""
-	for i in 0 upto count 'heads'
-		let before = "L{i - 1}" if i > 0 else "Leaf"
-		let head = "\ntype L{i} implements Links with (Array with Tag, {before})\n\tvar v as Tag\n\n\tfunction held() returns Tags\n\t\treturn [self.v]\n\tend 'held'\nend 'L{i}'\n"
-		heads = "{head}{heads}" if backwards else "{heads}{head}"
-	end 'heads'
-	return "{writtenHead}\ninterface Links uses E, M extends Holds with E where M implements Holds with E\nend 'Links'\n{heads}\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+// ChainOrder is the order in which a program declares the places of a chain, each of which the one before fills.
+enum ChainOrder
+	plain
+	backwards
+	// zigzag goes to the end of the chain by every second place and comes back by the others, so that a round over the places, in
+	// either direction, carries a brand one place further.
+	zigzag
+end 'ChainOrder'
+
+typealias PlaceOfChain = function(Count) returns String
+
+// inChainOrder is the places of a chain of count places, each written by place and followed by separator but for the last.
+function inChainOrder(count Count, order ChainOrder, place PlaceOfChain, separator String = "") returns String
+	var back = StringArray.create(0)
+	var places = StringArray.create(0)
+	for i in 0 upto count 'places'
+		let isBack = match order 'order'
+			plain gives false
+			backwards gives true
+			zigzag gives i mod 2 == 1
+		end 'order'
+		if isBack 'back'
+			back.push(place(i))
+		end 'back' else 'ahead'
+			places.push(place(i))
+		end 'ahead'
+	end 'places'
+	while true 'returns'
+		places.push(try back.pop() otherwise break 'returns')
+	end 'returns'
+	return places.joined(separator: separator)
+end 'inChainOrder'
+
+let linkedHead = "\ninterface Links uses E, M extends Holds with E where M implements Holds with E\nend 'Links'\n"
+
+let noMain = "\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+// linkHeaded is the type L{i} whose head is written as head.
+function linkHeaded(i Count, head String) returns String
+	return "\ntype L{i} implements {head}\n\tvar v as Tag\n\n\tfunction held() returns Tags\n\t\treturn [self.v]\n\tend 'held'\nend 'L{i}'\n"
+end 'linkHeaded'
+
+// linkedTo is the instance of Links that leaves a part open, which the head of the type before the one at i fills.
+function linkedTo(i Count) returns String
+	return "Links with (Array with Tag, {"L{table.predecessor(i)}" if i > 0 else "Leaf"})"
+end 'linkedTo'
+
+// openHeadsProgram is a program of count types whose heads leave a part open that the head of the type before fills.
+function openHeadsProgram(count Count, order ChainOrder) returns String
+	return "{writtenHead}{linkedHead}{inChainOrder(count, order: order, place: function(i Count) gives linkHeaded(i, head: linkedTo(i)))}{noMain}"
 end 'openHeadsProgram'
+
+// ringedHeadsProgram is openHeadsProgram where the first type names the last, and alone writes a brand.
+function ringedHeadsProgram(count Count, order ChainOrder) returns String
+	let first = "Links with (Tags, L{table.predecessor(count)})"
+	return "{writtenHead}{linkedHead}{inChainOrder(count, order: order, place: function(i Count) gives linkHeaded(i, head: linkedTo(i) if i > 0 else first.clone()))}{noMain}"
+end 'ringedHeadsProgram'
+
+// openTypealiasesProgram is a program of count typealiases that leave a part open, each of which is the head of a type, which
+// fills the next.
+function openTypealiasesProgram(count Count, order ChainOrder) returns String
+	let named = inChainOrder(count, order: order, place: function(i Count) gives "\ntypealias S{i} = {linkedTo(i)}\n")
+	let types = inChainOrder(count, order: order, place: function(i Count) gives linkHeaded(i, head: "S{i}"))
+	return "{writtenHead}{linkedHead}{named}{types}{noMain}"
+end 'openTypealiasesProgram'
+
+// openBoundsProgram is a program of a generic type of count type parameters, whose bounds leave a part open that the bound of the
+// parameter before fills.
+function openBoundsProgram(count Count, order ChainOrder) returns String
+	let names = inChainOrder(count, order: order, place: function(i Count) gives "T{i}", separator: ", ")
+	let bounds = inChainOrder(count, order: order, place: function(i Count) gives "T{i} implements Links with (Array with Tag, T{table.predecessor(i)})" if i > 0 else "T0 implements Holds with Tags", separator: ", ")
+	return "{writtenHead}{linkedHead}\ntype Wide uses {names} where {bounds}\n\tvar v as Tag\nend 'Wide'\n{noMain}"
+end 'openBoundsProgram'
+
+typealias ChainProgram = function(Count, ChainOrder) returns String
+
+// expectFilledInStep requires what the check of a chain's program looks at, in every order of its places, to grow with their count.
+function expectFilledInStep(named String, program ChainProgram)
+	for order in ChainOrder.allCases 'orders'
+		let looked = function(count Count) returns FullRangeFloat gives acceptedProgram(program(count, order), named: "{named} of {count} places, {order.name}").funcs.boundsCompared() as FullRangeFloat
+		let g = growthRatio(looked(40), second: looked(80), third: looked(160), figure: "places filled")
+		if g > linearGrowthBound then panic("boundlists: the places filled of {named}, {order.name}, grow {g:.3} times as fast from 80 to 160 places as from 40 to 80, past {linearGrowthBound}")
+	end 'orders'
+end 'expectFilledInStep'
 
 typealias ProgramOfCount = function(Count) returns String
 
@@ -164,7 +237,15 @@ test 'a chain of bounds fills the parts of a written instance linearly in its le
 	expectLinear("chained parts backwards", program: function(count Count) gives chainedPartsProgram(count, backwards: true))
 end 'a chain of bounds fills the parts of a written instance linearly in its length in either order'
 
-test 'heads that fill each other are filled linearly in their count in either order'
-	expectLinear("open heads", program: function(count Count) gives openHeadsProgram(count, backwards: false))
-	expectLinear("open heads backwards", program: function(count Count) gives openHeadsProgram(count, backwards: true))
-end 'heads that fill each other are filled linearly in their count in either order'
+test 'heads that fill each other are filled linearly in their count in any order'
+	for order in ChainOrder.allCases 'orders'
+		expectLinear("open heads {order.name}", program: function(count Count) gives openHeadsProgram(count, order: order))
+	end 'orders'
+end 'heads that fill each other are filled linearly in their count in any order'
+
+test 'a place is filled again as what fills it gains a brand alone, in whatever order the places stand'
+	expectFilledInStep("heads", program: openHeadsProgram)
+	expectFilledInStep("a ring of heads", program: ringedHeadsProgram)
+	expectFilledInStep("typealiases", program: openTypealiasesProgram)
+	expectFilledInStep("bounds", program: openBoundsProgram)
+end 'a place is filled again as what fills it gains a brand alone, in whatever order the places stand'

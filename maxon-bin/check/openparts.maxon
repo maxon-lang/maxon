@@ -40,8 +40,13 @@ end 'recordParts'
 // filledBrand is the brand b of the type t, as the code at at writes it, with each part that it leaves open and a bound pins
 // filled. What a typealias names is filled where the typealias is declared.
 function filledBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, b ast.Branding, at ast.NodeID) returns ast.Branding
+	// The 'where' of a conditional extension bounds what its clauses and its typealiases write, as it does its methods.
+	let bounded = c.boundedFn.clone()
+	c.boundedFn = try givenWhere(p, ms: ms, scope: c.extensionScope, withinFn: bounded) otherwise bounded.clone()
 	var known = SeenParts.new()
-	return filledPartBrand(c, p: p, ms: ms, t: t, b: b, at: at, known: known)
+	let filled = filledPartBrand(c, p: p, ms: ms, t: t, b: b, at: at, known: known)
+	c.boundedFn = bounded.clone()
+	return filled
 end 'filledBrand'
 
 // filledPartBrand is filledBrand of a part. known holds the parts that the walk has filled.
@@ -125,117 +130,6 @@ function filledParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	return filled
 end 'filledParts'
 
-// A WrittenPlace is where the aliases stage or a header recorded the brand of a type that it writes out, of parts that a bound
-// may fill.
-union WrittenPlace
-	// named is the typealias declared at node of the tuple or instance t.
-	named(node ast.NodeID, t ast.TypeID)
-	// part is the one at index among the types that the declaration at node writes: an interface's parent, or a position of a
-	// typealias of a function type.
-	part(node ast.NodeID, index Count, t ast.TypeID)
-	// head is the one at at of the heads that the stage typed.
-	head(at Count)
-	// bound is the bound at at of the type parameter param, which the declaration at node writes.
-	bound(param ast.TypeID, at Count, node ast.NodeID)
-	// given is the bound at at of the 'where' of the method fn, written at node, of a type parameter of its type.
-	given(fn ast.FuncID, at Count, node ast.NodeID)
-end 'WrittenPlace'
-
-typealias WrittenPlaces = Array with WrittenPlace
-
-// completeWrittenBrands fills the open parts of what the aliases stage recorded while bounds and heads were still to come: the
-// module's typealiases, the heads of its conformances, the parents of its interfaces and the bounds of its types. It is the end
-// of that stage, so that every later reader, of this module and of one that names it, finds them filled.
-function completeWrittenBrands(mutates c Checker, p ast.Project, mutates ms ast.ModuleState)
-	var places = WrittenPlaces.create(0)
-	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'decls'
-		let ref = ast.DeclRef.make(c.modID, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations"))
-		let t = try ast.declType(p, ms: ms, ref: ref) otherwise continue 'decls'
-		if t == ast.failedType then continue 'decls'
-		match p.moduleAt(c.modIdx).declAt(i) 'k'
-			aliasDecl(ad) then addAliasPlaces(places, c: c, p: p, ms: ms, ad: ad, t: t)
-			interfaceDecl(ifd) then addInterfacePlaces(places, c: c, p: p, ms: ms, node: ifd.id, t: t)
-			typeDecl(td) then addBoundPlaces(places, c: c, p: p, ms: ms, params: instanceParams(p, ms: ms, t: t), node: td.id)
-			unionDecl(ud) then addBoundPlaces(places, c: c, p: p, ms: ms, params: instanceParams(p, ms: ms, t: t), node: ud.id)
-			enumDecl(_) then break
-			funcDecl(_) then break
-			constDecl(_) then break
-			extensionDecl(_) then break
-		end 'k'
-	end 'decls'
-	for (at, head) in ms.tables.openHeads().clone().enumerated() 'heads'
-		if hasFillableParts(c, p: p, ms: ms, t: head.head) then places.push(WrittenPlace.head(at as Count))
-	end 'heads'
-	fillPlaces(c, p: p, ms: ms, places: places)
-end 'completeWrittenBrands'
-
-function addAliasPlaces(mutates places WrittenPlaces, mutates c Checker, p ast.Project, ms ast.ModuleState, ad ast.AliasDecl, t ast.TypeID)
-	if ad.fn == 0 'instance'
-		if ad.instance != 0 and writesParts(p, ms: ms, tr: ad.instance, t: t) and hasFillableParts(c, p: p, ms: ms, t: t) then places.push(WrittenPlace.named(ad.id, t: t))
-		return
-	end 'instance'
-	if not ast.funcIsBrand(ms.types, reads: p.types, t: t) then return
-	for i in 0 upto table.successor(ast.funcParamCount(ms.types, reads: p.types, t: t)) 'positions'
-		let position = positionType(p, ms: ms, t: t, index: i)
-		if hasFillableParts(c, p: p, ms: ms, t: position) then places.push(WrittenPlace.part(ad.id, index: i, t: position))
-	end 'positions'
-end 'addAliasPlaces'
-
-function addInterfacePlaces(mutates places WrittenPlaces, mutates c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, t ast.TypeID)
-	for (i, parent) in ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).conforms.enumerated() 'parents'
-		if hasFillableParts(c, p: p, ms: ms, t: parent) then places.push(WrittenPlace.part(node, index: i as Count, t: parent))
-	end 'parents'
-	addBoundPlaces(places, c: c, p: p, ms: ms, params: instanceParams(p, ms: ms, t: t), node: node)
-end 'addInterfacePlaces'
-
-function addBoundPlaces(mutates places WrittenPlaces, mutates c Checker, p ast.Project, ms ast.ModuleState, params ast.TypeIDList, node ast.NodeID)
-	for param in params 'params'
-		for (i, bound) in ast.typeEntry(ms.types, reads: p.types, t: param).bounds.enumerated() 'bounds'
-			if hasFillableParts(c, p: p, ms: ms, t: bound.ifaceTy) then places.push(WrittenPlace.bound(param, at: i as Count, node: node))
-		end 'bounds'
-	end 'params'
-end 'addBoundPlaces'
-
-// fillFunctionBounds fills the open parts of the bounds that the 'where' of the function fn, written at node, gives its own type
-// parameters params and those of its type: one may be pinned by a bound that the 'where' writes after it.
-function fillFunctionBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, params ast.TypeIDList, node ast.NodeID)
-	var places = WrittenPlaces.create(0)
-	addBoundPlaces(places, c: c, p: p, ms: ms, params: params, node: node)
-	for (i, bound) in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).bounds.enumerated() 'given'
-		if hasFillableParts(c, p: p, ms: ms, t: bound.ifaceTy) then places.push(WrittenPlace.given(fn, at: i as Count, node: node))
-	end 'given'
-	fillPlaces(c, p: p, ms: ms, places: places)
-end 'fillFunctionBounds'
-
-// fillPlaces fills places until none gains a brand, as what fills one may be what another is filled with. Each round goes the
-// other way than the last, so that a chain written in either order is filled in two.
-function fillPlaces(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, consumes places WrittenPlaces)
-	var order = places
-	var gained = not order.isEmpty()
-	while gained 'rounds'
-		gained = false
-		for place in order 'places'
-			if fillsPlace(c, p: p, ms: ms, place: place) then gained = true
-		end 'places'
-		table.reverse(order)
-	end 'rounds'
-end 'fillPlaces'
-
-// fillsPlace fills the open parts of place, and is whether it gained one.
-function fillsPlace(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, place WrittenPlace) returns bool
-	let written = writtenAt(p, ms: ms, place: place)
-	let filled = filledBrand(c, p: p, ms: ms, t: written.ty, b: written.brand, at: written.node)
-	if filled.equals(written.brand) then return false
-	match place 'place'
-		named(node, t) then recordFilledAlias(p, ms: ms, node: node, t: t, written: written.brand, filled: filled)
-		part(node, index, _) then notePartBrand(ms, node: node, index: index, branding: filled)
-		head(at) then ms.tables.fillHead(at, b: filled)
-		bound(param, at, _) then (try ms.types.openEntry(param).bounds.get(at) otherwise panic("check: no bound {at}")).brand = filled.clone()
-		given(fn, at, _) then (try ms.funcs.openEntry(fn).bounds.get(at) otherwise panic("check: no bound {at}")).brand = filled.clone()
-	end 'place'
-	return true
-end 'fillsPlace'
-
 let filledFrom = 2147483648 as Count
 
 // filledPlace is the place, at the node of a typealias, of the brand of the part at index where the bounds filled it, by which a
@@ -277,39 +171,8 @@ export function filledAliasLines(p ast.Project, ms ast.ModuleState, ref ast.Decl
 	return lines
 end 'filledAliasLines'
 
-// PlacedBrand is the brand that a WrittenPlace holds of the type ty, which the declaration at node writes.
-type PlacedBrand
-	var ty as ast.TypeID
-	var brand as ast.Branding
-	var node as ast.NodeID
-
-	static function make(ty ast.TypeID, brand ast.Branding, node ast.NodeID) returns Self
-		return Self{ty: ty, brand: brand.clone(), node: node}
-	end 'make'
-
-	static function ofBound(bound ast.ParamBound, node ast.NodeID) returns Self
-		return Self.make(bound.ifaceTy, brand: bound.brand, node: node)
-	end 'ofBound'
-end 'PlacedBrand'
-
-function writtenAt(p ast.Project, mutates ms ast.ModuleState, place WrittenPlace) returns PlacedBrand
-	return match place 'place'
-		named(node, t) gives PlacedBrand.make(t, brand: recordedBranding(p, ms: ms, module: ms.module, node: node, index: wholePart), node: node)
-		part(node, index, t) gives PlacedBrand.make(t, brand: recordedBranding(p, ms: ms, module: ms.module, node: node, index: index), node: node)
-		head(at) gives headAt(p, ms: ms, at: at)
-		bound(param, at, node) gives PlacedBrand.ofBound(ast.typeEntry(ms.types, reads: p.types, t: param).boundAt(at), node: node)
-		given(fn, at, node) gives PlacedBrand.ofBound(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).boundAt(at), node: node)
-	end 'place'
-end 'writtenAt'
-
-function headAt(p ast.Project, mutates ms ast.ModuleState, at Count) returns PlacedBrand
-	let head = table.itemAt(ms.tables.openHeads(), at: at).clone()
-	return PlacedBrand.make(head.head, brand: head.brand, node: ast.declNodeID(p, ref: ast.DeclRef.make(ms.module, ordinal: head.ordinal)))
-end 'headAt'
-
 // broughtThrough is implementedThrough for what a bound brings (bringBounds), where t reaches the very instance want: what reaches
-// another would bring the parts of other types, and the verify refuses it. A type has its conformances from the declare stage on
-// (ast.declaresConformances), and the aliases and declare stages read the heads of them (seenHead).
+// another would bring the parts of other types, and the verify refuses it.
 function broughtThrough(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, own ast.Branding, want ast.TypeID) returns Through throws ast.Miss
 	if t == ast.failedType then throw ast.Miss.notFound
 	let root = ast.originOf(ms.types, reads: p.types, t: want)
@@ -322,121 +185,5 @@ function broughtThrough(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		if not ast.extendsInterface(ms.types, reads: p.types, have: t, want: want) then throw ast.Miss.notFound
 		return try extendedThrough(p, ms: ms, at: Through.make(own, ty: t), want: root)
 	end 'interfaceValue'
-	if ast.conformancesDeclared(ms) then return try implementedThrough(c, p: p, ms: ms, t: t, own: own, want: want)
-	let head = try seenHead(c, p: p, ms: ms, t: t, want: want)
-	return try headThrough(p, ms: ms, t: t, own: own, written: head.iface, declared: head.brand, root: root)
+	return try implementedThrough(c, p: p, ms: ms, t: t, own: own, want: want)
 end 'broughtThrough'
-
-// SeenHead is an interface that a clause writes, over the parameters of the type it is of, and the brand of its parts.
-type SeenHead
-	var iface as ast.TypeID
-	var brand as ast.Branding
-
-	static function make(iface ast.TypeID, brand ast.Branding) returns Self
-		return Self{iface: iface, brand: brand.clone()}
-	end 'make'
-end 'SeenHead'
-
-// seenHead is the head by which code of the module sees t implement the interface want before the declare stage gives t its
-// conformances: the first that t's declaration writes, and else the one that an extension does. It misses where several do:
-// only conditions tell those apart, and no stage before the verify judges them.
-function seenHead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, want ast.TypeID) returns SeenHead throws ast.Miss
-	let owner = try ast.extensionKey(p, ms: ms, t: t)
-	let home = ast.declaringModuleIn(ms.types, reads: p.types, t: owner)
-	if home == diag.stdlibID 'builtIn'
-		for iface in ast.typeEntry(ms.types, reads: p.types, t: owner).conforms.clone() 'conforms'
-			if isHeadOf(p, ms: ms, written: iface, t: t, want: want) then return SeenHead.make(iface, brand: ast.Branding.unbranded)
-		end 'conforms'
-	end 'builtIn'
-	var own = ast.ConformanceHeadList.create(0)
-	var added = ast.ConformanceHeadList.create(0)
-	for place in c.heads.of(owner, p: p, ms: ms) 'heads'
-		let head = place.held(p, ms: ms)
-		let isOwn = place.module == home and head.ordinal == ast.typeEntry(ms.types, reads: p.types, t: owner).decl.ordinal
-		if not isOwn and not c.heads.sees(p, ms: ms, module: place.module, head: head) then continue 'heads'
-		if not isHeadOf(p, ms: ms, written: head.head, t: t, want: want) then continue 'heads'
-		if not isOwn 'extension'
-			added.push(head)
-			continue 'heads'
-		end 'extension'
-		if own.isEmpty() or head.place < table.itemAt(own, at: 0).place 'earlier'
-			own.truncate(0)
-			own.push(head)
-		end 'earlier'
-	end 'heads'
-	if own.isEmpty() and added.count() != 1 then throw ast.Miss.notFound
-	let seen = table.itemAt(added if own.isEmpty() else own, at: 0).clone()
-	return SeenHead.make(seen.head, brand: seen.brand)
-end 'seenHead'
-
-// isHeadOf is whether the interface that a clause of t's type writes is or extends the instance want, at the arguments of t.
-function isHeadOf(p ast.Project, mutates ms ast.ModuleState, written ast.TypeID, t ast.TypeID, want ast.TypeID) returns bool
-	let have = ast.conformanceAt(p, ms: ms, written: written, t: t)
-	return ast.extendsInterface(ms.types, reads: p.types, have: have, want: want)
-end 'isHeadOf'
-
-// HeadPlace is where the tables of module hold a conformance head: at at among those of their part part.
-type HeadPlace
-	var module as diag.ModuleID
-	var part as Count
-	var at as Count
-
-	static function make(module diag.ModuleID, part Count, at Count) returns Self
-		return Self{module: module, part: part, at: at}
-	end 'make'
-
-	function held(p ast.Project, ms ast.ModuleState) returns ast.ConformanceHead
-		return table.itemAt(ast.tablesOf(p, ms: ms, module: module).conformanceHeadsAt(part), at: at).clone()
-	end 'held'
-end 'HeadPlace'
-
-typealias HeadPlaces = Array with HeadPlace
-
-// HeadIndex finds the heads that the modules whose conformances a module sees typed, by the type they are of. It is read only
-// once the module's own are all typed (publishConformanceHeads).
-export type HeadIndex
-	var modules as BoolIntMap
-	var sources as BoolIntMap
-	var byOwner as table.IntMap with table.Places
-	var places as HeadPlaces
-
-	static function new() returns Self
-		return Self{modules: BoolIntMap.new(), sources: BoolIntMap.new(), byOwner: table.IntMap.new(), places: HeadPlaces.create(0)}
-	end 'new'
-
-	// of are the places of the heads of the type owner in the module of ms, in those whose extensions it sees and in owner's own.
-	function of(mutates self, owner ast.TypeID, p ast.Project, ms ast.ModuleState) returns HeadPlaces
-		if not modules.has(ast.modIndex(ms.module)) 'first'
-			self.add(ms.module, p: p, ms: ms)
-			sources.insert(ast.modIndex(ms.module), value: true)
-			for source in ast.extensionSources(p, ms: ms, from: ms.module) 'sources'
-				self.add(source.module, p: p, ms: ms)
-				sources.insert(ast.modIndex(source.module), value: true)
-			end 'sources'
-		end 'first'
-		let home = ast.declaringModuleIn(ms.types, reads: p.types, t: owner)
-		if home != diag.stdlibID then self.add(home, p: p, ms: ms)
-		var found = HeadPlaces.create(0)
-		for place in try byOwner.get(owner as Count).clone() otherwise table.Places.create(0) 'places'
-			found.push(table.itemAt(places, at: place).clone())
-		end 'places'
-		return found
-	end 'of'
-
-	// sees is whether code in the module of ms sees the conformance that an extension of module gives by head (ast.seesConformance).
-	function sees(p ast.Project, ms ast.ModuleState, module diag.ModuleID, head ast.ConformanceHead) returns bool
-		return sources.has(ast.modIndex(module)) and ast.seesConformance(p, ms: ms, module: module, owner: head.owner, iface: head.iface, outside: module != ms.module)
-	end 'sees'
-
-	function add(mutates self, module diag.ModuleID, p ast.Project, ms ast.ModuleState)
-		if modules.has(ast.modIndex(module)) then return
-		modules.insert(ast.modIndex(module), value: true)
-		let tables = ast.tablesOf(p, ms: ms, module: module)
-		for k in 0 upto tables.partCount() 'parts'
-			for (at, head) in tables.conformanceHeadsAt(k).enumerated() 'heads'
-				table.pushPlace(byOwner, key: head.owner as Count, place: places.count())
-				places.push(HeadPlace.make(module, part: k, at: at as Count))
-			end 'heads'
-		end 'parts'
-	end 'add'
-end 'HeadIndex'

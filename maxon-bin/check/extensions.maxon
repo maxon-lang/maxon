@@ -23,7 +23,7 @@ end 'declaredExtendedType'
 // typealias counts for the type it stands for. A built-in type or interface is at home in no module.
 function extensionAtHome(p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl, key ast.TypeID) returns bool
 	if ast.declaringModuleIn(ms.types, reads: p.types, t: key) == ms.module then return true
-	return ast.clauseNamesOwnInterface(p, module: ms.module, tree: ms.tree(), xd: xd)
+	return ast.clauseNamesOwnInterface(p, module: ms.module, tree: ms.tree(), tables: ms.tables, xd: xd)
 end 'extensionAtHome'
 
 // extendedType is the type an extension extends, or none after it reported why it extends nothing.
@@ -223,13 +223,14 @@ function declareExtension(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	end 'ofInterface'
 	let key = try ast.extensionKey(p, ms: ms, t: nt) otherwise panic("check: an extension of a type with no extension key was not refused")
 	let atHome = extensionAtHome(p, ms: ms, xd: xd, key: key)
-	c.extensionScope = try ScopeGuard.guarded(try clauseScope(xd)) otherwise ScopeGuard.unguarded
+	c.extensionScope = clauseGuard(xd)
 	var places = ast.NodeIDList.create(0)
 	let named = conformedInterfaces(c, p: p, ms: ms, interfaces: xd.conforms, capabilities: false, selfTy: WithinType.ofOwner(nt), places: places, errs: errs)
 	let interfaces = withoutLibraryInterfaces(c, p: p, ms: ms, xd: xd, nt: nt, interfaces: named, places: places, errs: errs)
 	var conditions = ast.ParamBoundList.create(0)
 	let conditioned = extensionConditions(c, p: p, ms: ms, xd: xd, conditions: conditions, errs: errs)
 	if conditioned 'conforms'
+		c.extensionScope = clauseGuard(xd)
 		for iface in interfaces 'each'
 			// withoutLibraryInterfaces keeps some of named, each of which was written once (conformedInterfaces).
 			var written = ast.Branding.unbranded
@@ -240,6 +241,7 @@ function declareExtension(mutates c Checker, p ast.Project, mutates ms ast.Modul
 			end 'place'
 			ms.tables.pushExtConform(ast.ExtConform.make(key, iface: iface, site: xd.id, conditions: conditions.clone(), brand: written, atHome: atHome))
 		end 'each'
+		c.extensionScope = ScopeGuard.unguarded
 	end 'conforms'
 	if not conditioned or named.count() < ms.tree().listLen(xd.conforms) 'unsaid'
 		ms.tables.refuseExtension(ast.RefusedExtension.ofType(key, parts: unsaidClauses(p, ms: ms, xd: xd, named: named, interfaces: interfaces), atHome: atHome))
@@ -410,7 +412,10 @@ function checkExtensionConformance(mutates c Checker, p ast.Project, mutates ms 
 	if not requireOnceInModule(c, p: p, ms: ms, entry: entry, earlier: earlier, errs: errs) then return
 	if refusesOtherBinding(c, p: p, ms: ms, entry: entry, errs: errs) then return
 	var lacks = Shortfall.new()
+	// What the clause writes of the type's parameters meets the interface's 'where' by the extension's own.
+	if entry.conditions.count() > 0 then c.extensionScope = ScopeGuard.guarded(ExtensionScope.make(entry.site, member: ScopeWriter.clauses))
 	checkInterface(c, p: p, ms: ms, site: entry.site, nt: entry.owner, iface: entry.iface, headBrand: entry.brand, conditions: entry.conditions, lacks: lacks, errs: errs)
+	c.extensionScope = ScopeGuard.unguarded
 	failIncomplete(c, p: p, ms: ms, site: entry.site, typeName: nameOfExtended(p, ms: ms, t: entry.owner), lacks: lacks, errs: errs)
 end 'checkExtensionConformance'
 
@@ -1303,16 +1308,16 @@ function appendWrittenSites(p ast.Project, ms ast.ModuleState, writer ast.DeclRe
 	if written.owner.module != owner.module or written.owner.ordinal != owner.ordinal then return
 	let foreign = outside and owner.module != writer.module
 	if writer.module == ms.module 'own'
-		appendClauseSites(p, tree: ms.tree(), writer: writer, clauses: written.clauses, foreign: foreign, out: out)
+		appendClauseSites(p, tree: ms.tree(), tables: ms.tables, writer: writer, clauses: written.clauses, foreign: foreign, out: out)
 		return
 	end 'own'
-	appendClauseSites(p, tree: p.moduleAt(ast.modIndex(writer.module)).tree, writer: writer, clauses: written.clauses, foreign: foreign, out: out)
+	appendClauseSites(p, tree: p.moduleAt(ast.modIndex(writer.module)).tree, tables: ast.tablesOf(p, ms: ms, module: writer.module), writer: writer, clauses: written.clauses, foreign: foreign, out: out)
 end 'appendWrittenSites'
 
-function appendClauseSites(p ast.Project, tree ast.Tree, writer ast.DeclRef, clauses diag.U32, foreign bool, mutates out ConformanceSiteList)
+function appendClauseSites(p ast.Project, tree ast.Tree, tables ast.ModuleTables, writer ast.DeclRef, clauses diag.U32, foreign bool, mutates out ConformanceSiteList)
 	for i in 0 upto tree.listLen(clauses) 'clauses'
 		let clause = tree.listAt(clauses, index: i) as ast.NodeID
-		if foreign and not ast.namesOwnInterface(p, module: writer.module, clause: clause) then continue 'clauses'
+		if foreign and not ast.namesOwnInterface(p, module: writer.module, tables: tables, clause: clause) then continue 'clauses'
 		out.push(ConformanceSite.written(writer.clone(), clause: clause))
 	end 'clauses'
 end 'appendClauseSites'
@@ -1360,13 +1365,12 @@ function siteInterface(p ast.Project, ms ast.ModuleState, site ConformanceSite) 
 	end 'k'
 end 'siteInterface'
 
-// clauseInterface is the interface that the type reference clause of an 'implements' clause of the module names, as its resolve
-// bound it. It throws where it names no declared interface.
+// clauseInterface is the interface that the type reference clause of an 'implements' clause of the module names, itself or through
+// a typealias (ast.clauseDecl). It throws where it names no declared interface.
 function clauseInterface(p ast.Project, ms ast.ModuleState, module diag.ModuleID, clause ast.NodeID) returns ast.TypeID throws ast.Miss
-	let named = try ast.clauseDecl(p, module: module, clause: clause) otherwise throw ast.Miss.notFound
-	if ast.declKindOf(p, ref: named.clone()) != ast.DeclKind.interfaceDecl then throw ast.Miss.notFound
-	let t = try ast.declType(p, ms: ms, ref: named) otherwise throw ast.Miss.notFound
-	return t
+	let named = try ast.clauseDecl(p, module: module, tables: ast.tablesOf(p, ms: ms, module: module), clause: clause)
+	if ast.declKindOf(p, ref: named) != ast.DeclKind.interfaceDecl then throw ast.Miss.notFound
+	return try ast.declType(p, ms: ms, ref: named)
 end 'clauseInterface'
 
 // clauseInterfaces are the interfaces that the clauses the module sees give the declaration owner (conformanceSites), which the
@@ -1469,22 +1473,14 @@ end 'writtenHead'
 // again as the conformance, and reports what fails in it and queues its checks, so this typing reports nothing and leaves no check.
 function typeConformanceHead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, writer ast.DeclRef, iface ast.TypeID, clauses diag.U32, place Count) returns ast.TypeID
 	let clause = ms.tree().listAt(clauses, index: place) as ast.NodeID
-	let from = leftNow(c)
-	let held = c.heldInstances.count()
-	let declaring = c.declaringAlias
-	c.declaringAlias = false
-	let scope = c.extensionScope.clone()
-	c.extensionScope = try ScopeGuard.guarded(try writerScope(p, writer: writer)) otherwise ScopeGuard.unguarded
-	if let xd = try extensionOf(p.moduleAt(c.modIdx).declAt(writer.ordinal as Count)) 'extension'
+	let typing = startUnreported(c, scope: try ScopeGuard.guarded(try writerScope(p, writer: writer)) otherwise ScopeGuard.unguarded)
+	if let xd = try ast.extensionOf(p.moduleAt(c.modIdx).declAt(writer.ordinal as Count)) 'extension'
 		bindExtensionParams(c, p: p, ms: ms, xd: xd, nt: owner)
 	end 'extension'
 	var dropped = diag.ErrorList.create(0)
 	let selfTy = WithinType.ofOwner(ast.selfType(ms.types, reads: p.types, declTy: owner))
 	var head = resolveBoundTypeRef(c, p: p, ms: ms, tr: clause, selfTy: selfTy, errs: dropped)
-	dropLeftSince(c, marks: from, until: LeftUntil.verify)
-	c.heldInstances.truncate(held)
-	c.declaringAlias = declaring
-	c.extensionScope = scope.clone()
+	endUnreported(c, typing: typing)
 	if dropped.count() > 0 or ast.originOf(ms.types, reads: p.types, t: head) != iface then head = ast.failedType
 	if head == ast.failedType then return head
 	let key = try ast.extensionKey(p, ms: ms, t: owner) otherwise panic("check: a conformance of a type with no extension key")
@@ -1492,6 +1488,33 @@ function typeConformanceHead(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	ms.tables.pushConformanceHead(ast.ConformanceHead.make(writer.ordinal, place: place, iface: iface, head: head, owner: key, brand: brand))
 	return head
 end 'typeConformanceHead'
+
+// Unreported is where the checker stood before it typed what a later stage types again, and reports (startUnreported).
+type Unreported
+	var left as LeftMarks
+	var held as Count
+	var declaringAlias as bool
+	var scope as ScopeGuard
+
+	static function make(consumes left LeftMarks, held Count, declaringAlias bool, consumes scope ScopeGuard) returns Self
+		return Self{left: left, held: held, declaringAlias: declaringAlias, scope: scope}
+	end 'make'
+end 'Unreported'
+
+// startUnreported has c type what the code of scope writes, of which endUnreported leaves no check.
+function startUnreported(mutates c Checker, scope ScopeGuard) returns Unreported
+	let typing = Unreported.make(leftNow(c), held: c.heldInstances.count(), declaringAlias: c.declaringAlias, scope: c.extensionScope.clone())
+	c.declaringAlias = false
+	c.extensionScope = scope.clone()
+	return typing
+end 'startUnreported'
+
+function endUnreported(mutates c Checker, typing Unreported)
+	dropLeftSince(c, marks: typing.left, until: LeftUntil.verify)
+	c.heldInstances.truncate(typing.held)
+	c.declaringAlias = typing.declaringAlias
+	c.extensionScope = typing.scope.clone()
+end 'endUnreported'
 
 // writerScope is the scope that the clauses of the declaration writer are checked in, where it is an extension with a 'where'.
 function writerScope(p ast.Project, writer ast.DeclRef) returns ExtensionScope throws ast.Miss
@@ -1515,7 +1538,7 @@ function publishConformanceHeads(mutates c Checker, p ast.Project, mutates ms as
 		let writer = ast.DeclRef.make(c.modID, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations"))
 		if let found = try conformanceClauses(p, ms: ms, writer: writer) 'declared'
 			publishHeadsOf(c, p: p, ms: ms, writer: writer, owner: typeOfDecl(p, ms: ms, ref: found.owner), clauses: found.clauses)
-		end 'declared' else if let xd = try extensionOf(p.moduleAt(c.modIdx).declAt(i)) 'ofPrimitive'
+		end 'declared' else if let xd = try ast.extensionOf(p.moduleAt(c.modIdx).declAt(i)) 'ofPrimitive'
 			if not xd.isInt and ast.hasNodeDecl(p, ms: ms, node: xd.target as Count) then continue 'decls'
 			let primitive = try extendedPrimitive(ms.tree(), xd: xd) otherwise continue 'decls'
 			publishHeadsOf(c, p: p, ms: ms, writer: writer, owner: primitive.familyIn(p.builtins), clauses: xd.conforms)
