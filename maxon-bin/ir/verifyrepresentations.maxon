@@ -293,20 +293,19 @@ type HeldRegisters
 	end 'started'
 
 	// calledBy holds a call of the code that the first of its count arguments from start on finds, as what that holds and as says, to its
-	// signature sig, which of names, and gives the instruction that makes that argument, noDef where none does.
-	function calledBy(mutates self, f IrFunction, start Count, count Count, sig Signature, what Representation, as String, x Instr, of String, defs Defs) returns Index
+	// signature sig, which of names, and gives the instruction that makes that argument where one does.
+	function calledBy(mutates self, f IrFunction, start Count, count Count, sig Signature, what Representation, as String, x Instr, of String, defs Defs) returns Count throws Miss
 		let holder = f.argAt(start)
 		self.takes(f, r: holder, what: what, as: as)
 		self.passed(f, start: start, count: count, sig: sig, wide: f.wideArgs, x: x, of: of)
-		return defs.instrAt(regIndex(holder))
+		return try defs.instrAt(regIndex(holder))
 	end 'calledBy'
 
 	function callValue(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, x Instr, defs Defs)
 		let count = callValueArgsCount(x)
 		let sig = callSignature(f, x: x)
-		let made = self.calledBy(f, start: callValueArgsStart(x), count: count, sig: sig, what: Representation.dataAddress, as: "the closure that it calls", x: x, of: "its function type", defs: defs)
-		if made == noDef then return
-		let by = f.instrAt(made as Count).clone()
+		let made = try self.calledBy(f, start: callValueArgsStart(x), count: count, sig: sig, what: Representation.dataAddress, as: "the closure that it calls", x: x, of: "its function type", defs: defs) otherwise return
+		let by = f.instrAt(made).clone()
 		if by.op == Opcode.opClosure or by.op == Opcode.opFrameClosure or by.op == Opcode.opBodyValue 'closure'
 			let body = madeBody(f, x: by)
 			self.signed(f, sig: sig, count: count, shown: f.bodyAt(body).passes, shownWide: f.bodyAt(body).wideArgs, from: 0, shift: 0, of: "its closure's body")
@@ -320,9 +319,8 @@ type HeldRegisters
 	function callWitness(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, x Instr, defs Defs)
 		let count = callWitnessArgsCount(x)
 		let sig = callSignature(f, x: x)
-		let made = self.calledBy(f, start: callWitnessArgsStart(x), count: count, sig: sig, what: Representation.dataAddress, as: "the interface value whose method it calls", x: x, of: "the requirement", defs: defs)
-		if made == noDef then return
-		let by = f.instrAt(made as Count).clone()
+		let made = try self.calledBy(f, start: callWitnessArgsStart(x), count: count, sig: sig, what: Representation.dataAddress, as: "the interface value whose method it calls", x: x, of: "the requirement", defs: defs) otherwise return
+		let by = f.instrAt(made).clone()
 		if by.op != Opcode.opBox and by.op != Opcode.opFrameBox then return
 		let t = boxTable(f, x: by) if by.op == Opcode.opBox else frameBoxTable(f, x: by)
 		var wide = table.WideArgs.none
@@ -333,9 +331,8 @@ type HeldRegisters
 	function callCode(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, x Instr, defs Defs)
 		let count = callCodeArgsCount(x)
 		let sig = callSignature(f, x: x)
-		let made = self.calledBy(f, start: callCodeArgsStart(x), count: count, sig: sig, what: Representation.codeReference, as: "the code that it calls", x: x, of: "its signature", defs: defs)
-		if made == noDef then return
-		let by = f.instrAt(made as Count).clone()
+		let made = try self.calledBy(f, start: callCodeArgsStart(x), count: count, sig: sig, what: Representation.codeReference, as: "the code that it calls", x: x, of: "its signature", defs: defs) otherwise return
+		let by = f.instrAt(made).clone()
 		if by.op == Opcode.opBodyAddress 'body'
 			let body = bodyAddressBody(f, x: by)
 			self.signed(f, sig: sig, count: count, shown: f.bodyAt(body).passes, shownWide: f.bodyAt(body).wideArgs, from: 1, shift: 1, of: "the body it calls")
@@ -635,9 +632,8 @@ type HeldRegisters
 		self.entryPassed(f, x: x)
 		if not hasResult(x) then return
 		if awaitsAddressIn(f, x: x) 'lent'
-			let promise = defs.instrAt(regIndex(callRuntimeArg(f, x: x, i: 0)))
-			if promise == noDef then return
-			let by = f.instrAt(promise as Count).clone()
+			let promise = try defs.instrAt(regIndex(callRuntimeArg(f, x: x, i: 0))) otherwise return
+			let by = f.instrAt(promise).clone()
 			var given = Representation.dataAddress
 			if by.op == Opcode.opStart then given = f.bodyAt(startBody(f, x: by)).passes.result
 			if by.op == Opcode.opAsync 'called'

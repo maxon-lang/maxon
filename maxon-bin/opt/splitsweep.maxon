@@ -123,14 +123,15 @@ type HeldByDepth
 	function build(mutates self, f ir.IrFunction, affected Array with Count)
 		keys.clear()
 		for b in affected 'bindings'
-			if f.debugAt(b).depth != ir.noBinding then keys.push(table.pairKey(f.debugAt(b).body, value: f.debugAt(b).depth))
+			let depth = try table.readIndex(f.debugAt(b).depth) otherwise continue 'bindings'
+			keys.push(table.pairKey(f.debugAt(b).body, value: depth))
 		end 'bindings'
 		keys.sort()
 		table.resetCounts(bucketOf, n: affected.count())
 		for a in 0 upto affected.count() 'buckets'
 			let b = table.itemAt(affected, at: a)
-			if f.debugAt(b).depth == ir.noBinding then continue 'buckets'
-			table.setItemAt(bucketOf, at: a, value: table.successor(table.firstPlace(keys, key: table.pairKey(f.debugAt(b).body, value: f.debugAt(b).depth))))
+			let depth = try table.readIndex(f.debugAt(b).depth) otherwise continue 'buckets'
+			table.setItemAt(bucketOf, at: a, value: table.successor(table.firstPlace(keys, key: table.pairKey(f.debugAt(b).body, value: depth))))
 		end 'buckets'
 		firstOfBody.clear()
 		for i in 0 upto keys.count() 'bodies'
@@ -239,7 +240,7 @@ type SplitJoins
 	var endsByBlock as table.Csr
 	// By binding: its body and depth, and its pieces, at places pieceStart[a] up to pieceStart[a + 1], by offset.
 	var bindingBody as Array with Count
-	var bindingDepth as Array with Count
+	var bindingDepth as Array with table.IndexWord
 	var pieceStart as Array with Count
 	var pieceOffset as Array with Count
 	var pieceBinding as Array with Count
@@ -348,8 +349,7 @@ type SplitJoins
 
 	function valuedAtStart(a Count, block Count) returns bool
 		if ownAtStart.has(table.pairKey(block, value: a)) then return true
-		let depth = table.itemAt(bindingDepth, at: a)
-		if depth == ir.noBinding then return false
+		let depth = try table.readIndex(table.itemAt(bindingDepth, at: a)) otherwise return false
 		for e in endsByBlock.rowStart(block) upto endsByBlock.rowEnd(block) 'ends'
 			let i = endsByBlock.entryAt(e)
 			if table.itemAt(endBodies, at: i) == table.itemAt(bindingBody, at: a) and table.itemAt(endDepths, at: i) <= depth then return true
@@ -490,12 +490,11 @@ type SplitSweep
 		return table.itemAt(reachedPreds, at: s) >= 2
 	end 'joins'
 
-	function addEvent(mutates self, f ir.IrFunction, flow ir.Flow, i Count)
-		let b = f.debugAt(i).block
+	function addEvent(mutates self, f ir.IrFunction, flow ir.Flow, i Count, b Count)
 		let last = blockLastSeg(flow, blk: b)
-		if f.debugAt(i).edge != ir.noAnchor 'edge'
+		if let slot = try table.readIndex(f.debugAt(i).edge) 'edge'
 			table.setItemAt(eventSeg, at: i, value: last)
-			let edge = try flow.graph.succ.rowStart(last) + f.debugAt(i).edge otherwise panic("opt: an edge past memory")
+			let edge = try flow.graph.succ.rowStart(last) + slot otherwise panic("opt: an edge past memory")
 			table.setItemAt(eventEdge, at: i, value: table.indexWord(edge))
 			onEdges.push(i)
 			return
@@ -511,13 +510,12 @@ type SplitSweep
 
 	// orderEvents lists the events added by where they take effect.
 	function orderEvents(mutates self, f ir.IrFunction, flow ir.Flow, bindings Count)
-		onSegments.sortBy(function(a Count, b Count) gives splitAffEventOrder(f, a: a, b: b))
+		sortSplitEvents(onSegments, onEdges: onEdges, segments: eventSeg, f: f)
 		keys.clear()
 		for i in onSegments 'segs'
 			keys.push(table.itemAt(eventSeg, at: i))
 		end 'segs'
-		segEvents.build(keys, targets: onSegments, nodes: flow.segCount())
-		onEdges.sortBy(function(a Count, b Count) gives table.countOrderAfter(table.countOrder(f.debugAt(a).block, b: f.debugAt(b).block), a: a, b: b))
+		segEvents.buildAscending(keys, targets: onSegments, nodes: flow.segCount())
 		keys.clear()
 		for i in onEdges 'edges'
 			keys.push(try table.readIndex(table.itemAt(eventEdge, at: i)) otherwise panic("opt: an edge event without an edge"))
@@ -558,7 +556,7 @@ type SplitSweep
 				run = table.successor(run)
 				body = f.debugAt(i).body
 			end 'body'
-			let depth = f.debugAt(i).depth
+			let depth = f.debugAt(i).requiredDepth()
 			var from = table.itemAt(eventSeg, at: i)
 			if let edge = try table.readIndex(table.itemAt(eventEdge, at: i)) 'onEdge'
 				from = analysis.flow.graph.succ.entryAt(edge)
@@ -744,7 +742,7 @@ type SplitSweep
 
 	function apply(mutates self, f ir.IrFunction, i Count, mutates joins SplitJoins, resolved bool)
 		if f.debugAt(i).endsScopes() 'scopes'
-			self.endScopes(f.debugAt(i).body, depth: f.debugAt(i).depth, joins: joins, resolved: resolved)
+			self.endScopes(f.debugAt(i).body, depth: f.debugAt(i).requiredDepth(), joins: joins, resolved: resolved)
 			return
 		end 'scopes'
 		let a = try table.readIndex(table.itemAt(eventBinding, at: i)) otherwise panic("opt: a split event without a binding")
@@ -867,5 +865,5 @@ end 'SplitSweep'
 function splitEndOrder(f ir.IrFunction, a Count, b Count) returns Ordering
 	let byBody = table.countOrder(f.debugAt(a).body, b: f.debugAt(b).body)
 	if byBody != Ordering.equalTo then return byBody
-	return table.countOrder(f.debugAt(a).depth, b: f.debugAt(b).depth)
+	return table.countOrder(f.debugAt(a).requiredDepth(), b: f.debugAt(b).requiredDepth())
 end 'splitEndOrder'

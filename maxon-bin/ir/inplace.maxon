@@ -259,16 +259,13 @@ function holderOwns(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	return holderDrops(ms.types, reads: p.types, t: ty)
 end 'holderOwns'
 
-// noArea is the frame area of a local slot that has not been given one.
-let noArea = -1 as Index
-
 // placeLocal makes the slot slot one of a local held in place of the size size, which storeLocal gives its values, or with none of
 // one that is not held in place.
 function placeLocal(mutates l Lowerer, slot Count, size PlacedSize)
 	while l.slotSizes.count() <= slot 'grow'
 		l.slotSizes.push(PlacedSize.none())
 		l.slotLent.push(LentContent.plainWord)
-		l.slotAreas.push(noArea)
+		l.slotAreas.push(table.vacant)
 	end 'grow'
 	l.slotSizes.set(slot, value: size.clone())
 end 'placeLocal'
@@ -290,15 +287,19 @@ end 'localArea'
 
 // slotBoxes is the first of the count frame boxes of the local slot slot, the same ones at every store to the slot.
 function slotBoxes(mutates l Lowerer, slot Count, count Count) returns Count
-	if l.slotAreaAt(slot) == noArea then try l.slotAreas.set(slot, value: indexOf(l.b.f.newFrameBoxes(count))) otherwise panic("Lowerer.slotAreas: an index past the end")
-	return slotIndex(l.slotAreaAt(slot))
+	if let held = try table.readIndex(l.slotAreaAt(slot)) 'allocated'
+		return held
+	end 'allocated'
+	let first = l.b.f.newFrameBoxes(count)
+	table.setItemAt(l.slotAreas, at: slot, value: table.indexWord(first))
+	return first
 end 'slotBoxes'
 
 // bindFirst gives the slot slot the value v that its binding is first given. A local held in place takes the area that v was
 // just made in (madeAreas) as its own, and every later store copies into it; any other store is emit's. An assignment never
 // comes here: its value may be made from the slot's own words, as that of `p = f(p)` is.
 function bindFirst(mutates l Lowerer, slot Count, v Reg)
-	if slot < l.slotSizes.count() and not l.slotSizes.get(slot).isNone() and l.slotAreaAt(slot) == noArea and holdsNothingLent(l, slot: slot) 'held'
+	if slot < l.slotSizes.count() and not l.slotSizes.get(slot).isNone() and not table.hasIndex(l.slotAreaAt(slot)) and holdsNothingLent(l, slot: slot) 'held'
 		if l.madeAreas.has(regIndex(v)) 'made'
 			let made = (try l.madeAreas.get(regIndex(v)) otherwise panic("ir: a made area that is not there to take")).clone()
 			if made.bytes == l.slotSizes.get(slot).bytes 'fits'
@@ -323,7 +324,7 @@ end 'holdsNothingLent'
 // adoptArea makes the area made, which holds v, the own area of the slot slot, and forgets both names of it, so that no other
 // slot takes it.
 function adoptArea(mutates l Lowerer, slot Count, v Reg, consumes made MadeArea)
-	try l.slotAreas.set(slot, value: indexOf(made.box)) otherwise panic("Lowerer.slotAreas: an index past the end")
+	try l.slotAreas.set(slot, value: table.indexWord(made.box)) otherwise panic("Lowerer.slotAreas: an index past the end")
 	for name in argsOf2(v, b: made.area) 'names'
 		if l.madeAreas.has(regIndex(name)) then _ = try l.madeAreas.remove(regIndex(name)) otherwise panic("ir: a made area that is not there to forget")
 	end 'names'

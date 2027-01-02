@@ -200,11 +200,11 @@ function declareBindings(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 			l.b.f.debug.push(DebugEntry.capturedLocal(loc.name.clone(), ty: ty, past: l.captured.part(loc.paramIndex).offset, byAddress: byAddress, body: ownBody))
 		end 'captured' else if loc.isParam 'param'
 			let binding = l.b.f.debug.count()
-			var local = DebugEntry.local(loc.name.clone(), ty: ty, param: loc.paramIndex, slot: noBinding, byRef: isByRef(l, local: loc), body: ownBody)
+			var local = DebugEntry.local(loc.name.clone(), ty: ty, param: table.indexWord(loc.paramIndex), slot: table.vacant, byRef: isByRef(l, local: loc), body: ownBody)
 			local.lentForScope = loc.conv != ast.Convention.convConsumes
 			if local.lentForScope then l.lentNames.push(binding)
 			if let word = try l.words.wordOf(loc.paramIndex) 'given'
-				local.slot = wordSlot(l, i: word)
+				local.slot = table.indexWord(wordSlot(l, i: word))
 				local.given = table.successor(word)
 				l.b.f.debug.push(local)
 				l.b.f.debug.push(DebugEntry.entered(binding, reg: heldFirst(l, i: word), param: loc.paramIndex))
@@ -212,7 +212,7 @@ function declareBindings(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 				l.b.f.debug.push(local)
 			end 'passed'
 		end 'param' else if loc.slot != ast.noSlot 'slotted'
-			var local = DebugEntry.local(loc.name.clone(), ty: ty, param: noBinding, slot: slotOf(l, e: loc), byRef: false, body: ownBody)
+			var local = DebugEntry.local(loc.name.clone(), ty: ty, param: table.vacant, slot: table.indexWord(slotOf(l, e: loc)), byRef: false, body: ownBody)
 			local.lentForScope = lendsForScope(l, p: p, loc: loc)
 			l.b.f.debug.push(local)
 		end 'slotted'
@@ -280,7 +280,7 @@ end 'requireUnseen'
 // lowerTestBody lowers the body of a test, which handles every error it raises (the check gives it that handler): a failure
 // that reaches that handler leaves the test with its report (leaveTest).
 function lowerTestBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, ref diag.U32)
-	l.handlers.push(TryHandler.ofTestBody())
+	l.handlers.push(TryHandler.make(HandlerRoute.inTest))
 	lowerBlock(l, p: p, ms: ms, ref: ref)
 	leaveTry(l)
 end 'lowerTestBody'
@@ -292,19 +292,18 @@ function adoptParams(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	let hasReceiver = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).hasReceiver
 	if hasReceiver and ast.bindsReceiver(p, ms: ms, f: l.origin) 'self'
 		let selfLocal = localEntry(p, module: l.fnModule, id: ast.receiverLocal(p, ms: ms, f: l.origin))
-		if ast.ownsValue(selfLocal.conv) 'owned'
-			let slot = adoptOwned(l, p: p, ms: ms, index: selfLocal.paramIndex, t: selfLocal.ty)
-			if slot != noSlot then l.selfOwner = slot
-		end 'owned'
+		if let slot = try adoptOwned(l, p: p, ms: ms, index: selfLocal.paramIndex, t: selfLocal.ty, conv: selfLocal.conv) 'slot'
+			l.selfOwner = table.indexWord(slot)
+		end 'slot'
 	end 'self'
 	let first = ast.leadingParams(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn))
 	for i in 0 upto ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).params.count() 'each'
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).paramAt(i).conv != ast.Convention.convConsumes then continue 'each'
 		let ty = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).paramTypeAt(i)
 		let index = try first + i otherwise panic("ir: too many parameters")
-		let slot = adoptOwned(l, p: p, ms: ms, index: index, t: ty)
+		let slot = try adoptOwned(l, p: p, ms: ms, index: index, t: ty) otherwise continue 'each'
 		let local = try ast.paramLocal(p, ms: ms, f: l.origin, index: i) otherwise continue 'each'
-		if slot != noSlot then l.ownerSlots.push(OwnerSlot.make(local, slot: slotIndex(slot)))
+		l.ownerSlots.push(OwnerSlot.make(local, slot: slot))
 	end 'each'
 end 'adoptParams'
 
@@ -325,12 +324,11 @@ function enterConsumed(mutates l Lowerer, p ast.Project, ms ast.ModuleState) ret
 	return entered
 end 'enterConsumed'
 
-// adoptOwned gives the parameter at index of the type t, which the function consumes, a slot that owns it from here on: the
-// frame area of a value held in place, the parameter's own word where it owns what it holds, and none (noSlot) for a word
-// of nothing to drop.
-function adoptOwned(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Count, t ast.TypeID) returns Index
+// An owned parameter held in place uses its frame area. A word needs an owner slot only if it has something to drop.
+function adoptOwned(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Count, t ast.TypeID, conv ast.Convention = ast.Convention.convConsumes) returns Count throws Miss
+	if not ast.ownsValue(conv) then throw Miss.notFound
 	match held(l, p: p, ms: ms, t: t) 'holding'
-		address then return indexOf(adoptPlaced(l, p: p, ms: ms, index: index, t: t))
+		address then return adoptPlaced(l, p: p, ms: ms, index: index, t: t)
 		word or
 		text or
 		box or
@@ -338,8 +336,8 @@ function adoptOwned(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		inPlace or
 		packed panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
-	if not owning(kindOf(l, p: p, ms: ms, t: t)) then return noSlot
-	return indexOf(adopt(l, p: p, ms: ms, index: index, t: t))
+	if not owning(kindOf(l, p: p, ms: ms, t: t)) then throw Miss.notFound
+	return adopt(l, p: p, ms: ms, index: index, t: t)
 end 'adoptOwned'
 
 function adopt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Count, t ast.TypeID) returns Count
@@ -381,22 +379,23 @@ end 'adoptPlaced'
 // holdParamIn says for the debug info that slot holds the parameter at param of the function being lowered from the store that fills it,
 // and that the register entered, what came in, holds it until then.
 function holdParamIn(mutates l Lowerer, param Count, slot Count, entered Reg)
+	let parameter = table.indexWord(param)
 	for i in 0 upto l.b.f.debug.count() 'entries'
-		if l.b.f.debugAt(i).kind != DebugKind.debugLocal or l.b.f.debugAt(i).param != param then continue 'entries'
-		(try l.b.f.debug.get(i) otherwise panic("lower: a debug entry past the list")).slot = slot
+		if l.b.f.debugAt(i).kind != DebugKind.debugLocal or l.b.f.debugAt(i).param != parameter then continue 'entries'
+		(try l.b.f.debug.get(i) otherwise panic("lower: a debug entry past the list")).slot = table.indexWord(slot)
 		l.b.f.debug.push(DebugEntry.entered(i, reg: entered, param: param))
 		slotNames(l.b.f, names: l.slotBindings)
 		return
 	end 'entries'
 end 'holdParamIn'
 
-// ownerOf is the slot that owns a consumes parameter, or noSlot for a local that no slot owns.
-function ownerOf(l Lowerer, id ast.LocalID, isSelf bool) returns Index
-	if isSelf then return l.selfOwner
+// ownerOf is the slot that owns a consumes parameter when it has one.
+function ownerOf(l Lowerer, id ast.LocalID, isSelf bool) returns Count throws Miss
+	if isSelf then return try table.readIndex(l.selfOwner) otherwise throw Miss.notFound
 	for i in 0 upto l.ownerSlots.count() 'each'
-		if l.ownerSlots.get(i).local == id then return indexOf(l.ownerSlots.get(i).slot)
+		if l.ownerSlots.get(i).local == id then return l.ownerSlots.get(i).slot
 	end 'each'
-	return noSlot
+	throw Miss.notFound
 end 'ownerOf'
 
 // ownedRead is the value of the slot that holds a local: a move out of it when the expression moves the local's value out,
@@ -415,7 +414,7 @@ function ownedRead(mutates l Lowerer, p ast.Project, ms ast.ModuleState, slot Co
 	return d
 end 'ownedRead'
 
-function pushJumps(mutates l Lowerer, node ast.NodeID, brk BlockID, cont BlockID)
+function pushJumps(mutates l Lowerer, node ast.NodeID, brk BlockID, consumes cont BlockTarget)
 	l.jumps.push(JumpFrame.make(node, brk: brk, cont: cont, depth: l.scopes.count(), around: l.around))
 end 'pushJumps'
 
@@ -485,7 +484,9 @@ function marksLetField(l Lowerer, p ast.Project, ms ast.ModuleState, record ast.
 end 'marksLetField'
 
 function selfReg(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState) returns Reg
-	if l.selfOwner != noSlot then return load(l, slot: slotIndex(l.selfOwner))
+	if let slot = try table.readIndex(l.selfOwner) 'owner'
+		return load(l, slot: slot)
+	end 'owner'
 	let selfLocal = localEntry(p, module: l.fnModule, id: ast.receiverLocal(p, ms: ms, f: l.origin))
 	if isByRef(l, local: selfLocal) then return refRead(l, p: p, ms: ms, loc: selfLocal)
 	return paramReg(l, index: selfLocal.paramIndex, form: formOf(l, p: p, ms: ms, t: selfLocal.ty))
@@ -574,7 +575,7 @@ function lowerOwnedStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let mark = l.pending.count()
 	let around = l.b.pos
 	positionAt(l, p: p, offset: p.moduleAt(l.mi).tree.startOf(s))
-	if l.b.keepsSpans and l.b.pos != noSpan 'anchored'
+	if l.b.keepsSpans and l.b.pos != table.vacant 'anchored'
 		let kind = p.moduleAt(l.mi).tree.kindOf(s)
 		var reached = DebugEntry.statement(l.b.pos, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur))
 		reached.loops = kind == ast.NodeKind.whileStmt or kind == ast.NodeKind.forStmt
@@ -598,9 +599,9 @@ end 'positionAt'
 // code around it, so that a call or a fault of the node is named at its own line, and is the span to put back. Code of a node
 // written outside the statement, as a default or a constant's value, stays the statement's, and so does a node that starts
 // where a coverage point's span is, whose row would be the point's.
-function placeWritten(mutates l Lowerer, p ast.Project, node ast.NodeID) returns Word
+function placeWritten(mutates l Lowerer, p ast.Project, node ast.NodeID) returns table.IndexWord
 	let around = l.b.pos
-	if not l.b.keepsSpans or l.writtenElsewhere or around == noSpan or l.module < 0 then return around
+	if not l.b.keepsSpans or l.writtenElsewhere or around == table.vacant or l.module < 0 then return around
 	let at = p.moduleAt(l.mi).tree.startOf(node)
 	if p.moduleAt(l.mi).points.roleOf(at) != ast.SpanRole.plain then return around
 	let written = spanPlace(p, origins: l.b.f.origins, s: around) as Count
@@ -800,7 +801,7 @@ function visitWhileStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let endless = ast.leftByBreakAlone(p.moduleAt(l.mi).tree, loop: s)
 	let body = top if endless else l.b.newBlock()
 	let join = l.b.newBlock()
-	pushJumps(l, node: s, brk: join, cont: top)
+	pushJumps(l, node: s, brk: join, cont: BlockTarget.to(top))
 	goTo(l, target: top)
 	if not endless 'tested'
 		let cond = condition(l, p: p, ms: ms, e: ast.whileStmtCond(p.moduleAt(l.mi).tree, id: s))
@@ -1017,7 +1018,7 @@ function visitJumpStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let k = p.moduleAt(l.mi).tree.kindOf(s)
 	if k != ast.NodeKind.breakStmt and k != ast.NodeKind.continueStmt then panic("lower: a jump that is neither a break nor a continue")
 	let target = jumpsOf(l, node: jumpTargetOf(p, module: l.module, node: s))
-	let dest = target.brk if k == ast.NodeKind.breakStmt else target.cont
+	let dest = target.brk if k == ast.NodeKind.breakStmt else target.cont.required()
 	dropAround(l, p: p, ms: ms, n: target.around)
 	leaveThrough(l, p: p, ms: ms, dest: ExitDest.jump(dest, depth: target.depth))
 	l.cur = l.b.newBlock()
@@ -1164,7 +1165,7 @@ function lowerFor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	let cont = l.b.newBlock()
 	let step = l.b.newBlock()
 	let exit = l.b.newBlock()
-	pushJumps(l, node: s, brk: exit, cont: cont)
+	pushJumps(l, node: s, brk: exit, cont: BlockTarget.to(cont))
 	var inclusive = ast.forStmtInclusive(p.moduleAt(l.mi).tree, id: s)
 	var holdsNone = false
 	if keys 'keys'
@@ -1341,7 +1342,7 @@ function visitIndexedFor(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	end 'read'
 	emit(l, i: newStoreSlot(slotOf(l, e: sym), src: elem, borrow: lent))
 	giveEnumeratedIndex(l, p: p, s: s, index: index)
-	pushJumps(l, node: s, brk: exit, cont: cont)
+	pushJumps(l, node: s, brk: exit, cont: BlockTarget.to(cont))
 	if drains 'pass'
 		// Each pass owns its element, which its scope drops unless the body moved it on.
 		pushScope(l, block: true)
@@ -1427,7 +1428,7 @@ function visitForClusters(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let last = load(l, slot: after)
 	let cluster = stringView(l, text: lending, from: first, until: last, checked: false)
 	emit(l, i: newStoreSlot(slotOf(l, e: sym), src: cluster, borrow: true))
-	pushJumps(l, node: s, brk: exit, cont: cont)
+	pushJumps(l, node: s, brk: exit, cont: BlockTarget.to(cont))
 	lowerForBody(l, p: p, ms: ms, s: s, cont: cont, scoped: false)
 	countPass(l, p: p, s: s)
 	let next = load(l, slot: after)
@@ -1530,7 +1531,7 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	end 'owned'
 	startCount(l, p: p, s: s)
 	goTo(l, target: body)
-	pushJumps(l, node: s, brk: exit, cont: cont)
+	pushJumps(l, node: s, brk: exit, cont: BlockTarget.to(cont))
 	pushScope(l, block: true)
 	let reading = cursorReceiver(l, p: p, ms: ms, cursor: cursor, atPlace: atPlace, byAddress: currentByAddress, t: info.cursorTy)
 	let elem = protocolValue(l, p: p, ms: ms, s: s, info: info.current, recv: reading, places: l.writeBacks.count(), t: sym.ty, exit: exit)

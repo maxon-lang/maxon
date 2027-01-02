@@ -113,15 +113,15 @@ enum SwitchOutKind
 end 'SwitchOutKind'
 
 // SwitchOut is a place where the lowered code decides an outcome: the end of block, on the edge in slot of its terminator
-// alone or, for ir.noAnchor, on every path through it; the outcomes that take it are kind's, of the arm numbered arm minus 1
+// alone or, when no slot is set, on every path through it; the outcomes that take it are kind's, of the arm numbered arm minus 1
 // for armOut.
 type SwitchOut
 	export var block as Count
-	export var slot as Count
+	export var slot as table.IndexWord
 	export var kind as SwitchOutKind
 	export var arm as Count
 
-	static function make(block Count, slot Count, kind SwitchOutKind, arm Count) returns SwitchOut
+	static function make(block Count, slot table.IndexWord, kind SwitchOutKind, arm Count) returns SwitchOut
 		return SwitchOut{block: block, slot: slot, kind: kind, arm: arm}
 	end 'make'
 end 'SwitchOut'
@@ -143,21 +143,16 @@ union SwitchLink
 	tests(r ir.Reg)
 end 'SwitchLink'
 
-// SwitchYield is what an arm that only gives a constant is: the constant, and whether the arm's block returns it or jumps
-// with it, as the one argument of its edge, to the block join.
-type SwitchYield
-	export var valid as bool
-	export var value as ir.Word
-	export var exits as bool
-	export var join as ir.BlockID
+union SwitchYield
+	returned
+	jumped(join ir.BlockID)
 
-	static function none() returns SwitchYield
-		return SwitchYield{valid: false, value: 0, exits: false, join: ir.noBlock}
-	end 'none'
-
-	static function make(value ir.Word, exits bool, join ir.BlockID) returns SwitchYield
-		return SwitchYield{valid: true, value: value, exits: exits, join: join}
-	end 'make'
+	function destination() returns ir.BlockTarget
+		return match self 'exit'
+			returned gives ir.BlockTarget.absent
+			jumped(join) gives ir.BlockTarget.to(join)
+		end 'exit'
+	end 'destination'
 end 'SwitchYield'
 
 export type Switches
@@ -201,13 +196,13 @@ export type Switches
 	var anchors as ir.PastAnchors
 	// The entries of the head's debug list on one edge of its terminator alone, and those slots, held on every path through
 	// it while the lowering replaces the terminator (holdEdges); the places the lowered code decides outcomes (SwitchOut); the
-	// block that computes what a yielding switch's cases give, or ir.noBlock; by outcome (the cases, then the fallback), the
+	// block that computes what a yielding switch's cases give, if present; by outcome (the cases, then the fallback), the
 	// arm it takes as its number plus 1, or 0 for the fallback's, and by arm so numbered, how many outcomes take it and how
 	// many of them an entry's path ran.
 	var heldEntry as Array with Count
 	var heldSlot as Array with Count
 	var outs as Array with SwitchOut
-	var yieldBody as ir.BlockID
+	var yieldBody as table.IndexWord
 	var outcomeArm as Array with Count
 	var listed as Array with Count
 	// The outcomes of each arm, and the fallback's (0), in their order; and the outs of each, those that more than one arm's
@@ -238,7 +233,7 @@ export type Switches
 	export var work as Count
 
 	export static function new() returns Switches
-		return Switches{editor: Editor.new(), reads: Array.create(0), definedAt: Array.create(0), isConst: Array.create(0), constant: ir.WordList.create(0), entries: Array.create(0), links: Array.create(0), inner: Array.create(0), arms: SwitchEdges.create(0), pool: ir.RegList.create(0), fallback: SwitchEdge.make(ir.noBlock, start: 0, count: 0), caseValue: ir.WordList.create(0), caseArm: Array.create(0), order: Array.create(0), scratch: Array.create(0), runs: SwitchRuns.create(0), regs: ir.RegList.create(0), none: ir.RegList.create(0), before: 0, origin: ir.originUnmarked, counters: Array.create(0), caseCounted: Array.create(0), fallbackCounted: 0, rungs: Array.create(0), countersCopied: Array.create(0), chain: Array.create(0), anchors: ir.PastAnchors.new(), heldEntry: Array.create(0), heldSlot: Array.create(0), outs: Array.create(0), yieldBody: ir.noBlock, outcomeArm: Array.create(0), listed: Array.create(0), outcomesByArm: table.Csr.new(), outGroup: Array.create(0), outsByArm: table.Csr.new(), runRanFrom: Array.create(0), runEntry: 0, runNumber: 1, outRun: Array.create(0), runSettled: 0, leastCase: 0, chainOf: Array.create(0), casePlaces: table.IntMap.new(), casesMapped: 0, armByHash: table.IntMap.new(), armSameHash: Array.create(0), armsMapped: 0, listedArm: Array.create(0), work: 0}
+		return Switches{editor: Editor.new(), reads: Array.create(0), definedAt: Array.create(0), isConst: Array.create(0), constant: ir.WordList.create(0), entries: Array.create(0), links: Array.create(0), inner: Array.create(0), arms: SwitchEdges.create(0), pool: ir.RegList.create(0), fallback: plainEdge(0), caseValue: ir.WordList.create(0), caseArm: Array.create(0), order: Array.create(0), scratch: Array.create(0), runs: SwitchRuns.create(0), regs: ir.RegList.create(0), none: ir.RegList.create(0), before: 0, origin: ir.originUnmarked, counters: Array.create(0), caseCounted: Array.create(0), fallbackCounted: 0, rungs: Array.create(0), countersCopied: Array.create(0), chain: Array.create(0), anchors: ir.PastAnchors.new(), heldEntry: Array.create(0), heldSlot: Array.create(0), outs: Array.create(0), yieldBody: table.vacant, outcomeArm: Array.create(0), listed: Array.create(0), outcomesByArm: table.Csr.new(), outGroup: Array.create(0), outsByArm: table.Csr.new(), runRanFrom: Array.create(0), runEntry: 0, runNumber: 1, outRun: Array.create(0), runSettled: 0, leastCase: 0, chainOf: Array.create(0), casePlaces: table.IntMap.new(), casesMapped: 0, armByHash: table.IntMap.new(), armSameHash: Array.create(0), armsMapped: 0, listedArm: Array.create(0), work: 0}
 	end 'new'
 
 	// lower lowers the chains and the switches of f. f is in SSA form, and is left as the edit makes it, with no fold after:
@@ -316,8 +311,9 @@ export type Switches
 				regs.clear()
 				ir.instrReads(f, x: x, out: regs)
 				self.countReads()
-				let fail = ir.failTarget(x)
-				if fail != ir.noBlock then self.enter(fail)
+				if let fail = try ir.failTarget(x).read() 'failure'
+					self.enter(fail)
+				end 'failure'
 			end 'instrs'
 			regs.clear()
 			ir.termReads(f, t: block.term, out: regs)
@@ -453,7 +449,7 @@ export type Switches
 		rungs.clear()
 		chain.clear()
 		outs.clear()
-		yieldBody = ir.noBlock
+		yieldBody = table.vacant
 		if f.blockAt(head).term.kind == ir.TermKind.termSwitch then return try self.collectSwitch(f, head: head)
 		var cur = head
 		var t = try self.parseTest(f, b: cur)
@@ -484,11 +480,11 @@ export type Switches
 		heldSlot.clear()
 		anchors.entriesIn(head, out: listed)
 		for i in listed 'entries'
-			if f.debugAt(i).edge != ir.noAnchor 'onEdge'
+			if let slot = try table.readIndex(f.debugAt(i).edge) 'onEdge'
 				heldEntry.push(i)
-				heldSlot.push(f.debugAt(i).edge)
+				heldSlot.push(slot)
 				if i >= f.debug.count() then panic("opt: an anchored entry past the debug list")
-				f.debug.get(i).edge = ir.noAnchor
+				f.debug.get(i).edge = table.vacant
 			end 'onEdge'
 		end 'entries'
 	end 'holdEdges'
@@ -498,7 +494,7 @@ export type Switches
 		for h in 0 upto heldEntry.count() 'held'
 			let i = table.itemAt(heldEntry, at: h)
 			if i >= f.debug.count() then panic("opt: an anchored entry past the debug list")
-			f.debug.get(i).edge = table.itemAt(heldSlot, at: h)
+			f.debug.get(i).edge = table.indexWord(table.itemAt(heldSlot, at: h))
 		end 'held'
 	end 'releaseEdges'
 
@@ -518,10 +514,10 @@ export type Switches
 			if chain.count() == 0 'switch'
 				self.carryOut(f, i: i, head: head, endOffset: endOffset, lo: slot, hi: slot)
 			end 'switch' else 'branch'
-				self.carryFromChain(f, i: i, head: head, endOffset: endOffset, k: 0, slot: slot)
+				self.carryFromChain(f, i: i, head: head, endOffset: endOffset, k: 0, slot: table.indexWord(slot))
 			end 'branch'
 			if i >= f.debug.count() then panic("opt: an anchored entry past the debug list")
-			f.debug.get(i).block = ir.noAnchor
+			f.debug.get(i).dropAnchor()
 		end 'held'
 		for k in 1 upto chain.count() 'chain'
 			anchors.entriesIn(table.itemAt(chain, at: k), out: listed)
@@ -530,14 +526,14 @@ export type Switches
 				for j in 0 upto listed.count() 'entries'
 					let i = table.itemAt(listed, at: j)
 					let slot = f.debugAt(i).edge
-					if (slot != ir.noAnchor) == onEdge then self.carryFromChain(f, i: i, head: head, endOffset: endOffset, k: k, slot: slot)
+					if (slot != table.vacant) == onEdge then self.carryFromChain(f, i: i, head: head, endOffset: endOffset, k: k, slot: slot)
 				end 'entries'
 			end 'parts'
 		end 'chain'
 		self.closeRun(f, head: head, endOffset: endOffset)
-		if yieldBody == ir.noBlock then return
+		let body = try table.readIndex(yieldBody) otherwise return
 		for arm in self.armsOfRuns() 'arms'
-			anchors.carryUnsure(f, from: ir.blockIndex(table.itemAt(arms, at: table.predecessor(arm)).target), block: ir.blockIndex(yieldBody), offset: 0)
+			anchors.carryUnsure(f, from: ir.blockIndex(table.itemAt(arms, at: table.predecessor(arm)).target), block: body, offset: 0)
 		end 'arms'
 	end 'carryChain'
 
@@ -553,15 +549,17 @@ export type Switches
 
 	// carryFromChain carries entry i, anchored in the chain's block k on the edge in slot of its branch (the true one is case
 	// k's) or on every path through it, to the outs.
-	function carryFromChain(mutates self, mutates f ir.IrFunction, i Count, head Count, endOffset Count, k Count, slot Count)
+	function carryFromChain(mutates self, mutates f ir.IrFunction, i Count, head Count, endOffset Count, k Count, slot table.IndexWord)
 		let n = caseValue.count()
-		if slot == ir.noAnchor 'block'
+		if slot == table.vacant 'block'
 			self.carryOut(f, i: i, head: head, endOffset: endOffset, lo: k, hi: n)
-		end 'block' else if slot == ir.trueSlot 'yes'
+		end 'block' else if slot == table.indexWord(ir.trueSlot) 'yes'
 			self.carryOut(f, i: i, head: head, endOffset: endOffset, lo: k, hi: k)
-		end 'yes' else 'no'
+		end 'yes' else if slot == table.indexWord(ir.falseSlot) 'no'
 			self.carryOut(f, i: i, head: head, endOffset: endOffset, lo: table.successor(k), hi: n)
-		end 'no'
+		end 'no' else 'invalid'
+			panic("opt: an anchor past the branch's edges")
+		end 'invalid'
 	end 'carryFromChain'
 
 	// countOutcomes finds the arm each outcome takes, and the outcomes of each arm: a case whose arm goes where the fallback
@@ -747,10 +745,10 @@ export type Switches
 	// slot. An edge into a block the lowering added decides none.
 	function noteOut(mutates self, block Count, slot Count, e SwitchEdge)
 		if self.sameEdge(e, other: fallback) 'fallback'
-			outs.push(SwitchOut.make(block, slot: slot, kind: SwitchOutKind.fallbackOut, arm: 0))
+			outs.push(SwitchOut.make(block, slot: table.indexWord(slot), kind: SwitchOutKind.fallbackOut, arm: 0))
 			return
 		end 'fallback'
-		if e.arm != 0 then outs.push(SwitchOut.make(block, slot: slot, kind: SwitchOutKind.armOut, arm: e.arm))
+		if e.arm != 0 then outs.push(SwitchOut.make(block, slot: table.indexWord(slot), kind: SwitchOutKind.armOut, arm: e.arm))
 	end 'noteOut'
 
 	// hasCase is whether the chain has read a case of v.
@@ -944,8 +942,7 @@ export type Switches
 	// datum. A value past the cases goes to the fallback, whose constant is what the gaps of a table hold. It gives
 	// whether it made the code.
 	function emitYielding(mutates self, mutates f ir.IrFunction, head Count, tested ir.Reg, fb SwitchEdge) returns bool
-		let fallbackYield = yieldOf(f, e: fb)
-		if not fallbackYield.valid then return false
+		let (fallbackValue, fallbackYield) = try yieldOf(f, e: fb) otherwise return false
 		let low = table.itemAt(runs, at: 0).lo
 		let limit = self.tableLimit()
 		if not self.within(low, high: table.itemAt(runs, at: table.predecessor(runs.count())).hi, limit: limit) then return false
@@ -953,14 +950,14 @@ export type Switches
 		var gaps = false
 		for r in 0 upto runs.count() 'runs'
 			let run = runs.get(r)
-			let y = yieldOf(f, e: table.itemAt(arms, at: table.predecessor(run.arm)))
-			if not y.valid or y.exits != fallbackYield.exits or y.join != fallbackYield.join then return false
+			let (value, y) = try yieldOf(f, e: table.itemAt(arms, at: table.predecessor(run.arm))) otherwise return false
+			if not y.destination().same(fallbackYield.destination()) then return false
 			while values.count() < distanceOf(low, toward: run.lo) 'gap'
-				values.push(fallbackYield.value)
+				values.push(fallbackValue)
 				gaps = true
 			end 'gap'
 			for _ in 0 upto table.successor(distanceOf(run.lo, toward: run.hi)) 'cases'
-				values.push(y.value)
+				values.push(value)
 			end 'cases'
 		end 'runs'
 		let progression = formsProgression(values, gaps: gaps)
@@ -976,8 +973,8 @@ export type Switches
 		end 'table'
 		self.yieldTo(f, block: body, v: result, yield: fallbackYield)
 		self.branchTo(f, block: block, cond: inside, yes: plainEdge(body), no: fb)
-		yieldBody = ir.blockOf(body)
-		outs.push(SwitchOut.make(body, slot: ir.noAnchor, kind: SwitchOutKind.casesOut, arm: 0))
+		yieldBody = table.indexWord(body)
+		outs.push(SwitchOut.make(body, slot: table.vacant, kind: SwitchOutKind.casesOut, arm: 0))
 		return true
 	end 'emitYielding'
 
@@ -1079,9 +1076,9 @@ export type Switches
 		end 'words'
 		let item = f.datumIndex(datum)
 		let base = f.newReg(ir.IrKind.kindManaged)
-		editor.append(body, x: ir.newDatum(base, item: item), span: ir.noSpan)
+		editor.append(body, x: ir.newDatum(base, item: item), span: table.vacant)
 		let element = f.newReg(ir.IrKind.kindScalar)
-		editor.append(body, x: ir.newElemAt(element, data: base, index: index, shift: tableEntryShift, disp: ir.noDisplacement, filled: false, signed: false, place: ir.rawPlace), span: ir.noSpan)
+		editor.append(body, x: ir.newElemAt(element, data: base, index: index, shift: tableEntryShift, disp: ir.noDisplacement, filled: false, signed: false, place: ir.rawPlace), span: table.vacant)
 		return element
 	end 'tableAt'
 
@@ -1102,13 +1099,13 @@ export type Switches
 	// yieldTo ends block `block` with what the arms end with, given the register v: a return of it, or a jump to the block
 	// they go on to, passing it.
 	function yieldTo(mutates self, mutates f ir.IrFunction, block Count, v ir.Reg, yield SwitchYield)
-		if yield.exits 'return'
+		if let join = try yield.destination().read() 'jump'
+			let start = f.args.count()
+			f.args.push(v)
+			editor.retarget(f, b: block, t: ir.newJumpWith(join, argsStart: ir.indexOf(start), argsCount: 1))
+		end 'jump' else 'return'
 			editor.retarget(f, b: block, t: ir.newRet(v))
-			return
 		end 'return'
-		let start = f.args.count()
-		f.args.push(v)
-		editor.retarget(f, b: block, t: ir.newJumpWith(yield.join, argsStart: ir.indexOf(start), argsCount: 1))
 	end 'yieldTo'
 
 	// sortCases puts the cases' places in the order of their values.
@@ -1208,7 +1205,7 @@ export type Switches
 		let t = ir.newSwitchWith(true, value: tested, casesFirst: ir.indexOf(first), casesCount: ir.indexOf(try f.cases.count() - first otherwise panic("opt: cases out of order")), fallback: fb.target, fallbackArgsStart: start, fallbackArgsCount: ir.indexOf(fb.count))
 		editor.retarget(f, b: block, t: t)
 		// Machine code may take one edge for the entries of an arm, which no entry can be on alone: the table's block decides.
-		outs.push(SwitchOut.make(block, slot: ir.noAnchor, kind: SwitchOutKind.everyOut, arm: 0))
+		outs.push(SwitchOut.make(block, slot: table.vacant, kind: SwitchOutKind.everyOut, arm: 0))
 	end 'emitTable'
 
 	function pushCase(mutates self, mutates f ir.IrFunction, v ir.Word, e SwitchEdge)
@@ -1297,16 +1294,16 @@ end 'holdsEquality'
 
 // yieldOf is what the block an edge goes to does, if it only gives a constant: a block with no parameter that holds one const,
 // and returns it or jumps with it as the one argument. An edge that passes arguments does more.
-function yieldOf(f ir.IrFunction, e SwitchEdge) returns SwitchYield
-	if e.count != 0 then return SwitchYield.none()
+function yieldOf(f ir.IrFunction, e SwitchEdge) returns (ir.Word, SwitchYield) throws Miss
+	if e.count != 0 then throw Miss.notFound
 	let target = f.blockAt(ir.blockIndex(e.target))
-	if target.paramCount != 0 or target.endAt != table.successor(target.first) then return SwitchYield.none()
+	if target.paramCount != 0 or target.endAt != table.successor(target.first) then throw Miss.notFound
 	let x = f.instrAt(target.first)
-	if x.op != ir.Opcode.opConst then return SwitchYield.none()
+	if x.op != ir.Opcode.opConst then throw Miss.notFound
 	let t = target.term.clone()
-	if t.kind == ir.TermKind.termRet and ir.retValue(t) == x.requiredResult() then return SwitchYield.make(ir.constValue(x), exits: true, join: ir.noBlock)
-	if t.kind == ir.TermKind.termJump and ir.jumpArgsCount(t) == 1 and table.itemAt(f.args, at: ir.jumpArgsStart(t)) == x.requiredResult() then return SwitchYield.make(ir.constValue(x), exits: false, join: ir.jumpTarget(t))
-	return SwitchYield.none()
+	if t.kind == ir.TermKind.termRet and ir.retValue(t) == x.requiredResult() then return (ir.constValue(x), SwitchYield.returned)
+	if t.kind == ir.TermKind.termJump and ir.jumpArgsCount(t) == 1 and table.itemAt(f.args, at: ir.jumpArgsStart(t)) == x.requiredResult() then return (ir.constValue(x), SwitchYield.jumped(ir.jumpTarget(t)))
+	throw Miss.notFound
 end 'yieldOf'
 
 function formsProgression(values ir.WordList, gaps bool) returns bool

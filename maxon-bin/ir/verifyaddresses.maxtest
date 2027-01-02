@@ -40,6 +40,12 @@ type StepTrial
 		return t
 	end 'byShift'
 
+	function findRecord(mutates self, stride Count)
+		let bytes = fn.konst(block(0), value: try stride as Word otherwise panic("an element past memory"))
+		let found = fn.b.callRuntime(CallDestination.received(address), symbol: Rt.rtRecsElem, args: RegList from [array, index, bytes], routine: ast.noFunc, proven: true)
+		fn.b.emit(block(0), i: found)
+	end 'findRecord'
+
 	// numberProblem is what the verifier says of a read of a whole number of 4 bytes through the address, or nothing.
 	function numberProblem(mutates self) returns String
 		let numbers = NarrowNumbers.of(p)
@@ -59,6 +65,14 @@ type StepTrial
 		return bpProblems(p, f: fn.b.clone().finish()).joined(separator: "\n")
 	end 'saysOf'
 end 'StepTrial'
+
+test 'record strides at the top of u32 name exact byte counts'
+	for stride in [4294967293 as Count, 4294967294, 4294967295] 'strides'
+		var t = StepTrial.make()
+		t.findRecord(stride)
+		expectSaid(t.numberProblem(), label: "a record of {stride} bytes", fragment: "an element of {stride} bytes to a whole Wide")
+	end 'strides'
+end 'record strides at the top of u32 name exact byte counts'
 
 test 'a number of four bytes is no element of an array of words, and any unit of a buffer of groups may begin one'
 	var words = StepTrial.byEntry(Rt.rtArrayElem)
@@ -127,9 +141,7 @@ function partProblem(purpose ast.LayoutPurpose, element ast.TypeID, owner ast.Ty
 	var t = StepTrial.over(p, purpose: purpose)
 	let reads = ast.TypeSlot.none()
 	let stride = ast.emittedStrideRead(t.p, tt: reads, t: element, holding: ast.HoldingKind.inPlace)
-	let bytes = t.fn.konst(block(0), value: try stride as Word otherwise panic("an element past memory"))
-	let found = t.fn.b.callRuntime(CallDestination.received(t.address), symbol: Rt.rtRecsElem, args: RegList from [t.array, t.index, bytes], routine: ast.noFunc, proven: true)
-	t.fn.b.emit(block(0), i: found)
+	t.findRecord(stride)
 	let kind = StoragePlaceKind.part if around == ast.noType else StoragePlaceKind.nested
 	let place = StoragePlace.make(kind, owner: owner, holding: ast.HoldingKind.word, around: around)
 	let part = ast.fieldTypeIn(reads, reads: t.p.types, owner: owner, index: 0)

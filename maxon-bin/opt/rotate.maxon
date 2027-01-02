@@ -249,8 +249,7 @@ export type Rotator
 		for k in f.blockAt(hb).first upto f.blockAt(hb).endAt 'instrs'
 			if not self.copyable(f, k: k) then return false
 		end 'instrs'
-		let into = self.loopTarget(f, l: l, analysis: analysis, facts: facts)
-		if into == ir.noBlock then return false
+		let into = try self.loopTarget(f, l: l, analysis: analysis, facts: facts) otherwise return false
 		if not self.oneWayIn(analysis.flow.segBaseAt(ir.blockIndex(into)), analysis: analysis, facts: facts) 'joined'
 			return false
 		end 'joined'
@@ -275,8 +274,8 @@ export type Rotator
 	end 'oneWayIn'
 
 	// loopTarget is the target of the branch that ends loop l's header that is inside the loop, when the other is outside
-	// it and neither is the header, or ir.noBlock.
-	function loopTarget(f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts) returns ir.BlockID
+	// it and neither is the header.
+	function loopTarget(f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts) returns ir.BlockID throws Miss
 		let hb = analysis.flow.segBlockAt(facts.loops.headerAt(l))
 		let head = facts.loops.headerAt(l)
 		let yes = ir.branchIfTrue(f.blockAt(hb).term)
@@ -284,7 +283,7 @@ export type Rotator
 		let yesIn = facts.loops.holds(l, node: analysis.flow.segBaseAt(ir.blockIndex(yes)))
 		let noIn = facts.loops.holds(l, node: analysis.flow.segBaseAt(ir.blockIndex(no)))
 		if yesIn == noIn or analysis.flow.segBaseAt(ir.blockIndex(yes)) == head or analysis.flow.segBaseAt(ir.blockIndex(no)) == head 'both'
-			return ir.noBlock
+			throw Miss.notFound
 		end 'both'
 		return yes if yesIn else no
 	end 'loopTarget'
@@ -315,7 +314,7 @@ export type Rotator
 		let hb = analysis.flow.segBlockAt(head)
 		let count = f.blockAt(hb).paramCount
 		table.resetCounts(readsIn, n: try count * regions otherwise panic("opt: a block past memory"))
-		let into = self.loopTarget(f, l: l, analysis: analysis, facts: facts)
+		let into = try self.loopTarget(f, l: l, analysis: analysis, facts: facts) otherwise panic("opt: a rotated loop has no edge into its body")
 		let body = analysis.flow.segBaseAt(ir.blockIndex(into))
 		let exit = analysis.flow.segBaseAt(ir.blockIndex(self.exitOf(f, hb: hb, into: into)))
 		let exitRenamed = self.oneWayIn(exit, analysis: analysis, facts: facts)
@@ -354,7 +353,7 @@ export type Rotator
 	function rotateLoop(mutates self, mutates f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts)
 		let head = facts.loops.headerAt(l)
 		let hb = analysis.flow.segBlockAt(head)
-		let into = self.loopTarget(f, l: l, analysis: analysis, facts: facts)
+		let into = try self.loopTarget(f, l: l, analysis: analysis, facts: facts) otherwise panic("opt: a rotated loop has no edge into its body")
 		let out = self.exitOf(f, hb: hb, into: into)
 		givenIn.clear()
 		for _ in 0 upto readsIn.count() 'slots'
@@ -459,9 +458,10 @@ export type Rotator
 		let exit = analysis.flow.segBaseAt(ir.blockIndex(out))
 		let exitRenamed = self.oneWayIn(exit, analysis: analysis, facts: facts)
 		for i in 0 upto f.blockAt(hb).paramCount 'params'
-			var e = definitions.firstOf(f.blockParam(hb, i: i))
-			while e != ir.noDefinition 'definitions'
-				let region = self.regionOf(analysis.flow.segBaseAt(f.debugAt(e).block), head: head, body: body, exit: exit, exitRenamed: exitRenamed)
+			var link = definitions.firstOf(f.blockParam(hb, i: i))
+			while true 'definitions'
+				let e = try table.readIndex(link) otherwise break 'definitions'
+				let region = self.regionOf(analysis.flow.segBaseAt(f.debugAt(e).requiredBlock()), head: head, body: body, exit: exit, exitRenamed: exitRenamed)
 				if region != regionHeader 'renamed'
 					if let r = try self.givenTo(i, region: region) 'placed'
 						ir.renameDefinition(f, i: e, to: r)
@@ -469,16 +469,17 @@ export type Rotator
 						ir.endValue(f, i: e)
 					end 'lost'
 				end 'renamed'
-				e = definitions.nextOf(e)
+				link = definitions.nextOf(e)
 			end 'definitions'
 		end 'params'
 		for k in f.blockAt(hb).first upto f.blockAt(hb).endAt 'computed'
 			let dst = try ir.instrDef(f.instrAt(k)) otherwise continue 'computed'
 			if motionOf(f.instrAt(k)) == Motion.constant then continue 'computed'
-			var e = definitions.firstOf(dst)
-			while e != ir.noDefinition 'definitions'
-				if f.debugAt(e).block != hb then ir.endValue(f, i: e)
-				e = definitions.nextOf(e)
+			var link = definitions.firstOf(dst)
+			while true 'definitions'
+				let e = try table.readIndex(link) otherwise break 'definitions'
+				if f.debugAt(e).block != table.indexWord(hb) then ir.endValue(f, i: e)
+				link = definitions.nextOf(e)
 			end 'definitions'
 		end 'computed'
 		self.joinSide(f, hb: hb, side: into, region: regionLoop)

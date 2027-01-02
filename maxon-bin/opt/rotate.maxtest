@@ -22,10 +22,10 @@ function rotationWork(n LoopRun) returns Count
 		b.jumpTo(from, target: header, args: ir.regs1(carried))
 		let i = b.param(header)
 		b.branchOn(header, op: ir.CmpOp.cmpLt, left: i, right: limit, ifTrue: body, ifFalse: exit)
-		let next = b.bin(body, op: ir.BinOp.binAdd, left: i, right: one, fail: ir.noBlock)
+		let next = b.bin(body, op: ir.BinOp.binAdd, left: i, right: one, fail: ir.BlockTarget.absent)
 		b.jumpTo(body, target: header, args: ir.regs1(next))
 		from = exit
-		carried = b.bin(exit, op: ir.BinOp.binAnd, left: i, right: zero, fail: ir.noBlock)
+		carried = b.bin(exit, op: ir.BinOp.binAnd, left: i, right: zero, fail: ir.BlockTarget.absent)
 	end 'loops'
 	b.b.terminate(from, t: ir.newRet(carried))
 	var (f, analysis, facts) = loopsFound(b)
@@ -51,7 +51,7 @@ function entriesText(f ir.IrFunction, binding Count, block Count) returns String
 	var text = ""
 	for i in 0 upto f.debug.count() 'entries'
 		let e = f.debugAt(i)
-		if not e.anchored() or e.binding != binding or e.block != block then continue 'entries'
+		if not e.anchored() or e.binding != table.indexWord(binding) or e.block != table.indexWord(block) then continue 'entries'
 		var said = "end"
 		if e.kind == ir.DebugKind.debugValue 'value'
 			said = "slot" if not e.holdsRegister() else "%{e.reg.required()}"
@@ -70,7 +70,7 @@ end 'expectEntries'
 
 // declaredAt is a new local of f named name, defined to r before instruction offset of block.
 function declaredAt(mutates f ir.IrFunction, name String, r ir.Reg, block Count, offset Count) returns Count
-	let binding = ir.declaredLocal(f, name: name, slot: ir.noBinding)
+	let binding = ir.declaredLocal(f, name: name, slot: table.vacant)
 	ir.holdIn(f, binding: binding, r: r, block: block, offset: offset)
 	return binding
 end 'declaredAt'
@@ -88,7 +88,7 @@ end 'definingPlace'
 // keepSpans makes f keep spans, with none for any instruction, so that a case may give it a debug list.
 function keepSpans(mutates f ir.IrFunction)
 	f.keepsSpans = true
-	ir.spanEach(f, span: ir.noSpan)
+	ir.spanEach(f, span: table.vacant)
 end 'keepSpans'
 
 // Counting is a function being built of a number of blocks, the first its entry, which makes the constants zero, one and
@@ -147,7 +147,7 @@ type Counting
 	// added is the sum of left and right, computed in the block at at.
 	export function added(mutates self, at Count, left ir.Reg, right ir.Reg) returns ir.Reg
 		let into = self.block(at)
-		return bp.bin(into, op: ir.BinOp.binAdd, left: left, right: right, fail: ir.noBlock)
+		return bp.bin(into, op: ir.BinOp.binAdd, left: left, right: right, fail: ir.BlockTarget.absent)
 	end 'added'
 
 	// found ends the block at exit in a return of result, and is the function, which keeps spans, whose analysis and loops it
@@ -204,7 +204,7 @@ type CountedSum
 		let i = c.bp.param(header)
 		let sum = c.bp.param(header)
 		let seven = c.bp.konst(header, value: 7)
-		let twice = c.bp.bin(header, op: ir.BinOp.binAdd, left: i, right: i, fail: ir.noBlock)
+		let twice = c.bp.bin(header, op: ir.BinOp.binAdd, left: i, right: i, fail: ir.BlockTarget.absent)
 		c.below(sumHeader, value: i, body: sumBody, exit: sumExit)
 		let body = c.block(sumBody)
 		let next = c.added(sumBody, left: i, right: c.one)
@@ -275,7 +275,7 @@ end 'headerLocalThen'
 function scopedTo(mutates loop CountedSum, name String, body Count, depth Count, block Count, offset Count) returns Count
 	let binding = headerLocal(loop, name: name, r: loop.i)
 	(try loop.f.debug.get(binding) otherwise panic("debug: index out of range")).body = body
-	(try loop.f.debug.get(binding) otherwise panic("debug: index out of range")).depth = depth
+	(try loop.f.debug.get(binding) otherwise panic("debug: index out of range")).depth = table.indexWord(depth)
 	var ends = ir.DebugEntry.scopesEnd(depth, block: block, offset: offset)
 	ends.body = body
 	loop.f.debug.push(ends)
@@ -324,7 +324,7 @@ end 'each side of a rotated loop defines at its start what the branch leaves hol
 // onEdge defines binding to r on the edge in slot edge alone of the terminator of a CountedSum's header.
 function onEdge(mutates f ir.IrFunction, binding Count, r ir.Reg, edge Count)
 	var entry = ir.DebugEntry.value(binding, reg: r, block: sumHeader, offset: sumHeaderInstrs)
-	entry.edge = edge
+	entry.edge = table.indexWord(edge)
 	ir.pushDebug(f, entry: entry)
 end 'onEdge'
 

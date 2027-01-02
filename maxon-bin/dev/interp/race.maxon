@@ -423,8 +423,6 @@ end 'Racer'
 
 typealias Racers = Array with Racer
 
-let noRacer = 0 as Count
-
 // Race is the oracle's state: enabled for a run that asks for the oracle, on once such a run has forked a racer, the clocks,
 // what each point that a racer released has of them, by its pointKey, the history of cells and of objects (the structure of an
 // array), the spans of the whole reads of objects and, as reads in a history by object, the racers that wrote an element of
@@ -442,31 +440,27 @@ type Race
 	var writers as Shadow
 	var forked as BoolList
 	var racers as Racers
-	var current as project.CountList
+	var current as Array with table.IndexWord
 
 	static function new() returns Race
-		var race = Race{pool: RowPool.new(), enabled: false, on: false, failed: false, clocks: Clocks.new(), points: table.IntMap.new(), cells: Shadow.new(), objects: Shadow.new(), spans: ReadSpans.new(), writers: Shadow.new(), forked: BoolList.create(0), racers: Racers.create(0), current: project.CountList.create(0)}
+		var race = Race{pool: RowPool.new(), enabled: false, on: false, failed: false, clocks: Clocks.new(), points: table.IntMap.new(), cells: Shadow.new(), objects: Shadow.new(), spans: ReadSpans.new(), writers: Shadow.new(), forked: BoolList.create(0), racers: Racers.create(0), current: Array.create(0)}
 		race.racers.push(Racer.nobody)
 		return race
 	end 'new'
 
 	// become makes thread t the racer id from here on.
 	function become(mutates self, t Count, id Count)
-		while current.count() <= t 'grow'
-			current.push(noRacer)
-		end 'grow'
-		current.set(t, value: id)
+		table.setPadded(current, at: t, value: table.indexWord(id), filler: table.vacant)
 	end 'become'
 
-	// racerNow is the id that thread t is now, or 0 before its first.
-	function racerNow(t Count) returns Count
-		if t < current.count() then return current.get(t)
-		return noRacer
+	function racerNow(t Count) returns Count throws Miss
+		let entry = try current.get(t) otherwise throw Miss.notFound
+		return try table.readIndex(entry) otherwise throw Miss.notFound
 	end 'racerNow'
 
 	// forgetThread takes away what is kept of thread t, whose id another will have.
 	function forgetThread(mutates self, t Count)
-		if t < current.count() then current.set(t, value: noRacer)
+		if t < current.count() then current.set(t, value: table.vacant)
 	end 'forgetThread'
 
 	// forgetPromise takes away what is kept of the promise at a row, which another will have.
@@ -536,8 +530,9 @@ end 'Race'
 // racerOf is the id of the racer that thread t is now: a worker's is its chunk's (raceTakeChunk), and any other thread has
 // one for its whole life, made here at its first use.
 function racerOf(mutates vm Vm, t Count) returns Count
-	let now = vm.race.racerNow(t)
-	if now != noRacer then return now
+	if let now = try vm.race.racerNow(t) 'current'
+		return now
+	end 'current'
 	let made = newRacer(vm, racer: Racer.thread(ThreadName.of(vm, t: t)))
 	vm.race.become(t, id: made)
 	return made

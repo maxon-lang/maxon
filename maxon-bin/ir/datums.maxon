@@ -480,7 +480,7 @@ function datumValue(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleSt
 	if k == ast.NodeKind.memberExpr 'memberExpr'
 		let member = memberInfoAt(p, module: module, node: e)
 		if member.kind == ast.MemberKind.memberEnumCase then return scalarValue(wordAt(member.enumCase))
-		return datumRecord(b, p: p, ms: ms, t: ty, tag: indexOf(member.enumCase), module: module, values: ExprRefList.create(0))
+		return datumRecord(b, p: p, ms: ms, t: ty, tag: table.indexWord(member.enumCase), module: module, values: ExprRefList.create(0))
 	end 'memberExpr'
 	if k == ast.NodeKind.castExpr then return datumCast(b, p: p, ms: ms, module: module, e: e)
 	if k == ast.NodeKind.callExpr then return datumCall(b, p: p, ms: ms, module: module, e: e)
@@ -489,7 +489,7 @@ function datumValue(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleSt
 		if ast.typeKind(ms.types, reads: p.types, t: made) == ast.TypeKind.builtinArray 'emptyArray'
 			return datumArrayOf(b, p: p, ms: ms, module: module, ty: made, count: 0, value: 0 as ast.NodeID, capacity: 0)
 		end 'emptyArray'
-		return datumRecord(b, p: p, ms: ms, t: made, tag: noTag, module: module, values: literalValues(p, ms: ms, e: e, module: module))
+		return datumRecord(b, p: p, ms: ms, t: made, tag: table.vacant, module: module, values: literalValues(p, ms: ms, e: e, module: module))
 	end 'structLitExpr'
 	if k == ast.NodeKind.byteStrLit then return datumByteString(b, p: p, ms: ms, module: module, e: e, ty: ty)
 	if k == ast.NodeKind.collectionLitExpr then return datumArray(b, p: p, ms: ms, module: module, tree: p.moduleAt(mi).tree, e: e, ty: ty)
@@ -565,7 +565,7 @@ function datumCall(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleSta
 			values.push(ExprRef.make(module, node: value))
 		end 'each'
 		let made = b.typeAt(p, ms: ms, module: module, e: e)
-		return datumRecord(b, p: p, ms: ms, t: made, tag: indexOf(info.unionCase), module: module, values: values)
+		return datumRecord(b, p: p, ms: ms, t: made, tag: table.indexWord(info.unionCase), module: module, values: values)
 	end 'ctor'
 	let fn = info.fn
 	if ast.isArrayCreate(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).intrinsic) 'create'
@@ -595,20 +595,20 @@ end 'datumCall'
 
 // datumRecord lays out a box of the type t: the case index first when tag is one, then each value where the layout of t has
 // it, padded to the size of the box. A union held in no box is its value (datumUnionValue).
-function datumRecord(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, tag Index, module diag.ModuleID, values ExprRefList) returns DatumValue
-	let tagged = tag != noTag
+function datumRecord(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, tag table.IndexWord, module diag.ModuleID, values ExprRefList) returns DatumValue
+	let tagged = table.hasIndex(tag)
+	var caseIndex = 0 as Count
+	if tagged then caseIndex = try table.readIndex(tag) otherwise panic("ir: a tagged record without a case")
 	if tagged and ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.unionTy and not ast.heldAsBox(ms.types, reads: p.types, t: t) 'union'
-		return datumUnionValue(b, p: p, ms: ms, t: t, caseIndex: try tag as Count otherwise panic("ir: a case index past a word"), values: values)
+		return datumUnionValue(b, p: p, ms: ms, t: t, caseIndex: caseIndex, values: values)
 	end 'union'
 	let at = reserveBox(b.d)
 	var parts = BoxParts.empty()
 	let layout = b.layoutOf(p, ms: ms, t: t, holding: ast.HoldingKind.inPlace)
 	var bytes = layout.bytes
-	var caseIndex = 0 as Count
 	if tagged 'case'
-		caseIndex = try tag as Count otherwise panic("ir: a case index past a word")
 		bytes = ast.caseBytesIn(ms.types, reads: p.types, layout: layout, caseIndex: caseIndex)
-		parts.push(DatumWord.number(tag as Word, bytes: layout.indexBytes, signed: false))
+		parts.push(DatumWord.number(indexOf(caseIndex) as Word, bytes: layout.indexBytes, signed: false))
 	end 'case'
 	for i in 0 upto values.count() 'each'
 		let v = datumPart(b, p: p, ms: ms, owner: t, value: values.get(i))

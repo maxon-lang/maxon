@@ -15,7 +15,7 @@ function finishKept(mutates b ir.BpFn) returns ir.IrFunction
 	var f = b.b.clone().finish()
 	if f.keepsSpans 'spans'
 		for _ in 0 upto f.instrs.count() 'fill'
-			f.spans.push(ir.noSpan)
+			f.spans.push(table.vacant)
 		end 'fill'
 	end 'spans'
 	return f
@@ -27,13 +27,13 @@ function finishReturning(mutates b ir.BpFn, block ir.BlockID, value ir.Reg) retu
 end 'finishReturning'
 
 function finishReturningSum(mutates b ir.BpFn, join ir.BlockID, left ir.Reg, right ir.Reg) returns ir.IrFunction
-	let sum = b.bin(join, op: ir.BinOp.binAdd, left: left, right: right, fail: ir.noBlock)
+	let sum = b.bin(join, op: ir.BinOp.binAdd, left: left, right: right, fail: ir.BlockTarget.absent)
 	return finishReturning(b, block: join, value: sum)
 end 'finishReturningSum'
 
 function addLocal(mutates f ir.IrFunction, consumes name String, ty ast.TypeID, body Count, reg ir.Reg, block Count, offset Count) returns Count
 	let id = f.debug.count()
-	f.debug.push(ir.DebugEntry.local(name, ty: ty, param: ir.noBinding, slot: ir.noBinding, byRef: false, body: body))
+	f.debug.push(ir.DebugEntry.local(name, ty: ty, param: table.vacant, slot: table.vacant, byRef: false, body: body))
 	f.debug.push(ir.DebugEntry.value(id, reg: reg, block: block, offset: offset))
 	return id
 end 'addLocal'
@@ -41,9 +41,9 @@ end 'addLocal'
 function expectPiece(f ir.IrFunction, name String, piece Count, body Count, label String) returns Count
 	for i in 0 upto f.debug.count() 'entries'
 		let e = f.debugAt(i)
-		if e.kind == ir.DebugKind.debugLocal and e.name == name and e.piece == piece 'found'
+		if e.kind == ir.DebugKind.debugLocal and e.name == name and e.piece.atOffset(piece) 'found'
 			if e.body != body then panic("{label}: piece '{name}' +{piece} has body {e.body}, not {body}")
-			if e.param != ir.noBinding or e.byRef or e.slot != ir.noBinding then panic("{label}: piece '{name}' +{piece} has invalid param/byRef/slot")
+			if e.param != table.vacant or e.byRef or e.slot != table.vacant then panic("{label}: piece '{name}' +{piece} has invalid param/byRef/slot")
 			return i
 		end 'found'
 	end 'entries'
@@ -53,7 +53,7 @@ end 'expectPiece'
 function expectDebugAt(f ir.IrFunction, kind ir.DebugKind, binding Count, reg ir.DebugRegister, block Count, label String)
 	for i in 0 upto f.debug.count() 'entries'
 		let e = f.debugAt(i)
-		if e.kind == kind and e.binding == binding and e.block == block and e.reg.present() == reg.present() and (not reg.present() or e.reg.required() == reg.required()) then return
+		if e.kind == kind and e.binding == table.indexWord(binding) and e.block == table.indexWord(block) and e.reg.present() == reg.present() and (not reg.present() or e.reg.required() == reg.required()) then return
 	end 'entries'
 	panic("{label}: missing {kind.name}(binding={binding}, reg=%{reg}, block=b{block})")
 end 'expectDebugAt'
@@ -61,7 +61,7 @@ end 'expectDebugAt'
 function expectNoDebugAt(f ir.IrFunction, kind ir.DebugKind, binding Count, block Count, label String)
 	for i in 0 upto f.debug.count() 'entries'
 		let e = f.debugAt(i)
-		if e.kind == kind and e.binding == binding and e.block == block then panic("{label}: unexpected {kind.name}(binding={binding}, block=b{block})")
+		if e.kind == kind and e.binding == table.indexWord(binding) and e.block == table.indexWord(block) then panic("{label}: unexpected {kind.name}(binding={binding}, block=b{block})")
 	end 'entries'
 end 'expectNoDebugAt'
 
@@ -346,7 +346,7 @@ function buildLoopFn(mutates p ast.Project, ty ast.TypeID) returns (ir.IrFunctio
 	b.b.terminate(ir.blockOf(0), t: ir.newJump(header))
 	let cur = emitLoadField(b, blk: header, obj: box, offset: 8)
 	let one = b.konst(header, value: 1)
-	let stored = b.bin(header, op: ir.BinOp.binAdd, left: cur, right: one, fail: ir.noBlock)
+	let stored = b.bin(header, op: ir.BinOp.binAdd, left: cur, right: one, fail: ir.BlockTarget.absent)
 	b.b.emit(header, i: ir.newStoreField(box, offset: 8, src: stored, borrow: false, place: ir.rawAccess()))
 	let exitVal = emitLoadField(b, blk: exit, obj: box, offset: 8)
 	b.b.terminate(exit, t: ir.newRet(exitVal))
@@ -389,8 +389,7 @@ function buildDiamondFn(mutates p ast.Project, ty ast.TypeID, armsStore bool, ar
 	b.b.terminate(ir.blockOf(0), t: ir.newJump(left) if arms == DiamondArms.oneSkipped else ir.newBranch(cond, ifTrue: left, ifFalse: right))
 	if armsStore then _ = storeFieldWord(b, blk: left, obj: box, offset: 8, value: 30)
 	if arms == DiamondArms.leftFails 'fails'
-		let sum = b.bin(left, op: ir.BinOp.binAdd, left: cond, right: cond, fail: join)
-		b.b.terminate(left, t: ir.newRet(sum))
+		_ = b.returnsBin(left, left: cond, right: cond, fail: ir.BlockTarget.to(join))
 	end 'fails' else 'leaves'
 		b.b.terminate(left, t: ir.newBranch(cond, ifTrue: right, ifFalse: join) if arms == DiamondArms.oneSkipped else ir.newJump(join))
 	end 'leaves'
@@ -437,7 +436,7 @@ end 'EndedAt'
 
 function addScopedLocal(mutates f ir.IrFunction, consumes name String, depth Count, ty ast.TypeID, box ir.Reg) returns Count
 	let loc = addLocal(f, name: name, ty: ty, body: ir.ownBody, reg: box, block: 0, offset: blockLen(f, blk: 0))
-	(try f.debug.get(loc) otherwise panic("no local")).depth = depth
+	(try f.debug.get(loc) otherwise panic("no local")).depth = table.indexWord(depth)
 	return loc
 end 'addScopedLocal'
 
@@ -454,7 +453,7 @@ function buildEndedScopeFn(mutates p ast.Project, ty ast.TypeID, endedAt EndedAt
 		var (skipping, box, write, stored) = buildDiamondFn(p, ty: ty, armsStore: false, arms: DiamondArms.oneSkipped)
 		_ = addScopedLocal(skipping, name: "pt", depth: 0, ty: ty, box: box)
 		var ended = ir.DebugEntry.scopesEnd(0 as Count, block: 1, offset: blockLen(skipping, blk: 1))
-		ended.edge = 1
+		ended.edge = table.indexWord(1)
 		ir.pushDebug(skipping, entry: ended)
 		return (skipping, write, stored)
 	end 'edge'
@@ -550,7 +549,7 @@ end 'Ssa renameBound updates whole locals bound to deleted loadSlot regs'
 function expectNoPieces(f ir.IrFunction, name String, label String)
 	for i in 0 upto f.debug.count() 'entries'
 		let e = f.debugAt(i)
-		if e.kind == ir.DebugKind.debugLocal and e.name == name and e.piece != ir.noPiece then panic("{label}: unexpected piece for '{name}'")
+		if e.kind == ir.DebugKind.debugLocal and e.name == name and not e.piece.isWhole() then panic("{label}: unexpected piece for '{name}'")
 	end 'entries'
 end 'expectNoPieces'
 
@@ -607,7 +606,7 @@ end 'holdsAtJoin'
 function hasTransientSplitValue(f ir.IrFunction, binding Count, block Count) returns bool
 	for i in 0 upto f.debug.count() 'entries'
 		let e = f.debugAt(i)
-		if e.kind == ir.DebugKind.debugValue and e.binding == binding and e.block == block and e.slot != ir.noBinding then return true
+		if e.kind == ir.DebugKind.debugValue and e.binding == table.indexWord(binding) and e.block == table.indexWord(block) and e.slot != table.vacant then return true
 	end 'entries'
 	return false
 end 'hasTransientSplitValue'
@@ -657,7 +656,7 @@ test 'a split piece s events precede the end of a scope that follows the store t
 	let ended = lastScopeEnd(f)
 	for i in table.successor(ended) upto f.debug.count() 'after'
 		let e = f.debugAt(i)
-		if e.anchored() and e.block == f.debugAt(ended).block and e.offset == f.debugAt(ended).offset then panic("entry {i}, of the binding {e.binding}, follows the end of the scopes at the place they share")
+		if e.anchored() and e.block == f.debugAt(ended).block and e.offset == f.debugAt(ended).offset then panic("entry {i} follows the end of the scopes at the place they share")
 	end 'after'
 end 'a split piece s events precede the end of a scope that follows the store they come from'
 

@@ -29,14 +29,6 @@ function vregAt(index Count) returns MReg
 	return MReg.reg(try (firstVirtual as Count + index) as MRegIndex otherwise panic("backend: more virtual registers than an operand names"))
 end 'vregAt'
 
-function indexOfCount(n Count) returns ir.Index
-	return try n as ir.Index otherwise panic("backend: a count past an index")
-end 'indexOfCount'
-
-function countOfIndex(i ir.Index) returns Count
-	return try i as Count otherwise panic("backend: an index below 0 where one is needed")
-end 'countOfIndex'
-
 function blockIdOf(n Count) returns MBlockID
 	return try n as MBlockID otherwise panic("backend: more blocks than a branch names")
 end 'blockIdOf'
@@ -424,8 +416,8 @@ function entryFirst(mutates fn MirFunction)
 		fn.order.set(i, value: swappedBlock(fn.order.get(i), entry: entry))
 	end 'order'
 	for i in 0 upto fn.anchorBlock.count() 'anchors'
-		let b = table.itemAt(fn.anchorBlock, at: i)
-		if b != ir.noAnchor then table.setItemAt(fn.anchorBlock, at: i, value: swappedBlock(blockIdOf(b), entry: entry) as Count)
+		let b = try table.readIndex(table.itemAt(fn.anchorBlock, at: i)) otherwise continue 'anchors'
+		table.setItemAt(fn.anchorBlock, at: i, value: table.indexWord(swappedBlock(blockIdOf(b), entry: entry) as Count))
 	end 'anchors'
 end 'entryFirst'
 
@@ -557,14 +549,13 @@ end 'splitEdges'
 // where it happens before what the block holds there.
 function placeEdgeAnchors(mutates fn MirFunction, g MirGraph)
 	for i in 0 upto fn.anchorEdge.count() 'anchors'
-		let edge = table.itemAt(fn.anchorEdge, at: i)
-		if edge == ir.noAnchor then continue 'anchors'
-		table.setItemAt(fn.anchorEdge, at: i, value: ir.noAnchor)
-		let b = table.itemAt(fn.anchorBlock, at: i)
-		if b == ir.noAnchor or not g.graph.reachedAt(b) or g.graph.succ.rowLength(b) == 1 then continue 'anchors'
+		let edge = try table.readIndex(table.itemAt(fn.anchorEdge, at: i)) otherwise continue 'anchors'
+		table.setItemAt(fn.anchorEdge, at: i, value: table.vacant)
+		let b = fn.anchorBlockAt(i)
+		if not g.graph.reachedAt(b) or g.graph.succ.rowLength(b) == 1 then continue 'anchors'
 		let target = fn.edgeAt(edge).target as Count
 		if g.graph.pred.rowLength(target) != 1 then panic("backend: an anchor on an edge from block {b} into block {target}, which other edges enter")
-		table.setItemAt(fn.anchorBlock, at: i, value: target)
+		table.setItemAt(fn.anchorBlock, at: i, value: table.indexWord(target))
 		table.setItemAt(fn.anchorOffset, at: i, value: 0)
 		table.setItemAt(fn.anchorRank, at: i, value: edgeEntryRank)
 	end 'anchors'
@@ -904,10 +895,12 @@ type Liveness
 		if g.loops.loopCount() == 0 then return
 		for o in 0 upto g.graph.order.count() 'down'
 			let b = g.graph.orderAt(o)
-			var l = g.loops.loopOfAt(b)
-			if l != ir.noLoop and g.loops.headerAt(countOfIndex(l)) == b then l = g.loops.parentAt(countOfIndex(l))
-			if l == ir.noLoop then continue 'down'
-			let head = g.loops.headerAt(countOfIndex(l))
+			let loop = try table.readIndex(g.loops.loopOfAt(b)) otherwise continue 'down'
+			var head = g.loops.headerAt(loop)
+			if head == b 'header'
+				let parent = try table.readIndex(g.loops.parentAt(loop)) otherwise continue 'down'
+				head = g.loops.headerAt(parent)
+			end 'header'
 			for c in 0 upto liveClasses 'classes'
 				let at = addCounts(pointSlots(b), b: c)
 				table.setItemAt(entering, at: at, value: live.union(table.itemAt(entering, at: at), b: table.itemAt(entering, at: addCounts(pointSlots(head), b: c))))

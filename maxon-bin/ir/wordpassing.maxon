@@ -358,13 +358,11 @@ end 'CopyWay'
 
 typealias HeldCopies = Array with HeldCopy
 
-// lentSlot is the slot that the word at i of the call being emitted is in, or noSlotLent for one in another place.
-function lentSlot(l Lowerer, args RegList, i Count) returns Count
-	let made = l.b.f.instrAt(madeAt(l, r: argAt(args, index: l.callWords.placeAt(i))))
-	return slotAddrSlot(made) if made.op == Opcode.opSlotAddr else noSlotLent
+function lentSlot(l Lowerer, addr Reg) returns Count throws Miss
+	let made = definingInstruction(l, r: addr)
+	if made.op != Opcode.opSlotAddr then throw Miss.notFound
+	return slotAddrSlot(made)
 end 'lentSlot'
-
-let noSlotLent = 4294967295 as Count
 
 // holdLent finds the HeldWords of the call of callee that is emitted next with passed in place of args. A place that is no slot keeps the word
 // that lay there until the call has returned, so it is held out of memory from here on (DebugKind.debugHeld).
@@ -373,18 +371,20 @@ function holdLent(mutates l Lowerer, p ast.Project, ms ast.ModuleState, callee a
 	if not l.b.keepsSpans then return held
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).adapts != ast.noFunc then nameStubWords(l, p: p, ms: ms, passed: passed, held: held)
 	for i in 0 upto l.callWords.count() 'words'
-		let slot = lentSlot(l, args: args, i: i)
 		let addr = argAt(args, index: l.callWords.placeAt(i))
-		if slot != noSlotLent 'variable'
-			if slotBinding(l, slot: slot) != noBinding then held.push(HeldWord.make(i, binding: slotBinding(l, slot: slot)))
+		if let slot = try lentSlot(l, addr: addr) 'variable'
+			if let binding = try slotBinding(l, slot: slot) 'named'
+				held.push(HeldWord.make(i, binding: binding))
+			end 'named'
 			for copy in l.heldCopies 'copies'
 				if copy.slot == slot and copy.way != CopyWay.shared then held.push(HeldWord.make(i, binding: copy.word, isPayload: copy.way == CopyWay.payload, payloadCase: copy.payloadCase))
 			end 'copies'
 		end 'variable' else 'place'
 			let t = wordType(p, ms: ms, f: callee, word: l.callWords.placeAt(i))
-			let word = holdPlace(l, addr: addr, bits: variableBits(p, ms: ms, t: t, kind: IrKind.kindScalar))
-			if word != noBinding then held.push(HeldWord.make(i, binding: word))
-			if word != noBinding and isHeldWord(l, binding: word) then nowHolds(l, binding: word, r: argAt(passed, index: l.callWords.placeAt(i)))
+			if let word = try holdPlace(l, addr: addr, bits: variableBits(p, ms: ms, t: t, kind: IrKind.kindScalar)) 'heldWord'
+				held.push(HeldWord.make(i, binding: word))
+				if isHeldWord(l, binding: word) then nowHolds(l, binding: word, r: argAt(passed, index: l.callWords.placeAt(i)))
+			end 'heldWord'
 		end 'place'
 		for owed in l.writeBacks 'lent'
 			match owed 'owed'
@@ -408,7 +408,7 @@ function nameStubWords(mutates l Lowerer, p ast.Project, ms ast.ModuleState, pas
 		let index = try place - ast.leadingParams(entry) otherwise panic("ir: a word before the parameters")
 		let param = (try entry.params.get(index) otherwise panic("ir: a word past the parameters")).clone()
 		let binding = l.b.f.debug.count()
-		var local = DebugEntry.local(param.name.clone(), ty: param.ty, param: noBinding, slot: noBinding, byRef: false, body: ownBody)
+		var local = DebugEntry.local(param.name.clone(), ty: param.ty, param: table.vacant, slot: table.vacant, byRef: false, body: ownBody)
 		local.given = table.successor(i)
 		held.push(HeldWord.make(i, binding: binding))
 		l.b.f.debug.push(local)
@@ -434,11 +434,12 @@ function markAddressed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		if word == free then return
 		let param = applyType(l, p: p, ms: ms, t: c.info(p).paramSpecAt(i).ty)
 		if not ast.isByAddress(c.info(p).paramSpecAt(i).conv) or not isOneWord(ms.types, reads: p.types, t: param) then continue 'arguments'
-		let made = l.b.f.instrAt(madeAt(l, r: argAt(l.args, index: first + i)))
-		let slot = slotAddrSlot(made) if made.op == Opcode.opSlotAddr else noSlotLent
-		let binding = slotBinding(l, slot: slot) if slot != noSlotLent else noBinding
-		if binding != noBinding then markLent(l, binding: binding, word: word, isPayload: false, payloadCase: 0)
-		if slot != noSlotLent then markCopyLent(l, slot: slot, word: word)
+		if let slot = try lentSlot(l, addr: argAt(l.args, index: first + i)) 'addressed'
+			if let binding = try slotBinding(l, slot: slot) 'named'
+				markLent(l, binding: binding, word: word, isPayload: false, payloadCase: 0)
+			end 'named'
+			markCopyLent(l, slot: slot, word: word)
+		end 'addressed'
 		word = word + 1
 	end 'arguments'
 end 'markAddressed'
@@ -457,12 +458,12 @@ end 'markCopyLent'
 function markCopies(mutates l Lowerer)
 	for n in 0 upto l.heldCopies.count() 'copies'
 		let copy = table.itemAt(l.heldCopies, at: n).clone()
-		let slot = noBinding if copy.way == CopyWay.shared else copy.slot
+		let slot = table.vacant if copy.way == CopyWay.shared else table.indexWord(copy.slot)
 		markLent(l, binding: copy.word, word: mxdbg.mxdbgCopiedWord(n), isPayload: copy.way == CopyWay.payload, payloadCase: copy.payloadCase, slot: slot)
 	end 'copies'
 end 'markCopies'
 
-function markLent(mutates l Lowerer, binding Count, word Count, isPayload bool, payloadCase Count, slot Count = noBinding)
+function markLent(mutates l Lowerer, binding Count, word Count, isPayload bool, payloadCase Count, slot table.IndexWord = table.vacant)
 	var lent = DebugEntry.lent(binding, word: word, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur))
 	lent.byRef = true
 	lent.isPayload = isPayload
@@ -496,14 +497,14 @@ function takeWordsBack(mutates l Lowerer, p ast.Project, ms ast.ModuleState, cal
 	end 'held'
 	for i in 0 upto l.callWords.count() 'places'
 		let word = argAt(taken, index: i)
-		let slot = lentSlot(l, args: args, i: i)
-		if slot != noSlotLent 'variable'
+		let addr = argAt(args, index: l.callWords.placeAt(i))
+		if let slot = try lentSlot(l, addr: addr) 'variable'
 			emit(l, i: newStoreSlot(slot, src: word, borrow: false))
 			markBack(l, held: held, word: i)
 			continue 'places'
 		end 'variable'
 		let place = calledWordPlace(l, p: p, ms: ms, callee: callee, i: i)
-		emit(l, i: newStoreAt(argAt(args, index: l.callWords.placeAt(i)), src: word, place: place))
+		emit(l, i: newStoreAt(addr, src: word, place: place))
 		markBack(l, held: held, word: i)
 		for lent in held 'held'
 			if lent.word == i then endHold(l, binding: lent.binding, taken: word)
@@ -526,21 +527,22 @@ end 'markBack'
 // endHold says for the debug info that the call has given back the word of binding, taken, which has just been stored in its place.
 function endHold(mutates l Lowerer, binding Count, taken Reg)
 	// The store of a variable's own slot gives it its value.
-	if not isHeldWord(l, binding: binding) and l.b.f.debugAt(binding).slot == noBinding then nowHolds(l, binding: binding, r: taken)
+	if not isHeldWord(l, binding: binding) and l.b.f.debugAt(binding).slot == table.vacant then nowHolds(l, binding: binding, r: taken)
 	release(l, binding: binding)
 end 'endHold'
 
 // holdPlace gives the entry of the word at offset from addr, whose store behind the call that is about to be made keeps the address in a
 // register until then: a variable where addr is that of its slot, and otherwise a word held out of memory from here on, which lies there as
-// bits says. It is noBinding for a slot that no variable is in.
-function holdPlace(mutates l Lowerer, addr Reg, bits AccessCode, offset Count = 0) returns Count
-	var made = l.b.f.instrAt(madeAt(l, r: addr)).clone()
+// bits says. A slot without a variable has no entry.
+function holdPlace(mutates l Lowerer, addr Reg, bits AccessCode, offset Count = 0) returns Count throws Miss
+	var made = definingInstruction(l, r: addr).clone()
 	if made.op == Opcode.opLoadSlot 'loaded'
 		if let src = try storedOnce(l, slot: loadSlotSlot(made)) 'once'
-			made = l.b.f.instrAt(madeAt(l, r: src)).clone()
+			made = definingInstruction(l, r: src).clone()
 		end 'once'
 	end 'loaded'
-	return slotBinding(l, slot: slotAddrSlot(made)) if made.op == Opcode.opSlotAddr else holdWord(l, base: addr, offset: offset, bits: bits)
+	if made.op == Opcode.opSlotAddr then return try slotBinding(l, slot: slotAddrSlot(made)) otherwise throw Miss.notFound
+	return holdWord(l, base: addr, offset: offset, bits: bits)
 end 'holdPlace'
 
 // storedOnce is what the slot holds where one store alone writes it.
@@ -570,16 +572,16 @@ end 'holdWord'
 // heldEntries makes the entries of a held word: that of the address it is found from, and its own, at the offset from there.
 export function heldEntries(mutates f IrFunction, offset Count, bits AccessCode, overwritten bool = false) returns (Count, Count)
 	let place = f.debug.count()
-	f.debug.push(DebugEntry.held(noBinding, piece: noPiece, binding: noBinding))
+	f.debug.push(DebugEntry.held(table.vacant, piece: DebugPiece.whole, binding: table.vacant))
 	let word = f.debug.count()
-	f.debug.push(DebugEntry.held(noBinding, piece: offset, binding: place, bits: bits, overwritten: overwritten))
+	f.debug.push(DebugEntry.held(table.vacant, piece: DebugPiece.at(offset), binding: table.indexWord(place), bits: bits, overwritten: overwritten))
 	return (place, word)
 end 'heldEntries'
 
 // heldIndexEntry makes the entry of the index of the held element word, which is the entry made last.
 export function heldIndexEntry(mutates f IrFunction, word Count) returns Count
 	let at = f.debug.count()
-	f.debug.push(DebugEntry.held(noBinding, piece: indexPiece, binding: word))
+	f.debug.push(DebugEntry.held(table.vacant, piece: DebugPiece.index, binding: table.indexWord(word)))
 	return at
 end 'heldIndexEntry'
 
@@ -605,7 +607,7 @@ function holdElementCopy(mutates l Lowerer, arr Reg, index Reg, slot Count, plac
 end 'holdElementCopy'
 
 function holdPlaceCopy(mutates l Lowerer, addr Reg, place Placed, slot Count, way CopyWay)
-	let word = holdPlace(l, addr: addr, bits: slotBitsOf(bitsMoved(place), wholeBytes: wordBytes))
+	let word = try holdPlace(l, addr: addr, bits: slotBitsOf(bitsMoved(place), wholeBytes: wordBytes)) otherwise return
 	holdCopy(l, word: word, slot: slot, way: way)
 end 'holdPlaceCopy'
 
@@ -616,15 +618,14 @@ function holdPayloadCopy(mutates l Lowerer, p ast.Project, ms ast.ModuleState, a
 		holdPlaceCopy(l, addr: addr, place: place, slot: slot, way: CopyWay.whole)
 		return
 	end 'whole'
-	let word = holdPlace(l, addr: addr, bits: slotBitsOf(movedAs(image.payloadBytes(), signed: image.signed), wholeBytes: wordBytes), offset: image.payloadOffset())
-	let isVariable = word != noBinding and not isHeldWord(l, binding: word)
+	let word = try holdPlace(l, addr: addr, bits: slotBitsOf(movedAs(image.payloadBytes(), signed: image.signed), wholeBytes: wordBytes), offset: image.payloadOffset()) otherwise return
+	let isVariable = not isHeldWord(l, binding: word)
 	// A place of its own in memory says which case's payload it holds, for a variable whose slot it turns out to be.
-	if word != noBinding and not isVariable then l.b.f.debugAt(word).payloadCase = caseIndex
+	if not isVariable then l.b.f.debugAt(word).payloadCase = caseIndex
 	holdCopy(l, word: word, slot: slot, way: CopyWay.payload if isVariable else CopyWay.whole, payloadCase: caseIndex)
 end 'holdPayloadCopy'
 
 function holdCopy(mutates l Lowerer, word Count, slot Count, way CopyWay, payloadCase Count = 0)
-	if word == noBinding then return
 	l.b.f.debug.push(DebugEntry.valueEnd(word, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
 	l.heldCopies.push(HeldCopy.make(slot, word: word, way: way, payloadCase: payloadCase))
 end 'holdCopy'
@@ -661,8 +662,7 @@ end 'releaseSlot'
 // it is lent its place again: the call that is about to be made changes the place itself, whose address it is passed in given. A float is
 // passed by that address alone and no word of it comes back (isOneWord), so what lies there names the variable for as long (nameByPlace).
 function endLentVariable(mutates l Lowerer, p ast.Project, ms ast.ModuleState, place Count, given Reg)
-	let binding = slotBinding(l, slot: l.lentPlaceAt(place).slot)
-	if binding == noBinding then return
+	let binding = try slotBinding(l, slot: l.lentPlaceAt(place).slot) otherwise return
 	l.b.f.debug.push(DebugEntry.valueEnd(binding, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
 	if ast.typeKind(ms.types, reads: p.types, t: l.b.f.debugAt(binding).ty).isFloat() then nameByPlace(l, place: place, binding: binding, given: given)
 end 'endLentVariable'
@@ -671,51 +671,41 @@ end 'endLentVariable'
 // given: by a second name of it by reference, as a parameter has one that takes the place by 'mutates', which is a name of the slot where the
 // address is that of one (ir.bindPlaces). releaseByPlace ends it.
 function nameByPlace(mutates l Lowerer, place Count, binding Count, given Reg)
-	var lent = l.lentPlaceAt(place).clone()
-	var byPlace = lent.byPlace
-	if byPlace == noBinding 'first'
+	var byPlace as Count
+	if let existing = try table.readIndex(l.lentPlaceAt(place).byPlace) 'named'
+		byPlace = existing
+	end 'named' else 'first'
 		let variable = l.b.f.debugAt(binding)
-		var named = DebugEntry.local(variable.name.clone(), ty: variable.ty, param: noBinding, slot: noBinding, byRef: true, body: variable.body)
+		var named = DebugEntry.local(variable.name.clone(), ty: variable.ty, param: table.vacant, slot: table.vacant, byRef: true, body: variable.body)
 		named.depth = variable.depth
 		named.lentForScope = true
-		named.binding = binding
+		named.binding = table.indexWord(binding)
 		named.shareDeclaration(binding)
 		byPlace = l.b.f.debug.count()
 		l.b.f.debug.push(named)
-		lent.byPlace = byPlace
-		try l.lentPlaces.set(place, value: lent) otherwise panic("ir: a lent place past the list")
+		(try l.lentPlaces.get(place) otherwise panic("ir: missing lent place")).byPlace = table.indexWord(byPlace)
 	end 'first'
 	nowHolds(l, binding: byPlace, r: given)
 end 'nameByPlace'
 
 function releaseByPlace(mutates l Lowerer, place Count)
-	let byPlace = l.lentPlaceAt(place).byPlace
-	if byPlace != noBinding then l.b.f.debug.push(DebugEntry.release(byPlace, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
+	let byPlace = try table.readIndex(l.lentPlaceAt(place).byPlace) otherwise return
+	l.b.f.debug.push(DebugEntry.release(byPlace, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
 end 'releaseByPlace'
 
 function holdLentVariable(l Lowerer, mutates held HeldWords, word Count, place Count, isLent bool)
 	if not isLent then return
-	let binding = slotBinding(l, slot: l.lentPlaceAt(place).slot)
-	if binding != noBinding then held.push(HeldWord.make(word, binding: binding))
+	let binding = try slotBinding(l, slot: l.lentPlaceAt(place).slot) otherwise return
+	held.push(HeldWord.make(word, binding: binding))
 end 'holdLentVariable'
 
 // release says for the debug info that the memory of the word binding, where it is held, is current again.
 function release(mutates l Lowerer, binding Count)
 	if not isHeldWord(l, binding: binding) then return
-	for entry in [binding, l.b.f.debugAt(binding).binding] 'entries'
+	for entry in [binding, l.b.f.debugAt(binding).requiredBinding()] 'entries'
 		l.b.f.debug.push(DebugEntry.release(entry, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
 	end 'entries'
 	if let index = try heldIndexOf(l.b.f, word: binding) 'indexed'
 		l.b.f.debug.push(DebugEntry.release(index, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
 	end 'indexed'
 end 'release'
-
-// madeAt is the instruction that gives the register r, which was emitted not long before.
-function madeAt(l Lowerer, r Reg) returns Count
-	var k = l.b.f.instrs.count()
-	while k > 0 'back'
-		k = k - 1
-		if definesResult(l.b.f.instrAt(k), r: r) then return k
-	end 'back'
-	panic("lower: a register that no instruction gives")
-end 'madeAt'

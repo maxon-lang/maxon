@@ -99,7 +99,7 @@ type Splicer
 		headSpans.reserve(f.instrs.count())
 		moves.begin(f)
 		for i in 0 upto f.debug.count() 'lent'
-			if f.debugAt(i).kind == ir.DebugKind.debugLent and f.debugAt(i).block != ir.noAnchor then lentAt.push(i)
+			if f.debugAt(i).kind == ir.DebugKind.debugLent and f.debugAt(i).block != table.vacant then lentAt.push(i)
 		end 'lent'
 	end 'begin'
 
@@ -116,7 +116,7 @@ type Splicer
 	end 'startOwn'
 
 	// push puts an instruction, whose span is span, at the end of the block being written.
-	function push(mutates self, consumes x ir.Instr, span ir.Word)
+	function push(mutates self, consumes x ir.Instr, span table.IndexWord)
 		if keepsSpans and owning and not copying then self.skipOwn()
 		if writingAdded 'added'
 			tail.push(x)
@@ -194,10 +194,10 @@ type Splicer
 		end 'words'
 		let behind = try k + 1 + count - ownFirst otherwise panic("opt: a call before its block")
 		for i in lentAt 'lent'
-			if f.debugAt(i).kind != ir.DebugKind.debugLent or f.debugAt(i).block != ownBlock or f.debugAt(i).offset < behind then continue 'lent'
+			if f.debugAt(i).kind != ir.DebugKind.debugLent or f.debugAt(i).block != table.indexWord(ownBlock) or f.debugAt(i).offset < behind then continue 'lent'
 			let until = try ownFirst + f.debugAt(i).offset otherwise panic("opt: an anchor past memory")
 			if callsBetween(f, first: try ownFirst + behind otherwise panic("opt: an anchor past memory"), endAt: until) then continue 'lent'
-			if not f.debugAt(i).released and not f.debugAt(i).byRef and not f.debugAt(i).isPayload then lent.push(ir.LentWord.make(ir.takeWordParam(f.instrAt(try k + 1 + elements + f.debugAt(i).param otherwise panic("opt: a word past memory"))), binding: f.debugAt(i).binding))
+			if not f.debugAt(i).released and not f.debugAt(i).byRef and not f.debugAt(i).isPayload then lent.push(ir.LentWord.make(ir.takeWordParam(f.instrAt(try k + 1 + elements + f.debugAt(i).requiredParam() otherwise panic("opt: a word past memory"))), binding: f.debugAt(i).requiredBinding()))
 			ir.dropEntry(f, i: i)
 		end 'lent'
 	end 'takes'
@@ -212,7 +212,7 @@ type Splicer
 
 	// open starts the copy of callee in place of call, whose span is span, and names the registers of
 	// callee that read its parameters.
-	function open(mutates self, mutates f ir.IrFunction, call ir.Instr, callee ir.IrFunction, span ir.Word)
+	function open(mutates self, mutates f ir.IrFunction, call ir.Instr, callee ir.IrFunction, span table.IndexWord)
 		self.skipOwn()
 		copying = true
 		callOrigin = call.origin()
@@ -236,7 +236,7 @@ type Splicer
 
 	// enterCopy ends the block being written with a jump to the copy of callee, of pieces blocks from the next one added on,
 	// and gives its first block and the names in f of its registers.
-	function enterCopy(mutates self, mutates f ir.IrFunction, call ir.Instr, callee ir.IrFunction, pieces Count, span ir.Word) returns (Count, ir.RegList)
+	function enterCopy(mutates self, mutates f ir.IrFunction, call ir.Instr, callee ir.IrFunction, pieces Count, span table.IndexWord) returns (Count, ir.RegList)
 		let entry = self.nextBlock()
 		resume = try entry + pieces otherwise panic("opt: a function with more blocks than memory")
 		var anyRet = false
@@ -271,7 +271,7 @@ type Splicer
 	end 'takeGiven'
 
 	// A return passes zero for the unused error, and a throw for the unused result.
-	function receiver(mutates self, mutates f ir.IrFunction, r ir.Reg, paired bool, span ir.Word) returns ResumeWord
+	function receiver(mutates self, mutates f ir.IrFunction, r ir.Reg, paired bool, span table.IndexWord) returns ResumeWord
 		if not paired then return ResumeWord.received(r)
 		let zero = f.newRegLike(r)
 		var made = ir.newConst(zero, value: 0)

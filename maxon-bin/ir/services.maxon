@@ -289,14 +289,15 @@ function lowerPolicySend(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let slot = handler.pendingSlot
 	let busy = ast.answersBusy(handler, voidTy: p.builtins.voidTy)
 	let sending = Sending.of(l, p: p, ms: ms, c: c, handleTy: handleTy, captures: captures, mark: mark)
-	var pending = noBlock
+	var pending = BlockTarget.absent
 	if slot != ast.noPendingSlot 'coalescing'
 		// A message of the kind waits in the word: this one replaces it, behind or not, so that it is never handled before it.
-		pending = l.b.newBlock()
+		let replace = l.b.newBlock()
+		pending = BlockTarget.to(replace)
 		let open = l.b.newBlock()
 		let word = pendingWord(l, slot: slot)
 		let held = entry(l, p: p, site: site, symbol: Rt.rtServicePendingHeld, kind: IrKind.kindScalar, args: argsOf2(handle, b: word))
-		branch(l, cond: held, ifTrue: pending, ifFalse: open, next: open)
+		branch(l, cond: held, ifTrue: replace, ifFalse: open, next: open)
 	end 'coalescing'
 	let status = entry(l, p: p, site: site, symbol: Rt.rtServiceTryReserve, kind: IrKind.kindScalar, args: argsOf1(handle))
 	let queued = l.b.newBlock()
@@ -315,20 +316,13 @@ function lowerPolicySend(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let answer = admitted(l, p: p, ms: ms, site: site, handle: handle, admit: admit, message: message)
 	let notQueue = l.b.newBlock()
 	branchOnAnswer(l, p: p, ms: ms, hook: admit, answer: answer, name: admissionQueueCase, there: queue, other: notQueue)
-	let replacing = queue if pending == noBlock else pending
+	let replacing = try pending.read() otherwise queue
 	branchOnAnswer(l, p: p, ms: ms, hook: admit, answer: answer, name: admissionReplacePendingCase, there: replacing, other: refused)
 	l.cur = queue
 	_ = reserveOrPark(l, p: p, ms: ms, c: c, handle: handle, sending: sending, ok: queued)
 	l.cur = refused
 	if busy 'busy'
-		var refusal = noBlock
-		if c.node != 0 and p.typingAt(l.mi).mergedBusy.has(c.node as Count) 'merged'
-			// The handler binds the error merged with the await's, whose case busy is at its own index.
-			refusal = failure(l, p: p, ms: ms, source: FailureSource.literal(p.typingAt(l.mi).mergedBusy.expect(c.node as Count, what: "a merged refusal")), errDrop: ast.noType, raised: Raised.mergedInHandler)
-		end 'merged' else 'own'
-			let busyWord = konst(l, value: enumErrorWord(p, ms: ms, t: p.builtins.sendBusyErrorTy, name: ast.busyCaseName))
-			refusal = sendFailed(l, p: p, ms: ms, c: c, err: busyWord, errDrop: ast.noType)
-		end 'own'
+		let refusal = busyRefusal(l, p: p, ms: ms, c: c)
 		l.b.terminate(l.cur, t: newJump(refusal))
 	end 'busy' else 'dropped'
 		let past = l.pending.count()
@@ -339,13 +333,22 @@ function lowerPolicySend(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let held = markedCaptures(l, p: p, ms: ms, c: c, sending: sending, parked: false)
 	let record = recordOf(l, p: p, site: site, handle: handle)
 	queueSent(l, p: p, c: c, sending: sending, record: record, captures: held)
-	if pending != noBlock 'replace'
-		l.cur = pending
+	if let replacement = try pending.read() 'replace'
+		l.cur = replacement
 		replacePending(l, p: p, ms: ms, c: c, handle: handle, handleTy: handleTy, captures: captures, mark: mark, done: sending.done)
 	end 'replace'
 	popPending(l, n: mark)
 	return sending.reply(l)
 end 'lowerPolicySend'
+
+function busyRefusal(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns BlockID
+	if c.node != 0 and p.typingAt(l.mi).mergedBusy.has(c.node as Count) 'merged'
+		// The handler binds the error merged with the await's, whose case busy is at its own index.
+		return failure(l, p: p, ms: ms, source: FailureSource.literal(p.typingAt(l.mi).mergedBusy.expect(c.node as Count, what: "a merged refusal")), errDrop: ast.noType, raised: Raised.mergedInHandler)
+	end 'merged'
+	let busyWord = konst(l, value: enumErrorWord(p, ms: ms, t: p.builtins.sendBusyErrorTy, name: ast.busyCaseName))
+	return sendFailed(l, p: p, ms: ms, c: c, err: busyWord, errDrop: ast.noType)
+end 'busyRefusal'
 
 // admitted is the answer of admit, the policy's, to a message sent while its service is behind, a case of Admission: the
 // policy is a type of the service's, so the call is direct. What admit sees is held in place or boxed as its type is, and the
@@ -1315,14 +1318,14 @@ function startShedding(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 	let due = inner.b.newBlock()
 	let notDue = inner.b.newBlock()
 	let run = inner.b.newBlock()
-	var dropped = noBlock
-	if mayShed then dropped = inner.b.newBlock()
+	var shed = BlockTarget.absent
+	if mayShed then shed = BlockTarget.to(inner.b.newBlock())
 	if stops 'stops'
 		leaveWhereStopped(inner, l: l, p: p, ms: ms, site: site, handler: c.info(p).fn, state: state, unhandled: unhandled, status: status, stoppedWord: shedStoppedWord)
 	end 'stops'
 	let isDue = compareWith(inner, op: CmpOp.cmpEq, a: status, value: shedDueWord, unsigned: false)
 	branch(inner, cond: isDue, ifTrue: due, ifFalse: notDue, next: notDue)
-	if mayShed 'marked'
+	if let dropped = try shed.read() 'marked'
 		let isDropped = compareWith(inner, op: CmpOp.cmpEq, a: status, value: shedDroppedWord, unsigned: false)
 		inner.b.terminate(inner.cur, t: newBranch(isDropped, ifTrue: dropped, ifFalse: run))
 	end 'marked' else 'kept'
@@ -1330,7 +1333,7 @@ function startShedding(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 	end 'kept'
 	inner.cur = due
 	runSheds(inner, l: l, p: p, ms: ms, site: site, stateTy: unhandled.stateTy, state: state, horizon: horizon)
-	if mayShed 'shedNow'
+	if let dropped = try shed.read() 'shedNow'
 		let marked = entry(inner, p: p, site: site, symbol: Rt.rtServiceShedMarked, kind: IrKind.kindScalar, args: argsOf1(state))
 		branch(inner, cond: marked, ifTrue: dropped, ifFalse: run, next: dropped)
 		let from = takeArguments(inner, p: p, ms: ms, site: site, state: state, handler: c.info(p).fn, unhandled: unhandled)

@@ -2,7 +2,7 @@
 // a fact by. A side names a parameter that the function is only lent, so each read of it gives the word that the fact is of.
 
 // readsSide is whether the instruction x of f, whose registers defOf gives the instructions of, gives the word that side is.
-function readsSide(f ir.IrFunction, defOf Array with ir.Index, x ir.Instr, side ir.ClauseSide) returns bool
+function readsSide(f ir.IrFunction, defOf ir.DefAtList, x ir.Instr, side ir.ClauseSide) returns bool
 	return match side 'side'
 		constant gives false
 		number(at, bits) gives readsClausePlace(f, defOf: defOf, x: x, at: at) and readBits(x) == bits
@@ -11,7 +11,7 @@ function readsSide(f ir.IrFunction, defOf Array with ir.Index, x ir.Instr, side 
 end 'readsSide'
 
 // readsClause is whether x reads a side of a fact of the clauses of f.
-function readsClause(f ir.IrFunction, defOf Array with ir.Index, x ir.Instr) returns bool
+function readsClause(f ir.IrFunction, defOf ir.DefAtList, x ir.Instr) returns bool
 	if x.op != ir.Opcode.opLoadParam and x.op != ir.Opcode.opLoadField and x.op != ir.Opcode.opLength then return false
 	for clause in f.clauseFacts 'facts'
 		if readsSide(f, defOf: defOf, x: x, side: clause.left) or readsSide(f, defOf: defOf, x: x, side: clause.right) then return true
@@ -45,13 +45,13 @@ function readBits(x ir.Instr) returns ir.AccessCode
 end 'readBits'
 
 // isReadOf is whether what gives the register r reads the place at.
-function isReadOf(f ir.IrFunction, defOf Array with ir.Index, r ir.Reg, at ir.ClausePlace) returns bool
-	let k = table.itemAt(defOf, at: ir.regIndex(r))
-	return k != ir.noDef and readsClausePlace(f, defOf: defOf, x: f.instrAt(k as Count), at: at)
+function isReadOf(f ir.IrFunction, defOf ir.DefAtList, r ir.Reg, at ir.ClausePlace) returns bool
+	let k = try table.readIndex(table.itemAt(defOf, at: ir.regIndex(r))) otherwise return false
+	return readsClausePlace(f, defOf: defOf, x: f.instrAt(k), at: at)
 end 'isReadOf'
 
 // readsClausePlace is whether x reads the place at, as many bytes of it as there may be.
-function readsClausePlace(f ir.IrFunction, defOf Array with ir.Index, x ir.Instr, at ir.ClausePlace) returns bool
+function readsClausePlace(f ir.IrFunction, defOf ir.DefAtList, x ir.Instr, at ir.ClausePlace) returns bool
 	return match at 'at'
 		parameter(word) gives x.op == ir.Opcode.opLoadParam and ir.loadParamParam(x) == word
 		field(word, offset) gives readsField(f, defOf: defOf, x: x, of: ir.ClausePlace.parameter(word), offset: offset)
@@ -59,7 +59,7 @@ function readsClausePlace(f ir.IrFunction, defOf Array with ir.Index, x ir.Instr
 	end 'at'
 end 'readsClausePlace'
 
-function readsNested(f ir.IrFunction, defOf Array with ir.Index, x ir.Instr, word Count, outer ir.ClauseStep, offset Count) returns bool
+function readsNested(f ir.IrFunction, defOf ir.DefAtList, x ir.Instr, word Count, outer ir.ClauseStep, offset Count) returns bool
 	return match outer 'outer'
 		addressed(start) gives readsField(f, defOf: defOf, x: x, of: ir.ClausePlace.parameter(word), offset: sum(start, b: offset))
 		loaded(start) gives readsField(f, defOf: defOf, x: x, of: ir.ClausePlace.field(word, offset: start), offset: offset)
@@ -68,14 +68,13 @@ end 'readsNested'
 
 // readsField is whether x reads the field at the byte offset of the record that the place of holds or has the address of, however
 // many addresses of records held in place lie between.
-function readsField(f ir.IrFunction, defOf Array with ir.Index, x ir.Instr, of ir.ClausePlace, offset Count) returns bool
+function readsField(f ir.IrFunction, defOf ir.DefAtList, x ir.Instr, of ir.ClausePlace, offset Count) returns bool
 	if x.op != ir.Opcode.opLoadField then return false
 	var base = ir.loadFieldObj(x)
 	var past = ir.loadFieldOffset(x)
 	while past <= offset 'outward'
-		let k = table.itemAt(defOf, at: ir.regIndex(base))
-		if k == ir.noDef then return false
-		let holder = f.instrAt(k as Count)
+		let k = try table.readIndex(table.itemAt(defOf, at: ir.regIndex(base))) otherwise return false
+		let holder = f.instrAt(k)
 		if holder.op != ir.Opcode.opFieldAddr then return past == offset and readsClausePlace(f, defOf: defOf, x: holder, at: of)
 		base = ir.fieldAddrObj(holder)
 		past = sum(past, b: ir.fieldAddrOffset(holder))

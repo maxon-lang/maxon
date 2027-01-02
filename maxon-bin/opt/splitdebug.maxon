@@ -76,10 +76,10 @@ type SplitDebug
 		scratchVals.clear()
 		for i in 0 upto origCount 'scan'
 			let c = try self.promotedClassAt(f, i: i) otherwise continue 'scan'
-			let b = f.debugAt(i).binding
+			let b = f.debugAt(i).requiredBinding()
 			// An already-split piece holds a pointer field rather than an inline aggregate, and a held word is no local, so end it
 			// instead of nesting pieces.
-			if f.debugAt(b).piece != ir.noPiece or f.debugAt(b).kind == ir.DebugKind.debugHeld or f.debugAt(i).block == ir.noAnchor 'drop'
+			if not f.debugAt(b).piece.isWhole() or f.debugAt(b).kind == ir.DebugKind.debugHeld or f.debugAt(i).block == table.vacant 'drop'
 				ir.endValue(f, i: i)
 				continue 'scan'
 			end 'drop'
@@ -144,9 +144,9 @@ type SplitDebug
 				let off = table.itemAt(scratchKeys, at: j)
 				if j > 0 and table.itemAt(scratchKeys, at: table.predecessor(j)) == off then continue 'offsets'
 				let newBind = f.debug.count()
-				var local = ir.DebugEntry.local(f.debugAt(b).name.clone(), ty: f.debugAt(b).ty, param: ir.noBinding, slot: ir.noBinding, byRef: false, body: f.debugAt(b).body)
+				var local = ir.DebugEntry.local(f.debugAt(b).name.clone(), ty: f.debugAt(b).ty, param: table.vacant, slot: table.vacant, byRef: false, body: f.debugAt(b).body)
 				local.depth = f.debugAt(b).depth
-				local.piece = off
+				local.piece = ir.DebugPiece.at(off)
 				local.ofParam = f.debugAt(b).ofParam
 				local.shareDeclaration(b)
 				f.debug.push(local)
@@ -166,25 +166,25 @@ type SplitDebug
 			if sweep.joins(flow.segBaseAt(b)) then table.setItemAt(joins.joinBlock, at: b, value: true)
 		end 'blocks'
 		for i in 0 upto origCount 'entries'
-			if not f.debugAt(i).changesBinding() or f.debugAt(i).block == ir.noAnchor then continue 'entries'
-			let blk = f.debugAt(i).block
+			if not f.debugAt(i).changesBinding() then continue 'entries'
+			let blk = try table.readIndex(f.debugAt(i).block) otherwise continue 'entries'
 			if not flow.graph.reachedAt(flow.segBaseAt(blk)) then continue 'entries'
-			let atStart = f.debugAt(i).edge == ir.noAnchor and f.debugAt(i).offset == 0
+			let atStart = f.debugAt(i).edge == table.vacant and f.debugAt(i).offset == 0
 			if f.debugAt(i).endsScopes() 'scopes'
-				sweep.addEvent(f, flow: flow, i: i)
+				sweep.addEvent(f, flow: flow, i: i, b: blk)
 				if atStart 'first'
 					joins.endBlocks.push(blk)
 					joins.endBodies.push(f.debugAt(i).body)
-					joins.endDepths.push(f.debugAt(i).depth)
+					joins.endDepths.push(f.debugAt(i).requiredDepth())
 				end 'first'
 				continue 'entries'
 			end 'scopes'
-			let a = try table.readIndex(table.itemAt(affectedIdx, at: f.debugAt(i).binding)) otherwise continue 'entries'
+			let a = try table.readIndex(table.itemAt(affectedIdx, at: f.debugAt(i).requiredBinding())) otherwise continue 'entries'
 			table.setItemAt(sweep.eventBinding, at: i, value: table.indexWord(a))
 			if let c = try self.promotedClassAt(f, i: i) 'promoted'
 				table.setItemAt(sweep.eventValue, at: i, value: heldClass(c))
 			end 'promoted'
-			sweep.addEvent(f, flow: flow, i: i)
+			sweep.addEvent(f, flow: flow, i: i, b: blk)
 			if atStart then joins.ownAtStart.insert(table.pairKey(blk, value: a), value: true)
 		end 'entries'
 		sweep.orderEvents(f, flow: flow, bindings: affected.count())
@@ -221,9 +221,9 @@ type SplitDebug
 			let pb = joins.pieceFor(table.itemAt(scratchKeys, at: i), offset: table.itemAt(joins.slotOffset, at: s))
 			let after = table.successor(try k - f.blockAt(blk).first otherwise panic("opt: an instruction before its block"))
 			if code == ir.Opcode.opStoreSlot or code == ir.Opcode.opOwnSlot 'store'
-				emitSplitValue(f, binding: pb, slot: s, block: blk, offset: after, edge: ir.noAnchor)
+				emitSplitValue(f, binding: pb, slot: s, block: blk, offset: after, edge: table.vacant)
 			end 'store' else 'ended'
-				emitSplitEnd(f, binding: pb, block: blk, offset: after, edge: ir.noAnchor)
+				emitSplitEnd(f, binding: pb, block: blk, offset: after, edge: table.vacant)
 			end 'ended'
 		end 'writes'
 	end 'emitHeld'
@@ -241,9 +241,8 @@ type SplitDebug
 			if not f.debugAt(i).anchored() then continue 'entries'
 			scratchKeys.push(i)
 			if f.debugAt(i).endsScopes() or not f.debugAt(i).changesBinding() then continue 'entries'
-			let a = try table.readIndex(table.itemAt(affectedIdx, at: f.debugAt(i).binding)) otherwise continue 'entries'
-			let blk = f.debugAt(i).block
-			if blk == ir.noAnchor then continue 'entries'
+			let a = try table.readIndex(table.itemAt(affectedIdx, at: f.debugAt(i).requiredBinding())) otherwise continue 'entries'
+			let blk = try table.readIndex(f.debugAt(i).block) otherwise continue 'entries'
 			let off = f.debugAt(i).offset
 			let edge = f.debugAt(i).edge
 			let made = f.debug.count()
@@ -323,21 +322,26 @@ function splitPartOrder(partClass Array with Count, partOffset Array with Count,
 	return table.countOrderAfter(byOffset, a: a, b: b)
 end 'splitPartOrder'
 
-function splitAffEventOrder(f ir.IrFunction, a Count, b Count) returns Ordering
-	let byBlock = table.countOrder(f.debugAt(a).block, b: f.debugAt(b).block)
-	if byBlock != Ordering.equalTo then return byBlock
+function sortSplitEvents(mutates onSegments Array with Count, mutates onEdges Array with Count, segments Array with Count, f ir.IrFunction)
+	onSegments.sortBy(function(a Count, b Count) gives splitAffEventOrder(f, segments: segments, a: a, b: b))
+	onEdges.sortBy(function(a Count, b Count) gives table.countOrderAfter(table.countOrder(table.itemAt(segments, at: a), b: table.itemAt(segments, at: b)), a: a, b: b))
+end 'sortSplitEvents'
+
+function splitAffEventOrder(f ir.IrFunction, segments Array with Count, a Count, b Count) returns Ordering
+	let bySegment = table.countOrder(table.itemAt(segments, at: a), b: table.itemAt(segments, at: b))
+	if bySegment != Ordering.equalTo then return bySegment
 	let byOffset = table.countOrder(f.debugAt(a).offset, b: f.debugAt(b).offset)
 	return table.countOrderAfter(byOffset, a: a, b: b)
 end 'splitAffEventOrder'
 
-function emitSplitValue(mutates f ir.IrFunction, binding Count, slot Count, block Count, offset Count, edge Count)
+function emitSplitValue(mutates f ir.IrFunction, binding Count, slot Count, block Count, offset Count, edge table.IndexWord)
 	var dv = ir.DebugEntry.definition(binding, reg: ir.DebugRegister.absent, block: block, offset: offset)
-	dv.slot = slot
+	dv.slot = table.indexWord(slot)
 	dv.edge = edge
 	ir.pushDebug(f, entry: dv)
 end 'emitSplitValue'
 
-function emitSplitEnd(mutates f ir.IrFunction, binding Count, block Count, offset Count, edge Count)
+function emitSplitEnd(mutates f ir.IrFunction, binding Count, block Count, offset Count, edge table.IndexWord)
 	var de = ir.DebugEntry.valueEnd(binding, block: block, offset: offset)
 	de.edge = edge
 	ir.pushDebug(f, entry: de)

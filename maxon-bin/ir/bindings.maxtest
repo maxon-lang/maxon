@@ -14,6 +14,43 @@ function constantsFunction(sizes project.CountList) returns IrFunction
 	return f
 end 'constantsFunction'
 
+test 'a held buffer its first word and its index keep distinct pieces through the cache'
+	if sizeof(DebugPiece) != 4 then panic("a debug piece occupies {sizeof(DebugPiece)} bytes")
+	var f = constantsFunction([0])
+	let (base, word) = heldEntries(f, offset: 0, bits: wholeSlot)
+	let which = heldIndexEntry(f, word: word)
+	let buffer = DebugPiece.fromCachedWord(f.debugAt(base).piece.cachedWord())
+	let first = DebugPiece.fromCachedWord(f.debugAt(word).piece.cachedWord())
+	let subscript = DebugPiece.fromCachedWord(f.debugAt(which).piece.cachedWord())
+	if not buffer.isWhole() or buffer.atOffset(0) then panic("the buffer became its first word")
+	if not first.atOffset(0) or not f.debugAt(word).isHeldElement() then panic("lost the first word")
+	if not subscript.isIndex() or not f.debugAt(which).isHeldIndex() then panic("lost the index")
+	let found = try heldIndexOf(f, word: word) otherwise panic("lost the adjacent index")
+	if found != which then panic("the index is on another word")
+	let last = DebugPiece.fromCachedWord(DebugPiece.at(greatestHeldOffset).cachedWord())
+	if not last.atOffset(greatestHeldOffset) then panic("lost the last offset")
+	if first.order(last) != Ordering.lessThan or last.order(buffer) != Ordering.lessThan then panic("pieces out of order")
+end 'a held buffer its first word and its index keep distinct pieces through the cache'
+
+test 'definition chains distinguish entry zero from an empty place and a missing block'
+	var f = constantsFunction([1, 0])
+	f.debug.push(DebugEntry.scopesEnd(1, block: 0, offset: 0))
+	f.debug.push(DebugEntry.scopesEnd(0, block: 0, offset: 0))
+	var definitions = Definitions.new()
+	definitions.begin(f)
+	if table.hasIndex(definitions.firstAt(0, offset: 1)) then panic("a definition at an empty place")
+	let last = try table.readIndex(definitions.firstAt(0, offset: 0)) otherwise panic("missing end of scopes")
+	let first = try table.readIndex(definitions.nextAt(last)) otherwise panic("missing entry zero")
+	if last != 1 or first != 0 or table.hasIndex(definitions.nextAt(first)) then panic("wrong definition order")
+	var anchors = PastAnchors.new()
+	anchors.begin(f)
+	var entries = Array.create(0) as Array with Count
+	anchors.entriesIn(0, out: entries)
+	if entries.count() != 2 or table.itemAt(entries, at: 0) != 0 or table.itemAt(entries, at: 1) != 1 then panic("wrong anchor order")
+	anchors.entriesIn(1, out: entries)
+	if entries.count() != 0 then panic("an absent anchor chain yielded entries")
+end 'definition chains distinguish entry zero from an empty place and a missing block'
+
 // listedDefinitions is what f's debug list says in the list's order: for each anchored entry its block and offset, and the
 // register it defines its binding to, or end.
 function listedDefinitions(f IrFunction) returns String
@@ -22,7 +59,7 @@ function listedDefinitions(f IrFunction) returns String
 		let e = f.debugAt(i)
 		if not e.anchored() then continue 'entries'
 		let said = "%{e.reg.required()}" if e.kind == DebugKind.debugValue else "end"
-		text = "{text}{said}@b{e.block}+{e.offset};"
+		text = "{text}{said}@b{e.requiredBlock()}+{e.offset};"
 	end 'entries'
 	return text
 end 'listedDefinitions'
@@ -34,15 +71,33 @@ end 'expectListed'
 
 function onFirstEdge(mutates f IrFunction, consumes entry DebugEntry)
 	var marked = entry
-	marked.edge = 0
+	marked.edge = table.indexWord(0)
 	pushDebug(f, entry: marked)
 end 'onFirstEdge'
+
+function anchorText(entry DebugEntry) returns String
+	return match consumes entry.anchor() 'anchor'
+		dropped gives "dropped"
+		inBlock(b) gives "b{b}"
+		onEdge(b, slot) gives "b{b} edge {slot}"
+	end 'anchor'
+end 'anchorText'
+
+test 'the first block and its first edge are distinct from a dropped anchor'
+	var entry = DebugEntry.scopesEnd(0, block: 0, offset: 0)
+	if anchorText(entry) != "b0" then panic("the first block has no anchor")
+	entry.edge = table.indexWord(0)
+	if anchorText(entry) != "b0 edge 0" then panic("the first edge has no anchor")
+	entry.dropAnchor()
+	if anchorText(entry) != "dropped" or table.hasIndex(entry.edge) then panic("a dropped anchor retains a place")
+	if not entry.anchored() then panic("dropping a place changed the kind of entry")
+end 'the first block and its first edge are distinct from a dropped anchor'
 
 // Removing an instruction brings the definitions before it and after it to one place, where they take effect in the order
 // of the list, which here is not the order of the code.
 test 'a pass that removes an instruction leaves the definitions it brings to one place in the order of the code'
 	var f = constantsFunction([2])
-	let x = declaredLocal(f, name: "x", slot: noBinding)
+	let x = declaredLocal(f, name: "x", slot: table.vacant)
 	onFirstEdge(f, entry: DebugEntry.valueEnd(x, block: 0, offset: 2))
 	holdIn(f, binding: x, r: regOf(1), block: 0, offset: 1)
 	holdIn(f, binding: x, r: regOf(0), block: 0, offset: 0)
@@ -53,13 +108,13 @@ test 'a pass that removes an instruction leaves the definitions it brings to one
 	moves.close(0, block: 0, to: 1)
 	moves.apply(f)
 	expectListed(f, want: "%0@b0+0;%2@b0+0;%1@b0+0;end@b0+1;")
-	if f.edgeEntries.count() != 1 or f.debugAt(f.edgeEntries.get(0)).edge == noAnchor then panic("the list of the entries on an edge does not name the one that moved")
+	if f.edgeEntries.count() != 1 or f.debugAt(f.edgeEntries.get(0)).edge == table.vacant then panic("the list of the entries on an edge does not name the one that moved")
 end 'a pass that removes an instruction leaves the definitions it brings to one place in the order of the code'
 
-function expectMovedValue(f IrFunction, at Count, binding Count, r Count, block Count, offset Count)
+function expectMovedValue(f IrFunction, at Count, binding Count, r Count, block table.IndexWord, offset Count)
 	let entry = f.debugAt(at)
-	if entry.kind != DebugKind.debugValue or entry.binding != binding or entry.reg.required() != regOf(r) then panic("expected %{r} for binding {binding} at entry {at}")
-	if entry.block != block or entry.offset != offset or entry.edge != noAnchor then panic("entry {at} is at b{entry.block}+{entry.offset} edge {entry.edge}, expected b{block}+{offset} off the edge")
+	if entry.kind != DebugKind.debugValue or entry.binding != table.indexWord(binding) or entry.reg.required() != regOf(r) then panic("expected %{r} for binding {binding} at entry {at}")
+	if entry.block != block or entry.offset != offset or entry.edge != table.vacant then panic("entry {at} is at b{entry.block}+{entry.offset} edge {entry.edge}, expected b{block}+{offset} off the edge")
 end 'expectMovedValue'
 
 function holdAndJump(mutates f IrFunction, x Count, r Count, block Count, offset Count, edgeReg Count, from Count, endAt Count)
@@ -70,7 +125,7 @@ end 'holdAndJump'
 test 'discarded anchors leave their places in the list without walking the block for each one'
 	let count = 4096 as Count
 	var f = constantsFunction([count, 2, 1, 1])
-	let x = declaredLocal(f, name: "x", slot: noBinding)
+	let x = declaredLocal(f, name: "x", slot: table.vacant)
 	holdIn(f, binding: x, r: regOf(7), block: 3, offset: 0)
 	let discarded = f.debug.count()
 	for i in 0 upto count 'together'
@@ -92,14 +147,14 @@ test 'discarded anchors leave their places in the list without walking the block
 	moves.apply(f)
 	if moves.skippedPlaces != 3 then panic("rewrote {moves.skippedPlaces} places for three skipped instructions in the closed blocks")
 	if f.debug.count() != tail + 6 or f.debugAt(x).name != "x" or f.edgeEntries.count() != 0 then panic("unexpected debug list after moving anchors")
-	expectMovedValue(f, at: 1, binding: x, r: 2, block: 0, offset: 0)
+	expectMovedValue(f, at: 1, binding: x, r: 2, block: table.indexWord(0), offset: 0)
 	for i in 0 upto count 'discarded'
-		expectMovedValue(f, at: discarded + i, binding: x, r: i, block: noAnchor, offset: 0)
+		expectMovedValue(f, at: discarded + i, binding: x, r: i, block: table.vacant, offset: 0)
 	end 'discarded'
-	expectMovedValue(f, at: discarded + count, binding: x, r: 0, block: noAnchor, offset: 1)
-	expectMovedValue(f, at: discarded + count + 1, binding: x, r: 1, block: noAnchor, offset: 0)
+	expectMovedValue(f, at: discarded + count, binding: x, r: 0, block: table.vacant, offset: 1)
+	expectMovedValue(f, at: discarded + count + 1, binding: x, r: 1, block: table.vacant, offset: 0)
 	for (i, block, offset) in [(0 as Count, 0 as Count, 0 as Count), (1, 0, 0), (2, 0, 0), (3, 1, 1), (4, 0, 0), (5, 0, 1)] 'moved'
-		expectMovedValue(f, at: tail + i, binding: x, r: 3 + i, block: block, offset: offset)
+		expectMovedValue(f, at: tail + i, binding: x, r: 3 + i, block: table.indexWord(block), offset: offset)
 	end 'moved'
 end 'discarded anchors leave their places in the list without walking the block for each one'
 
@@ -119,7 +174,7 @@ end 'secondAfterFirst'
 // pass anchored past the end of the second is as far past where that block ends once laid.
 test 'a block laid at the end of another leaves the definitions of both in the order of the code'
 	var f = constantsFunction([1, 1])
-	let x = declaredLocal(f, name: "x", slot: noBinding)
+	let x = declaredLocal(f, name: "x", slot: table.vacant)
 	holdIn(f, binding: x, r: regOf(1), block: 1, offset: 0)
 	holdIn(f, binding: x, r: regOf(0), block: 0, offset: 1)
 	holdIn(f, binding: x, r: regOf(0), block: 1, offset: 3)
@@ -127,12 +182,12 @@ test 'a block laid at the end of another leaves the definitions of both in the o
 	expectListed(f, want: "%0@b0+1;%1@b0+1;%0@b0+4;")
 end 'a block laid at the end of another leaves the definitions of both in the order of the code'
 
-function expectPlace(f IrFunction, binding Count, slot Count, what String)
+function expectPlace(f IrFunction, binding Count, slot table.IndexWord, what String)
 	let local = f.debugAt(binding)
-	if local.slot != slot or local.byRef != (slot == noBinding) then panic("{what} is in slot {local.slot}, by reference: {local.byRef}, not in slot {slot}")
+	if local.slot != slot or local.byRef != (slot == table.vacant) then panic("{what} is in slot {local.slot}, by reference: {local.byRef}, not in slot {slot}")
 	for i in 0 upto f.debug.count() 'definitions'
 		let entry = f.debugAt(i)
-		if entry.kind == DebugKind.debugValue and entry.binding == binding and entry.holdsRegister() != local.byRef then panic("{what} has the wrong debug location")
+		if entry.kind == DebugKind.debugValue and entry.binding == table.indexWord(binding) and entry.holdsRegister() != local.byRef then panic("{what} has the wrong debug location")
 	end 'definitions'
 end 'expectPlace'
 
@@ -148,7 +203,7 @@ test 'a parameter by reference that has one slot s address on every way names th
 	_ = f.newSlot(IrKind.kindScalar)
 	f.paramCount = 1
 	let elsewhere = returnFirstParameter(f)
-	let variable = declaredLocal(f, name: "variable", slot: slot)
+	let variable = declaredLocal(f, name: "variable", slot: table.indexWord(slot))
 	let twice = passedAddress(f, name: "passed", r: regOf(0), offset: 1)
 	holdIn(f, binding: twice, r: regOf(1), block: 0, offset: 2)
 	let either = passedAddress(f, name: "passed", r: regOf(0), offset: 1)
@@ -157,13 +212,13 @@ test 'a parameter by reference that has one slot s address on every way names th
 	f.debug.push(DebugEntry.valueEnd(ended, block: 0, offset: 2))
 	let other = passedAddress(f, name: "passed", r: elsewhere, offset: 4)
 	bindPlaces(f)
-	expectPlace(f, binding: twice, slot: slot, what: "a parameter with two addresses of one slot")
-	expectPlace(f, binding: either, slot: noBinding, what: "a parameter with the addresses of two slots")
-	expectPlace(f, binding: ended, slot: noBinding, what: "a parameter whose value a pass ended")
-	expectPlace(f, binding: other, slot: noBinding, what: "a parameter at an address of no slot")
+	expectPlace(f, binding: twice, slot: table.indexWord(slot), what: "a parameter with two addresses of one slot")
+	expectPlace(f, binding: either, slot: table.vacant, what: "a parameter with the addresses of two slots")
+	expectPlace(f, binding: ended, slot: table.vacant, what: "a parameter whose value a pass ended")
+	expectPlace(f, binding: other, slot: table.vacant, what: "a parameter at an address of no slot")
 	var names = SlotNames.create(0)
 	slotNames(f, names: names)
-	if names.get(slot) != variable then panic("the slot is entry {names.get(slot)}'s, not the variable's {variable}")
+	if names.get(slot) != table.indexWord(variable) then panic("the slot is entry {names.get(slot)}'s, not the variable's {variable}")
 end 'a parameter by reference that has one slot s address on every way names the slot after its variable'
 
 // heldWordAt holds a word of bits, piece bytes past the address in r, over the code of the entry block of f from instruction 1 up to 4: a call
@@ -183,7 +238,7 @@ end 'heldWordAt'
 function saidOf(f IrFunction, binding Count) returns String
 	var text = ""
 	for entry in f.debug 'entries'
-		if entry.binding != binding or not entry.anchored() or entry.block == noAnchor then continue 'entries'
+		if entry.binding != table.indexWord(binding) or not entry.anchored() or entry.block == table.vacant then continue 'entries'
 		let said = match entry.kind 'kind'
 			debugValue gives "slot" if not entry.holdsRegister() else "%{entry.reg.required()}"
 			debugLent gives "payload lent" if entry.isPayload else "lent"
@@ -205,32 +260,32 @@ test 'a held word whose place becomes a slot is the word, or the payload, of the
 	let beside = 1 as Count
 	var f = constantsFunction([5])
 	for _ in f.instrs 'spans'
-		f.spans.push(noSpan)
+		f.spans.push(table.vacant)
 	end 'spans'
 	_ = f.newSlot(IrKind.kindScalar)
 	_ = f.newSlot(IrKind.kindScalar)
-	let variable = declaredLocal(f, name: "variable", slot: whole)
-	let union_ = declaredLocal(f, name: "union", slot: beside)
+	let variable = declaredLocal(f, name: "variable", slot: table.indexWord(whole))
+	let union_ = declaredLocal(f, name: "union", slot: table.indexWord(beside))
 	var copied = f.debugAt(variable).clone()
 	copied.body = 1
 	let elsewhere = f.debug.count()
 	f.debug.push(copied)
-	f.debug.push(DebugEntry.site(3 as ast.FuncID, call: noSpan))
+	f.debug.push(DebugEntry.site(3 as ast.FuncID, call: table.vacant))
 	let word = heldWordAt(f, r: regOf(1), piece: 0, bits: wholeSlot)
 	let payload = heldWordAt(f, r: regOf(2), piece: 4, bits: movedAs(4, signed: true))
 	let inMemory = heldWordAt(f, r: regOf(3), piece: 0, bits: wholeSlot)
 	let either = heldWordAt(f, r: regOf(1), piece: 0, bits: wholeSlot)
-	holdIn(f, binding: f.debugAt(either).binding, r: regOf(2), block: 0, offset: 2)
-	let slotOf = function(r Reg, _ Count) gives notInSlot if r == regOf(3) else (whole if r == regOf(1) else beside)
+	holdIn(f, binding: f.debugAt(either).requiredBinding(), r: regOf(2), block: 0, offset: 2)
+	let slotOf = function(r Reg, _ Count) gives PlaceSlot.unknown if r == regOf(3) else PlaceSlot.inSlot(whole if r == regOf(1) else beside)
 	nameSlots(f, ends: true, slotOf: slotOf)
 	table.assertEqStr(saidOf(f, binding: variable), expected: "end@1;lent@2;%0@3;slot@4;", label: "what is said of the variable whose word is held")
 	table.assertEqStr(saidOf(f, binding: union_), expected: "end@1;payload lent@2;end@3;slot@4;", label: "what is said of the union whose payload is held")
 	table.assertEqStr(saidOf(f, binding: elsewhere), expected: "", label: "what is said of a variable in the slot whose body is not around the call")
 	for gone in [word, payload] 'gone'
-		table.assertEqStr("{saidOf(f, binding: gone)}{saidOf(f, binding: f.debugAt(gone).binding)}", expected: "", label: "what is said of a held word that is a variable's")
+		table.assertEqStr("{saidOf(f, binding: gone)}{saidOf(f, binding: f.debugAt(gone).requiredBinding())}", expected: "", label: "what is said of a held word that is a variable's")
 	end 'gone'
-	table.assertEqStr(saidOf(f, binding: f.debugAt(inMemory).binding), expected: "%3@1;released@4;", label: "what is said of a place in memory")
-	table.assertEqStr(saidOf(f, binding: f.debugAt(either).binding), expected: "end@1;released@4;end@2;", label: "what is said of a place that is one of two slots")
+	table.assertEqStr(saidOf(f, binding: f.debugAt(inMemory).requiredBinding()), expected: "%3@1;released@4;", label: "what is said of a place in memory")
+	table.assertEqStr(saidOf(f, binding: f.debugAt(either).requiredBinding()), expected: "end@1;released@4;end@2;", label: "what is said of a place that is one of two slots")
 end 'a held word whose place becomes a slot is the word, or the payload, of the variables in the slot'
 
 // GivenFunction is a function being built whose first block, entry, loads its parameter, given.
@@ -283,7 +338,7 @@ test 'a parameter by reference passed a field s address has a second name past t
 	expectSecondName(f, first: nested, offset: 24, want: "%{box}@3;")
 	expectSecondName(f, first: twice, offset: 8, want: "%{box}@2;end@3;end@3;")
 	for i in 0 upto named 'locals'
-		if f.debugAt(i).kind == DebugKind.debugLocal and f.debugAt(i).binding == whole then panic("a parameter passed the box has a second name")
+		if f.debugAt(i).kind == DebugKind.debugLocal and f.debugAt(i).binding == table.indexWord(whole) then panic("a parameter passed the box has a second name")
 	end 'locals'
 	bindPlaces(f)
 	if f.debug.count() != named then panic("a parameter that has a second name is given another")
@@ -293,35 +348,35 @@ end 'a parameter by reference passed a field s address has a second name past th
 function expectSecondName(f IrFunction, first Count, offset Count, want String)
 	var found = Array.create(0) as Array with Count
 	for i in 0 upto f.debug.count() 'locals'
-		if f.debugAt(i).kind != DebugKind.debugLocal or f.debugAt(i).binding != first then continue 'locals'
+		if f.debugAt(i).kind != DebugKind.debugLocal or f.debugAt(i).binding != table.indexWord(first) then continue 'locals'
 		if found.count() > 0 then panic("{f.debugAt(first).name} has two second names")
 		found.push(i)
 	end 'locals'
 	let second = try found.get(0) otherwise panic("{f.debugAt(first).name} has no second name")
-	if not f.debugAt(second).byRef or f.debugAt(second).piece != offset then panic("the second name of {f.debugAt(first).name} is {f.debugAt(second).piece} bytes past its address, not {offset}")
+	if not f.debugAt(second).byRef or not f.debugAt(second).piece.atOffset(offset) then panic("the second name of {f.debugAt(first).name} is {f.debugAt(second).piece.requiredOffset()} bytes past its address, not {offset}")
 	var text = ""
 	for i in 0 upto f.debug.count() 'definitions'
 		let e = f.debugAt(i)
-		if e.anchored() and e.binding == second then text = "{text}{"%{e.reg.required()}" if e.kind == DebugKind.debugValue else "end"}@{e.offset};"
+		if e.anchored() and e.binding == table.indexWord(second) then text = "{text}{"%{e.reg.required()}" if e.kind == DebugKind.debugValue else "end"}@{e.offset};"
 	end 'definitions'
 	if text != want then panic("the second name of {f.debugAt(first).name} is defined '{text}', not '{want}'")
 end 'expectSecondName'
 
 test 'an entry carried to another place still says that a binding awaits its value'
 	var f = constantsFunction([1, 1])
-	let x = declaredLocal(f, name: "x", slot: noBinding)
+	let x = declaredLocal(f, name: "x", slot: table.vacant)
 	f.debug.push(DebugEntry.awaited(x, block: 1, offset: 0))
 	var anchors = PastAnchors.new()
 	anchors.begin(f)
 	anchors.carryWithTerm(f, past: 1, block: 0, offset: 1, copied: Array.create(0))
 	let carried = f.debugAt(table.predecessor(f.debug.count()))
-	if carried.block != 0 or not carried.awaiting then panic("the entry carried to b{carried.block} awaits a value: {carried.awaiting}")
+	if carried.requiredBlock() != 0 or not carried.awaiting then panic("the entry carried to b{carried.requiredBlock()} awaits a value: {carried.awaiting}")
 end 'an entry carried to another place still says that a binding awaits its value'
 
 test 'a join skips an absent parameter beside register zero'
 	var f = constantsFunction([1, 1])
-	let x = declaredLocal(f, name: "x", slot: noBinding)
-	let y = declaredLocal(f, name: "y", slot: noBinding)
+	let x = declaredLocal(f, name: "x", slot: table.vacant)
+	let y = declaredLocal(f, name: "y", slot: table.vacant)
 	let first = f.debug.count()
 	f.debug.push(DebugEntry.value(x, reg: regOf(0), block: 0, offset: 1))
 	f.debug.push(DebugEntry.value(y, reg: regOf(0), block: 0, offset: 1))
@@ -331,14 +386,14 @@ test 'a join skips an absent parameter beside register zero'
 	anchors.joinAt(f, inForce: [first, table.successor(first)], params: [DebugRegister.absent, DebugRegister.held(regOf(0))], block: 1)
 	if f.debug.count() != table.successor(before) then panic("a join needs exactly one definition")
 	let joined = f.debugAt(before)
-	if not joined.joined or joined.binding != y or joined.reg.required() != regOf(0) then panic("the join lost register zero")
+	if not joined.joined or joined.binding != table.indexWord(y) or joined.reg.required() != regOf(0) then panic("the join lost register zero")
 end 'a join skips an absent parameter beside register zero'
 
 test 'trimming keeps a slot and renumbers only the debug value held in a register'
 	var f = constantsFunction([1])
 	let slot = f.newSlot(IrKind.kindScalar)
-	let x = declaredLocal(f, name: "x", slot: slot)
-	let y = declaredLocal(f, name: "y", slot: noBinding)
+	let x = declaredLocal(f, name: "x", slot: table.indexWord(slot))
+	let y = declaredLocal(f, name: "y", slot: table.vacant)
 	_ = f.newReg(IrKind.kindScalar)
 	let r = f.newReg(IrKind.kindScalar)
 	f.removedConstants.push(newConst(r, value: 7))
@@ -358,3 +413,19 @@ test 'the cache stores a missing debug register and register zero as distinct wo
 	if DebugRegister.fromCachedWord(missing.cachedWord()).present() then panic("a missing debug register became present")
 	if DebugRegister.fromCachedWord(zero.cachedWord()).required() != regOf(0) then panic("the cache lost register zero")
 end 'the cache stores a missing debug register and register zero as distinct words'
+
+test 'an unknown place stays live while a removed one ends and slot zero becomes a home'
+	var f = keptFunction(1)
+	_ = f.newSlot(IrKind.kindScalar)
+	let unknownReg = f.newReg(IrKind.kindScalar)
+	let unknown = passedAddress(f, name: "other", r: unknownReg, offset: 0)
+	let goneReg = f.newReg(IrKind.kindScalar)
+	let gone = passedAddress(f, name: "gone", r: goneReg, offset: 1)
+	let homeReg = f.newReg(IrKind.kindScalar)
+	let home = passedAddress(f, name: "home", r: homeReg, offset: 2)
+	nameSlots(f, ends: true, slotOf: function(r Reg, _ Count) gives PlaceSlot.unknown if r == regOf(0) else (PlaceSlot.removed if r == regOf(1) else PlaceSlot.inSlot(0)))
+	table.assertEqStr(saidOf(f, binding: unknown), expected: "%0@0;", label: "unrelated address")
+	table.assertEqStr(saidOf(f, binding: gone), expected: "end@1;", label: "removed address")
+	table.assertEqStr(saidOf(f, binding: home), expected: "slot@2;", label: "promoted address")
+	expectPlace(f, binding: home, slot: table.indexWord(0), what: "the first slot")
+end 'an unknown place stays live while a removed one ends and slot zero becomes a home'

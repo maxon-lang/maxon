@@ -131,8 +131,9 @@ end 'PostedWatches'
 // Timers are the timers that post a message, by their id from 1: when each is due, or was at its last fire, its period in
 // nanoseconds (0 for a Timer), the record it is armed with or 0, the record of its last fire while that is queued and has
 // not started or 0, and its place in the order of the arms, which seqs keeps and each arm and reset take anew. The armed
-// timers are a min-heap by when each is due and then by that place. next is no later than the earliest armed timer is due, or noTimer while none is armed, so that a turn looks at the heap only once a
-// timer may be due. ended is whether the timer's handle was ended (entryTimerCancel), which its owner does once and names it no more.
+// timers are a min-heap by when each is due and then by that place. A disarm can leave next earlier than the heap minimum,
+// so the bound can trigger a sweep before any timer is due.
+// ended is whether the timer's handle was ended (entryTimerCancel), which its owner does once and names it no more.
 type Timers
 	var pool as RowPool
 	var ended as BoolList
@@ -144,11 +145,11 @@ type Timers
 	var heap as project.CountList
 	var heapPlaces as project.CountList
 	var arms as Count
-	var next as Count
+	var next as Deadline
 	var armedCount as Count
 
 	static function new() returns Timers
-		var t = Timers{pool: RowPool.new(), ended: BoolList.create(0), whens: project.CountList.create(0), periods: project.CountList.create(0), armedRecords: project.CountList.create(0), inFlights: project.CountList.create(0), seqs: project.CountList.create(0), heap: project.CountList.create(0), heapPlaces: project.CountList.create(0), arms: 0, next: noTimer, armedCount: 0}
+		var t = Timers{pool: RowPool.new(), ended: BoolList.create(0), whens: project.CountList.create(0), periods: project.CountList.create(0), armedRecords: project.CountList.create(0), inFlights: project.CountList.create(0), seqs: project.CountList.create(0), heap: project.CountList.create(0), heapPlaces: project.CountList.create(0), arms: 0, next: Deadline.absent, armedCount: 0}
 		t.heap.push(0)
 		t.writeRow(PutRow.row, id: 0)
 		return t
@@ -190,7 +191,7 @@ type Timers
 		try whens.set(t, value: at) otherwise panic("interp: no timer {t}")
 		arms = table.successor(arms)
 		try seqs.set(t, value: arms) otherwise panic("interp: no timer {t}")
-		self.lowerNext(at)
+		if not next.passed(at) then next = Deadline.atTime(at)
 		let place = self.heapPlace(t)
 		if place != 0 then self.reseat(place)
 	end 'setWhen'
@@ -206,11 +207,6 @@ type Timers
 	function setInFlight(mutates self, t Count, record Count)
 		table.setItemAt(inFlights, at: t, value: record)
 	end 'setInFlight'
-
-	// lowerNext makes next no later than at.
-	function lowerNext(mutates self, at Count)
-		if at < next then next = at
-	end 'lowerNext'
 
 	// arm arms timer t with record at at.
 	function arm(mutates self, t Count, record Count, at Count)
@@ -240,12 +236,10 @@ type Timers
 		return due
 	end 'takeDue'
 
-	// earliest is when the earliest armed timer is due, or noTimer, which next becomes.
-	function earliest(mutates self) returns Count
-		var at = noTimer
-		if self.heap.count() > 1 then at = self.when(self.top())
-		next = at
-		return at
+	// Looking at the heap refreshes the bound even after a disarm.
+	function earliest(mutates self) returns Deadline
+		next = Deadline.atTime(self.when(self.top())) if heap.count() > 1 else Deadline.absent
+		return next.clone()
 	end 'earliest'
 
 	// top is the armed timer due first, of a heap that holds one.
@@ -356,9 +350,9 @@ function timerDue(vm Vm, ms Count) returns Count
 	return clockAfter(vm.clockNanos, by: sleepNanos(ms))
 end 'timerDue'
 
-function deadlineAfter(vm Vm, ms Count) returns Count
-	if ms == 0 then return noTimer
-	return timerDue(vm, ms: ms)
+function deadlineAfter(vm Vm, ms Count) returns Deadline
+	if ms == 0 then return Deadline.absent
+	return Deadline.atTime(timerDue(vm, ms: ms))
 end 'deadlineAfter'
 
 // makePosted is a `when` that gives its record: the record of a posted message to its service, which is not
@@ -617,7 +611,7 @@ end 'timerDropInFlight'
 // fireTimers queues the record of every armed timer that is due, in the order they are due: each timer is spent, and names
 // the record as in flight until it starts.
 function fireTimers(mutates vm Vm)
-	if vm.timers.next == noTimer or vm.timers.next > vm.clockNanos then return
+	if not vm.timers.next.passed(vm.clockNanos) then return
 	let now = vm.clockNanos
 	let due = vm.timers.takeDue(now)
 	for t in due 'due'

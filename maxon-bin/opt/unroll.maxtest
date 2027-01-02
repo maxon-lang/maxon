@@ -17,9 +17,9 @@ function refinedWhile(bound ir.Word, dynamicStart bool = false, sums bool = fals
 	b.b.terminate(head, t: ir.newBranch(more, ifTrue: body, ifFalse: exit))
 	let one = b.konst(body, value: 1)
 	let next = b.b.f.newReg(ir.IrKind.kindScalar)
-	b.b.emit(body, i: ir.newBin(next, op: ir.BinOp.binAdd, left: i, right: one, unsigned: true, fail: ir.noBlock))
+	b.b.emit(body, i: ir.newBin(next, op: ir.BinOp.binAdd, left: i, right: one, unsigned: true, fail: ir.BlockTarget.absent))
 	var carried = ir.regs1(next)
-	if sums then carried.push(b.bin(body, op: ir.BinOp.binAdd, left: result, right: i, fail: ir.noBlock))
+	if sums then carried.push(b.bin(body, op: ir.BinOp.binAdd, left: result, right: i, fail: ir.BlockTarget.absent))
 	b.jumpTo(body, target: head, args: carried)
 	b.b.terminate(exit, t: ir.newRet(result))
 	let f = refinedFunction(p, input: b.b.finish(), arch: ast.TargetArch.x64)
@@ -104,7 +104,7 @@ end 'addsOfRight'
 
 // countPlus is the count of the trips plus right, computed in the body of loop.
 function countPlus(mutates loop TwiceLoop, right ir.Reg) returns ir.Reg
-	return loop.bp.bin(loop.body, op: ir.BinOp.binAdd, left: loop.i, right: right, fail: ir.noBlock)
+	return loop.bp.bin(loop.body, op: ir.BinOp.binAdd, left: loop.i, right: right, fail: ir.BlockTarget.absent)
 end 'countPlus'
 
 // afterLoop is a local of loop's function named name that the code after the loop defines to r.
@@ -156,7 +156,7 @@ test 'a definition after an unrolled loop names the load its block reads, and en
 	let kept = afterLoop(loop, name: "constant", r: constant)
 	let outer = afterLoop(loop, name: "outer", r: loop.x)
 	// The exit reads the value and goes on to a block that does not.
-	let used = loop.bp.bin(loop.exit, op: ir.BinOp.binAdd, left: read, right: loop.x, fail: ir.noBlock)
+	let used = loop.bp.bin(loop.exit, op: ir.BinOp.binAdd, left: read, right: loop.x, fail: ir.BlockTarget.absent)
 	loop.last = loop.bp.b.newBlock()
 	loop.bp.jumpTo(loop.exit, target: loop.last, args: ir.RegList.create(0))
 	let further = declaredAt(loop.bp.b.f, name: "further", r: read, block: ir.blockIndex(loop.last), offset: 0)
@@ -223,16 +223,16 @@ function shortLoopSolves(loops ShortLoopCount, checked bool) returns Count
 	bp.b.terminate(fails, t: ir.newTrap())
 	let given = bp.loadedParam(at, param: 0)
 	let mask = bp.konst(at, value: 255)
-	let start = bp.bin(at, op: ir.BinOp.binAnd, left: given, right: mask, fail: ir.noBlock)
+	let start = bp.bin(at, op: ir.BinOp.binAnd, left: given, right: mask, fail: ir.BlockTarget.absent)
 	let one = bp.konst(at, value: 1)
 	let three = bp.konst(at, value: 3)
 	for _ in 0 upto loops 'loops'
 		let body = bp.block()
 		let after = bp.block()
-		let stop = bp.bin(at, op: ir.BinOp.binAdd, left: start, right: three, fail: fails if checked else ir.noBlock)
+		let stop = bp.bin(at, op: ir.BinOp.binAdd, left: start, right: three, fail: ir.BlockTarget.to(fails) if checked else ir.BlockTarget.absent)
 		bp.jumpTo(at, target: body, args: ir.regs1(start))
 		let i = bp.param(body)
-		let next = bp.bin(body, op: ir.BinOp.binAdd, left: i, right: one, fail: ir.noBlock)
+		let next = bp.bin(body, op: ir.BinOp.binAdd, left: i, right: one, fail: ir.BlockTarget.absent)
 		let more = bp.cmp(body, op: ir.CmpOp.cmpLt, left: next, right: stop)
 		bp.branchWith(body, cond: more, ifTrue: body, trueArgs: ir.regs1(next), ifFalse: after, falseArgs: ir.RegList.create(0))
 		at = after
@@ -269,8 +269,8 @@ function sweptForShifts(loops ShortLoopCount) returns Count
 		bp.jumpTo(at, target: body, args: ir.regs1(given))
 		let i = bp.param(body)
 		let halved = bp.b.f.newReg(ir.IrKind.kindScalar)
-		bp.b.emit(body, i: ir.newBin(halved, op: ir.BinOp.binShr, left: i, right: one, unsigned: true, fail: ir.noBlock))
-		let next = bp.bin(body, op: ir.BinOp.binAdd, left: i, right: one, fail: ir.noBlock)
+		bp.b.emit(body, i: ir.newBin(halved, op: ir.BinOp.binShr, left: i, right: one, unsigned: true, fail: ir.BlockTarget.absent))
+		let next = bp.bin(body, op: ir.BinOp.binAdd, left: i, right: one, fail: ir.BlockTarget.absent)
 		let more = bp.cmp(body, op: ir.CmpOp.cmpLt, left: next, right: given)
 		bp.branchWith(body, cond: more, ifTrue: body, trueArgs: ir.regs1(next), ifFalse: after, falseArgs: ir.RegList.create(0))
 		at = after

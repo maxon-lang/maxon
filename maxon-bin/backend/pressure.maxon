@@ -489,10 +489,9 @@ function checkPlacement(fn MirFunction, g MirGraph, convs Conventions, mutates p
 		let mark = table.successor(s)
 		for e in touches.rowStart(s) upto touches.rowEnd(s) 'touching'
 			var l = g.loops.loopOfAt(touches.entryAt(e))
-			while l != ir.noLoop 'up'
-				let at = countOfIndex(l)
+			while true 'up'
+				let at = try g.loops.takeLoop(l) otherwise break 'up'
 				try stamp.set(at, value: mark) otherwise panic("stamp: index out of range")
-				l = g.loops.parentAt(at)
 			end 'up'
 		end 'touching'
 		for e in code.rowStart(s) upto code.rowEnd(s) 'code'
@@ -500,12 +499,11 @@ function checkPlacement(fn MirFunction, g MirGraph, convs Conventions, mutates p
 			let b = g.blockAtAt(k)
 			if g.coldAt(b) then continue 'code'
 			var l = g.loops.loopOfAt(b)
-			while l != ir.noLoop 'up'
-				let at = countOfIndex(l)
+			while true 'up'
+				let at = try g.loops.takeLoop(l) otherwise break 'up'
 				if (try stamp.get(at) otherwise panic("stamp: index out of range")) != mark 'idle'
 					problems.push("block {b}, instruction {k}: spill code of slot {s} in the loop at block {g.loops.headerAt(at)}, which neither defines nor reads its value")
 				end 'idle'
-				l = g.loops.parentAt(at)
 			end 'up'
 		end 'code'
 	end 'slots'
@@ -647,13 +645,9 @@ end 'HotVerdict'
 // originAt is the block of the source form that the instruction k of block b of fn was written in, in a function whose spans
 // hold that (HotLoops.trace). One with no origin of its own gives its block's.
 function originAt(fn MirFunction, b Count, k Count) returns Count throws Miss
-	if fn.spanAt(k) != ir.noSpan then return originOfSpan(fn.spanAt(k))
+	if fn.spanAt(k) != table.vacant then return ir.packedSpan(fn.spanAt(k))
 	return try ir.sourceBlockOf(fn.blockAt(b).origin) otherwise throw Miss.notFound
 end 'originAt'
-
-function originOfSpan(span ir.Word) returns Count
-	return try span as Count otherwise panic("backend: a span that holds no origin where one is read")
-end 'originOfSpan'
 
 // judgedLoops is a flag for each loop and class, by classCount * loop + class: whether rule has refuseHotLoops count the
 // loop's points of the class. In a source form a loop is judged only where each other form was over in code of the loop
@@ -685,10 +679,10 @@ end 'loopsOverInEach'
 function loopsOver(fn MirFunction, g MirGraph, over OverOrigins) returns BoolList
 	var judged = BoolList.filled(pointSlots(g.loops.loopCount()), value: false)
 	for b in 0 upto fn.blocks.count() 'blocks'
-		let loop = g.loops.loopOfAt(b)
-		if not g.graph.reachedAt(b) or loop == ir.noLoop then continue 'blocks'
+		if not g.graph.reachedAt(b) then continue 'blocks'
+		let loop = try table.readIndex(g.loops.loopOfAt(b)) otherwise continue 'blocks'
 		if let block = try ir.sourceBlockOf(fn.blockAt(b).origin) 'origin'
-			judgeClassesOf(block, loop: countOfIndex(loop), over: over, judged: judged)
+			judgeClassesOf(block, loop: loop, over: over, judged: judged)
 		end 'origin'
 	end 'blocks'
 	return judged
@@ -733,10 +727,10 @@ function refuseHotLoops(fn MirFunction, g MirGraph, lv Liveness, mutates scan Bl
 				found.add(block, c: scan.logClassAt(p))
 			end 'origin'
 		end 'traced'
-		let loop = countOfIndex(g.loops.loopOfAt(b))
+		let loop = try table.readIndex(g.loops.loopOfAt(b)) otherwise panic("backend: a hot point outside every loop")
 		if not (try judged.get(addCounts(pointSlots(loop), b: scan.logClassAt(p))) otherwise panic("judged: index out of range")) then continue 'points'
 		counted.push(p)
-		let slot = addCounts(pointSlots(outermostLoop(g, b: b)), b: scan.logClassAt(p))
+		let slot = addCounts(pointSlots(g.loops.outermost(loop)), b: scan.logClassAt(p))
 		if table.itemAt(groupOfSlot, at: slot) == 0 'first'
 			groups = table.successor(groups)
 			table.setItemAt(groupOfSlot, at: slot, value: groups)
@@ -754,14 +748,6 @@ function refuseHotLoops(fn MirFunction, g MirGraph, lv Liveness, mutates scan Bl
 	end 'groups'
 	return refusals
 end 'refuseHotLoops'
-
-function outermostLoop(g MirGraph, b Count) returns Count
-	var l = countOfIndex(g.loops.loopOfAt(b))
-	while g.loops.parentAt(l) != ir.noLoop 'up'
-		l = countOfIndex(g.loops.parentAt(l))
-	end 'up'
-	return l
-end 'outermostLoop'
 
 // instrNeed is how many registers an instruction needs beside the values live across it, where it reads dying values for
 // the last time and defines writes: the larger, when a definition may take a dying value's register (shares), else both.
@@ -789,6 +775,8 @@ function refusalOf(fn MirFunction, g MirGraph, scan BlockScan, group project.Cou
 			worst = p
 		end 'worse'
 	end 'points'
-	let header = g.loops.headerAt(countOfIndex(g.loops.loopOfAt(table.itemAt(scan.logBlock, at: worst))))
+	let b = table.itemAt(scan.logBlock, at: worst)
+	let loop = try table.readIndex(g.loops.loopOfAt(b)) otherwise panic("backend: a pressure refusal outside every loop")
+	let header = g.loops.headerAt(loop)
 	return PressureRefusal.make(blockIdOf(header), class: class, held: held, available: fullPool(fn.arch, class: class))
 end 'refusalOf'

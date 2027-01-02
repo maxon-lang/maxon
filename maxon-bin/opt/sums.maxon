@@ -2,8 +2,8 @@
 // branch that the one way into a segment passed.
 
 // constantSum is the register base and the constant by of x, which adds by to base, on either side; defOf is the
-// instruction that defines each register of f, or ir.noDef.
-function constantSum(f ir.IrFunction, defOf Array with ir.Index, x ir.Instr) returns (ir.Reg, ir.Word) throws Miss
+// instruction that defines each register of f where one does.
+function constantSum(f ir.IrFunction, defOf ir.DefAtList, x ir.Instr) returns (ir.Reg, ir.Word) throws Miss
 	if x.op != ir.Opcode.opBin or ir.binOp(x) != ir.BinOp.binAdd then throw Miss.notFound
 	let left = ir.binLeft(x)
 	let right = ir.binRight(x)
@@ -15,18 +15,23 @@ function constantSum(f ir.IrFunction, defOf Array with ir.Index, x ir.Instr) ret
 	return (right, by)
 end 'constantSum'
 
+function indexedDefinition(defOf ir.DefAtList, r ir.Reg) returns Count throws Miss
+	let word = try defOf.get(ir.regIndex(r)) otherwise throw Miss.notFound
+	return try table.readIndex(word) otherwise throw Miss.notFound
+end 'indexedDefinition'
+
 // constantOf is the constant that defines r, a register of f.
-function constantOf(f ir.IrFunction, defOf Array with ir.Index, r ir.Reg) returns ir.Word throws Miss
-	if not isConstantDef(f, defOf: defOf, r: r) then throw Miss.notFound
-	let at = try table.itemAt(defOf, at: ir.regIndex(r)) as Count otherwise panic("opt: a constant that no instruction defines")
-	return ir.constValue(f.instrAt(at))
+function constantOf(f ir.IrFunction, defOf ir.DefAtList, r ir.Reg) returns ir.Word throws Miss
+	let at = try indexedDefinition(defOf, r: r)
+	let x = f.instrAt(at)
+	if x.op != ir.Opcode.opConst then throw Miss.notFound
+	return ir.constValue(x)
 end 'constantOf'
 
 // isConstantDef is whether a constant defines r, a register of f.
-function isConstantDef(f ir.IrFunction, defOf Array with ir.Index, r ir.Reg) returns bool
-	if ir.regIndex(r) >= defOf.count() then return false
-	let at = table.itemAt(defOf, at: ir.regIndex(r))
-	return at != ir.noDef and f.instrAt(at as Count).op == ir.Opcode.opConst
+function isConstantDef(f ir.IrFunction, defOf ir.DefAtList, r ir.Reg) returns bool
+	let at = try indexedDefinition(defOf, r: r) otherwise return false
+	return f.instrAt(at).op == ir.Opcode.opConst
 end 'isConstantDef'
 
 // passedCheck is the check that segment s of f's flow starts past in its block, the instruction that can fail and ends the

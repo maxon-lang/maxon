@@ -1,8 +1,8 @@
-// enterTry starts a try whose failures go to target, naming the error in the slot binding (noSlot for none).
-function enterTry(mutates l Lowerer, target BlockID, binding Index, diverges bool = false, panics ast.NodeID = 0) returns TryHandler
+// enterTry starts a try whose failures go to target, naming the error in the slot binding where it has a name.
+function enterTry(mutates l Lowerer, target BlockID, binding table.IndexWord, diverges bool = false, panics ast.NodeID = 0) returns TryHandler
 	let depth = l.scopes.count()
 	let mark = l.scopes.scopeAt(table.predecessor(depth)).drops.count()
-	var h = TryHandler.make(false, target: target, depth: depth, mark: mark, pending: l.pending.count(), binding: binding)
+	var h = TryHandler.make(HandlerRoute.handled(target), depth: depth, mark: mark, pending: l.pending.count(), binding: binding)
 	h.panics = panics
 	h.diverges = diverges
 	l.handlers.push(h.clone())
@@ -13,7 +13,7 @@ end 'enterTry'
 // another try, its failures go to that one's.
 function enterPropagating(mutates l Lowerer) returns bool
 	if l.handlers.count() > 0 then return false
-	l.handlers.push(TryHandler.make(true, target: noBlock, depth: 0 as Count, mark: 0 as Count, pending: 0 as Count, binding: noSlot))
+	l.handlers.push(TryHandler.make(HandlerRoute.toCaller))
 	return true
 end 'enterPropagating'
 
@@ -56,70 +56,78 @@ function failureBiased(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		panic("lower: an operation of {funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: l.fn)} that can fail is outside every try; the range analysis should have refused it")
 	end 'unhandled'
 	let top = l.handlers.count() - 1
-	let target = l.handlerAt(top).target
+	let route = l.handlerAt(top).route.clone()
 	let stub = l.b.newBlock()
 	let resume = l.cur
 	l.cur = stub
-	if l.handlerAt(top).ofTest 'test'
-		match raised 'raised'
-			errorOf(thrown, at) then leaveTest(l, p: p, ms: ms, source: source, errDrop: errDrop, bias: bias, thrown: thrown, at: at)
-			droppedByLoop or
-			mergedInHandler panic("lower: a failure that a handler of the body takes reaches the handler of a test")
-		end 'raised'
-		l.cur = resume
-		return stub
-	end 'test'
-	if l.handlerAt(top).propagates 'propagates'
-		dropPending(l, p: p, ms: ms, first: 0 as Count, past: l.pending.count())
-		let error = errorWord(l, source: source)
-		if target != noBlock 'chunk'
-			// The chunk of a parallel loop gives a word of its error back to the runtime, which keeps the lowest index's.
-			let word = chunkError(l, p: p, ms: ms, error: error, errDrop: errDrop, bias: bias, raised: raised)
-			leaveChunk(l, p: p, ms: ms, word: word, target: target)
-		end 'chunk' else 'caller'
-			leaveThrow(l, p: p, ms: ms, error: error)
-		end 'caller'
-	end 'propagates' else 'handled'
-		let pending = l.handlerAt(top).pending
-		let depth = l.handlerAt(top).depth
-		let mark = l.handlerAt(top).mark
-		let binding = l.handlerAt(top).binding
-		dropPending(l, p: p, ms: ms, first: pending, past: l.pending.count())
-		if errDrop != ast.noType 'union'
-			let err = match source 'error'
-				literal(_) panic("lower: a literal error has no box to drop")
-				raised(r) gives r
-			end 'error'
-			if binding != noSlot 'unionBinding'
-				let bound = unwrappedError(l, p: p, ms: ms, err: err, errDrop: errDrop)
-				emit(l, i: newStoreSlot(slotIndex(binding), src: bound, borrow: false))
-			end 'unionBinding' else 'unionDropped'
-				emitDrop(l, p: p, ms: ms, d: PendingDrop.ofReg(err, ty: errDrop))
-			end 'unionDropped'
-		end 'union' else if binding != noSlot 'binding'
-			let v = match source 'error'
-				literal(index) gives konst(l, value: try index as Word otherwise panic("ir: an error case is out of range"))
-				raised(r) gives binConst(l, op: BinOp.binSub, a: r, value: bias, unsigned: true)
-			end 'error'
-			emit(l, i: newStoreSlot(slotIndex(binding), src: v, borrow: false))
-		end 'binding'
-		leaveThrough(l, p: p, ms: ms, dest: ExitDest.tryJump(target, depth: depth, mark: mark))
-	end 'handled'
+	match route 'route'
+		inTest then propagateTest(l, p: p, ms: ms, source: source, errDrop: errDrop, bias: bias, raised: raised)
+		toCaller then propagateCaller(l, p: p, ms: ms, source: source)
+		toChunk(target) then propagateChunk(l, p: p, ms: ms, source: source, errDrop: errDrop, bias: bias, raised: raised, target: target)
+		handled(target) then enterHandler(l, p: p, ms: ms, source: source, errDrop: errDrop, bias: bias, top: top, target: target)
+	end 'route'
 	l.cur = resume
 	return stub
 end 'failureBiased'
 
+function propagateCaller(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, source FailureSource)
+	let error = propagatedError(l, p: p, ms: ms, source: source)
+	leaveThrow(l, p: p, ms: ms, error: error)
+end 'propagateCaller'
+
+function propagateTest(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, source FailureSource, errDrop ast.TypeID, bias Word, raised Raised)
+	match raised 'raised'
+		errorOf(thrown, at) then leaveTest(l, p: p, ms: ms, source: source, errDrop: errDrop, bias: bias, thrown: thrown, at: at)
+		droppedByLoop or
+		mergedInHandler panic("lower: a failure that a handler of the body takes reaches the handler of a test")
+	end 'raised'
+end 'propagateTest'
+
+function propagateChunk(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, source FailureSource, errDrop ast.TypeID, bias Word, raised Raised, target BlockID)
+	let error = propagatedError(l, p: p, ms: ms, source: source)
+	// The chunk of a parallel loop gives a word of its error back to the runtime, which keeps the lowest index's.
+	let word = chunkError(l, p: p, ms: ms, error: error, errDrop: errDrop, bias: bias, raised: raised)
+	leaveChunk(l, p: p, ms: ms, word: word, target: target)
+end 'propagateChunk'
+
+function enterHandler(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, source FailureSource, errDrop ast.TypeID, bias Word, top Count, target BlockID)
+	let pending = l.handlerAt(top).pending
+	let depth = l.handlerAt(top).depth
+	let mark = l.handlerAt(top).mark
+	let binding = l.handlerAt(top).binding
+	dropPending(l, p: p, ms: ms, first: pending, past: l.pending.count())
+	if errDrop != ast.noType 'union'
+		let err = match source 'error'
+			literal(_) panic("lower: a literal error has no box to drop")
+			raised(r) gives r
+		end 'error'
+		if let slot = try table.readIndex(binding) 'unionBinding'
+			let bound = unwrappedError(l, p: p, ms: ms, err: err, errDrop: errDrop)
+			emit(l, i: newStoreSlot(slot, src: bound, borrow: false))
+		end 'unionBinding' else 'unionDropped'
+			emitDrop(l, p: p, ms: ms, d: PendingDrop.ofReg(err, ty: errDrop))
+		end 'unionDropped'
+	end 'union' else if let slot = try table.readIndex(binding) 'binding'
+		let v = match source 'error'
+			literal(index) gives konst(l, value: try index as Word otherwise panic("ir: an error case is out of range"))
+			raised(r) gives binConst(l, op: BinOp.binSub, a: r, value: bias, unsigned: true)
+		end 'error'
+		emit(l, i: newStoreSlot(slot, src: v, borrow: false))
+	end 'binding'
+	leaveThrough(l, p: p, ms: ms, dest: ExitDest.tryJump(target, depth: depth, mark: mark))
+end 'enterHandler'
+
 // The error channel reserves zero for success. A literal case there counts from one.
-function errorWord(mutates l Lowerer, source FailureSource) returns Reg
+function propagatedError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, source FailureSource) returns Reg
+	dropPending(l, p: p, ms: ms, first: 0 as Count, past: l.pending.count())
 	return match source 'error'
 		literal(index) gives konst(l, value: try table.successor(index) as Word otherwise panic("ir: an error case is out of range"))
 		raised(r) gives r
 	end 'error'
-end 'errorWord'
+end 'propagatedError'
 
 function leaveTest(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, source FailureSource, errDrop ast.TypeID, bias Word, thrown ast.TypeID, at ast.NodeID)
-	dropPending(l, p: p, ms: ms, first: 0 as Count, past: l.pending.count())
-	let word = errorWord(l, source: source)
+	let word = propagatedError(l, p: p, ms: ms, source: source)
 	let (reports, report) = thrownReport(l, p: p, ms: ms, err: word, errDrop: errDrop, bias: bias, thrown: thrown, at: at)
 	failTest(l, p: p, ms: ms, reports: reports, report: report)
 end 'leaveTest'
@@ -663,11 +671,10 @@ function unwrappedError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	return fetch(l, slot: values)
 end 'unwrappedError'
 
-// tryBindingSlot is the slot of the error that the handler of the try at node names, noSlot for one that names none.
-function tryBindingSlot(l Lowerer, p ast.Project, node ast.NodeID) returns Index
+function tryBindingSlot(l Lowerer, p ast.Project, node ast.NodeID) returns table.IndexWord
 	let local = localOfNode(p, module: l.module, node: node)
-	if local == ast.noLocal then return noSlot
-	return indexOf(slotOf(l, e: localEntry(p, module: l.fnModule, id: local)))
+	if local == ast.noLocal then return table.vacant
+	return table.indexWord(slotOf(l, e: localEntry(p, module: l.fnModule, id: local)))
 end 'tryBindingSlot'
 
 // visitTryStmt lowers a try block: the body with its failures going to the handler, or, with no handler, onwards.
@@ -731,7 +738,7 @@ function visitIfTryStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 end 'visitIfTryStmt'
 
 // lowerTried lowers the expression of the try e, whose failures go to target, and goes on at join.
-function lowerTried(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, target BlockID, binding Index, join BlockID)
+function lowerTried(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, target BlockID, binding table.IndexWord, join BlockID)
 	_ = enterTry(l, target: target, binding: binding)
 	pushScope(l, block: false)
 	_ = lowerExpr(l, p: p, ms: ms, e: ast.tryExprE(p.moduleAt(l.mi).tree, id: e))
@@ -764,7 +771,7 @@ end 'visitTryExpr'
 // ignoredTry lowers a try that ignores a failure: it has no value, and its failure goes on after it.
 function ignoredTry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
 	let join = l.b.newBlock()
-	lowerTried(l, p: p, ms: ms, e: e, target: join, binding: noSlot, join: join)
+	lowerTried(l, p: p, ms: ms, e: e, target: join, binding: table.vacant, join: join)
 	return konst(l, value: 0 as Word)
 end 'ignoredTry'
 
@@ -782,7 +789,7 @@ end 'fallingTry'
 function enterValueTry(mutates l Lowerer, p ast.Project, ms ast.ModuleState, target BlockID, fallback ast.NodeID)
 	let m = loweredModule(l, p: p)
 	let stops = m.tree.kindOf(fallback) == ast.NodeKind.callExpr and callDiverges(p, ms: ms, info: callInfoAt(p, module: l.module, node: fallback)) and not handlerCanLeave(m.tree, root: fallback)
-	_ = enterTry(l, target: target, binding: noSlot, diverges: stops)
+	_ = enterTry(l, target: target, binding: table.vacant, diverges: stops)
 end 'enterValueTry'
 
 // valueTry lowers a try that gives the value of fallback on a failure: its expression and the fallback are the two
@@ -813,7 +820,7 @@ end 'valueTry'
 function lentTry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback ast.NodeID) returns Reg
 	let typ = exprType(p, module: l.module, node: e)
 	let result = l.b.f.newFormSlot(formOf(l, p: p, ms: ms, t: typ))
-	var holder = noSlot
+	var holder = table.vacant
 	var holderTy = ast.noType
 	if let hold = try ast.fallbackHold(p.typingAt(l.mi), e: e) 'held'
 		let loc = localEntry(p, module: l.fnModule, id: hold)
@@ -822,7 +829,7 @@ function lentTry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 		end 'leaves' else 'stays'
 			declareOwned(l, p: p, ms: ms, local: loc)
 		end 'stays'
-		holder = indexOf(slotOf(l, e: loc))
+		holder = table.indexWord(slotOf(l, e: loc))
 		holderTy = loc.ty
 	end 'held'
 	let other = l.b.newBlock()
@@ -837,10 +844,10 @@ function lentTry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 	goTo(l, target: join)
 	l.cur = other
 	pushScope(l, block: false)
-	if holder != noSlot 'own'
-		storeConverted(l, p: p, ms: ms, slot: slotIndex(holder), e: fallback, target: holderTy)
-		let held = newFormReg(l, form: slotForm(l, slot: slotIndex(holder)))
-		emit(l, i: newLoadSlot(held, slot: slotIndex(holder)))
+	if let slot = try table.readIndex(holder) 'own'
+		storeConverted(l, p: p, ms: ms, slot: slot, e: fallback, target: holderTy)
+		let held = newFormReg(l, form: slotForm(l, slot: slot))
+		emit(l, i: newLoadSlot(held, slot: slot))
 		emit(l, i: newStoreSlot(result, src: held, borrow: true))
 	end 'own' else 'borrowed'
 		let lentFallback = lowerExpr(l, p: p, ms: ms, e: fallback)
@@ -905,7 +912,7 @@ function handlerDiverges(t ast.Tree, body diag.U32) returns bool
 	return true
 end 'handlerDiverges'
 
-function enterPanicTry(mutates l Lowerer, t ast.Tree, call ast.NodeID, exit BlockID, binding Index) returns TryHandler
+function enterPanicTry(mutates l Lowerer, t ast.Tree, call ast.NodeID, exit BlockID, binding table.IndexWord) returns TryHandler
 	let message = ast.panicExprMessage(t, id: call)
 	if t.kindOf(message) == ast.NodeKind.strLit and t.strIsPlain(ast.strLitPartsRef(t, id: message)) then return enterTry(l, target: exit, binding: binding, diverges: true, panics: call)
 	return enterTry(l, target: exit, binding: binding, diverges: not handlerCanLeave(t, root: message))
@@ -940,7 +947,8 @@ function failingAccess(mutates l Lowerer, p ast.Project, ms ast.ModuleState) ret
 	let m = loweredModule(l, p: p)
 	let message = ast.panicExprMessage(m.tree, id: panics)
 	let site = shownPlace(l, p: p, ms: ms, module: l.mi, offset: m.tree.startOf(panics))
-	l.failing = l.b.failure(site, message: plainText(l, p: p, e: message))
+	let text = l.b.failure(site, message: plainText(l, p: p, e: message))
+	l.failing = table.indexWord(try text as Count otherwise panic("ir: a failure site before the string pool"))
 	return true
 end 'failingAccess'
 
@@ -951,14 +959,14 @@ end 'loweredModule'
 
 // takeFailure gives the entry whose call was just emitted the failure that failingAccess set, if one waits.
 function takeFailure(mutates l Lowerer, call Instr)
-	if l.failing == noFailure then return
-	l.b.f.keepFailure(callRuntimeArgsStart(call), text: l.failing)
-	l.failing = noFailure
+	let text = try table.readIndex(l.failing) otherwise return
+	l.b.f.keepFailure(callRuntimeArgsStart(call), text: indexOf(text))
+	l.failing = table.vacant
 end 'takeFailure'
 
 // tookFailure holds that the access failingAccess was for carried its failure.
 function tookFailure(l Lowerer)
-	if l.failing != noFailure then panic("lower: an access that carries a try's panic made no checked entry")
+	if table.hasIndex(l.failing) then panic("lower: an access that carries a try's panic made no checked entry")
 end 'tookFailure'
 
 // FusedAppend is what an append's argument is made from when it is made for the append alone, which then copies the

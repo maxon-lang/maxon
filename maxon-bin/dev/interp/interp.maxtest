@@ -169,7 +169,7 @@ type Fn
 	end 'writeNumber'
 
 	// binary is the register that holds the result of the operation on two registers, which goes to the block fail when it fails.
-	function binary(mutates self, op ir.BinOp, left ir.Reg, right ir.Reg, fail ir.BlockID) returns ir.Reg
+	function binary(mutates self, op ir.BinOp, left ir.Reg, right ir.Reg, fail ir.BlockTarget) returns ir.Reg
 		let result = self.reg(ir.IrKind.kindScalar)
 		self.emit(ir.newBin(result, op: op, left: left, right: right, unsigned: false, fail: fail))
 		return result
@@ -600,6 +600,14 @@ function expectClean(label String, out Outcome, exit ir.Word)
 	end 'unclean'
 end 'expectClean'
 
+test 'a failed instruction can jump to block zero exactly once'
+	var vm = vmOfSeed(1)
+	if table.hasIndex(vm.failTo) then panic("a new VM has a pending failure")
+	vm.failAt(ir.newGuard(0, kind: ir.GuardKind.guardNonZero, bound: 0, fail: 0))
+	if vm.takeFailure() != 0 then panic("lost the failure edge to block zero")
+	if table.hasIndex(vm.failTo) then panic("the same failure is still pending")
+end 'a failed instruction can jump to block zero exactly once'
+
 test 'a clean program has no violation'
 	var p = ir.irProject()
 	var b = Fn.main(p)
@@ -1004,7 +1012,7 @@ function provenShiftBy(count ir.Word) returns Outcome
 	let one = b.konst(1)
 	let by = b.konst(count)
 	let shifted = b.reg(ir.IrKind.kindScalar)
-	b.emit(ir.newBin(shifted, op: ir.BinOp.binShl, left: one, right: by, unsigned: false, fail: ir.noBlock, proven: true))
+	b.emit(ir.newBin(shifted, op: ir.BinOp.binShl, left: one, right: by, unsigned: false, fail: ir.BlockTarget.absent, proven: true))
 	return runMain(p, main: b.idle())
 end 'provenShiftBy'
 
@@ -1456,7 +1464,7 @@ test 'a checked add that overflows goes to its failure block'
 	let failed = b.b.newBlock()
 	let max = b.konst(9223372036854775807)
 	let one = b.konst(1)
-	let sum = b.binary(ir.BinOp.binAdd, left: max, right: one, fail: failed)
+	let sum = b.binary(ir.BinOp.binAdd, left: max, right: one, fail: ir.BlockTarget.to(failed))
 	b.b.terminate(b.cur, t: ir.newRet(sum))
 	b.cur = failed
 	let seven = b.konst(7)
@@ -2058,7 +2066,7 @@ type Rerun
 	var done as Count
 	var kept as Count
 	var head as ir.BlockID
-	var second as ir.BlockID
+	var second as ir.BlockTarget
 
 	static function start(mutates b Fn) returns Rerun
 		let done = b.slot(ir.IrKind.kindScalar)
@@ -2067,12 +2075,12 @@ type Rerun
 		b.store(done, v: no)
 		let head = b.b.newBlock()
 		goOn(b, after: head)
-		return Rerun{done: done, kept: kept, head: head, second: ir.noBlock}
+		return Rerun{done: done, kept: kept, head: head, second: ir.BlockTarget.absent}
 	end 'start'
 
 	function keep(mutates self, mutates b Fn, v ir.Reg)
 		let passed = b.load(done)
-		second = whenEqual(b, value: passed, n: 0)
+		second = ir.BlockTarget.to(whenEqual(b, value: passed, n: 0))
 		b.emit(ir.newStoreSlot(kept, src: v, borrow: true))
 	end 'keep'
 
@@ -2081,7 +2089,7 @@ type Rerun
 		let yes = b.konst(1)
 		b.store(done, v: yes)
 		b.b.terminate(b.cur, t: ir.newJump(head))
-		b.cur = second
+		b.cur = second.required()
 		return b.load(kept)
 	end 'again'
 end 'Rerun'
@@ -2441,7 +2449,7 @@ function descent(mutates p ast.Project, endless bool) returns ir.IrFunction
 	b.b.terminate(b.cur, t: ir.newBranch(n, ifTrue: deeper, ifFalse: done))
 	b.cur = deeper
 	let step = b.konst(0 if endless else 1)
-	let next = b.binary(ir.BinOp.binSub, left: n, right: step, fail: done)
+	let next = b.binary(ir.BinOp.binSub, left: n, right: step, fail: ir.BlockTarget.to(done))
 	b.call(own, args: ir.regs1(next))
 	let zero = b.konst(0)
 	b.b.terminate(deeper, t: ir.newRet(zero))
@@ -2578,14 +2586,14 @@ test 'the hash of elements in under a word folds their low bytes, and widened fo
 	var args = regs3(same, b: from, c: four)
 	args.push(seed)
 	let folded = b.runtime(ir.Rt.rtHashBytes, kind: ir.IrKind.kindScalar, args: args)
-	let apart = b.binary(ir.BinOp.binXor, left: elements, right: folded, fail: ir.noBlock)
+	let apart = b.binary(ir.BinOp.binXor, left: elements, right: folded, fail: ir.BlockTarget.absent)
 	b.writeAnswer(apart)
 	var widening = regs3(a, b: seed, c: width)
 	widening.push(b.konst(1))
 	let widened = b.runtime(ir.Rt.rtHashWidenedElements, kind: ir.IrKind.kindScalar, args: widening)
 	let words = b.runtime(ir.Rt.rtHashWords, kind: ir.IrKind.kindScalar, args: ir.regs2(widened64, b: seed))
 	b.drop(widened64)
-	let widenedApart = b.binary(ir.BinOp.binXor, left: widened, right: words, fail: ir.noBlock)
+	let widenedApart = b.binary(ir.BinOp.binXor, left: widened, right: words, fail: ir.BlockTarget.absent)
 	b.writeAnswer(widenedApart)
 	b.drop(same)
 	b.drop(a)

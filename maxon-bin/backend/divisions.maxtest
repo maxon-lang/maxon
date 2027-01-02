@@ -52,8 +52,13 @@ function divisionBin(kind DivisionKind) returns DivisionBin
 	end 'kind'
 end 'divisionBin'
 
+function divisionFailure(mutates built ir.BpFn, kind DivisionKind) returns ir.BlockTarget
+	if kind == DivisionKind.checkedDiv then return ir.BlockTarget.to(built.block())
+	return ir.BlockTarget.absent
+end 'divisionFailure'
+
 // emitDivision is the Bin of kind on left and right, at the end of block, with fail as a checked one's failure block.
-function emitDivision(mutates built ir.BpFn, block ir.BlockID, kind DivisionKind, left ir.Reg, right ir.Reg, fail ir.BlockID) returns ir.Reg
+function emitDivision(mutates built ir.BpFn, block ir.BlockID, kind DivisionKind, left ir.Reg, right ir.Reg, fail ir.BlockTarget) returns ir.Reg
 	let r = built.b.f.newReg(ir.IrKind.kindScalar)
 	let bin = divisionBin(kind)
 	built.b.emit(block, i: ir.newBin(r, op: bin.op, left: left, right: right, unsigned: bin.unsigned, fail: fail, proven: bin.proven, fits: bin.fits))
@@ -80,10 +85,9 @@ function dividingFunction(mutates p ast.Project, kind DivisionKind, shape Divisi
 		ofParameters or
 		beforeTrap then break 'operands'
 	end 'operands'
-	var fail = ir.noBlock
-	if kind == DivisionKind.checkedDiv 'checked'
-		fail = built.block()
-		built.returnsConstant(fail, value: 1)
+	let fail = divisionFailure(built, kind: kind)
+	if let block = try fail.read() 'checked'
+		built.returnsConstant(block, value: 1)
 	end 'checked'
 	let r = emitDivision(built, block: entry, kind: kind, left: x, right: y, fail: fail)
 	match shape 'end'
@@ -366,19 +370,20 @@ end 'addCase'
 
 // addDivision divides x by y in current and goes on to next where the result is expected, and to wrong otherwise.
 function addDivision(mutates built ir.BpFn, current ir.BlockID, next ir.BlockID, wrong ir.BlockID, kind DivisionKind, x ir.Reg, y ir.Reg, expected DivisionResult)
-	var fail = ir.noBlock
-	if kind == DivisionKind.checkedDiv then fail = built.block()
+	let fail = divisionFailure(built, kind: kind)
 	let r = emitDivision(built, block: current, kind: kind, left: x, right: y, fail: fail)
 	match expected 'expected'
 		word(value) then expectQuotient(built, current: current, next: next, wrong: wrong, r: r, value: value, fail: fail)
-		fails then expectDivisionFails(built, current: current, next: next, wrong: wrong, fail: fail)
+		fails then expectDivisionFails(built, current: current, next: next, wrong: wrong, fail: fail.required())
 	end 'expected'
 end 'addDivision'
 
-function expectQuotient(mutates built ir.BpFn, current ir.BlockID, next ir.BlockID, wrong ir.BlockID, r ir.Reg, value ir.Word, fail ir.BlockID)
+function expectQuotient(mutates built ir.BpFn, current ir.BlockID, next ir.BlockID, wrong ir.BlockID, r ir.Reg, value ir.Word, fail ir.BlockTarget)
 	let want = built.konst(current, value: value)
 	built.branchOn(current, op: ir.CmpOp.cmpEq, left: r, right: want, ifTrue: next, ifFalse: wrong)
-	if fail != ir.noBlock then built.jumpTo(fail, target: wrong, args: ir.RegList.create(0))
+	if let block = try fail.read() 'checked'
+		built.jumpTo(block, target: wrong, args: ir.RegList.create(0))
+	end 'checked'
 end 'expectQuotient'
 
 function expectDivisionFails(mutates built ir.BpFn, current ir.BlockID, next ir.BlockID, wrong ir.BlockID, fail ir.BlockID)

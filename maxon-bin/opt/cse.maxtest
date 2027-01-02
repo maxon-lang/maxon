@@ -12,7 +12,7 @@ end 'fitsCmp'
 
 function fitsBin(mutates b ir.Builder, block ir.BlockID, op ir.BinOp, left ir.Reg, right ir.Reg) returns ir.Reg
 	let r = b.f.newReg(ir.IrKind.kindScalar)
-	b.emit(block, i: ir.newBin(r, op: op, left: left, right: right, unsigned: true, fail: ir.noBlock))
+	b.emit(block, i: ir.newBin(r, op: op, left: left, right: right, unsigned: true, fail: ir.BlockTarget.absent))
 	return r
 end 'fitsBin'
 
@@ -93,7 +93,7 @@ end 'a fit test decides both tests of a read of a word'
 
 // sumsChecked is the sum of left and right, which fails to a block of its own where checked says so.
 function sumsChecked(mutates b ir.Builder, block ir.BlockID, left ir.Reg, right ir.Reg, unsigned bool, checked bool) returns ir.Reg
-	let fail = sumsFailure(b) if checked else ir.noBlock
+	let fail = ir.BlockTarget.to(sumsFailure(b)) if checked else ir.BlockTarget.absent
 	let r = b.f.newReg(ir.IrKind.kindScalar)
 	b.emit(block, i: ir.newBin(r, op: ir.BinOp.binAdd, left: left, right: right, unsigned: unsigned, fail: fail))
 	return r
@@ -266,8 +266,7 @@ test 'a read of a comparison on a side of a branch on it reads the number of the
 	let no = s.b.block()
 	let above = s.b.cmp(s.entry, op: ir.CmpOp.cmpGt, left: s.x, right: s.y)
 	branches(s, at: s.entry, cond: above, ifTrue: yes, ifFalse: no)
-	let sum = s.b.bin(yes, op: ir.BinOp.binAdd, left: above, right: s.x, fail: ir.noBlock)
-	s.b.b.terminate(yes, t: ir.newRet(sum))
+	let sum = s.b.returnsBin(yes, left: above, right: s.x)
 	s.b.b.terminate(no, t: ir.newRet(above))
 	var f = s.b.b.finish()
 	_ = eliminated(f)
@@ -283,10 +282,8 @@ test 'a branch on a word that is no truth says what the word is only where it fa
 	let got = s.b.param(yes)
 	let missed = s.b.param(no)
 	s.b.branchWith(s.entry, cond: s.x, ifTrue: yes, trueArgs: ir.regs1(s.x), ifFalse: no, falseArgs: ir.regs1(s.x))
-	let kept = s.b.bin(yes, op: ir.BinOp.binAdd, left: got, right: s.x, fail: ir.noBlock)
-	s.b.b.terminate(yes, t: ir.newRet(kept))
-	let other = s.b.bin(no, op: ir.BinOp.binSub, left: missed, right: s.x, fail: ir.noBlock)
-	s.b.b.terminate(no, t: ir.newRet(other))
+	let kept = s.b.returnsBin(yes, left: got, right: s.x)
+	let other = s.b.returnsBin(no, left: missed, right: s.x, op: ir.BinOp.binSub)
 	var f = s.b.b.finish()
 	_ = eliminated(f)
 	if passed(f, b: 0, holds: true) != s.x then panic("the true edge passes a number for a word that is no truth")
@@ -303,8 +300,8 @@ test 'a check that reads a comparison its path decides still says that it passed
 	let failed = s.b.block()
 	let above = s.b.cmp(s.entry, op: ir.CmpOp.cmpGt, left: s.x, right: s.y)
 	branches(s, at: s.entry, cond: above, ifTrue: yes, ifFalse: no)
-	_ = s.b.bin(yes, op: ir.BinOp.binAdd, left: s.x, right: above, fail: failed)
-	let again = s.b.bin(yes, op: ir.BinOp.binAdd, left: s.x, right: above, fail: failed)
+	_ = s.b.bin(yes, op: ir.BinOp.binAdd, left: s.x, right: above, fail: ir.BlockTarget.to(failed))
+	let again = s.b.bin(yes, op: ir.BinOp.binAdd, left: s.x, right: above, fail: ir.BlockTarget.to(failed))
 	s.b.b.terminate(yes, t: ir.newRet(again))
 	s.b.returnsConstant(no, value: 9)
 	s.b.returnsConstant(failed, value: 7)
@@ -343,15 +340,14 @@ function appliedTwice(mutates p ast.Project, first BinForm, second BinForm, know
 	let one = applied(s.b.b, block: early, left: s.x, right: right, form: first)
 	jumps(s, from: early, to: late)
 	let two = applied(s.b.b, block: late, left: s.x, right: right, form: second)
-	let sum = s.b.bin(late, op: ir.BinOp.binAdd, left: one, right: two, fail: ir.noBlock)
-	s.b.b.terminate(late, t: ir.newRet(sum))
+	_ = s.b.returnsBin(late, left: one, right: two)
 	s.b.returnsConstant(other, value: 0)
 	return s.b.b.finish()
 end 'appliedTwice'
 
 function applied(mutates b ir.Builder, block ir.BlockID, left ir.Reg, right ir.Reg, form BinForm) returns ir.Reg
 	let r = b.f.newReg(ir.IrKind.kindScalar)
-	b.emit(block, i: ir.newBin(r, op: form.op, left: left, right: right, unsigned: form.unsigned, fail: ir.noBlock, proven: form.proven, fits: form.fits))
+	b.emit(block, i: ir.newBin(r, op: form.op, left: left, right: right, unsigned: form.unsigned, fail: ir.BlockTarget.absent, proven: form.proven, fits: form.fits))
 	return r
 end 'applied'
 
@@ -424,7 +420,7 @@ end 'StoredBy'
 function interposed(mutates s TwoWords, first ir.Reg, made ir.Reg, between Interposed) returns ir.Instr
 	return match between 'between'
 		nothing gives panic("an instruction that stands for nothing")
-		arithmetic gives ir.newBin(made, op: ir.BinOp.binAdd, left: first, right: s.y, unsigned: true, fail: ir.noBlock)
+		arithmetic gives ir.newBin(made, op: ir.BinOp.binAdd, left: first, right: s.y, unsigned: true, fail: ir.BlockTarget.absent)
 		read gives ir.newLoadAt(made, addr: s.y, filled: false, place: ir.rawAccess())
 		storeThere gives ir.newStoreAt(s.x, src: s.y, place: ir.rawAccess())
 		storeElsewhere gives ir.newStoreAt(s.y, src: s.x, place: ir.rawAccess())
@@ -433,7 +429,7 @@ function interposed(mutates s TwoWords, first ir.Reg, made ir.Reg, between Inter
 		releaseStore gives ir.newStoreRelease(s.y, src: s.x)
 		atomicExchange gives ir.newAtomicExchange(made, addr: s.y, src: s.x)
 		call gives s.b.b.call(ir.CallDestination.received(made), target: 1 as ast.FuncID, args: ir.regs1(s.y), area: ir.CallArea.none, err: ir.CallError.none, sig: ir.FloatSignature.words())
-		safepoint gives ir.newCallRuntime(ir.CallDestination.discarded, symbol: ir.Rt.rtPreemptionPoint, argsStart: ir.regOf(0), argsCount: ir.regOf(0), routine: ir.noRoutine, proven: false, ownedResult: false)
+		safepoint gives ir.newCallRuntime(ir.CallDestination.discarded, symbol: ir.Rt.rtPreemptionPoint, argsStart: ir.regOf(0), argsCount: ir.regOf(0), routine: table.vacant, proven: false, ownedResult: false)
 		allocation gives ir.newAlloc(made, bytes: 8, ty: 0, drop: 0)
 		sharedRead gives ir.newLoadRaw(made, addr: s.y, width: ir.RawWidth.width64)
 	end 'between'
@@ -528,7 +524,7 @@ function mergedPlace(mutates p ast.Project, first ir.Placed, second ir.Placed, p
 	let address = s.x
 	let a = readPlace(s, address: address, place: first)
 	let b = readPlace(s, address: address, place: second)
-	s.returnsSum(a, right: b)
+	_ = s.b.returnsBin(s.entry, left: a, right: b)
 	var f = s.b.b.finish()
 	_ = eliminated(f)
 	var left = ir.rawPlace
@@ -568,7 +564,7 @@ function vectorFromWordsCount(withCall bool) returns Count
 	let w1 = vecWordFrom(s.b.b, block: s.entry, low: s.x, high: s.y)
 	if withCall then interposes(s, first: w1, between: Interposed.call)
 	let w2 = vecWordFrom(s.b.b, block: s.entry, low: s.x, high: s.y)
-	s.returnsSum(w1, right: w2)
+	_ = s.b.returnsBin(s.entry, left: w1, right: w2)
 	var f = s.b.b.finish()
 	_ = eliminated(f)
 	var count = 0 as Count
@@ -658,7 +654,7 @@ end 'entersArm'
 // storesSum stores the sum of r and the second word in a field of the box s.x, in the block at, and gives it.
 function storesSum(mutates s TwoWords, at ir.BlockID, offset Count, r ir.Reg) returns ir.Reg
 	let (x, y) = (s.x, s.y)
-	let sum = s.b.bin(at, op: ir.BinOp.binAdd, left: r, right: y, fail: ir.noBlock)
+	let sum = s.b.bin(at, op: ir.BinOp.binAdd, left: r, right: y, fail: ir.BlockTarget.absent)
 	storesField(s, block: at, obj: x, offset: offset, src: sum)
 	return sum
 end 'storesSum'
@@ -669,13 +665,6 @@ function interposes(mutates s TwoWords, first ir.Reg, between Interposed)
 	let other = interposed(s, first: first, made: made, between: between)
 	s.b.b.emit(s.entry, i: other)
 end 'interposes'
-
-// returnsReads ends block with the return of the sum of left and right, which it gives.
-function returnsReads(mutates s TwoWords, block ir.BlockID, left ir.Reg, right ir.Reg) returns ir.Reg
-	let sum = s.b.bin(block, op: ir.BinOp.binAdd, left: left, right: right, fail: ir.noBlock)
-	s.b.b.terminate(block, t: ir.newRet(sum))
-	return sum
-end 'returnsReads'
 
 // expectSumOf holds the function of s, once the pass ran on it, to adding wantLeft and wantRight in sum, and gives it.
 function expectSumOf(label String, consumes s TwoWords, sum ir.Reg, wantLeft ir.Reg, wantRight ir.Reg, reach DropReach = DropReach.endsNone) returns ir.IrFunction
@@ -690,7 +679,7 @@ end 'expectSumOf'
 // expectReadAs holds the function of s, which reads first and second last, to reading them as wantFirst and wantSecond.
 function expectReadAs(label String, consumes s TwoWords, first ir.Reg, second ir.Reg, wantFirst ir.Reg, wantSecond ir.Reg, reach DropReach = DropReach.endsNone)
 	var ending = s
-	let sum = returnsReads(ending, block: ending.entry, left: first, right: second)
+	let sum = ending.b.returnsBin(ending.entry, left: first, right: second)
 	_ = expectSumOf(label, s: ending, sum: sum, wantLeft: wantFirst, wantRight: wantSecond, reach: reach)
 end 'expectReadAs'
 
@@ -845,7 +834,7 @@ test 'a binding whose place is lent for its scope holds the equal address that i
 		let binding = s.b.holdsNamed("held", r: second, block: entry, offset: 6)
 		(try s.b.b.f.debug.get(binding) otherwise panic("no binding")).lentForScope = lent
 		let read = loadsField(s, block: s.entry, obj: second, offset: 0)
-		_ = returnsReads(s, block: s.entry, left: read, right: stored)
+		_ = s.b.returnsBin(s.entry, left: read, right: stored)
 		var f = s.b.b.finish()
 		f.keepsSpans = true
 		f.spans = ir.SpanList.filled(f.instrs.count(), value: ir.spanAtOrigin(0, delta: 10))
@@ -915,7 +904,7 @@ test 'a field stored on one arm of a branch is read again after it'
 	storesField(s, block: storing, obj: s.x, offset: 8, src: s.y)
 	jumps(s, from: storing, to: joined)
 	let second = loadsField(s, block: joined, obj: s.x, offset: 8)
-	let sum = returnsReads(s, block: joined, left: first, right: second)
+	let sum = s.b.returnsBin(joined, left: first, right: second)
 	_ = expectSumOf("after the join", s: s, sum: sum, wantLeft: first, wantRight: second)
 end 'a field stored on one arm of a branch is read again after it'
 
@@ -946,7 +935,7 @@ test 'a store back of a field goes, past a check and past stores of other fields
 		fieldWrite(s, offset: 8, src: word)
 		jumps(s, from: s.entry, to: after)
 		let again = loadsField(s, block: after, obj: s.x, offset: 24)
-		let total = returnsReads(s, block: after, left: other, right: again)
+		let total = s.b.returnsBin(after, left: other, right: again)
 		let f = expectSumOf("apart {apart}", s: s, sum: total, wantLeft: other, wantRight: other)
 		let stores = countOps(f, op: ir.Opcode.opStoreField)
 		if stores != (1 if apart else 2) then panic("apart {apart}: {stores} stores stand")
@@ -961,7 +950,7 @@ test 'a field stored twice with one value is stored once, and in a typed field a
 		fieldWrite(s, offset: 8, src: s.y, at: at)
 		fieldWrite(s, offset: 8, src: s.y, at: at)
 		fieldWrite(s, offset: 8, src: s.x, at: at)
-		s.returnsSum(s.x, right: s.y)
+		_ = s.b.returnsBin(s.entry, left: s.x, right: s.y)
 		var f = s.b.b.finish()
 		_ = eliminated(f)
 		let stores = countOps(f, op: ir.Opcode.opStoreField)
@@ -1021,7 +1010,7 @@ type TwoStores
 		let read = t.between()
 		t.stores(t.second, isSecond: true)
 		let (entry, y) = (t.s.entry, t.s.y)
-		let returned = returnsReads(t.s, block: entry, left: read, right: y)
+		let returned = t.s.b.returnsBin(entry, left: read, right: y)
 		return (t, returned)
 	end 'build'
 
@@ -1104,12 +1093,12 @@ type TwoStores
 		if shape == Overwriting.pastForwardedRead then return loadsField(s, block: entry, obj: x, offset: 8, at: typed)
 		if shape == Overwriting.keptRead then return loadsField(s, block: entry, obj: x, offset: 24, at: typed)
 		if shape == Overwriting.pastApartStore then fieldWrite(s, offset: 16, src: first, at: typed)
-		if shape == Overwriting.pastArithmetic then _ = s.b.bin(entry, op: ir.BinOp.binAdd, left: y, right: y, fail: ir.noBlock)
+		if shape == Overwriting.pastArithmetic then _ = s.b.bin(entry, op: ir.BinOp.binAdd, left: y, right: y, fail: ir.BlockTarget.absent)
 		if shape == Overwriting.check or shape == Overwriting.repeatedCheck then sumsBounds(s.b.b, block: entry, index: y, length: x)
 		if shape == Overwriting.otherCheck then sumsBounds(s.b.b, block: entry, index: x, length: y)
 		if shape == Overwriting.drop then s.b.b.emit(entry, i: ir.newDrop(address, ty: 0, shell: false))
 		if shape == Overwriting.call then emitWordCall(s.b, block: entry, callee: writer, args: ir.regs1(y))
-		if shape == Overwriting.safepoint then s.b.b.emit(entry, i: ir.newCallRuntime(ir.CallDestination.discarded, symbol: ir.Rt.rtPreemptionPoint, argsStart: ir.regOf(0), argsCount: ir.regOf(0), routine: ir.noRoutine, proven: false, ownedResult: false))
+		if shape == Overwriting.safepoint then s.b.b.emit(entry, i: ir.newCallRuntime(ir.CallDestination.discarded, symbol: ir.Rt.rtPreemptionPoint, argsStart: ir.regOf(0), argsCount: ir.regOf(0), routine: table.vacant, proven: false, ownedResult: false))
 		if shape == Overwriting.touchingStore then storesThrough(s, address: y, src: first)
 		return x
 	end 'between'
@@ -1179,7 +1168,7 @@ test 'a store that the walk rewrote to the number it stores, before a check it t
 	storesField(s, block: fails, obj: x, offset: 8, src: y, at: at)
 	sumsBounds(s.b.b, block: fails, index: other, length: x)
 	storesField(s, block: fails, obj: x, offset: 8, src: other, at: at)
-	_ = returnsReads(s, block: fails, left: x, right: y)
+	_ = s.b.returnsBin(fails, left: x, right: y)
 	var f = s.b.b.finish()
 	withSpans(f, keeps: true)
 	_ = eliminated(f)
@@ -1202,7 +1191,7 @@ function standingStores(mutates p ast.Project, fields Fields) returns Count
 		let value = s.b.konst(s.entry, value: number)
 		fieldWrite(s, offset: try field * ir.wordBytes otherwise panic("an offset past memory"), src: value, at: at)
 	end 'stores'
-	s.returnsSum(s.x, right: s.y)
+	_ = s.b.returnsBin(s.entry, left: s.x, right: s.y)
 	var f = s.b.b.finish()
 	_ = eliminated(f)
 	return countOps(f, op: ir.Opcode.opStoreField)
@@ -1242,7 +1231,7 @@ type HeldOver
 		while i > 0 'entries'
 			i = table.predecessor(i)
 			let entry = f.debugAt(i)
-			if entry.binding != binding then continue 'entries'
+			if entry.binding != table.indexWord(binding) then continue 'entries'
 			if entry.released then past = entry.offset
 			if entry.holdsRegister() then return HeldOver{reg: entry.reg.required(), from: entry.offset, past: past}
 		end 'entries'
@@ -1270,7 +1259,7 @@ end 'storeOffset'
 function withSpans(mutates f ir.IrFunction, keeps bool)
 	if not keeps then return
 	f.keepsSpans = true
-	f.spans = ir.SpanList.filled(f.instrs.count(), value: ir.noSpan)
+	f.spans = ir.SpanList.filled(f.instrs.count(), value: table.vacant)
 end 'withSpans'
 
 test 'a store that goes holds its word for the debugger until the store over it has run, and the code is the same without debug info'
@@ -1296,9 +1285,9 @@ test 'a store that goes holds its word for the debugger until the store over it 
 			let entry = f.debugAt(i)
 			if entry.isHeldElement() 'word'
 				words = words + 1
-				if entry.piece != piece then panic("{shape.name}: the word is held at {entry.piece}, not {piece}")
+				if not entry.piece.atOffset(piece) then panic("{shape.name}: the word is held at {entry.piece.requiredOffset()}, not {piece}")
 				HeldOver.of(f, binding: i).expect("{shape.name}, the word", wantReg: t.first, wantFrom: from, wantPast: table.successor(store))
-				HeldOver.of(f, binding: entry.binding).expect("{shape.name}, its address", wantReg: box, wantFrom: from, wantPast: table.successor(store))
+				HeldOver.of(f, binding: entry.requiredBinding()).expect("{shape.name}, its address", wantReg: box, wantFrom: from, wantPast: table.successor(store))
 			end 'word'
 			if entry.isHeldIndex() 'index'
 				indexes = indexes + 1
@@ -1547,14 +1536,14 @@ function carriedRound(mutates s TwoWords, word CarriedWord) returns ir.Reg
 	end 'by'
 	var next = carried
 	for _ in 0 upto sums 'sums'
-		next = s.b.bin(turn, op: ir.BinOp.binAdd, left: next, right: by, fail: ir.noBlock)
+		next = s.b.bin(turn, op: ir.BinOp.binAdd, left: next, right: by, fail: ir.BlockTarget.absent)
 	end 'sums'
 	if word == CarriedWord.loaded then next = loadsField(s, block: turn, obj: x, offset: 24)
 	if word == CarriedWord.called 'called'
 		next = s.b.b.f.newReg(ir.IrKind.kindScalar)
 		emitWordCall(s.b, block: turn, callee: writer, args: ir.regs1(y), result: ir.CallDestination.received(next))
 	end 'called'
-	let counted = s.b.bin(turn, op: ir.BinOp.binAdd, left: count, right: one, fail: ir.noBlock)
+	let counted = s.b.bin(turn, op: ir.BinOp.binAdd, left: count, right: one, fail: ir.BlockTarget.absent)
 	turnsBack(s, turn: turn, args: [counted, next])
 	return carried
 end 'carriedRound'
@@ -1695,7 +1684,7 @@ test 'a store of an element ends a read through an address that may be of an ele
 		// A word read from memory is a box, and says nothing of what lies a sum away from it.
 		let read = loadsField(s, block: s.entry, obj: s.y, offset: 0)
 		let eight = s.b.konst(s.entry, value: 8)
-		let from = s.b.bin(s.entry, op: ir.BinOp.binAdd, left: read, right: eight, fail: ir.noBlock) if summed else passedOn(s, word: s.y)
+		let from = s.b.bin(s.entry, op: ir.BinOp.binAdd, left: read, right: eight, fail: ir.BlockTarget.absent) if summed else passedOn(s, word: s.y)
 		let address = strideAddress(s, index: read)
 		let first = loadsField(s, block: s.entry, obj: from, offset: 8)
 		storesThrough(s, address: address, src: s.x)
@@ -1709,7 +1698,7 @@ test 'a word is read again after a store a sum away from the value that it says'
 	var s = TwoWords.start(p)
 	let first = readsHolder(s, p: p, by: Holder.words, slot: 0)
 	let eight = s.b.konst(s.entry, value: 8)
-	let address = s.b.bin(s.entry, op: ir.BinOp.binAdd, left: first, right: eight, fail: ir.noBlock)
+	let address = s.b.bin(s.entry, op: ir.BinOp.binAdd, left: first, right: eight, fail: ir.BlockTarget.absent)
 	storesThrough(s, address: address, src: s.y)
 	let again = readsHolder(s, p: p, by: Holder.words, slot: 0)
 	expectStand("a sum", s: s, first: first, second: again)
@@ -1767,11 +1756,15 @@ test 'what is stored or read as an address answers no read of a number, nor the 
 	end 'by'
 end 'what is stored or read as an address answers no read of a number, nor the reverse'
 
-function memoryLookup(f ir.IrFunction, mutates analysis Analysis) returns Cse
+function memoryLookup(consumes built TwoWords, left ir.Reg, right ir.Reg) returns (Cse, Analysis, ir.IrFunction)
+	var s = built
+	_ = s.b.returnsBin(s.entry, left: left, right: right)
+	let f = s.b.b.finish()
+	var analysis = Analysis.new()
 	analysis.dominance(f)
 	var cse = Cse.new(ast.TargetArch.x64)
 	cse.startTable(f)
-	return cse
+	return (cse, analysis, f)
 end 'memoryLookup'
 
 test 'probing a memory key allocates nothing whatever the process seed'
@@ -1779,10 +1772,7 @@ test 'probing a memory key allocates nothing whatever the process seed'
 	var s = TwoWords.start(p)
 	let field = fieldRead(s, offset: ir.wordBytes)
 	let element = elementAt(s, index: s.y)
-	s.returnsSum(field, right: element)
-	let f = s.b.b.finish()
-	var analysis = Analysis.new()
-	var cse = memoryLookup(f, analysis: analysis)
+	(var cse, let analysis, let f) = memoryLookup(s, left: field, right: element)
 	for r in [field, element] 'reads'
 		let k = defOf(analysis.flow.defs, r: r)
 		let x = f.instrAt(k)
@@ -1811,10 +1801,7 @@ test 'two reads of one spot give one value only where they move the same bits'
 		var s = TwoWords.start(p)
 		let first = fieldRead(s, offset: 8, at: ir.rawScalar(1))
 		let second = fieldRead(s, offset: 8, at: ir.scalarPlaced(1, signed: signed))
-		s.returnsSum(first, right: second)
-		let f = s.b.b.finish()
-		var analysis = Analysis.new()
-		var cse = memoryLookup(f, analysis: analysis)
+		(var cse, let analysis, let f) = memoryLookup(s, left: first, right: second)
 		let x = instrOf(f, r: second)
 		let k = defOf(analysis.flow.defs, r: first)
 		cse.record(f, k: k, reading: cse.readingOf(f, x: f.instrAt(k), analysis: analysis), v: table.vacant)
@@ -1827,7 +1814,7 @@ end 'two reads of one spot give one value only where they move the same bits'
 test 'an access that says no number of bytes may touch whatever is on its root'
 	var p = ir.irProject()
 	var s = TwoWords.start(p)
-	s.returnsSum(s.x, right: s.y)
+	_ = s.b.returnsBin(s.entry, left: s.x, right: s.y)
 	let f = s.b.b.finish()
 	var analysis = Analysis.new()
 	analysis.dominance(f)
@@ -1904,7 +1891,7 @@ test 'a field read before a loop that drops a register is read again at the star
 		let first = fieldRead(s, offset: 8)
 		let turn = entersTurn(s)
 		let read = loadsField(s, block: turn, obj: s.x, offset: 8)
-		let sum = s.b.bin(turn, op: ir.BinOp.binAdd, left: first, right: read, fail: ir.noBlock)
+		let sum = s.b.bin(turn, op: ir.BinOp.binAdd, left: first, right: read, fail: ir.BlockTarget.absent)
 		s.b.b.emit(turn, i: ir.newDrop(s.x, ty: ir.indexOf(0), shell: false))
 		turnsAgain(s, at: turn, turn: turn, cond: sum)
 		_ = expectSumOf(reach.name, s: s, sum: sum, wantLeft: first, wantRight: read if reach == DropReach.endsFreed else first, reach: reach)

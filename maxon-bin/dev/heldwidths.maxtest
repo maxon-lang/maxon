@@ -84,7 +84,7 @@ let rowsProgram = "debug-info-held-rows"
 // firstHeld is the place in the debug list of f of the first value of two bytes that something has out of its place.
 function firstHeld(f ir.IrFunction) returns Count throws driver.Miss
 	for (i, entry) in f.debug.enumerated() 'entries'
-		if entry.kind == ir.DebugKind.debugHeld and entry.piece == 0 and ir.bytesHeldIn(entry.bits) == 2 then return i as Count
+		if entry.kind == ir.DebugKind.debugHeld and entry.piece.atOffset(0) and ir.bytesHeldIn(entry.bits) == 2 then return i as Count
 	end 'entries'
 	throw driver.Miss.notFound
 end 'firstHeld'
@@ -100,7 +100,7 @@ end 'expectHeldRefused'
 // expectPlaceRefused is expectHeldRefused of the held element i, said to lie piece bytes past its address as bits says.
 function expectPlaceRefused(compiled driver.CompiledProgram, f ir.IrFunction, i Count, piece Count, bits ir.AccessCode, said String)
 	var changed = f.debugAt(i).clone()
-	changed.piece = piece
+	changed.piece = ir.DebugPiece.at(piece)
 	changed.bits = bits
 	expectHeldRefused(compiled, f: f, i: i, changed: changed, said: said)
 end 'expectPlaceRefused'
@@ -128,7 +128,7 @@ function expectIndexFaults(compiled driver.CompiledProgram)
 			for (i, entry) in f.debug.enumerated() 'entries'
 				if not entry.isHeldIndex() then continue 'entries'
 				var strange = entry.clone()
-				strange.binding = f.debugAt(entry.binding).binding
+				strange.binding = f.debugAt(entry.requiredBinding()).binding
 				expectHeldRefused(compiled, f: f, i: i as Count, changed: strange, said: "held entry {i} is not the index of the element right before it")
 				return
 			end 'entries'
@@ -148,19 +148,19 @@ function expectPayloadFaults(compiled driver.CompiledProgram)
 			for (i, entry) in f.debug.enumerated() 'entries'
 				let at = i as Count
 				var changed = entry.clone()
-				if not isPlaced and entry.isHeldElement() and entry.piece > 0 and entry.bits == ir.movedAs(1, signed: true) 'placed'
+				if not isPlaced and entry.isHeldElement() and entry.piece.requiredOffset() > 0 and entry.bits == ir.movedAs(1, signed: true) 'placed'
 					isPlaced = true
 					expectPlaceRefused(compiled, f: f, i: at, piece: 0, bits: entry.bits, said: "releases a place held 0 bytes past its address, and its store writes the value 8 bits up")
-					expectPlaceRefused(compiled, f: f, i: at, piece: entry.piece, bits: ir.movedAs(1, signed: false), said: "releases a payload held in 1 bytes, which its store writes within 2 with another sign or width")
+					expectPlaceRefused(compiled, f: f, i: at, piece: entry.piece.requiredOffset(), bits: ir.movedAs(1, signed: false), said: "releases a payload held in 1 bytes, which its store writes within 2 with another sign or width")
 				end 'placed'
 				if entry.kind != ir.DebugKind.debugLent or entry.released then continue 'entries'
-				if not isGiven and entry.isPayload and entry.slot == ir.noBinding 'given'
+				if not isGiven and entry.isPayload and entry.slot == table.vacant 'given'
 					isGiven = true
 					changed.isPayload = false
 					expectHeldRefused(compiled, f: f, i: at, changed: changed, said: "debug entry {i} says that a call has the whole of a variable, and its store writes that 8 bits up")
 				end 'given'
-				if isShared or not entry.byRef or entry.param != mxdbg.mxdbgCopiedWord(0) then continue 'entries'
-				changed.param = mxdbg.mxdbgGivenCopy(0)
+				if isShared or not entry.byRef or entry.requiredParam() != mxdbg.mxdbgCopiedWord(0) then continue 'entries'
+				changed.param = table.indexWord(mxdbg.mxdbgGivenCopy(0))
 				var broken = f.clone()
 				table.setItemAt(broken.debug, at: at, value: changed)
 				isShared = layoutProblems(compiled, f: broken).contains("says that a call has a variable whose store writes that among others")

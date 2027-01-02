@@ -65,16 +65,16 @@ function arithmeticMain(decl ast.FuncID) returns ir.IrFunction
 	let fail = ir.block(3)
 	let seven = b.constant(7)
 	let six = b.constant(6)
-	let product = b.bin(ir.BinOp.binMul, left: seven, right: six, unsigned: false, fail: ir.noBlock)
+	let product = b.bin(ir.BinOp.binMul, left: seven, right: six, unsigned: false, fail: ir.BlockTarget.absent)
 	let three = b.constant(3)
-	let shifted = b.bin(ir.BinOp.binShl, left: product, right: three, unsigned: false, fail: fail)
-	let back = b.bin(ir.BinOp.binShr, left: shifted, right: three, unsigned: false, fail: ir.noBlock)
+	let shifted = b.bin(ir.BinOp.binShl, left: product, right: three, unsigned: false, fail: ir.BlockTarget.to(fail))
+	let back = b.bin(ir.BinOp.binShr, left: shifted, right: three, unsigned: false, fail: ir.BlockTarget.absent)
 	let hundred = b.constant(100)
-	let sum = b.bin(ir.BinOp.binAdd, left: back, right: hundred, unsigned: false, fail: fail)
+	let sum = b.bin(ir.BinOp.binAdd, left: back, right: hundred, unsigned: false, fail: ir.BlockTarget.to(fail))
 	b.emit(ir.newGuard(hundred, kind: ir.GuardKind.guardNonZero, bound: 0, fail: fail))
-	let remainder = b.bin(ir.BinOp.binMod, left: sum, right: hundred, unsigned: false, fail: ir.noBlock)
+	let remainder = b.bin(ir.BinOp.binMod, left: sum, right: hundred, unsigned: false, fail: ir.BlockTarget.absent)
 	let negated = b.reg()
-	b.emit(ir.newNeg(negated, src: remainder, fail: fail))
+	b.emit(ir.newNeg(negated, src: remainder, fail: ir.BlockTarget.to(fail)))
 	let inverted = b.reg()
 	b.emit(ir.newComplement(inverted, src: negated))
 	let one = b.constant(1)
@@ -83,16 +83,16 @@ function arithmeticMain(decl ast.FuncID) returns ir.IrFunction
 	let eightyFour = b.constant(84)
 	let two = b.constant(2)
 	b.emit(ir.newGuard(two, kind: ir.GuardKind.guardSignedAtLeast, bound: 1, fail: fail))
-	let halved = b.bin(ir.BinOp.binDiv, left: eightyFour, right: two, unsigned: false, fail: ir.noBlock)
+	let halved = b.bin(ir.BinOp.binDiv, left: eightyFour, right: two, unsigned: false, fail: ir.BlockTarget.absent)
 	let secondOk = b.cmp(ir.CmpOp.cmpEq, left: halved, right: restored, unsigned: false)
 	let widest = b.constant(-1)
 	let unsignedLess = b.cmp(ir.CmpOp.cmpLt, left: one, right: widest, unsigned: true)
 	let signedAbove = b.cmp(ir.CmpOp.cmpLt, left: one, right: widest, unsigned: false)
 	let signedAtMost = b.reg()
 	b.emit(ir.newNot(signedAtMost, src: signedAbove))
-	let thirdOk = b.bin(ir.BinOp.binAnd, left: unsignedLess, right: signedAtMost, unsigned: false, fail: ir.noBlock)
-	let firstTwo = b.bin(ir.BinOp.binAnd, left: firstOk, right: secondOk, unsigned: false, fail: ir.noBlock)
-	let allOk = b.bin(ir.BinOp.binAnd, left: firstTwo, right: thirdOk, unsigned: false, fail: ir.noBlock)
+	let thirdOk = b.bin(ir.BinOp.binAnd, left: unsignedLess, right: signedAtMost, unsigned: false, fail: ir.BlockTarget.absent)
+	let firstTwo = b.bin(ir.BinOp.binAnd, left: firstOk, right: secondOk, unsigned: false, fail: ir.BlockTarget.absent)
+	let allOk = b.bin(ir.BinOp.binAnd, left: firstTwo, right: thirdOk, unsigned: false, fail: ir.BlockTarget.absent)
 	b.finish(ir.newBranch(allOk, ifTrue: ir.block(1), ifFalse: ir.block(2)))
 	b.finish(ir.newRet(restored))
 	let wrong = b.constant(1)
@@ -139,12 +139,12 @@ function halfFunction(decl ast.FuncID) returns ir.IrFunction
 	let value = b.reg()
 	b.emit(ir.newLoadParam(value, param: 0))
 	let one = b.constant(1)
-	let low = b.bin(ir.BinOp.binAnd, left: value, right: one, unsigned: false, fail: ir.noBlock)
+	let low = b.bin(ir.BinOp.binAnd, left: value, right: one, unsigned: false, fail: ir.BlockTarget.absent)
 	b.finish(ir.newBranch(low, ifTrue: ir.block(1), ifFalse: ir.block(2)))
 	let errorCase = b.constant(1)
 	b.finish(ir.newThrow(errorCase))
 	let two = b.constant(2)
-	let half = b.bin(ir.BinOp.binDiv, left: value, right: two, unsigned: false, fail: ir.noBlock)
+	let half = b.bin(ir.BinOp.binDiv, left: value, right: two, unsigned: false, fail: ir.BlockTarget.absent)
 	b.finish(ir.newRet(half))
 	return b.f
 end 'halfFunction'
@@ -197,7 +197,7 @@ function boxMain(decl ast.FuncID, pair ast.TypeID) returns ir.IrFunction
 	let args = ir.regs2(out, b: copiedText)
 	let count = try args.count() as ir.Reg otherwise panic("too many arguments")
 	let start = b.pushArgs(args)
-	b.emit(ir.newCallRuntime(ir.CallDestination.discarded, symbol: ir.Rt.rtWrite, argsStart: start, argsCount: count, routine: ir.noRoutine, proven: false, ownedResult: false))
+	b.emit(ir.newCallRuntime(ir.CallDestination.discarded, symbol: ir.Rt.rtWrite, argsStart: start, argsCount: count, routine: table.vacant, proven: false, ownedResult: false))
 	b.emit(ir.newDrop(copied, ty: pairIndex, shell: false))
 	let held = b.reg()
 	b.emit(ir.newMoveSlot(held, slot: kept, vacant: false))
@@ -446,10 +446,10 @@ function rawMain(decl ast.FuncID, target ast.Target) returns ir.IrFunction
 	b.emit(ir.newLoadGlobal(handle, symbol: ir.Rt.rtStdout))
 	let wrote = rawWrite(b, target: target, handle: handle, bytes: bytes, length: length, written: written)
 	let okWrite = b.cmp(ir.CmpOp.cmpNe, left: wrote, right: zero, unsigned: false)
-	let lowOk = b.bin(ir.BinOp.binAnd, left: ok8, right: ok16, unsigned: false, fail: ir.noBlock)
-	let highOk = b.bin(ir.BinOp.binAnd, left: ok32, right: okWord, unsigned: false, fail: ir.noBlock)
-	let loadsOk = b.bin(ir.BinOp.binAnd, left: lowOk, right: highOk, unsigned: false, fail: ir.noBlock)
-	let allOk = b.bin(ir.BinOp.binAnd, left: loadsOk, right: okWrite, unsigned: false, fail: ir.noBlock)
+	let lowOk = b.bin(ir.BinOp.binAnd, left: ok8, right: ok16, unsigned: false, fail: ir.BlockTarget.absent)
+	let highOk = b.bin(ir.BinOp.binAnd, left: ok32, right: okWord, unsigned: false, fail: ir.BlockTarget.absent)
+	let loadsOk = b.bin(ir.BinOp.binAnd, left: lowOk, right: highOk, unsigned: false, fail: ir.BlockTarget.absent)
+	let allOk = b.bin(ir.BinOp.binAnd, left: loadsOk, right: okWrite, unsigned: false, fail: ir.BlockTarget.absent)
 	b.finish(ir.newBranch(allOk, ifTrue: ir.block(1), ifFalse: ir.block(2)))
 	let right = b.constant(42)
 	b.finish(ir.newRet(right))
@@ -689,7 +689,7 @@ function wordReader(decl ast.FuncID, width ir.RawWidth, constant bool, index ir.
 	if constant then at = b.constant(index)
 	let word = b.reg()
 	if raw 'raw'
-		let address = b.bin(ir.BinOp.binAdd, left: bytes, right: at, unsigned: true, fail: ir.noBlock)
+		let address = b.bin(ir.BinOp.binAdd, left: bytes, right: at, unsigned: true, fail: ir.BlockTarget.absent)
 		b.emit(ir.newLoadRaw(word, addr: address, width: width))
 	end 'raw' else 'word'
 		b.emit(ir.newWordAt(word, data: bytes, index: at, width: width, disp: ir.noDisplacement))
@@ -728,7 +728,7 @@ function rawAccess(decl ast.FuncID, width ir.RawWidth, reach ir.Word, stores boo
 	let base = loadedParam(b, param: 0)
 	let given = loadedParam(b, param: 1)
 	let distance = b.constant(reach)
-	let address = b.bin(ir.BinOp.binAdd, left: base, right: distance, unsigned: true, fail: ir.noBlock)
+	let address = b.bin(ir.BinOp.binAdd, left: base, right: distance, unsigned: true, fail: ir.BlockTarget.absent)
 	if stores 'store'
 		b.emit(ir.newStoreRaw(address, src: given, width: width))
 		b.finish(ir.newRet(given))
@@ -800,7 +800,7 @@ function constantRawStorer(decl ast.FuncID, value ir.Word, width ir.RawWidth) re
 	let index = loadedParam(b, param: 1)
 	let displaced = b.constant(value)
 	for (distance, stored) in [(b.constant(40), displaced), (index, b.constant(value))] 'stores'
-		let address = b.bin(ir.BinOp.binAdd, left: base, right: distance, unsigned: true, fail: ir.noBlock)
+		let address = b.bin(ir.BinOp.binAdd, left: base, right: distance, unsigned: true, fail: ir.BlockTarget.absent)
 		b.emit(ir.newStoreRaw(address, src: stored, width: width))
 	end 'stores'
 	b.finish(ir.newRet(base))
@@ -974,7 +974,7 @@ end 'emitSharedMade'
 function sharedAddress(mutates b ir.FnBuilder, base ir.Reg, offset ir.Word) returns ir.Reg
 	if offset == 0 then return base
 	let distance = b.constant(offset)
-	return b.bin(ir.BinOp.binAdd, left: base, right: distance, unsigned: true, fail: ir.noBlock)
+	return b.bin(ir.BinOp.binAdd, left: base, right: distance, unsigned: true, fail: ir.BlockTarget.absent)
 end 'sharedAddress'
 
 // sharedTwice makes the accesses of kind at its second parameter plus offset. The address is no first parameter: arm64 gives
@@ -1092,7 +1092,7 @@ function swappedReader(decl ast.FuncID, width ir.Word, down ir.Word) returns ir.
 		return b.f
 	end 'whole'
 	let shift = b.constant(down)
-	let result = b.bin(ir.BinOp.binShr, left: swapped, right: shift, unsigned: true, fail: ir.noBlock)
+	let result = b.bin(ir.BinOp.binShr, left: swapped, right: shift, unsigned: true, fail: ir.BlockTarget.absent)
 	b.finish(ir.newRet(result))
 	return b.f
 end 'swappedReader'
@@ -1120,12 +1120,12 @@ function bmiFunction(decl ast.FuncID, level ast.CpuLevel) returns ir.IrFunction
 	b.emit(ir.newRotateLeft(turned, src: x, amount: 13))
 	let turned32 = b.reg()
 	b.emit(ir.newRotateLeft32(turned32, src: x, amount: 7))
-	let left = b.bin(ir.BinOp.binShl, left: x, right: y, unsigned: true, fail: ir.noBlock)
-	let right = b.bin(ir.BinOp.binShr, left: x, right: y, unsigned: true, fail: ir.noBlock)
-	let signed = b.bin(ir.BinOp.binShr, left: x, right: y, unsigned: false, fail: ir.noBlock)
+	let left = b.bin(ir.BinOp.binShl, left: x, right: y, unsigned: true, fail: ir.BlockTarget.absent)
+	let right = b.bin(ir.BinOp.binShr, left: x, right: y, unsigned: true, fail: ir.BlockTarget.absent)
+	let signed = b.bin(ir.BinOp.binShr, left: x, right: y, unsigned: false, fail: ir.BlockTarget.absent)
 	let complement = b.reg()
 	b.emit(ir.newComplement(complement, src: y))
-	let cleared = b.bin(ir.BinOp.binAnd, left: x, right: complement, unsigned: false, fail: ir.noBlock)
+	let cleared = b.bin(ir.BinOp.binAnd, left: x, right: complement, unsigned: false, fail: ir.BlockTarget.absent)
 	var sum = b.add(turned, right: turned32)
 	sum = b.add(sum, right: left)
 	sum = b.add(sum, right: right)
@@ -1706,7 +1706,7 @@ function slotPusher(decl ast.FuncID, addressed bool) returns ir.IrFunction
 		b.emit(ir.newOwnSlot(owned, slot: slot, src: array, packed: false))
 	end 'slot'
 	let start = b.pushArgs([owned, index, value] as ir.RegList)
-	b.emit(ir.newCallRuntime(ir.CallDestination.discarded, symbol: ir.Rt.rtArrayInsert, argsStart: start, argsCount: 3 as ir.Reg, routine: ir.noRoutine, proven: false, ownedResult: false))
+	b.emit(ir.newCallRuntime(ir.CallDestination.discarded, symbol: ir.Rt.rtArrayInsert, argsStart: start, argsCount: 3 as ir.Reg, routine: table.vacant, proven: false, ownedResult: false))
 	b.finish(ir.newRet(value))
 	return b.f
 end 'slotPusher'

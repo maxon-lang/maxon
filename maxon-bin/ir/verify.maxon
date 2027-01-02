@@ -90,8 +90,8 @@ function strayTexts(f IrFunction, flow Flow, ordered bool) returns ast.StringLis
 	var constants = Array.create(0) as Array with Count
 	constantDefinitions(f, defAt: constants)
 	for i in 0 upto f.debug.count() 'entries'
-		if strays(f, flow: flow, constants: constants, i: i) then texts.push("debug entry {i} names %{f.debugAt(i).reg.required()} in b{f.debugAt(i).block}, which not every path to it defines")
-		if ordered and isEarly(f, flow: flow, constants: constants, i: i) then texts.push("debug entry {i} names %{f.debugAt(i).reg.required()} in b{f.debugAt(i).block} before the instruction that makes it")
+		if strays(f, flow: flow, constants: constants, i: i) then texts.push("debug entry {i} names %{f.debugAt(i).reg.required()} in b{f.debugAt(i).requiredBlock()}, which not every path to it defines")
+		if ordered and isEarly(f, flow: flow, constants: constants, i: i) then texts.push("debug entry {i} names %{f.debugAt(i).reg.required()} in b{f.debugAt(i).requiredBlock()} before the instruction that makes it")
 	end 'entries'
 	return texts
 end 'strayTexts'
@@ -552,54 +552,56 @@ type Verifier
 		var indexed = 0 as Count
 		for i in 0 upto f.debug.count() 'anchors'
 			let entry = f.debugAt(i)
-			if entry.kind == DebugKind.debugLocal and entry.piece != noPiece 'piece'
-				if entry.slot != noBinding and table.alignUp(entry.piece, alignment: f.slotAlignmentAt(entry.slot)) != entry.piece then self.problem("debug local {i} has piece offset {entry.piece}, not a multiple of the {f.slotAlignmentAt(entry.slot)} of slot {entry.slot}")
-				if entry.param != noBinding then self.problem("debug local {i} is a piece and a parameter")
-				if entry.byRef and entry.binding == noBinding and not entry.captured then self.problem("debug local {i} is a piece and byRef, and names no local's place")
-			end 'piece'
-			if entry.kind == DebugKind.debugValue and entry.slot != noBinding 'transientSlot'
-				self.problem("debug value {i} still names slot {entry.slot}")
+			if entry.kind == DebugKind.debugLocal 'local'
+				match entry.piece 'piece'
+					whole then break 'piece'
+					index then self.problem("debug local {i} is a held element index")
+					offset(bytes) then self.checkLocalOffset(f, i: i, past: bytes as Count)
+				end 'piece'
+			end 'local'
+			if entry.kind == DebugKind.debugValue and entry.slot != table.vacant 'transientSlot'
+				self.problem("debug value {i} still names slot {entry.requiredSlot()}")
 			end 'transientSlot'
 			if entry.kind == DebugKind.debugHeld then self.checkHeld(f, i: i)
-			if entry.released and entry.kind != DebugKind.debugLent and (entry.kind != DebugKind.debugEnd or not f.isReleasable(entry.binding)) 'release'
+			if entry.released and entry.kind != DebugKind.debugLent and (entry.kind != DebugKind.debugEnd or entry.binding == table.vacant or not f.isReleasable(entry.requiredBinding())) 'release'
 				self.problem("debug entry {i} releases no held word and no lent variable")
 			end 'release'
 			if entry.lost and not entry.holdsRegister() then self.problem("debug entry {i} loses no register's value")
-			if entry.kind == DebugKind.debugStatement and (entry.call == noSpan or spanOrigin(entry.call) >= f.origins.count()) 'statement'
+			if entry.kind == DebugKind.debugStatement and (entry.call == table.vacant or spanOrigin(entry.call) >= f.origins.count()) 'statement'
 				self.problem("debug entry {i} is a statement whose span names no origin of {f.origins.count()}")
 			end 'statement'
 			if entry.kind == DebugKind.debugChained and (entry.chainFirst() >= entry.chainStop() or entry.chainStop() > f.chained.count()) 'window'
 				self.problem("debug entry {i} holds the chained statements from {entry.chainFirst()} up to {entry.chainStop()} of {f.chained.count()}")
 			end 'window'
-			if entry.edge != noAnchor 'indexed'
-				if not entry.anchored() or entry.block == noAnchor then self.problem("debug entry {i} names an edge without a block")
+			if entry.edge != table.vacant 'indexed'
+				if not entry.anchored() or entry.block == table.vacant then self.problem("debug entry {i} names an edge without a block")
 				while indexed < f.edgeEntries.count() and f.edgeEntries.get(indexed) < i 'past'
 					indexed = table.successor(indexed)
 				end 'past'
 				if indexed >= f.edgeEntries.count() or f.edgeEntries.get(indexed) != i then self.problem("debug entry {i} names an edge but is missing from the edge index")
 			end 'indexed'
-			if not entry.anchored() or entry.block == noAnchor then continue 'anchors'
-			let b = f.debugAt(i).block
+			if not entry.anchored() then continue 'anchors'
+			let b = try table.readIndex(entry.block) otherwise continue 'anchors'
 			let length = (try f.blockAt(b).endAt - f.blockAt(b).first otherwise panic("ir: a block that ends before it starts")) if b < f.blocks.count() else 0
 			if b >= f.blocks.count() 'block'
 				self.problem("debug entry {i} is anchored in block b{b} of {f.blocks.count()}")
 			end 'block' else if f.debugAt(i).offset > length 'offset'
 				self.problem("debug entry {i} is anchored at {f.debugAt(i).offset} in block b{b} of {length} instructions")
-			end 'offset' else if f.debugAt(i).edge != noAnchor 'edge'
+			end 'offset' else if let slot = try table.readIndex(entry.edge) 'edge'
 				slots.clear()
 				visitTerm(slots, f: f, t: f.blockAt(b).term)
 				let edges = slots.out.count()
-				if f.debugAt(i).edge >= edges 'slot'
-					self.problem("debug entry {i} happens on the edge in slot {f.debugAt(i).edge} of b{b}, whose terminator has {edges} edges")
+				if slot >= edges 'slot'
+					self.problem("debug entry {i} happens on the edge in slot {slot} of b{b}, whose terminator has {edges} edges")
 				end 'slot'
 			end 'edge'
 		end 'anchors'
 		for (k, s) in f.chained.enumerated() 'chained'
-			if s == noSpan or spanOrigin(s) >= f.origins.count() then self.problem("chained statement {k} has a span that names no origin of {f.origins.count()}")
+			if s == table.vacant or spanOrigin(s) >= f.origins.count() then self.problem("chained statement {k} has a span that names no origin of {f.origins.count()}")
 		end 'chained'
 		for k in 0 upto f.spans.count() 'origins'
 			let s = f.spans.get(k)
-			if s != noSpan and spanOrigin(s) >= f.origins.count() 'unheld'
+			if s != table.vacant and spanOrigin(s) >= f.origins.count() 'unheld'
 				self.problem("the span of instruction {k} names origin {spanOrigin(s)} of {f.origins.count()}")
 			end 'unheld'
 		end 'origins'
@@ -636,24 +638,35 @@ type Verifier
 		end 'definitions'
 	end 'checkPlaces'
 
+	function checkLocalOffset(mutates self, f IrFunction, i Count, past Count)
+		let entry = f.debugAt(i)
+		if let slot = try table.readIndex(entry.slot) 'slotted'
+			let alignment = f.slotAlignmentAt(slot)
+			if table.alignUp(past, alignment: alignment) != past then self.problem("debug local {i} has piece offset {past}, not a multiple of the {alignment} of slot {slot}")
+		end 'slotted'
+		if entry.param != table.vacant then self.problem("debug local {i} is a piece and a parameter")
+		if entry.byRef and entry.binding == table.vacant and not entry.captured then self.problem("debug local {i} is a piece and byRef, and names no local's place")
+	end 'checkLocalOffset'
+
 	// checkHeld checks that the held binding i is a buffer's address, an element of one, its place in the buffer a multiple of the bytes
 	// that it takes there, or the index of the element right before it (heldIndexOf).
 	function checkHeld(mutates self, f IrFunction, i Count)
 		let entry = f.debugAt(i)
-		if entry.param != noBinding or entry.byRef then self.problem("held entry {i} is a parameter")
-		if entry.piece == noPiece 'base'
-			if entry.binding != noBinding or entry.slot != noBinding then self.problem("held entry {i} is a buffer's address in a slot or of another buffer")
+		if entry.param != table.vacant or entry.byRef then self.problem("held entry {i} is a parameter")
+		if entry.piece.isWhole() 'base'
+			if entry.binding != table.vacant or entry.slot != table.vacant then self.problem("held entry {i} is a buffer's address in a slot or of another buffer")
 			return
 		end 'base'
 		if entry.isHeldIndex() 'index'
-			if table.successor(entry.binding) != i or not f.debugAt(entry.binding).isHeldElement() then self.problem("held entry {i} is not the index of the element right before it")
-			if entry.slot != noBinding then self.problem("held entry {i} is an index in a slot")
+			if entry.binding == table.vacant or table.successor(entry.requiredBinding()) != i or not f.debugAt(entry.requiredBinding()).isHeldElement() then self.problem("held entry {i} is not the index of the element right before it")
+			if entry.slot != table.vacant then self.problem("held entry {i} is an index in a slot")
 			return
 		end 'index'
 		if slotBitsOf(entry.bits, wholeBytes: wordBytes) != entry.bits and entry.bits != wholeSlot then self.problem("held element {i} lies in memory as {extensionText(entry.bits)}")
 		let bytes = bytesHeldIn(entry.bits)
-		if table.alignUp(entry.piece, alignment: bytes) != entry.piece then self.problem("held element {i} is at offset {entry.piece}, not a multiple of {bytes}")
-		if entry.binding >= i or f.debugAt(entry.binding).kind != DebugKind.debugHeld or f.debugAt(entry.binding).piece != noPiece 'buffer'
+		let past = entry.piece.requiredOffset()
+		if table.alignUp(past, alignment: bytes) != past then self.problem("held element {i} is at offset {past}, not a multiple of {bytes}")
+		if entry.binding == table.vacant or entry.requiredBinding() >= i or f.debugAt(entry.requiredBinding()).kind != DebugKind.debugHeld or not f.debugAt(entry.requiredBinding()).piece.isWhole() 'buffer'
 			self.problem("held element {i} is of no buffer's entry before it")
 		end 'buffer'
 	end 'checkHeld'
@@ -665,8 +678,8 @@ type Verifier
 		for i in 0 upto f.debug.count() 'definitions'
 			let entry = f.debugAt(i)
 			if not entry.definesValue() then continue 'definitions'
-			let base = f.debugAt(entry.binding)
-			if base.kind != DebugKind.debugHeld or base.piece != noPiece then continue 'definitions'
+			let base = f.debugAt(entry.requiredBinding())
+			if base.kind != DebugKind.debugHeld or not base.piece.isWhole() then continue 'definitions'
 			if not entry.holdsRegister() 'slot'
 				self.problem("debug value {i} defines a held buffer's address in no register")
 				continue 'definitions'
@@ -1206,11 +1219,12 @@ type Verifier
 				instrReads(f, x: f.instrAt(k), out: regs)
 				instrWrites(f.instrAt(k), out: regs)
 				if not self.regsOk(f, regs: regs, block: b) then ok = false
-				let fail = failTarget(f.instrAt(k))
-				if fail != noBlock and (fail < 0 or blockIndex(fail) >= n) 'badFail'
-					self.problem("an instruction of b{b} fails to b{fail}, which the function does not have")
-					ok = false
-				end 'badFail'
+				if let fail = try failTarget(f.instrAt(k)).read() 'checked'
+					if blockIndex(fail) >= n 'badFail'
+						self.problem("an instruction of b{b} fails to b{fail}, which the function does not have")
+						ok = false
+					end 'badFail'
+				end 'checked'
 			end 'instrs'
 			var regs = RegList.create(0)
 			termReads(f, t: f.blocks.get(b).term, out: regs)
@@ -1219,7 +1233,7 @@ type Verifier
 			visitBlock(next, f: f, b: b)
 			for e in 0 upto next.out.count() 'edges'
 				let target = next.out.get(e)
-				if target < 0 or blockIndex(target) >= n 'badTarget'
+				if blockIndex(target) >= n 'badTarget'
 					self.problem("b{b} goes to b{target}, which the function does not have")
 					ok = false
 					continue 'edges'

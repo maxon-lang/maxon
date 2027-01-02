@@ -1,8 +1,8 @@
 // The code of the members of a foreign type, which no source writes: each asks the type's worker (runtime/foreign.maxon) through
 // the library's __ForeignWorker, whose functions make the errors a program meets.
 
-// OwnedSlots are the slot that owns each parameter of a function, noSlot for one it does not own.
-typealias OwnedSlots = Array with Index
+// OwnedSlots are the slot that owns each parameter of a function that needs one.
+typealias OwnedSlots = Array with table.IndexWord
 
 // ForeignFunctionRow is a C function of a foreign type as the link's table names it (backend, ForeignFunctionTable): the type's key
 // (foreignTypeKey), the function's index in the type, by which a call names it to the worker, the name that its library has it by
@@ -100,7 +100,11 @@ function lowerForeignOpen(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let made = entry.ownerTy
 	var owned = OwnedSlots.create(0)
 	for (i, param) in entry.params.enumerated() 'params'
-		owned.push(adoptOwned(l, p: p, ms: ms, index: i as Count, t: param.ty) if ast.ownsValue(param.conv) else noSlot)
+		if let slot = try adoptOwned(l, p: p, ms: ms, index: i as Count, t: param.ty, conv: param.conv) 'owned'
+			owned.push(table.indexWord(slot))
+		end 'owned' else 'unowned'
+			owned.push(table.vacant)
+		end 'unowned'
 	end 'params'
 	let name = strReg(l, value: ast.nameOfOrigin(p, ms: ms, t: owner))
 	let worker = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.opened, args: argsOf1(name)).required()
@@ -125,8 +129,12 @@ function lowerForeignOpen(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let layout = ast.emittedContents(p, tt: ms.types, t: made)
 	for (i, param) in entry.params.enumerated() 'fields'
 		let index = i as Count
-		let slot = try owned.get(i) otherwise panic("ir: a parameter without the slot that was made for it")
-		let value = passedParam(l, p: p, ms: ms, index: index, byAddress: false, t: param.ty) if slot == noSlot else movedOut(l, slot: slotIndex(slot))
+		var value as Reg
+		if let slot = try table.readIndex(table.itemAt(owned, at: index)) 'owned'
+			value = movedOut(l, slot: slot)
+		end 'owned' else 'given'
+			value = passedParam(l, p: p, ms: ms, index: index, byAddress: false, t: param.ty)
+		end 'given'
 		placeField(l, p: p, ms: ms, obj: box, owner: made, layout: layout, index: index, t: param.ty, v: value, borrow: false)
 	end 'fields'
 	leaveGiving(l, p: p, ms: ms, v: LoweredValue.value(box), t: entry.retTy)
@@ -249,8 +257,10 @@ end 'lowerForeignRequest'
 // givenParam is the value of the parameter at index, of the type t, that a member takes as conv, and owns from here on where it
 // consumes one that has something to drop.
 function givenParam(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Count, conv ast.Convention, t ast.TypeID) returns Reg
-	let slot = adoptOwned(l, p: p, ms: ms, index: index, t: t) if ast.ownsValue(conv) else noSlot
-	return passedParam(l, p: p, ms: ms, index: index, byAddress: ast.isByAddress(conv), t: t) if slot == noSlot else load(l, slot: slotIndex(slot))
+	if let slot = try adoptOwned(l, p: p, ms: ms, index: index, t: t, conv: conv) 'owned'
+		return load(l, slot: slot)
+	end 'owned'
+	return passedParam(l, p: p, ms: ms, index: index, byAddress: ast.isByAddress(conv), t: t)
 end 'givenParam'
 
 // workerOfSelf is the word of the worker of the receiver of the member entry, which the caller keeps.
@@ -272,7 +282,7 @@ end 'selfOf'
 
 // lowerForeignAbandon drops self, a foreign pointer, which is no more than its box: what C has at its address is C's.
 function lowerForeignAbandon(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
-	_ = adoptOwned(l, p: p, ms: ms, index: 0, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).ownerTy)
+	_ = try adoptOwned(l, p: p, ms: ms, index: 0, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).ownerTy) otherwise panic("ir: a foreign pointer has no owner slot")
 	leaveGiving(l, p: p, ms: ms, v: LoweredValue.nothing, t: p.builtins.voidTy)
 end 'lowerForeignAbandon'
 
@@ -851,8 +861,7 @@ end 'pointerResult'
 // failForeign ends each block that a failure of the call goes to with its error.
 function failForeign(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, thrown ast.TypeID)
 	for failure in ForeignFailure.allCases 'failures'
-		let block = table.itemAt(call.failures, at: failure.ordinal)
-		if block == noBlock then continue 'failures'
+		let block = try call.failureBlock(failure) otherwise continue 'failures'
 		l.cur = block
 		let error = workerCall(l, p: p, ms: ms, member: failure.member(), args: argsOf1(call.route.cName())).required()
 		throwValue(l, p: p, ms: ms, value: error, thrown: thrown, written: WrittenCase.unwritten, at: 0 as ast.NodeID)
@@ -876,11 +885,11 @@ function requireNumber(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		int8 or
 		int16 or
 		int32 or
-		int64 then rangeCheck(l, p: p, ms: ms, v: word, t: t, unsigned: false, fails: ast.failBelow or ast.failAbove, fail: outside)
+		int64 then rangeCheck(l, p: p, ms: ms, v: word, t: t, unsigned: false, fails: ast.failBelow or ast.failAbove, fail: BlockTarget.to(outside))
 		uint8 or
 		uint16 or
 		uint32 or
-		uint64 then rangeCheck(l, p: p, ms: ms, v: word, t: t, unsigned: true, fails: ast.failBelow or ast.failAbove, fail: outside)
+		uint64 then rangeCheck(l, p: p, ms: ms, v: word, t: t, unsigned: true, fails: ast.failBelow or ast.failAbove, fail: BlockTarget.to(outside))
 		float32 or
 		float64 then requireFloat(l, p: p, ms: ms, v: word, t: t, outside: outside)
 		byteBool or

@@ -14,14 +14,14 @@ function harvested(mutates p ast.Project, f ir.IrFunction, symbol String) return
 end 'harvested'
 
 // spannedReturn ends the block being built with a return of r, and gives each instruction span.
-function spannedReturn(mutates b ir.FnBuilder, r ir.Reg, span ir.Word)
+function spannedReturn(mutates b ir.FnBuilder, r ir.Reg, span table.IndexWord)
 	b.finish(ir.withSpan(ir.newRet(r), span: span))
 	ir.spanEach(b.f, span: span)
 end 'spannedReturn'
 
 // spanningBuilder is a builder of the function name of p, of params parameters, that keeps spans, and the place each of
 // its instructions is given.
-function spanningBuilder(mutates p ast.Project, name String, params Count) returns (ir.FnBuilder, ir.Word)
+function spanningBuilder(mutates p ast.Project, name String, params Count) returns (ir.FnBuilder, table.IndexWord)
 	let decl = addFunction(p, name: name, errTy: ast.noType)
 	var b = ir.FnBuilder.new(decl, name: name.clone(), paramCount: params)
 	b.f.keepsSpans = true
@@ -30,7 +30,7 @@ function spanningBuilder(mutates p ast.Project, name String, params Count) retur
 end 'spanningBuilder'
 
 // paramFunction is spanningBuilder of one parameter, and the register it loads it into.
-function paramFunction(mutates p ast.Project, name String) returns (ir.FnBuilder, ir.Word, ir.Reg)
+function paramFunction(mutates p ast.Project, name String) returns (ir.FnBuilder, table.IndexWord, ir.Reg)
 	(var b, let span) = spanningBuilder(p, name: name, params: 1)
 	let param = b.reg()
 	b.emit(ir.newLoadParam(param, param: 0))
@@ -39,7 +39,7 @@ end 'paramFunction'
 
 // blocksBuilder is a builder of the function name of p, of params parameters, that keeps spans and whose blocks its caller
 // makes, with the function and the place each instruction is given until the caller says another.
-function blocksBuilder(mutates p ast.Project, name String, params Count) returns (ir.Builder, ast.FuncID, ir.Word)
+function blocksBuilder(mutates p ast.Project, name String, params Count) returns (ir.Builder, ast.FuncID, table.IndexWord)
 	let decl = addFunction(p, name: name, errTy: ast.noType)
 	var b = ir.Builder.new()
 	b.keepsSpans = true
@@ -50,14 +50,14 @@ function blocksBuilder(mutates p ast.Project, name String, params Count) returns
 end 'blocksBuilder'
 
 // helpedBuilder is blocksBuilder for a caller that makes its blocks by the helpers of ir.BpFn.
-function helpedBuilder(mutates p ast.Project, name String, params Count) returns (ir.BpFn, ir.Word)
+function helpedBuilder(mutates p ast.Project, name String, params Count) returns (ir.BpFn, table.IndexWord)
 	(var b, let decl, let span) = blocksBuilder(p, name: name, params: params)
 	return (ir.BpFn.of(b, decl: decl), span)
 end 'helpedBuilder'
 
 // diamondBranch ends the block being built, the first of a diamond at index, with a branch on v <= bound to the block after
 // it when true and to the block after that one when false.
-function diamondBranch(mutates b ir.FnBuilder, v ir.Reg, bound ir.Word, index SharedNames, span ir.Word)
+function diamondBranch(mutates b ir.FnBuilder, v ir.Reg, bound ir.Word, index SharedNames, span table.IndexWord)
 	let first = index * 2
 	let limit = b.constant(bound)
 	let low = b.cmp(ir.CmpOp.cmpLe, left: v, right: limit, unsigned: false)
@@ -65,7 +65,7 @@ function diamondBranch(mutates b ir.FnBuilder, v ir.Reg, bound ir.Word, index Sh
 end 'diamondBranch'
 
 // diamond is diamondBranch with the true block jumping to where the false side goes.
-function diamond(mutates b ir.FnBuilder, v ir.Reg, bound ir.Word, index SharedNames, span ir.Word)
+function diamond(mutates b ir.FnBuilder, v ir.Reg, bound ir.Word, index SharedNames, span table.IndexWord)
 	diamondBranch(b, v: v, bound: bound, index: index, span: span)
 	b.finish(ir.withSpan(ir.newJump(ir.block(index * 2 + 2)), span: span))
 end 'diamond'
@@ -88,7 +88,7 @@ function diamondHarvest(name String, value DiamondValue, bindings SharedNames, d
 		constant then held = b.constant(7)
 	end 'value'
 	for i in 0 upto bindings as Count 'bindings'
-		let binding = ir.declaredLocal(b.f, name: "d{i}", slot: ir.noBinding)
+		let binding = ir.declaredLocal(b.f, name: "d{i}", slot: table.vacant)
 		ir.holdIn(b.f, binding: binding, r: held, block: 0, offset: heldFrom(value))
 	end 'bindings'
 	for d in 0 upto diamonds as Count 'diamonds'
@@ -189,15 +189,15 @@ end 'spanOf'
 type HeldCase
 	export var p as ast.Project
 	export var b as ir.FnBuilder
-	export var span as ir.Word
+	export var span as table.IndexWord
 	export var v as ir.Reg
 	export var first as Count
 
 	export static function start(name String, first String) returns HeldCase
 		var p = ir.irProject()
 		(var b, let span, let v) = paramFunction(p, name: name)
-		let binding = ir.declaredLocal(b.f, name: first, slot: ir.noBinding)
-		let whole = ir.declaredLocal(b.f, name: "whole", slot: ir.noBinding)
+		let binding = ir.declaredLocal(b.f, name: first, slot: table.vacant)
+		let whole = ir.declaredLocal(b.f, name: "whole", slot: table.vacant)
 		ir.holdIn(b.f, binding: binding, r: v, block: 0, offset: 1)
 		ir.holdIn(b.f, binding: whole, r: v, block: 0, offset: 1)
 		return HeldCase{p: p, b: b, span: span, v: v, first: binding}
@@ -282,7 +282,7 @@ end 'a value given later ends the records of the one before it'
 test 'a binding that shadows another of its name is shown in its own block, and the one it shadows around it'
 	var c = HeldCase.start("shadowed", first: "x")
 	diamondBranch(c.b, v: c.v, bound: 3 as ir.Word, index: 0, span: c.span)
-	let inner = ir.declaredLocal(c.b.f, name: "x", slot: ir.noBinding)
+	let inner = ir.declaredLocal(c.b.f, name: "x", slot: table.vacant)
 	let seven = c.b.constant(7 as ir.Word)
 	ir.holdIn(c.b.f, binding: inner, r: seven, block: 1, offset: 1)
 	c.b.finish(ir.withSpan(ir.newRet(seven), span: c.span))
@@ -320,7 +320,7 @@ let branchSpanOffset = 9 as diag.U32
 // branch's code on, and early before it.
 test 'a binding is not shown before its declaration where the value it is given is already live'
 	var c = HeldCase.start("declared", first: "early")
-	let late = ir.declaredLocal(c.b.f, name: "late", slot: ir.noBinding)
+	let late = ir.declaredLocal(c.b.f, name: "late", slot: table.vacant)
 	let branchSpan = ir.ownSpan(c.b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: branchSpanOffset)
 	diamond(c.b, v: c.v, bound: 3 as ir.Word, index: 0, span: branchSpan)
 	ir.holdIn(c.b.f, binding: late, r: c.v, block: 2, offset: 0)
@@ -334,8 +334,8 @@ end 'a binding is not shown before its declaration where the value it is given i
 
 // scopedLocal is a local of f's outermost scope, which an end of the scopes from 0 ends.
 function scopedLocal(mutates f ir.IrFunction, name String) returns Count
-	let binding = ir.declaredLocal(f, name: name, slot: ir.noBinding)
-	(try f.debug.get(binding) otherwise panic("the local is not in the debug list")).depth = 0
+	let binding = ir.declaredLocal(f, name: name, slot: table.vacant)
+	(try f.debug.get(binding) otherwise panic("the local is not in the debug list")).depth = table.indexWord(0)
 	return binding
 end 'scopedLocal'
 
@@ -356,8 +356,10 @@ test 'a scope end ends a local defined at an earlier place of the IR that shares
 	(var c, let late) = HeldCase.startScoped("collapsed", local: "late")
 	diamond(c.b, v: c.v, bound: 3 as ir.Word, index: 0, span: c.span)
 	c.endScopesThenHold(late, offset: 2)
-	let (sel, _) = c.returned("collapsed")
+	let (sel, returnAt) = c.returned("collapsed")
 	if recordsOf(sel, name: "late", kind: mxdbg.MxdbgLocKind.register).count() > 0 then panic("late is shown past the end of its scope")
+	let early = spanOf(sel, name: "early", kind: mxdbg.MxdbgLocKind.register, absent: "an unscoped local has no record")
+	if early.stop != returnAt then panic("a scope end at depth zero ended an unscoped local")
 end 'a scope end ends a local defined at an earlier place of the IR that shares its place in the code'
 
 // An end on an edge happens before anything of the block the edge enters, whatever the order of the list.
@@ -367,7 +369,7 @@ test 'a scope end on an edge does not end a local declared in the block the edge
 	c.b.finish(ir.withSpan(ir.newRet(c.v), span: c.span))
 	ir.holdIn(c.b.f, binding: late, r: c.v, block: 1, offset: 0)
 	var ended = ir.DebugEntry.scopesEnd(0 as Count, block: 0, offset: 0)
-	ended.edge = 0
+	ended.edge = table.indexWord(0)
 	ir.pushDebug(c.b.f, entry: ended)
 	let (sel, _) = c.returned("entered")
 	if recordsOf(sel, name: "late", kind: mxdbg.MxdbgLocKind.register).count() == 0 then panic("late, declared past the edge that ends an earlier scope, has no record")
@@ -402,7 +404,7 @@ let addedSpanOffset = 7 as diag.U32
 // writes is the one the value then stays in.
 test 'a value given in a loop is shown from its definition, not from the instruction that computes it'
 	var p = ir.irProject()
-	(var b, let decl, let span) = blocksBuilder(p, name: "grown", params: 2)
+	(var b, let decl, _) = blocksBuilder(p, name: "grown", params: 2)
 	let addSpan = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: addedSpanOffset)
 	let entry = b.newBlock()
 	let head = b.newBlock()
@@ -410,7 +412,7 @@ test 'a value given in a loop is shown from its definition, not from the instruc
 	let overflow = b.newBlock()
 	let done = b.newBlock()
 	var bp = ir.BpFn.of(b, decl: decl)
-	let capacity = ir.declaredLocal(bp.b.f, name: "capacity", slot: ir.noBinding)
+	let capacity = ir.declaredLocal(bp.b.f, name: "capacity", slot: table.vacant)
 	let start = bp.loadedParam(entry, param: 0)
 	let need = bp.loadedParam(entry, param: 1)
 	ir.holdIn(bp.b.f, binding: capacity, r: start, block: ir.blockIndex(entry), offset: 2)
@@ -418,9 +420,7 @@ test 'a value given in a loop is shown from its definition, not from the instruc
 	let current = bp.param(head)
 	ir.holdIn(bp.b.f, binding: capacity, r: current, block: ir.blockIndex(head), offset: 0)
 	bp.branchOn(head, op: ir.CmpOp.cmpLt, left: current, right: need, ifTrue: body, ifFalse: done)
-	bp.b.pos = addSpan
-	let doubled = bp.bin(body, op: ir.BinOp.binAdd, left: current, right: current, fail: overflow)
-	bp.b.pos = span
+	let doubled = checkedAddAt(bp, body: body, span: addSpan, left: current, right: current, overflow: overflow)
 	ir.holdIn(bp.b.f, binding: capacity, r: doubled, block: ir.blockIndex(body), offset: 1)
 	bp.jumpTo(body, target: head, args: ir.regs1(doubled))
 	bp.b.terminate(overflow, t: ir.newTrap())
@@ -449,7 +449,7 @@ test 'a value a binding is given stands for it where a value defined later is li
 	(var b, let span, let v) = paramFunction(p, name: "given")
 	let first = b.cmp(ir.CmpOp.cmpLe, left: v, right: v, unsigned: false)
 	let second = b.cmp(ir.CmpOp.cmpLt, left: v, right: v, unsigned: false)
-	let x = ir.declaredLocal(b.f, name: "x", slot: ir.noBinding)
+	let x = ir.declaredLocal(b.f, name: "x", slot: table.vacant)
 	ir.holdIn(b.f, binding: x, r: second, block: 0, offset: 3)
 	let mid = b.cmp(ir.CmpOp.cmpEq, left: first, right: second, unsigned: false)
 	ir.holdIn(b.f, binding: x, r: first, block: 0, offset: 4)
@@ -484,7 +484,7 @@ function passedOnFunction(mutates p ast.Project, name String, params Count) retu
 	b.emit(ir.newLoadParam(passed, param: table.successor(first)))
 	for (offset, name) in ["unread", "passed"].enumerated() 'params'
 		let place = try first + offset as Count otherwise panic("a parameter past memory")
-		b.f.debug.push(ir.DebugEntry.local(name.clone(), ty: ast.noType, param: place, slot: ir.noBinding, byRef: false, body: ir.ownBody))
+		b.f.debug.push(ir.DebugEntry.local(name.clone(), ty: ast.noType, param: table.indexWord(place), slot: table.vacant, byRef: false, body: ir.ownBody))
 	end 'params'
 	let result = b.call(callee, args: ir.regs1(passed), errReg: ir.CallError.none)
 	spannedReturn(b, r: result, span: span)
@@ -528,15 +528,15 @@ test 'a breakpoint on a function finds each parameter passed on the stack in its
 end 'a breakpoint on a function finds each parameter passed on the stack in its place there'
 
 function declaredPiece(mutates f ir.IrFunction, name String, piece Count) returns Count
-	let idx = ir.declaredLocal(f, name: name, slot: ir.noBinding)
-	(try f.debug.get(idx) otherwise panic("debug: index out of range")).piece = piece
+	let idx = ir.declaredLocal(f, name: name, slot: table.vacant)
+	(try f.debug.get(idx) otherwise panic("debug: index out of range")).piece = ir.DebugPiece.at(piece)
 	return idx
 end 'declaredPiece'
 
-function hasPieceRecord(sel Selector, name String, piece Count, kind mxdbg.MxdbgLocKind) returns bool
+function hasPieceRecord(sel Selector, name String, piece ir.DebugPiece, kind mxdbg.MxdbgLocKind) returns bool
 	for r in 0 upto sel.u.debugLocals.count() 'records'
 		let rec = sel.u.debugLocals.get(r)
-		if rec.name == name and rec.piece == piece and rec.kind == kind then return true
+		if rec.name == name and rec.piece.order(piece) == Ordering.equalTo and rec.kind == kind then return true
 	end 'records'
 	return false
 end 'hasPieceRecord'
@@ -555,7 +555,7 @@ test 'split piece harvesting emits distinct word-level pieces and suppresses who
 	b.storeWord(box, offset: 16, src: v)
 	let constField = b.constant(42)
 	let deadVal = b.cmp(ir.CmpOp.cmpLt, left: v, right: constField, unsigned: false)
-	_ = ir.declaredLocal(b.f, name: "s", slot: ir.noBinding)
+	_ = ir.declaredLocal(b.f, name: "s", slot: table.vacant)
 	let piece0 = declaredPiece(b.f, name: "s", piece: 0)
 	let piece8 = declaredPiece(b.f, name: "s", piece: 8)
 	let piece16 = declaredPiece(b.f, name: "s", piece: 16)
@@ -567,28 +567,28 @@ test 'split piece harvesting emits distinct word-level pieces and suppresses who
 	ir.holdIn(b.f, binding: piece32, r: deadVal, block: 0, offset: 7)
 	ir.holdIn(b.f, binding: piece40, r: literal, block: 0, offset: 3)
 	// allDead has a whole local and a dead split piece, neither placed: emits only whole-local optimizedOut.
-	_ = ir.declaredLocal(b.f, name: "allDead", slot: ir.noBinding)
+	_ = ir.declaredLocal(b.f, name: "allDead", slot: table.vacant)
 	let deadPiece = declaredPiece(b.f, name: "allDead", piece: 0)
 	ir.holdIn(b.f, binding: deadPiece, r: deadVal, block: 0, offset: 7)
 	spannedReturn(b, r: box, span: span)
 	let sel = harvested(p, f: b.f, symbol: "splitHarvest")
-	if not hasPieceRecord(sel, name: "s", piece: 0, kind: mxdbg.MxdbgLocKind.register) then panic("s+0 register piece missing")
-	if not hasPieceRecord(sel, name: "s", piece: 8, kind: mxdbg.MxdbgLocKind.constant) then panic("s+8 constant piece missing")
-	if not hasPieceRecord(sel, name: "s", piece: 16, kind: mxdbg.MxdbgLocKind.register) then panic("s+16 string first word piece missing")
-	if not hasPieceRecord(sel, name: "s", piece: 24, kind: mxdbg.MxdbgLocKind.register) then panic("s+24 string second word piece missing")
-	if not hasPieceRecord(sel, name: "s", piece: 40, kind: mxdbg.MxdbgLocKind.constant) then panic("s+40 literal first word piece missing")
-	if not hasPieceRecord(sel, name: "s", piece: 48, kind: mxdbg.MxdbgLocKind.constant) then panic("s+48 literal second word piece missing")
+	if not hasPieceRecord(sel, name: "s", piece: ir.DebugPiece.at(0), kind: mxdbg.MxdbgLocKind.register) then panic("s+0 register piece missing")
+	if not hasPieceRecord(sel, name: "s", piece: ir.DebugPiece.at(8), kind: mxdbg.MxdbgLocKind.constant) then panic("s+8 constant piece missing")
+	if not hasPieceRecord(sel, name: "s", piece: ir.DebugPiece.at(16), kind: mxdbg.MxdbgLocKind.register) then panic("s+16 string first word piece missing")
+	if not hasPieceRecord(sel, name: "s", piece: ir.DebugPiece.at(24), kind: mxdbg.MxdbgLocKind.register) then panic("s+24 string second word piece missing")
+	if not hasPieceRecord(sel, name: "s", piece: ir.DebugPiece.at(40), kind: mxdbg.MxdbgLocKind.constant) then panic("s+40 literal first word piece missing")
+	if not hasPieceRecord(sel, name: "s", piece: ir.DebugPiece.at(48), kind: mxdbg.MxdbgLocKind.constant) then panic("s+48 literal second word piece missing")
 	for r in 0 upto sel.u.debugLocals.count() 'check'
 		let rec = sel.u.debugLocals.get(r)
 		if rec.name == "s" 'split'
-			if rec.piece == ir.noPiece then panic("s emitted bogus whole-local record of kind {rec.kind}")
-			if rec.second then panic("s piece at {rec.piece} kept second=true")
-			if rec.kind == mxdbg.MxdbgLocKind.optimizedOut then panic("s emitted optimizedOut for piece {rec.piece}")
-			if rec.piece == 8 and rec.value != 42 then panic("s+8 constant value is {rec.value}, want 42")
+			if rec.piece.isWhole() then panic("s emitted bogus whole-local record of kind {rec.kind}")
+			if rec.second then panic("s piece at {rec.piece.requiredOffset()} kept second=true")
+			if rec.kind == mxdbg.MxdbgLocKind.optimizedOut then panic("s emitted optimizedOut for piece {rec.piece.requiredOffset()}")
+			if rec.piece.atOffset(8) and rec.value != 42 then panic("s+8 constant value is {rec.value}, want 42")
 		end 'split'
-		if rec.name == "allDead" and rec.piece != ir.noPiece then panic("allDead emitted piece record at {rec.piece}")
+		if rec.name == "allDead" and not rec.piece.isWhole() then panic("allDead emitted piece record at {rec.piece.requiredOffset()}")
 	end 'check'
-	if not hasPieceRecord(sel, name: "allDead", piece: ir.noPiece, kind: mxdbg.MxdbgLocKind.optimizedOut) then panic("allDead missing whole-local optimizedOut")
+	if not hasPieceRecord(sel, name: "allDead", piece: ir.DebugPiece.whole, kind: mxdbg.MxdbgLocKind.optimizedOut) then panic("allDead missing whole-local optimizedOut")
 end 'split piece harvesting emits distinct word-level pieces and suppresses whole-local optimized-out when placed'
 
 // The two names of a parameter by reference (ir.nameHolders) are one to the debugger: a record of the one given last stands
@@ -605,11 +605,11 @@ test 'a parameter by reference with a second name past a box has one record at e
 	spannedReturn(b, r: v, span: span)
 	let sel = harvested(p, f: b.f, symbol: "twoNames")
 	let records = recordsOf(sel, name: "passed", kind: mxdbg.MxdbgLocKind.register)
-	if records.count() < 2 or records.get(0).piece != ir.noPiece then panic("the parameter has {records.count()} records in a register, the first not at its address")
+	if records.count() < 2 or not records.get(0).piece.isWhole() then panic("the parameter has {records.count()} records in a register, the first not at its address")
 	if records.get(1).value != records.get(0).value then panic("the register that holds the address has no record of the place past it")
 	for r in 1 upto records.count() 'records'
 		let record = records.get(r)
-		if record.piece != 8 or not record.byRef then panic("record {r} is {record.piece} bytes past an address")
+		if not record.piece.atOffset(8) or not record.byRef then panic("record {r} is not eight bytes past an address")
 		if record.start != records.get(r - 1).stop then panic("record {r} starts at {record.start}, where the one before stops at {records.get(r - 1).stop}")
 	end 'records'
 end 'a parameter by reference with a second name past a box has one record at each place'
@@ -625,7 +625,7 @@ test 'a record says that it is of a parameter, and one of what a closure capture
 	let given = b.reg()
 	b.emit(ir.newLoadParam(given, param: 1))
 	b.f.debug.push(ir.DebugEntry.capturedLocal("taken", ty: ast.noType, past: pastEnvironment, byAddress: true, body: ir.ownBody))
-	b.f.debug.push(ir.DebugEntry.local("given", ty: ast.noType, param: 1, slot: ir.noBinding, byRef: false, body: ir.ownBody))
+	b.f.debug.push(ir.DebugEntry.local("given", ty: ast.noType, param: table.indexWord(1), slot: table.vacant, byRef: false, body: ir.ownBody))
 	let held = b.loadWord(environment, offset: pastEnvironment)
 	spannedReturn(b, r: held, span: span)
 	let sel = harvested(p, f: b.f, symbol: "bodyOf")
@@ -635,8 +635,8 @@ test 'a record says that it is of a parameter, and one of what a closure capture
 		let captured = record.name == "taken"
 		if record.ofParam == captured then panic("a record of {record.name} says ofParam {record.ofParam}")
 		if record.byRef != captured or record.byAddress != captured then panic("a record of {record.name} says byRef {record.byRef} and byAddress {record.byAddress}")
-		let past = pastEnvironment if captured and record.kind != mxdbg.MxdbgLocKind.optimizedOut else ir.noPiece
-		if record.piece != past then panic("a record of {record.name} stands {record.piece} bytes past an address")
+		let past = ir.DebugPiece.at(pastEnvironment) if captured and record.kind != mxdbg.MxdbgLocKind.optimizedOut else ir.DebugPiece.whole
+		if record.piece.order(past) != Ordering.equalTo then panic("a record of {record.name} has the wrong piece")
 	end 'records'
 	if recordsOf(sel, name: "taken", kind: mxdbg.MxdbgLocKind.register).count() == 0 or recordsOf(sel, name: "given", kind: mxdbg.MxdbgLocKind.register).count() == 0 then panic("of {seen} records, one of the names has none in a register")
 end 'a record says that it is of a parameter, and one of what a closure captured where the environment holds it'
@@ -655,7 +655,7 @@ test 'the address of a place lent for a scope is made again where nothing holds 
 	let address = b.f.newFormReg(ir.RegForm.address)
 	b.emit(ir.newElemAddrAt(address, data: elements, index: index, stride: 24, disp: 0, units: false))
 	for name in ["scoped", "borrowed"] 'bindings'
-		let binding = ir.declaredLocal(b.f, name: name, slot: ir.noBinding)
+		let binding = ir.declaredLocal(b.f, name: name, slot: table.vacant)
 		(try b.f.debug.get(binding) otherwise panic("no binding")).lentForScope = name == "scoped"
 		ir.holdIn(b.f, binding: binding, r: address, block: 0, offset: 4)
 	end 'bindings'
@@ -718,7 +718,7 @@ end 'heldOver'
 // have its register. Nothing ends the scope of the element, which the next turn's takes the place of.
 test 'an address is made again only where each word that it is made of is held, and in no other turn of its loop'
 	var p = ir.irProject()
-	(var b, let decl, let span) = blocksBuilder(p, name: "turned", params: 2)
+	(var b, let decl, _) = blocksBuilder(p, name: "turned", params: 2)
 	let addSpan = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: addedSpanOffset)
 	let entry = b.newBlock()
 	let head = b.newBlock()
@@ -742,9 +742,7 @@ test 'an address is made again only where each word that it is made of is held, 
 	bp.b.emit(body, i: ir.newStoreField(address, offset: 8, src: limit, borrow: false, place: ir.rawAccess()))
 	_ = ir.calledWith(bp.b, block: body, target: addFunction(p, name: "observe", errTy: ast.noType), arg: index)
 	bp.b.emit(body, i: ir.newStoreField(array, offset: 8, src: index, borrow: false, place: ir.rawAccess()))
-	bp.b.pos = addSpan
-	let next = bp.bin(body, op: ir.BinOp.binAdd, left: index, right: limit, fail: overflow)
-	bp.b.pos = span
+	let next = checkedAddAt(bp, body: body, span: addSpan, left: index, right: limit, overflow: overflow)
 	bp.b.emit(body, i: ir.newStoreField(array, offset: 0, src: next, borrow: false, place: ir.rawAccess()))
 	bp.b.emit(body, i: ir.newStoreField(array, offset: 8, src: limit, borrow: false, place: ir.rawAccess()))
 	bp.jumpTo(body, target: head, args: ir.regs1(next))
@@ -774,7 +772,7 @@ end 'an address is made again only where each word that it is made of is held, a
 function givenRecords(stores bool) returns DebugLocalList
 	var p = ir.irProject()
 	(var b, let span, let v) = paramFunction(p, name: "givenRecords")
-	let given = ir.declaredLocal(b.f, name: "given", slot: ir.noBinding)
+	let given = ir.declaredLocal(b.f, name: "given", slot: table.vacant)
 	b.f.debug.push(ir.DebugEntry.awaited(given, block: 0, offset: 0))
 	let one = b.loadWord(v, offset: 8)
 	b.storeWord(v, offset: 0, src: one)
@@ -816,9 +814,9 @@ function removedConstantsFunction(mutates p ast.Project, spans bool) returns ir.
 	b.f.removedConstants.push(ir.newDatum(datum, item: item))
 	let word = b.regOf(ir.IrKind.kindManaged)
 	b.f.removedConstants.push(ir.newTagWord(word, payload: datum, key: removedKey))
-	let text = ir.declaredLocal(b.f, name: "text", slot: ir.noBinding)
-	let whole = ir.declaredLocal(b.f, name: "whole", slot: ir.noBinding)
-	let tagged = ir.declaredLocal(b.f, name: "tagged", slot: ir.noBinding)
+	let text = ir.declaredLocal(b.f, name: "text", slot: table.vacant)
+	let whole = ir.declaredLocal(b.f, name: "whole", slot: table.vacant)
+	let tagged = ir.declaredLocal(b.f, name: "tagged", slot: table.vacant)
 	let split = declaredPiece(b.f, name: "split", piece: 8)
 	ir.holdIn(b.f, binding: text, r: literal, block: 0, offset: 1)
 	ir.holdIn(b.f, binding: whole, r: datum, block: 0, offset: 1)
@@ -852,7 +850,7 @@ test 'a removed constant whose word is an address is described by its contents i
 	if target.readLittle(data, at: whole, width: wordBytes) != ir.bitsOfWord(removedRootMark) then panic("whole's box is not at {whole}")
 	if addressedAt(sel, name: "tagged") != whole + removedKey then panic("tagged is not the box of whole with its key")
 	let split = recordsOf(sel, name: "split", kind: mxdbg.MxdbgLocKind.constantAddress)
-	if split.count() != 1 or split.get(0).piece != 8 or split.get(0).value as Count != whole then panic("the piece of split does not hold the box of whole")
+	if split.count() != 1 or not split.get(0).piece.atOffset(8) or split.get(0).value as Count != whole then panic("the piece of split does not hold the box of whole")
 end 'a removed constant whose word is an address is described by its contents in the debug data'
 
 test 'the debug data of constants adds nothing to the data of the unit'
@@ -940,7 +938,7 @@ end 'a value ended on one path into a join is not shown past it'
 // outer x is the parameter all through where shadows.
 function comparedTwice(lost bool, shadows bool) returns Selector
 	var c = HeldCase.start("comparedTwice", first: "x" if shadows else "early")
-	let bound = ir.declaredLocal(c.b.f, name: "x", slot: ir.noBinding)
+	let bound = ir.declaredLocal(c.b.f, name: "x", slot: table.vacant)
 	let limit = c.b.constant(3 as ir.Word)
 	let low = c.b.cmp(ir.CmpOp.cmpLe, left: c.v, right: limit, unsigned: false)
 	let named = c.b.reg() if lost else low
@@ -988,7 +986,7 @@ end 'registerShowing'
 
 // namedFromStart declares a local of f named name that holds r from the start of block.
 function namedFromStart(mutates f ir.IrFunction, name String, r ir.Reg, block ir.BlockID)
-	let binding = ir.declaredLocal(f, name: name, slot: ir.noBinding)
+	let binding = ir.declaredLocal(f, name: name, slot: table.vacant)
 	ir.holdIn(f, binding: binding, r: r, block: ir.blockIndex(block), offset: 0)
 end 'namedFromStart'
 
@@ -1134,7 +1132,7 @@ function crossingSteps(n SharedNames) returns Count
 	for i in 0 upto n as Count 'made'
 		let limit = c.b.constant(i as ir.Word)
 		let made = c.b.cmp(ir.CmpOp.cmpLe, left: c.v, right: limit, unsigned: false)
-		let binding = ir.declaredLocal(c.b.f, name: "v{i}", slot: ir.noBinding)
+		let binding = ir.declaredLocal(c.b.f, name: "v{i}", slot: table.vacant)
 		ir.holdIn(c.b.f, binding: binding, r: made, block: 0, offset: c.b.f.instrs.count())
 		values.push(made)
 	end 'made'
@@ -1177,9 +1175,9 @@ function waysOutSteps(n SharedNames) returns Count
 	let made = b.f.instrs.count()
 	for i in 0 upto n as Count 'blocks'
 		let at = made if i == 0 else 0
-		let dead = ir.declaredLocal(b.f, name: "g{i}", slot: ir.noBinding)
+		let dead = ir.declaredLocal(b.f, name: "g{i}", slot: table.vacant)
 		ir.holdIn(b.f, binding: dead, r: gone, block: i * 2, offset: at)
-		let live = ir.declaredLocal(b.f, name: "s{i}", slot: ir.noBinding)
+		let live = ir.declaredLocal(b.f, name: "s{i}", slot: table.vacant)
 		ir.holdIn(b.f, binding: live, r: v, block: i * 2, offset: at)
 		diamondBranch(b, v: v, bound: i as ir.Word, index: i as SharedNames, span: span)
 		b.finish(ir.withSpan(ir.newJump(out), span: span))
@@ -1218,7 +1216,7 @@ function inlinedSitesSteps(n SharedNames) returns Count
 		let at = bp.b.sizeOf(block)
 		for _ in 0 upto recordWords 'locals'
 			let binding = bp.b.f.debug.count()
-			bp.b.f.debug.push(ir.DebugEntry.local("y", ty: ast.noType, param: ir.noBinding, slot: ir.noBinding, byRef: false, body: i + 1))
+			bp.b.f.debug.push(ir.DebugEntry.local("y", ty: ast.noType, param: table.vacant, slot: table.vacant, byRef: false, body: i + 1))
 			ir.holdIn(bp.b.f, binding: binding, r: v, block: i, offset: at)
 		end 'locals'
 		bp.branchOn(block, op: ir.CmpOp.cmpEq, left: v, right: v, ifTrue: out, ifFalse: try blocks.get(i + 1) otherwise panic("no block to go on to"))
@@ -1254,7 +1252,7 @@ function constantSteps(n SharedNames) returns Count
 		_ = bp.holdsNamed("c{i}", r: made, block: entry, offset: offset)
 		let fails = bp.block()
 		bp.b.terminate(fails, t: ir.newTrap())
-		sum = bp.bin(entry, op: ir.BinOp.binAdd, left: sum, right: v, fail: fails)
+		sum = bp.bin(entry, op: ir.BinOp.binAdd, left: sum, right: v, fail: ir.BlockTarget.to(fails))
 	end 'adds'
 	bp.b.terminate(entry, t: ir.newRet(sum))
 	let f = bp.b.finish()
@@ -1271,7 +1269,7 @@ end 'constants past many checks are described without reading each at every exit
 // removedRecord adds a record of a name over the code from start up to stop, whose value is nowhere, or in a register.
 function removedRecord(mutates u CodeUnit, name String, ty Count, held bool, start Count, stop Count, value mxdbg.MxdbgRecordFigure = 0, byRef bool = false)
 	let kind = mxdbg.MxdbgLocKind.register if held else mxdbg.MxdbgLocKind.optimizedOut
-	u.debugLocals.push(DebugLocal.make(name.clone(), ty: ty, kind: kind, value: value, inData: false, start: start, stop: stop, second: false, byRef: byRef, body: ir.ownBody, piece: ir.noPiece))
+	u.debugLocals.push(DebugLocal.make(name.clone(), ty: ty, kind: kind, value: value, inData: false, start: start, stop: stop, second: false, byRef: byRef, body: ir.ownBody, piece: ir.DebugPiece.whole))
 end 'removedRecord'
 
 test 'a removed local of a constant type is a constant, unless another of its name in its own function overlaps it'
@@ -1339,3 +1337,11 @@ test 'a fixed spill ends the virtual holding on its path and at a join'
 		panic("mixed join left holding {stale}")
 	end 'merged'
 end 'a fixed spill ends the virtual holding on its path and at a join'
+
+function checkedAddAt(mutates bp ir.BpFn, body ir.BlockID, span table.IndexWord, left ir.Reg, right ir.Reg, overflow ir.BlockID) returns ir.Reg
+	let around = bp.b.pos
+	bp.b.pos = span
+	let sum = bp.bin(body, op: ir.BinOp.binAdd, left: left, right: right, fail: ir.BlockTarget.to(overflow))
+	bp.b.pos = around
+	return sum
+end 'checkedAddAt'

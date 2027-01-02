@@ -8,18 +8,21 @@
 // segment, segBase[b], and the failure edges into a block are its only edges in (the verifier's last rule), so every
 // segment but a block's first has one edge in.
 
-// noDef is the instruction of a register that no instruction defines: a block parameter, or a register defined nowhere.
-export let noDef = -1 as Index
+export union DefinitionSite
+	absent
+	parameter
+	instruction(at Count)
+end 'DefinitionSite'
 
 // Defs is where each register of a function is defined. defined is whether it has a definition, seg the segment of its
-// first, and instr the index in instrs of that instruction, or noDef for a block parameter. againReg and againSeg are each
+// first, and instr names the defining instruction when it has one. againReg and againSeg are each
 // definition after a register's first, which IR that keeps the verifier's rules has none of. lowWord is, of a block
 // parameter, whether every value it is given is below 2^32, where a pass found it so (opt.findLowWordParams); it is false
 // where none did.
 export type Defs
 	export var defined as Array with bool
 	export var seg as Array with Count
-	export var instr as Array with Index
+	export var instr as DefAtList
 	export var againReg as RegList
 	export var againSeg as Array with Count
 	export var lowWord as Array with bool
@@ -31,13 +34,13 @@ export type Defs
 	function reset(mutates self, regs Count)
 		resetFlags(defined, n: regs)
 		table.resetCounts(seg, n: regs)
-		resetIndexes(instr, n: regs)
+		table.resetIndices(instr, n: regs)
 		resetFlags(lowWord, n: regs)
 		againReg.clear()
 		againSeg.clear()
 	end 'reset'
 
-	function define(mutates self, r Reg, home Count, at Index)
+	function define(mutates self, r Reg, home Count, at table.IndexWord)
 		let i = regIndex(r)
 		if (try defined.get(i) otherwise panic("defined: index out of range")) 'again'
 			againReg.push(r)
@@ -51,17 +54,30 @@ export type Defs
 
 	// place is where in its segment a register is defined: 0 for a block parameter, k + 1 for the instruction instrs[k].
 	export function place(r Reg) returns Count
-		let at = try instr.get(regIndex(r)) otherwise panic("instr: index out of range")
-		if at == noDef then return 0
-		return table.successor(at as Count)
+		return match self.site(regIndex(r)) 'site'
+			absent gives panic("ir: place of a register without a definition")
+			parameter gives 0
+			instruction(k) gives table.successor(k)
+		end 'site'
 	end 'place'
 
 	export function definedAt(at Count) returns borrowed bool
 		return table.itemAt(defined, at: at)
 	end 'definedAt'
 
-	export function instrAt(at Count) returns borrowed Index
-		return try instr.get(at) otherwise panic("table: index out of bounds")
+	export function site(i Count) returns DefinitionSite
+		if let k = try self.instrAt(i) 'operation'
+			return DefinitionSite.instruction(k)
+		end 'operation'
+		return DefinitionSite.parameter if self.definedAt(i) else DefinitionSite.absent
+	end 'site'
+
+	export function hasInstruction(at Count) returns bool
+		return table.hasIndex(table.itemAt(instr, at: at))
+	end 'hasInstruction'
+
+	export function instrAt(at Count) returns Count throws Miss
+		return try table.readIndex(table.itemAt(instr, at: at)) otherwise throw Miss.notFound
 	end 'instrAt'
 
 	export function segAt(at Count) returns borrowed Count
@@ -165,7 +181,7 @@ export type Flow
 			segBase.push(segBlock.count())
 			var start = f.blocks.get(b).first
 			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
-				if failTarget(f.instrAt(k)) != noBlock 'fails'
+				if instrCanFail(f.instrAt(k)) 'fails'
 					self.segment(b, first: start, stop: table.successor(k))
 					start = table.successor(k)
 				end 'fails'
@@ -180,18 +196,18 @@ export type Flow
 		for b in 0 upto f.blocks.count() 'blocks'
 			let entry = try segBase.get(b) otherwise panic("segBase: index out of range")
 			for i in 0 upto f.blocks.get(b).paramCount 'params'
-				defs.define(f.blockParam(b, i: i), home: entry, at: noDef)
+				defs.define(f.blockParam(b, i: i), home: entry, at: table.vacant)
 			end 'params'
 		end 'blocks'
 		for s in 0 upto self.segCount() 'segs'
 			for k in (try segFirst.get(s) otherwise panic("segFirst: index out of range")) upto (try segEnd.get(s) otherwise panic("segEnd: index out of range")) 'instrs'
 				var home = s
-				if failTarget(f.instrAt(k)) != noBlock then home = table.successor(s)
+				if instrCanFail(f.instrAt(k)) then home = table.successor(s)
 				regs.clear()
 				instrWrites(f.instrAt(k), out: regs)
 				for w in 0 upto regs.count() 'writes'
 					let r = regs.get(w)
-					defs.define(r, home: home, at: indexOf(k))
+					defs.define(r, home: home, at: table.indexWord(k))
 				end 'writes'
 			end 'instrs'
 		end 'segs'
@@ -203,7 +219,7 @@ export type Flow
 			let b = try segBlock.get(s) otherwise panic("segBlock: index out of range")
 			if self.endsInFailure(s) 'fails'
 				let last = table.predecessor(try segEnd.get(s) otherwise panic("segEnd: index out of range"))
-				let target = try segBase.get(blockIndex(failTarget(f.instrAt(last)))) otherwise panic("segBase: index out of range")
+				let target = try segBase.get(blockIndex(failTarget(f.instrAt(last)).required())) otherwise panic("segBase: index out of range")
 				graph.addEdge(s, dest: target)
 				graph.addEdge(s, dest: table.successor(s))
 				continue 'segs'
@@ -259,11 +275,6 @@ export function markDefs(mutates marks Array with bool, f IrFunction, op Opcode)
 	end 'instrs'
 	return any
 end 'markDefs'
-
-export function resetIndexes(mutates a Array with Index, n Count)
-	a.clear()
-	a.resize(n)
-end 'resetIndexes'
 
 export function resetWords(mutates a WordList, n Count)
 	a.clear()

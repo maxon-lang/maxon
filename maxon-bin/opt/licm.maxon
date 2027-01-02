@@ -235,8 +235,7 @@ export type Licm
 		var b = analysis.flow.segBlockAt(head)
 		var prefix = true
 		var stored = false
-		var walking = true
-		while walking 'walk'
+		while true 'walk'
 			try walked.set(b, value: mark) otherwise panic("walked: index out of range")
 			for s in analysis.flow.segBaseAt(b) upto analysis.flow.segBaseAt(table.successor(b)) 'segs'
 				if not facts.loops.holds(l, node: s) 'outside'
@@ -255,12 +254,8 @@ export type Licm
 				end 'instrs'
 			end 'segs'
 			if not prefix then break 'walk'
-			let next = self.prefixNext(f, b: b, l: l, stored: stored, analysis: analysis, facts: facts)
-			if next == ir.noBlock 'last'
-				walking = false
-			end 'last' else 'on'
-				b = ir.blockIndex(next)
-			end 'on'
+			let next = try self.prefixNext(f, b: b, l: l, stored: stored, analysis: analysis, facts: facts) otherwise break 'walk'
+			b = ir.blockIndex(next)
 		end 'walk'
 		try guardCount.set(l, value: try guardBlock.count() - (try guardFirst.get(l) otherwise panic("guardFirst: index out of range")) otherwise panic("opt: guards out of order")) otherwise panic("guardCount: index out of range")
 		if (try guardCount.get(l) otherwise panic("guardCount: index out of range")) > 0 'guarded'
@@ -271,9 +266,8 @@ export type Licm
 		for m in facts.members.rowStart(l) upto facts.members.rowEnd(l) 'members'
 			let s = facts.members.entryAt(m)
 			if (try walked.get(analysis.flow.segBlockAt(s)) otherwise panic("walked: index out of range")) == mark then continue 'members'
-			let inner = facts.headerOfAt(s)
-			if inner != ir.noLoop and loopIndex(inner) != l 'innerHeader'
-				self.fromInner(f, inner: loopIndex(inner), l: l, analysis: analysis, facts: facts)
+			if let inner = try table.readIndex(facts.headerOfAt(s)) 'innerHeader'
+				if inner != l then self.fromInner(f, inner: inner, l: l, analysis: analysis, facts: facts)
 			end 'innerHeader'
 			for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
 				if not table.hasIndex(table.itemAt(target, at: k)) 'inPlace'
@@ -302,21 +296,21 @@ export type Licm
 	end 'fromInner'
 
 	// prefixNext is the block the prefix of loop l goes on to from block b, whose instructions it holds: the target of a
-	// jump, or the edge a guard goes on by, the guard then moving to the preheader; ir.noBlock where the prefix ends. A
+	// jump, or the edge a guard goes on by, the guard then moving to the preheader. A
 	// guard is a branch on a condition the loop does not change whose other edge goes, with no arguments, to a block that
 	// only fails (onlyFails). The prefix runs on every iteration, so the guard is asked on each with the same answer, and
 	// the first time after nothing but what has no effect a failure lets a program see (fromLoop): asked once before the
 	// loop, it fails exactly when the first iteration would have, with the same message.
-	function prefixNext(mutates self, f ir.IrFunction, b Count, l Count, stored bool, analysis Analysis, facts LoopFacts) returns ir.BlockID
+	function prefixNext(mutates self, f ir.IrFunction, b Count, l Count, stored bool, analysis Analysis, facts LoopFacts) returns ir.BlockID throws Miss
 		let t = f.blockAt(b).term.clone()
 		if t.kind == ir.TermKind.termJump 'jump'
 			let to = ir.jumpTarget(t)
 			if self.prefixGoesTo(to, l: l, analysis: analysis, facts: facts) then return to
-			return ir.noBlock
+			throw Miss.notFound
 		end 'jump'
-		if t.kind != ir.TermKind.termBranch then return ir.noBlock
+		if t.kind != ir.TermKind.termBranch then throw Miss.notFound
 		let c = ir.branchCond(t)
-		if facts.loops.holds(l, node: try home.get(ir.regIndex(c)) otherwise panic("home: index out of range")) then return ir.noBlock
+		if facts.loops.holds(l, node: try home.get(ir.regIndex(c)) otherwise panic("home: index out of range")) then throw Miss.notFound
 		let ifTrue = ir.branchIfTrue(t)
 		let ifFalse = ir.branchIfFalse(t)
 		var contTrue = true
@@ -325,7 +319,7 @@ export type Licm
 		end 'onTrue' else if ir.branchTrueArgsCount(t) == 0 and self.prefixGoesTo(ifFalse, l: l, analysis: analysis, facts: facts) and self.onlyFails(f, b: ifTrue, l: l, stored: stored, analysis: analysis, facts: facts) 'onFalse'
 			contTrue = false
 		end 'onFalse' else 'notGuard'
-			return ir.noBlock
+			throw Miss.notFound
 		end 'notGuard'
 		self.failureMoved(l, analysis: analysis)
 		let cont = ifTrue if contTrue else ifFalse
@@ -351,7 +345,7 @@ export type Licm
 	function prefixGoesTo(b ir.BlockID, l Count, analysis Analysis, facts LoopFacts) returns bool
 		let at = ir.blockIndex(b)
 		let s = analysis.flow.segBaseAt(at)
-		return facts.loops.holds(l, node: s) and (try walked.get(at) otherwise panic("walked: index out of range")) != table.successor(l) and facts.headerOfAt(s) == ir.noLoop
+		return facts.loops.holds(l, node: s) and (try walked.get(at) otherwise panic("walked: index out of range")) != table.successor(l) and not table.hasIndex(facts.headerOfAt(s))
 	end 'prefixGoesTo'
 
 	// onlyFails is whether block b is outside loop l and only fails: it and the blocks it jumps on to, at most
@@ -364,7 +358,7 @@ export type Licm
 			stack.push(analysis.flow.segBaseAt(at))
 			if facts.loops.holds(l, node: analysis.flow.segBaseAt(at)) then return false
 			for k in f.blockAt(at).first upto f.blockAt(at).endAt 'instrs'
-				if ir.failTarget(f.instrAt(k)) != ir.noBlock then return false
+				if ir.instrCanFail(f.instrAt(k)) then return false
 				regs.clear()
 				ir.instrReads(f, x: f.instrAt(k), out: regs)
 				if stored and not self.literalTrapPart(f, x: f.instrAt(k), defs: analysis.flow.defs) then return false
@@ -409,7 +403,7 @@ export type Licm
 			address gives false
 			pure gives true
 			divides gives inPrefix
-			check gives inPrefix and self.failStaysOut(f, x: x, l: l, analysis: analysis, facts: facts) and (not stored or self.onlyFails(f, b: ir.failTarget(x), l: l, stored: true, analysis: analysis, facts: facts))
+			check gives inPrefix and self.failStaysOut(f, x: x, l: l, analysis: analysis, facts: facts) and (not stored or self.onlyFails(f, b: ir.failTarget(x).required(), l: l, stored: true, analysis: analysis, facts: facts))
 			read gives ((movesPastAppends and x.op == ir.Opcode.opBuffer and self.writesByAppends(f, l: l, analysis: analysis, facts: facts)) or not facts.clobbersFor(l, f: f, defs: analysis.flow.defs, x: x)) and (inPrefix or analysis.flow.graph.dominates(try runsAt.get(k) otherwise panic("runsAt: index out of range"), b: mustSeg) or self.witnessed(x, l: l) or x.op == ir.Opcode.opLoadSlot or readsLentPlace(f, defs: analysis.flow.defs, x: x))
 			sharedRead or
 			quiet or
@@ -470,15 +464,13 @@ export type Licm
 							ir.putInstr(f, k: k, x: ir.newBuffer(x.requiredResult(), src: box))
 							break 'steps'
 						end 'entered'
-						let at = analysis.flow.defs.instrAt(ir.regIndex(box))
-						if at == ir.noDef 'param'
+						let at = try analysis.flow.defs.instrAt(ir.regIndex(box)) otherwise 'param'
 							let block = try indexedBlock(table.itemAt(blockOf, at: ir.regIndex(box))) otherwise break 'steps'
 							box = try self.passedIn(f, r: box, l: l, block: block, place: table.itemAt(placeOf, at: ir.regIndex(box)), analysis: analysis, facts: facts) otherwise break 'steps'
-						end 'param' else if ir.makesOwned(f.instrAt(at as Count)) 'owned'
-							box = ir.ownedArray(f.instrAt(at as Count))
-						end 'owned' else 'other'
-							break 'steps'
-						end 'other'
+							continue 'steps'
+						end 'param'
+						if not ir.makesOwned(f.instrAt(at)) then break 'steps'
+						box = ir.ownedArray(f.instrAt(at))
 					end 'steps'
 				end 'instrs'
 			end 'members'
@@ -565,9 +557,8 @@ export type Licm
 	// (copyAlong): a constant, or an element's address whose operands travel too.
 	function travels(f ir.IrFunction, r ir.Reg, l Count, analysis Analysis, facts LoopFacts) returns bool
 		if not facts.loops.holds(l, node: try home.get(ir.regIndex(r)) otherwise panic("home: index out of range")) then return true
-		let at = analysis.flow.defs.instrAt(ir.regIndex(r))
-		if at == ir.noDef then return false
-		let x = f.instrAt(at as Count)
+		let at = try analysis.flow.defs.instrAt(ir.regIndex(r)) otherwise return false
+		let x = f.instrAt(at)
 		let m = motionOf(x)
 		if m == Motion.constant then return true
 		if m != Motion.address then return false
@@ -579,7 +570,7 @@ export type Licm
 	// preheader once x has moved, so nothing that l defines is set on it, where it joins what the loop goes on to too. It
 	// leaves those segments in stack.
 	function failStaysOut(mutates self, f ir.IrFunction, x ir.Instr, l Count, analysis Analysis, facts LoopFacts) returns bool
-		let fail = analysis.flow.segBaseAt(ir.blockIndex(ir.failTarget(x)))
+		let fail = analysis.flow.segBaseAt(ir.blockIndex(ir.failTarget(x).required()))
 		if facts.loops.holds(l, node: fail) then return false
 		stack.clear()
 		stack.push(fail)
@@ -630,7 +621,7 @@ export type Licm
 			if not f.debugAt(e).definesRegisterValue() then continue 'entries'
 			let r = ir.regIndex(f.debugAt(e).reg.required())
 			if table.itemAt(constants, at: r) != ir.notConstant or not analysis.flow.defs.definedAt(r) then continue 'entries'
-			var link = table.itemAt(failFirst, at: f.debugAt(e).block)
+			var link = table.itemAt(failFirst, at: f.debugAt(e).requiredBlock())
 			while true 'loops'
 				let i = try table.readIndex(link) otherwise break 'loops'
 				link = table.itemAt(failNext, at: i)
@@ -818,9 +809,9 @@ export type Licm
 	// isInCarried is whether a loop around loop l carries its place already, which is that of l then.
 	function isInCarried(l Count, facts LoopFacts) returns bool
 		var outer = facts.loops.parentAt(l)
-		while outer != ir.noLoop 'up'
-			if carryLoop.contains(outer as Count) then return true
-			outer = facts.loops.parentAt(outer as Count)
+		while true 'up'
+			let loop = try facts.loops.takeLoop(outer) otherwise break 'up'
+			if carryLoop.contains(loop) then return true
 		end 'up'
 		return false
 	end 'isInCarried'
@@ -858,16 +849,16 @@ export type Licm
 				loaded = f.newReg(ir.IrKind.kindManaged if key == arrayItself else ir.IrKind.kindTagged)
 				names.push(loaded)
 				let of = ownedBy(f, l: l, analysis: analysis, facts: facts)
-				self.appendToPreheader(f, x: ir.newLoadAt(loaded, addr: place, filled: false, place: of), span: ir.noSpan, l: l, into: into, analysis: analysis, facts: facts)
+				self.appendToPreheader(f, x: ir.newLoadAt(loaded, addr: place, filled: false, place: of), span: table.vacant, l: l, into: into, analysis: analysis, facts: facts)
 			end 'load'
 			var held = loaded
 			if key != arrayItself 'payload'
 				table.setItemAt(loopWord, at: l, value: PreheaderWord.loaded(loaded))
 				held = f.newReg(ir.IrKind.kindManaged)
 				names.push(held)
-				editor.append(into, x: ir.newUntagWord(held, word: loaded, key: key), span: ir.noSpan)
+				editor.append(into, x: ir.newUntagWord(held, word: loaded, key: key), span: table.vacant)
 			end 'payload'
-			editor.append(into, x: ir.newStoreSlot(table.itemAt(carrySlot, at: i), src: held, borrow: true), span: ir.noSpan)
+			editor.append(into, x: ir.newStoreSlot(table.itemAt(carrySlot, at: i), src: held, borrow: true), span: table.vacant)
 		end 'slots'
 		for i in 0 upto carryOwn.count() 'owns'
 			let k = table.itemAt(carryOwn, at: i)
@@ -927,7 +918,7 @@ export type Licm
 	// appendToPreheader writes x, which leaves loop l or is made for its preheader, in the block into of its preheader
 	// chain, after a copy of each definition it reads from inside l (copyAlong). Each keeps the span of what it moves or
 	// copies, x's being span, marked as moved.
-	function appendToPreheader(mutates self, mutates f ir.IrFunction, consumes x ir.Instr, span ir.Word, l Count, into Count, analysis Analysis, facts LoopFacts)
+	function appendToPreheader(mutates self, mutates f ir.IrFunction, consumes x ir.Instr, span table.IndexWord, l Count, into Count, analysis Analysis, facts LoopFacts)
 		regs.clear()
 		ir.instrReads(f, x: x, out: regs)
 		params.clear()
@@ -959,7 +950,7 @@ export type Licm
 		if not facts.loops.holds(l, node: try home.get(ir.regIndex(r)) otherwise panic("home: index out of range")) or (try names.get(ir.regIndex(r)) otherwise panic("names: index out of range")) != r 'found'
 			return
 		end 'found'
-		let def = try analysis.flow.defs.instrAt(ir.regIndex(r)) as Count otherwise panic("opt: a value that travels with no definition")
+		let def = try analysis.flow.defs.instrAt(ir.regIndex(r)) otherwise panic("opt: a value that travels with no definition")
 		var c = f.instrAt(def).clone()
 		let loads = c.op == ir.Opcode.opLoadAt
 		var copy as ir.Reg

@@ -216,11 +216,11 @@ end 'a check that the ranges of its operands pass fails for none of their words'
 function divisions() returns ir.InstrList
 	var list = ir.InstrList.create(0)
 	for op in [ir.BinOp.binDiv, ir.BinOp.binMod] 'ops'
-		list.push(ir.newBin(2, op: op, left: 0, right: 1, unsigned: true, fail: ir.noBlock))
-		list.push(ir.newBin(2, op: op, left: 0, right: 1, unsigned: false, fail: ir.noBlock, fits: true))
+		list.push(ir.newBin(2, op: op, left: 0, right: 1, unsigned: true, fail: ir.BlockTarget.absent))
+		list.push(ir.newBin(2, op: op, left: 0, right: 1, unsigned: false, fail: ir.BlockTarget.absent, fits: true))
 	end 'ops'
-	list.push(ir.newBin(2, op: ir.BinOp.binDiv, left: 0, right: 1, unsigned: false, fail: 1))
-	list.push(ir.newBin(2, op: ir.BinOp.binMod, left: 0, right: 1, unsigned: false, fail: ir.noBlock))
+	list.push(ir.newBin(2, op: ir.BinOp.binDiv, left: 0, right: 1, unsigned: false, fail: ir.BlockTarget.to(1)))
+	list.push(ir.newBin(2, op: ir.BinOp.binMod, left: 0, right: 1, unsigned: false, fail: ir.BlockTarget.absent))
 	return list
 end 'divisions'
 
@@ -278,7 +278,7 @@ function plantedDivision(wrong WrongWidth, x ir.Instr, a ValueRange, b ValueRang
 	let proven = ir.binProven(told) or (wrong == WrongWidth.oneMore and unsigned and a.most <= 4294967296 and b.most <= 4294967296)
 	let fits = not unsigned and (ir.binFits(told) or (wrong == WrongWidth.wideFits and ir.binProven(told)))
 	if ir.binHasFail(told) and not unsigned then return told
-	return ir.newBin(x.requiredResult(), op: ir.binOp(x), left: ir.binLeft(x), right: ir.binRight(x), unsigned: unsigned, fail: ir.noBlock, proven: proven, fits: fits)
+	return ir.newBin(x.requiredResult(), op: ir.binOp(x), left: ir.binLeft(x), right: ir.binRight(x), unsigned: unsigned, fail: ir.BlockTarget.absent, proven: proven, fits: fits)
 end 'plantedDivision'
 
 test 'a division says of its operands only what each of their words is'
@@ -486,7 +486,7 @@ function sumThenRead(mutates s FitStart, failed bool)
 	let past = s.b.newBlock()
 	let three = fitsKonst(s.b, block: s.entry, value: 3)
 	let sum = s.b.f.newReg(ir.IrKind.kindScalar)
-	s.b.emit(s.entry, i: ir.newBin(sum, op: ir.BinOp.binAdd, left: s.index, right: three, unsigned: true, fail: failure))
+	s.b.emit(s.entry, i: ir.newBin(sum, op: ir.BinOp.binAdd, left: s.index, right: three, unsigned: true, fail: ir.BlockTarget.to(failure)))
 	s.b.terminate(s.entry, t: ir.newJump(past))
 	readBelowNumber(s, block: failure if failed else past, index: s.index, length: -3)
 	returnFrom(s, block: failure)
@@ -594,7 +594,7 @@ function besideUnheld(mutates s FitStart, proof UnheldProof)
 	let most = fitsKonst(s.b, block: s.entry, value: 2305843009213693952)
 	let r = s.b.f.newReg(ir.IrKind.kindScalar)
 	let shift = proof == UnheldProof.shiftedBy or proof == UnheldProof.shiftOf
-	var x = ir.newBin(r, op: ir.BinOp.binShl if shift else ir.BinOp.binMul if proof == UnheldProof.product else ir.BinOp.binDiv, left: one if shift else s.index, right: s.index if shift else most, unsigned: proof != UnheldProof.quotient, fail: ir.noBlock)
+	var x = ir.newBin(r, op: ir.BinOp.binShl if shift else ir.BinOp.binMul if proof == UnheldProof.product else ir.BinOp.binDiv, left: one if shift else s.index, right: s.index if shift else most, unsigned: proof != UnheldProof.quotient, fail: ir.BlockTarget.absent)
 	if shift then x.flags = x.flags or ir.flagProven
 	if proof == UnheldProof.quotient then x = ir.uncheckedBin(x)
 	s.b.emit(s.entry, i: x)
@@ -611,7 +611,7 @@ end 'an operation with no check, or that a flag says was proved, says nothing of
 
 // rest is left less right in the entry block, under a check of the difference, read as unsigned says, where checked says so.
 function rest(mutates s FitStart, left ir.Reg, right ir.Reg, checked bool, unsigned bool = true) returns ir.Reg
-	let failure = sumsFailure(s.b) if checked else ir.noBlock
+	let failure = ir.BlockTarget.to(sumsFailure(s.b)) if checked else ir.BlockTarget.absent
 	let less = s.b.f.newReg(ir.IrKind.kindScalar)
 	s.b.emit(s.entry, i: ir.newBin(less, op: ir.BinOp.binSub, left: left, right: right, unsigned: unsigned, fail: failure))
 	return less
@@ -1125,7 +1125,7 @@ function checkedLow(mutates s FitStart, op ir.BinOp, unsigned bool, whole bool, 
 	let right = fitsKonst(s.b, block: s.entry, value: by)
 	let failure = sumsFailure(s.b)
 	let r = s.b.f.newReg(ir.IrKind.kindScalar)
-	s.b.emit(s.entry, i: ir.newBin(r, op: op, left: s.index if whole else low, right: right, unsigned: unsigned, fail: failure))
+	s.b.emit(s.entry, i: ir.newBin(r, op: op, left: s.index if whole else low, right: right, unsigned: unsigned, fail: ir.BlockTarget.to(failure)))
 	s.b.terminate(s.entry, t: ir.newRet(r))
 end 'checkedLow'
 
@@ -1135,7 +1135,7 @@ function checkedNegation(mutates s FitStart, mask ir.Word)
 	let bits = fitsBin(s.b, block: s.entry, op: ir.BinOp.binAnd, left: s.index, right: number)
 	let failure = sumsFailure(s.b)
 	let r = s.b.f.newReg(ir.IrKind.kindScalar)
-	s.b.emit(s.entry, i: ir.newNeg(r, src: bits, fail: failure))
+	s.b.emit(s.entry, i: ir.newNeg(r, src: bits, fail: ir.BlockTarget.to(failure)))
 	s.b.terminate(s.entry, t: ir.newRet(r))
 end 'checkedNegation'
 
@@ -1148,7 +1148,7 @@ function checkedBeside(mutates s FitStart, differs bool, turned bool, by ir.Word
 	let more = fitsKonst(s.b, block: read, value: by)
 	let failure = sumsFailure(s.b)
 	let r = s.b.f.newReg(ir.IrKind.kindScalar)
-	s.b.emit(read, i: ir.newBin(r, op: ir.BinOp.binSub if differs else ir.BinOp.binAdd, left: s.length if differs and not turned else s.index, right: more if not differs else s.length if turned else s.index, unsigned: true, fail: failure))
+	s.b.emit(read, i: ir.newBin(r, op: ir.BinOp.binSub if differs else ir.BinOp.binAdd, left: s.length if differs and not turned else s.index, right: more if not differs else s.length if turned else s.index, unsigned: true, fail: ir.BlockTarget.to(failure)))
 	s.b.terminate(read, t: ir.newRet(r))
 	returnFrom(s, block: exit)
 end 'checkedBeside'
@@ -1274,7 +1274,7 @@ function divideBelow(mutates s FitStart, sibling bool)
 	below(s, block: tested, value: s.index, limit: 100, yes: arm, no: other)
 	let into = other if sibling else arm
 	let q = s.b.f.newReg(ir.IrKind.kindScalar)
-	s.b.emit(into, i: ir.newBin(q, op: ir.BinOp.binDiv, left: s.length, right: s.index, unsigned: false, fail: ir.noBlock, fits: true))
+	s.b.emit(into, i: ir.newBin(q, op: ir.BinOp.binDiv, left: s.length, right: s.index, unsigned: false, fail: ir.BlockTarget.absent, fits: true))
 	s.b.terminate(into, t: ir.newRet(q))
 	s.b.terminate(arm if sibling else other, t: ir.newRet(less))
 	returnFrom(s, block: exit)

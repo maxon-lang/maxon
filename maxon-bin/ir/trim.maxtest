@@ -8,10 +8,10 @@ test 'an entry that shares the declaration of another shares it after a trim mov
 	let one = b.constant(1)
 	b.finish(newRet(one))
 	b.f.inlineSites = 1
-	b.f.debug.push(DebugEntry.site(decl, call: noSpan))
-	let whole = declaredLocal(b.f, name: "whole", slot: noBinding)
-	_ = declaredLocal(b.f, name: "beside", slot: noBinding)
-	let field = declaredLocal(b.f, name: "field", slot: noBinding)
+	b.f.debug.push(DebugEntry.site(decl, call: table.vacant))
+	let whole = declaredLocal(b.f, name: "whole", slot: table.vacant)
+	_ = declaredLocal(b.f, name: "beside", slot: table.vacant)
+	let field = declaredLocal(b.f, name: "field", slot: table.vacant)
 	(try b.f.debug.get(field) otherwise panic("trim: the field is not in the debug list")).shareDeclaration(whole)
 	var trim = BodyTrim.new()
 	trim.trim(b.f)
@@ -21,3 +21,23 @@ test 'an entry that shares the declaration of another shares it after a trim mov
 	end 'entries'
 	table.assertEqStr(left, expected: "whole declared as whole, beside declared as beside, field declared as whole, ", label: "the entries that a trim leaves")
 end 'an entry that shares the declaration of another shares it after a trim moves both'
+
+test 'a lent copy follows its slot when trimming moves the store to slot zero'
+	var p = irProject()
+	let decl = interpFunction(p, name: "copy", convs: convs0())
+	var b = FnBuilder.new(decl, name: "copy", paramCount: 0)
+	_ = b.slot(IrKind.kindScalar)
+	let slot = b.slot(IrKind.kindScalar)
+	let one = b.constant(1)
+	b.emit(newStoreSlot(slot, src: one, borrow: false))
+	b.finish(newRet(one))
+	let local = declaredLocal(b.f, name: "owner", slot: table.vacant)
+	var copy = DebugEntry.lent(local, word: mxdbg.mxdbgCopiedWord(0), block: 0, offset: 2)
+	copy.byRef = true
+	copy.slot = table.indexWord(slot)
+	b.f.debug.push(copy)
+	var trim = BodyTrim.new()
+	trim.trim(b.f)
+	if b.f.slots.count() != 1 or storeSlotSlot(b.f.instrAt(1)) != 0 then panic("the store did not move to slot zero")
+	if b.f.debugAt(1).slot != table.indexWord(0) then panic("the lent copy still names the old slot")
+end 'a lent copy follows its slot when trimming moves the store to slot zero'

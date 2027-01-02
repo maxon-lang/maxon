@@ -65,8 +65,9 @@ type Unassigned
 		any = false
 		if not f.keepsSpans then return
 		for i in 0 upto f.debug.count() 'entries'
-			let slot = homeOf(f, i: i)
-			if not f.debugAt(i).awaiting or slot == ir.noBinding or not table.itemAt(promotable, at: slot) then continue 'entries'
+			if not f.debugAt(i).awaiting then continue 'entries'
+			let slot = try homeOf(f, i: i) otherwise continue 'entries'
+			if not table.itemAt(promotable, at: slot) then continue 'entries'
 			if not any 'first'
 				any = true
 				table.resetCounts(numberOf, n: f.slots.count())
@@ -76,7 +77,7 @@ type Unassigned
 			if table.itemAt(numberOf, at: slot) != 0 then continue 'entries'
 			slots.push(slot)
 			table.setItemAt(numberOf, at: slot, value: slots.count())
-			variables.push(table.itemAt(names, at: slot))
+			variables.push(try table.readIndex(table.itemAt(names, at: slot)) otherwise panic("opt: an awaiting slot without a binding"))
 		end 'entries'
 		if not any then return
 		var bodies = 0 as Count
@@ -145,19 +146,20 @@ type Unassigned
 
 	// ask asks for the namesakes of the body of span, the code the walk is at, and of those around it, which are the ones that
 	// Namesakes.show can come to there.
-	function ask(mutates self, f ir.IrFunction, namesakes Namesakes, span ir.Word)
-		if span == ir.noSpan then return
+	function ask(mutates self, f ir.IrFunction, namesakes Namesakes, span table.IndexWord)
+		if span == table.vacant then return
 		var body = ir.spanSite(f.origins, s: span)
 		while table.itemAt(asked, at: body) != walked 'bodies'
 			table.setItemAt(asked, at: body, value: walked)
-			var i = table.itemAt(namesakes.firstOf, at: body)
-			while i != ir.noDefinition 'namesakes'
-				let number = table.itemAt(numberOf, at: f.debugAt(i).slot)
+			var link = table.itemAt(namesakes.firstOf, at: body)
+			while true 'namesakes'
+				let i = try table.readIndex(link) otherwise break 'namesakes'
+				let number = table.itemAt(numberOf, at: f.debugAt(i).requiredSlot())
 				if number != 0 and self.unsaidHere(f, n: table.predecessor(number)) 'unsaid'
 					askNumber.push(number)
 					askSeg.push(table.predecessor(walked))
 				end 'unsaid'
-				i = table.itemAt(namesakes.nextOf, at: i)
+				link = table.itemAt(namesakes.nextOf, at: i)
 			end 'namesakes'
 			if body != ir.ownBody then body = table.itemAt(namesakes.around, at: body)
 		end 'bodies'
@@ -236,7 +238,8 @@ type Unassigned
 	function silent(f ir.IrFunction, n Count, s Count) returns bool
 		if table.itemAt(evented, at: s) == table.successor(n) then return false
 		let variable = table.itemAt(variables, at: n)
-		return not declaredFrom(f, variable: variable, depth: endings.getOr(table.pairKey(s, value: f.debugAt(variable).body), fallback: ir.noBinding))
+		let depth = try endings.copied(table.pairKey(s, value: f.debugAt(variable).body)) otherwise return true
+		return not declaredFrom(f, variable: variable, depth: depth)
 	end 'silent'
 
 	// endsUnassigned is whether segment s, which says something of the slot n, leaves it unassigned.
@@ -288,22 +291,23 @@ type Unassigned
 	function step(mutates self, f ir.IrFunction, definitions ir.Definitions, b Count, offset Count) returns bool
 		changed = false
 		placed.clear()
-		var i = definitions.firstAt(b, offset: offset)
-		while i != ir.noDefinition 'chain'
+		var link = definitions.firstAt(b, offset: offset)
+		while true 'chain'
+			let i = try table.readIndex(link) otherwise break 'chain'
 			placed.push(i)
-			i = definitions.nextAt(i)
+			link = definitions.nextAt(i)
 		end 'chain'
 		// The chain is from the last to the first.
 		while placed.count() > 0 'inOrder'
 			let entry = placed.pop()
 			if f.debugAt(entry).endsScopes() 'scopes'
-				self.endScopes(f.debugAt(entry).body, depth: f.debugAt(entry).depth)
+				self.endScopes(f.debugAt(entry).body, depth: f.debugAt(entry).requiredDepth())
 				continue 'inOrder'
 			end 'scopes'
-			let slot = homeOf(f, i: entry)
-			if slot == ir.noBinding or table.itemAt(numberOf, at: slot) == 0 then continue 'inOrder'
+			let slot = try homeOf(f, i: entry) otherwise continue 'inOrder'
+			if table.itemAt(numberOf, at: slot) == 0 then continue 'inOrder'
 			// A value given on one edge of the block's terminator alone is not given on the others, which a jump has none of.
-			if not f.debugAt(entry).awaiting and f.debugAt(entry).edge != ir.noAnchor and f.blockAt(b).term.kind != ir.TermKind.termJump then continue 'inOrder'
+			if not f.debugAt(entry).awaiting and f.debugAt(entry).edge != table.vacant and f.blockAt(b).term.kind != ir.TermKind.termJump then continue 'inOrder'
 			self.say(slot, none: f.debugAt(entry).awaiting)
 		end 'inOrder'
 		return changed
@@ -347,9 +351,10 @@ type Unassigned
 	end 'say'
 end 'Unassigned'
 
-// declaredFrom is whether a scope of its body at depth or deeper declares variable, for ir.noBinding none.
+// declaredFrom is whether a scope of its body at depth or deeper declares variable.
 function declaredFrom(f ir.IrFunction, variable Count, depth Count) returns bool
-	return depth != ir.noBinding and f.debugAt(variable).depth != ir.noBinding and f.debugAt(variable).depth >= depth
+	let declared = try table.readIndex(f.debugAt(variable).depth) otherwise return false
+	return declared >= depth
 end 'declaredFrom'
 
 // reachOnce gives the place at the mark in marks, and lists it in out where it had another.
@@ -359,8 +364,9 @@ function reachOnce(mutates marks Array with Count, at Count, mark Count, mutates
 	out.push(at)
 end 'reachOnce'
 
-// homeOf is the slot of the binding that the entry i of f's debug list defines or ends, or ir.noBinding for one that does neither.
-function homeOf(f ir.IrFunction, i Count) returns Count
-	if not f.debugAt(i).changesBinding() or f.debugAt(i).binding == ir.noBinding then return ir.noBinding
-	return f.debugAt(f.debugAt(i).binding).slot
+// homeOf is the slot of the binding that the entry i of f's debug list defines or ends.
+function homeOf(f ir.IrFunction, i Count) returns Count throws Miss
+	if not f.debugAt(i).changesBinding() then throw Miss.notFound
+	let binding = try table.readIndex(f.debugAt(i).binding) otherwise throw Miss.notFound
+	return try table.readIndex(f.debugAt(binding).slot) otherwise throw Miss.notFound
 end 'homeOf'

@@ -12,6 +12,24 @@ let right = 3 as Count
 
 let stranger = 9 as Count
 
+function expectNoRacer(race Race, thread Count, at String)
+	if let id = try race.racerNow(thread) 'assigned'
+		panic("{at} holds racer {id}")
+	end 'assigned'
+end 'expectNoRacer'
+
+test 'a thread has no racer until it becomes one and forgets it on reuse'
+	var race = Race.new()
+	expectNoRacer(race, thread: root, at: "a fresh thread")
+	race.become(right, id: left)
+	expectNoRacer(race, thread: root, at: "a gap in the racer list")
+	if (try race.racerNow(right) otherwise panic("lost racer")) != left then panic("wrong racer")
+	race.forgetThread(right)
+	expectNoRacer(race, thread: right, at: "a freed thread")
+	race.become(right, id: stranger)
+	if (try race.racerNow(right) otherwise panic("lost new racer")) != stranger then panic("wrong new racer")
+end 'a thread has no racer until it becomes one and forgets it on reuse'
+
 function forkedTwo() returns Clocks
 	var c = Clocks.new()
 	c.fork(root, k: left)
@@ -128,9 +146,13 @@ end 'an access from another family starts the place again'
 // An object that whole reads are made of, by handle.
 let readObject = 7 as Count
 
-function expectReader(label String, mutates spans ReadSpans, index Count, t Count, clocks Clocks, want Count)
-	let got = try spans.unorderedReader(readObject, index: index, t: t, clocks: clocks) otherwise noRacer
-	if got != want then panic("{label}: index {index} has the unordered reader {got}, wanted {want}")
+function expectReader(label String, mutates spans ReadSpans, index Count, t Count, clocks Clocks, want table.IndexWord)
+	if let got = try spans.unorderedReader(readObject, index: index, t: t, clocks: clocks) 'reader'
+		let wanted = try table.readIndex(want) otherwise panic("{label}: unexpected reader {got} at {index}")
+		if got != wanted then panic("{label}: index {index} has the unordered reader {got}, wanted {wanted}")
+	end 'reader' else 'ordered'
+		if table.hasIndex(want) then panic("{label}: missing unordered reader at {index}")
+	end 'ordered'
 end 'expectReader'
 
 // expectSpans holds the spans of readObject to a count of layers and of the spans of the first.
@@ -147,7 +169,7 @@ function readLeaves(label String, mutates spans ReadSpans, t Count, start Count,
 end 'readLeaves'
 
 // expectLooks holds one lookup to the spans that halving 4096 of them looks at, at most.
-function expectLooks(mutates spans ReadSpans, index Count, clocks Clocks, want Count)
+function expectLooks(mutates spans ReadSpans, index Count, clocks Clocks, want table.IndexWord)
 	let mostLooks = 13 as Count
 	let before = spans.looked
 	expectReader("one of many", spans: spans, index: index, t: right, clocks: clocks, want: want)
@@ -164,8 +186,8 @@ test 'a write of one element looks at the logarithm of the spans a racer has'
 	end 'spans'
 	expectSpans("disjoint", spans: s, layers: 1, first: count)
 	for i in 0 upto count 'writes'
-		expectLooks(s, index: i * 2, clocks: c, want: left)
-		expectLooks(s, index: i * 2 + 1, clocks: c, want: noRacer)
+		expectLooks(s, index: i * 2, clocks: c, want: table.indexWord(left))
+		expectLooks(s, index: i * 2 + 1, clocks: c, want: table.vacant)
 	end 'writes'
 end 'a write of one element looks at the logarithm of the spans a racer has'
 
@@ -177,16 +199,16 @@ test 'a later read of a racer trims, splits and joins its earlier ones'
 	s.add(readObject, t: left, start: 0, stop: 10, clocks: c)
 	c.fork(left, k: child)
 	readLeaves("split", spans: s, t: left, start: 3, stop: 5, clocks: c, layers: 1, first: 3)
-	expectReader("before the fork", spans: s, index: 2, t: child, clocks: c, want: noRacer)
-	expectReader("after the fork", spans: s, index: 3, t: child, clocks: c, want: left)
-	expectReader("the end of the later", spans: s, index: 4, t: child, clocks: c, want: left)
-	expectReader("past the later", spans: s, index: 5, t: child, clocks: c, want: noRacer)
-	expectReader("past every span", spans: s, index: 10, t: right, clocks: c, want: noRacer)
+	expectReader("before the fork", spans: s, index: 2, t: child, clocks: c, want: table.vacant)
+	expectReader("after the fork", spans: s, index: 3, t: child, clocks: c, want: table.indexWord(left))
+	expectReader("the end of the later", spans: s, index: 4, t: child, clocks: c, want: table.indexWord(left))
+	expectReader("past the later", spans: s, index: 5, t: child, clocks: c, want: table.vacant)
+	expectReader("past every span", spans: s, index: 10, t: right, clocks: c, want: table.vacant)
 	readLeaves("touching of one clock", spans: s, t: left, start: 5, stop: 7, clocks: c, layers: 1, first: 3)
-	expectReader("joined", spans: s, index: 6, t: child, clocks: c, want: left)
+	expectReader("joined", spans: s, index: 6, t: child, clocks: c, want: table.indexWord(left))
 	readLeaves("trimmed", spans: s, t: left, start: 1, stop: 4, clocks: c, layers: 1, first: 3)
 	readLeaves("covered", spans: s, t: left, start: 0, stop: 10, clocks: c, layers: 1, first: 1)
-	expectReader("covered", spans: s, index: 0, t: child, clocks: c, want: left)
+	expectReader("covered", spans: s, index: 0, t: child, clocks: c, want: table.indexWord(left))
 end 'a later read of a racer trims, splits and joins its earlier ones'
 
 test 'a read stands for what it covers of a racer it comes after, and for the reads of another family'
@@ -198,15 +220,15 @@ test 'a read stands for what it covers of a racer it comes after, and for the re
 	c.join(root, k: left)
 	c.fork(root, k: right)
 	readLeaves("covered in part", spans: s, t: right, start: 2, stop: 3, clocks: c, layers: 1, first: 2)
-	expectReader("what is left", spans: s, index: 1, t: stranger, clocks: c, want: left)
-	expectReader("what is covered", spans: s, index: 2, t: stranger, clocks: c, want: right)
+	expectReader("what is left", spans: s, index: 1, t: stranger, clocks: c, want: table.indexWord(left))
+	expectReader("what is covered", spans: s, index: 2, t: stranger, clocks: c, want: table.indexWord(right))
 	readLeaves("covered", spans: s, t: right, start: 0, stop: 4, clocks: c, layers: 1, first: 1)
 	readLeaves("unordered", spans: s, t: stranger, start: 0, stop: 4, clocks: c, layers: 2, first: 1)
-	expectReader("the other layer", spans: s, index: 3, t: right, clocks: c, want: stranger)
+	expectReader("the other layer", spans: s, index: 3, t: right, clocks: c, want: table.indexWord(stranger))
 	let other = 20 as Count
-	expectReader("another family's write", spans: s, index: 3, t: other, clocks: c, want: noRacer)
+	expectReader("another family's write", spans: s, index: 3, t: other, clocks: c, want: table.vacant)
 	readLeaves("another family", spans: s, t: other, start: 0, stop: 9, clocks: c, layers: 2, first: 1)
-	expectReader("a write after another family's read", spans: s, index: 3, t: right, clocks: c, want: noRacer)
+	expectReader("a write after another family's read", spans: s, index: 3, t: right, clocks: c, want: table.vacant)
 end 'a read stands for what it covers of a racer it comes after, and for the reads of another family'
 
 // A coroutine runs all along, so the readers of the loops that ended are ordered before the caller's writes and not before its.
@@ -224,8 +246,8 @@ test 'a write looks at the logarithm of the spans that loop after loop read'
 	end 'loops'
 	expectSpans("one loop after another", spans: s, layers: 1, first: loops)
 	for i in 0 upto loops 'writes'
-		expectLooks(s, index: i, clocks: c, want: firstReader + i)
-		expectReader("the caller", spans: s, index: i, t: root, clocks: c, want: noRacer)
+		expectLooks(s, index: i, clocks: c, want: table.indexWord(firstReader + i))
+		expectReader("the caller", spans: s, index: i, t: root, clocks: c, want: table.vacant)
 	end 'writes'
 end 'a write looks at the logarithm of the spans that loop after loop read'
 
@@ -394,7 +416,7 @@ end 'firstPass'
 // nextPass ends a pass of a loop, whose index the slot holds: the next one starts at the block top.
 function nextPass(mutates fn Fn, slot Count, index ir.Reg, top ir.BlockID)
 	let one = fn.konst(1)
-	let next = fn.binary(ir.BinOp.binAdd, left: index, right: one, fail: ir.noBlock)
+	let next = fn.binary(ir.BinOp.binAdd, left: index, right: one, fail: ir.BlockTarget.absent)
 	fn.store(slot, v: next)
 	fn.b.terminate(fn.cur, t: ir.newJump(top))
 end 'nextPass'
@@ -441,7 +463,7 @@ end 'borrowedArray'
 function ownPart(mutates w Walk, length ir.Word) returns (ir.Reg, ir.Reg, ir.Reg)
 	let array = borrowedArray(w)
 	let each = w.fn.konst(length)
-	let start = w.fn.binary(ir.BinOp.binMul, left: w.index, right: each, fail: ir.noBlock)
+	let start = w.fn.binary(ir.BinOp.binMul, left: w.index, right: each, fail: ir.BlockTarget.absent)
 	return (array, each, start)
 end 'ownPart'
 
@@ -637,7 +659,7 @@ function nestedLoops(mutates p ast.Project, sharing Sharing) returns ir.IrFuncti
 	var inner = Walk.start(p)
 	let items = borrowedArray(inner)
 	let first = partWord(inner.fn, obj: inner.env, offset: ir.wordBytes, kind: ir.IrKind.kindScalar)
-	var at = inner.fn.binary(ir.BinOp.binAdd, left: first, right: inner.index, fail: ir.noBlock)
+	var at = inner.fn.binary(ir.BinOp.binAdd, left: first, right: inner.index, fail: ir.BlockTarget.absent)
 	if sharing == Sharing.innerIterations then at = first
 	if sharing == Sharing.outerIterations then at = inner.index
 	_ = writesElement(inner.fn, items: items, at: at, src: inner.index)

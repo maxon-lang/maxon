@@ -17,7 +17,7 @@ test 'constants fold into the branch'
 	let no = b.block()
 	let forty = b.konst(entry, value: 40)
 	let two = b.konst(entry, value: 2)
-	let sum = b.bin(entry, op: ir.BinOp.binAdd, left: forty, right: two, fail: ir.noBlock)
+	let sum = b.bin(entry, op: ir.BinOp.binAdd, left: forty, right: two, fail: ir.BlockTarget.absent)
 	let want42 = b.konst(entry, value: 42)
 	b.branchOn(entry, op: ir.CmpOp.cmpEq, left: sum, right: want42, ifTrue: yes, ifFalse: no)
 	b.b.terminate(yes, t: ir.newRet(sum))
@@ -33,23 +33,29 @@ end 'constants fold into the branch'
 
 // A checked addition whose constants overflow is the jump to its failure block, which the entry then absorbs; nothing
 // after the addition is left.
-test 'an overflowing constant addition takes its failure'
-	var p = ir.irProject()
+function overflowingAddition(mutates p ast.Project, doubleOne bool) returns ir.IrFunction
 	var b = ir.BpFn.new(p)
 	let entry = b.block()
 	let failed = b.block()
-	let max = b.konst(entry, value: i64Max)
+	let big = b.konst(entry, value: i64Max)
 	let one = b.konst(entry, value: 1)
-	let sum = b.bin(entry, op: ir.BinOp.binAdd, left: max, right: one, fail: failed)
-	b.b.terminate(entry, t: ir.newRet(sum))
+	var addend = one
+	if doubleOne then addend = b.bin(entry, op: ir.BinOp.binAdd, left: one, right: one, fail: ir.BlockTarget.to(failed))
+	_ = b.returnsBin(entry, left: big, right: addend, fail: ir.BlockTarget.to(failed))
 	b.returnsConstant(failed, value: 7)
+	return b.b.finish()
+end 'overflowingAddition'
+
+test 'an overflowing constant addition takes its failure'
+	var p = ir.irProject()
+	let f = overflowingAddition(p, doubleOne: false)
 	var want = ast.StringList.create(0)
 	want.push("function main params 0")
 	want.push("b0:")
 	want.push("  %3 = const 7")
 	want.push("  ret %3")
 	want.push("")
-	foldRun("overflow", p: p, f: b.b.finish(), want: want, exit: 7)
+	foldRun("overflow", p: p, f: f, want: want, exit: 7)
 end 'an overflowing constant addition takes its failure'
 
 // The guard of a divisor that is the constant 0 fails, so the function goes to its failure block there, which the entry
@@ -62,8 +68,7 @@ test 'a division by a zero constant takes its failure'
 	let ten = b.konst(entry, value: 10)
 	let zero = b.konst(entry, value: 0)
 	b.b.emit(entry, i: ir.newGuard(zero, kind: ir.GuardKind.guardNonZero, bound: 0, fail: failed))
-	let quotient = b.bin(entry, op: ir.BinOp.binDiv, left: ten, right: zero, fail: ir.noBlock)
-	b.b.terminate(entry, t: ir.newRet(quotient))
+	_ = b.returnsBin(entry, left: ten, right: zero, op: ir.BinOp.binDiv)
 	b.returnsConstant(failed, value: 3)
 	var want = ast.StringList.create(0)
 	want.push("function main params 0")
@@ -83,9 +88,8 @@ test 'checks that constants pass go'
 	let ten = b.konst(entry, value: 10)
 	let five = b.konst(entry, value: 5)
 	b.b.emit(entry, i: ir.newGuard(five, kind: ir.GuardKind.guardNonZero, bound: 0, fail: failed))
-	let quotient = b.bin(entry, op: ir.BinOp.binDiv, left: ten, right: five, fail: ir.noBlock)
-	let sum = b.bin(entry, op: ir.BinOp.binAdd, left: quotient, right: ten, fail: failed)
-	b.b.terminate(entry, t: ir.newRet(sum))
+	let quotient = b.bin(entry, op: ir.BinOp.binDiv, left: ten, right: five, fail: ir.BlockTarget.absent)
+	_ = b.returnsBin(entry, left: quotient, right: ten, fail: ir.BlockTarget.to(failed))
 	b.returnsConstant(failed, value: 3)
 	var want = ast.StringList.create(0)
 	want.push("function main params 0")
@@ -111,9 +115,9 @@ test 'a check that may fire stays'
 	let limit = b.konst(header, value: 10)
 	b.branchOn(header, op: ir.CmpOp.cmpLt, left: i, right: limit, ifTrue: body, ifFalse: exit)
 	let big = b.konst(body, value: 9223372036854775801)
-	_ = b.bin(body, op: ir.BinOp.binAdd, left: i, right: big, fail: failed)
+	_ = b.bin(body, op: ir.BinOp.binAdd, left: i, right: big, fail: ir.BlockTarget.to(failed))
 	let one = b.konst(body, value: 1)
-	let next = b.bin(body, op: ir.BinOp.binAdd, left: i, right: one, fail: ir.noBlock)
+	let next = b.bin(body, op: ir.BinOp.binAdd, left: i, right: one, fail: ir.BlockTarget.absent)
 	b.jumpTo(body, target: header, args: ir.regs1(next))
 	b.b.terminate(exit, t: ir.newRet(zero))
 	b.returnsConstant(failed, value: 9)
@@ -154,7 +158,7 @@ test 'trivial and dead parameters go'
 	let exit = b.block()
 	let five = b.konst(entry, value: 5)
 	let zero = b.konst(entry, value: 0)
-	let start = b.bin(entry, op: ir.BinOp.binAdd, left: five, right: zero, fail: ir.noBlock)
+	let start = b.bin(entry, op: ir.BinOp.binAdd, left: five, right: zero, fail: ir.BlockTarget.absent)
 	b.jumpTo(entry, target: header, args: ir.regs1(zero))
 	let i = b.param(header)
 	let limit = b.konst(header, value: 3)
@@ -169,7 +173,7 @@ test 'trivial and dead parameters go'
 	b.jumpTo(right, target: join, args: rightArgs)
 	let same = b.param(join)
 	_ = b.param(join)
-	let next = b.bin(join, op: ir.BinOp.binAdd, left: i, right: same, fail: ir.noBlock)
+	let next = b.bin(join, op: ir.BinOp.binAdd, left: i, right: same, fail: ir.BlockTarget.absent)
 	b.jumpTo(join, target: header, args: ir.regs1(next))
 	b.b.terminate(exit, t: ir.newRet(i))
 	var want = ast.StringList.create(0)

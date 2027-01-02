@@ -161,17 +161,16 @@ function slotFaults(name String, f IrFunction, mutates problems ast.StringList)
 	for (s, bits) in f.slotBits.enumerated() 'slots'
 		if bits != wholeSlot and (f.slotAt(s as Count) != IrKind.kindScalar or slotBitsOf(bits, wholeBytes: wordBytes) != bits) then problems.push("{name}: slot {s}, a {kindName(f.slotAt(s as Count))}, is read as {extensionText(bits)}")
 	end 'slots'
-	var slotOfReg = Array.filled(f.regs.count(), value: noBinding) as Array with Count
+	var slotOfReg = Array.filled(f.regs.count(), value: table.vacant)
 	for x in f.instrs 'addresses'
-		if x.op == Opcode.opSlotAddr then table.setItemAt(slotOfReg, at: regIndex(x.requiredResult()), value: slotAddrSlot(x))
+		if x.op == Opcode.opSlotAddr then table.setItemAt(slotOfReg, at: regIndex(x.requiredResult()), value: table.indexWord(slotAddrSlot(x)))
 	end 'addresses'
 	for (k, x) in f.instrs.enumerated() 'accesses'
 		if instrNamesSlot(x) and f.slotBitsAt(instrSlot(x)) != wholeSlot and x.op != Opcode.opLoadSlot and x.op != Opcode.opStoreSlot and x.op != Opcode.opSlotAddr 'whole'
 			problems.push("{name}: {opcodeName(x.op)}, instruction {k}, takes the whole of slot {instrSlot(x)}, which is read as {extensionText(f.slotBitsAt(instrSlot(x)))}")
 		end 'whole'
 		let address = try accessAddress(x) otherwise continue 'accesses'
-		let slot = table.itemAt(slotOfReg, at: regIndex(address))
-		if slot == noBinding then continue 'accesses'
+		let slot = try table.readIndex(table.itemAt(slotOfReg, at: regIndex(address))) otherwise continue 'accesses'
 		let offset = try accessOffset(x) otherwise 0 as Count
 		let past = try offset + placedBytes(x.placed()) otherwise panic("ir: an access past memory")
 		if past > f.slotBytesAt(slot) then problems.push("{name}: {opcodeName(x.op)}, instruction {k}, reaches {past} bytes of slot {slot}, which has {f.slotBytesAt(slot)}")
@@ -185,28 +184,29 @@ end 'slotFaults'
 function heldFaults(name String, f IrFunction, mutates problems ast.StringList)
 	for (i, entry) in f.debug.enumerated() 'releases'
 		let isSlots = entry.kind == DebugKind.debugValue and not entry.holdsRegister()
-		if (not entry.released and not isSlots) or entry.block == noAnchor then continue 'releases'
-		let first = f.blockAt(entry.block).first
+		if not entry.released and not isSlots then continue 'releases'
+		let b = try table.readIndex(entry.block) otherwise continue 'releases'
+		let first = f.blockAt(b).first
 		let after = try first + entry.offset otherwise panic("ir: an anchor past memory")
 		if isSlots 'variable'
 			if after == first or not isPlaceStore(f.instrAt(table.predecessor(after)).op) then continue 'releases'
-			let lent = try lentBefore(f, binding: entry.binding, block: entry.block, offset: entry.offset) otherwise continue 'releases'
+			let lent = try lentBefore(f, binding: entry.requiredBinding(), block: b, offset: entry.offset) otherwise continue 'releases'
 			let written = writtenBy(f, k: table.predecessor(after), first: first)
 			if written.isShared then problems.push("{name}: debug entry {lent} says that a call has a variable whose store writes that among others")
 			if f.debugAt(lent).isPayload != (written.up > 0) then problems.push("{name}: debug entry {lent} says that a call has {"the payload" if f.debugAt(lent).isPayload else "the whole"} of a variable, and its store writes that {written.up} bits up")
 			continue 'releases'
 		end 'variable'
-		if entry.kind != DebugKind.debugEnd or not f.debugAt(entry.binding).isHeldElement() then continue 'releases'
+		if entry.kind != DebugKind.debugEnd or not f.debugAt(entry.requiredBinding()).isHeldElement() then continue 'releases'
 		let store = try storeBefore(f, after: after, first: first) otherwise continue 'releases'
 		let written = writtenBy(f, k: store, first: first)
-		if written.isShared and isKnownHeld(f, binding: entry.binding) then problems.push("{name}: debug entry {i} releases a place that has a value while it is held, and its store writes that among others")
-		let said = f.debugAt(entry.binding)
+		if written.isShared and isKnownHeld(f, binding: entry.requiredBinding()) then problems.push("{name}: debug entry {i} releases a place that has a value while it is held, and its store writes that among others")
+		let said = f.debugAt(entry.requiredBinding())
 		let moved = slotBitsOf(bitsMoved(f.instrAt(store).placed()), wholeBytes: wordBytes)
 		if written.up == 0 'whole'
 			if moved != said.bits then problems.push("{name}: debug entry {i} releases a place held in {bytesHeldIn(said.bits)} bytes, and its store moves {bytesHeldIn(moved)}")
 		end 'whole'
-		let isIndexed = try heldIndexOf(f, word: entry.binding) >= 0 otherwise false
-		let past = 0 as Count if isIndexed else said.piece
+		let isIndexed = try heldIndexOf(f, word: entry.requiredBinding()) >= 0 otherwise false
+		let past = 0 as Count if isIndexed else said.piece.requiredOffset()
 		if past != written.up / bitsOfByte then problems.push("{name}: debug entry {i} releases a place held {past} bytes past its address, and its store writes the value {written.up} bits up")
 		let reach = try past + bytesHeldIn(said.bits) otherwise panic("ir: a held word past memory")
 		if written.up > 0 and (reach > bytesHeldIn(moved) or accessSigned(said.bits) != written.isMasked) 'payload'
@@ -232,7 +232,7 @@ end 'isPlaceStore'
 // isKnownHeld is whether something says what the held word binding of f holds, over whatever code.
 function isKnownHeld(f IrFunction, binding Count) returns bool
 	for entry in f.debug 'entries'
-		if entry.binding != binding then continue 'entries'
+		if entry.binding != table.indexWord(binding) then continue 'entries'
 		if entry.holdsRegister() or saysLent(entry) then return true
 	end 'entries'
 	return false
@@ -241,18 +241,21 @@ end 'isKnownHeld'
 // saysLent is whether an entry says where its binding is while a call has it, and not that the call has a copy that tells nothing of it
 // (mxdbgCopiedWord with no slot).
 function saysLent(entry DebugEntry) returns bool
-	return entry.kind == DebugKind.debugLent and not entry.released and (not entry.byRef or entry.isPayload or entry.slot != noBinding or mxdbg.mxdbgGivenOf(entry.param) != entry.param)
+	return entry.kind == DebugKind.debugLent and not entry.released and (not entry.byRef or entry.isPayload or entry.slot != table.vacant or mxdbg.mxdbgGivenOf(entry.requiredParam()) != entry.requiredParam())
 end 'saysLent'
 
 // lentBefore is the last entry before the offset of a block that says which word of a call binding has.
 function lentBefore(f IrFunction, binding Count, block Count, offset Count) returns Count throws Miss
-	var last = noBinding
+	let blockWord = table.indexWord(block)
+	var last = table.vacant
 	for (i, entry) in f.debug.enumerated() 'entries'
-		if entry.binding != binding or entry.block != block or entry.offset > offset or not saysLent(entry) then continue 'entries'
-		if last == noBinding or f.debugAt(last).offset <= entry.offset then last = i as Count
+		if entry.binding != table.indexWord(binding) or entry.block != blockWord or entry.offset > offset or not saysLent(entry) then continue 'entries'
+		if let known = try table.readIndex(last) 'known'
+			if f.debugAt(known).offset > entry.offset then continue 'entries'
+		end 'known'
+		last = table.indexWord(i as Count)
 	end 'entries'
-	if last == noBinding then throw Miss.notFound
-	return last
+	return try table.readIndex(last) otherwise throw Miss.notFound
 end 'lentBefore'
 
 // WrittenValue is where a store puts the value that a call gave back in the word that it writes (carriedWord): up bits up, isMasked where its
@@ -374,8 +377,9 @@ end 'requirePlace'
 function holdElement(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, f IrFunction, defs Defs, x Instr, mutates laid LaidPlaces) throws PlaceFault
 	if x.place() == rawPlace 'raw'
 		if x.op == Opcode.opElemAt 'split'
-			let made = defs.instrAt(regIndex(elemAtData(x)))
-			if made != noDef and f.instrAt(made as Count).op == Opcode.opDatum then return
+			if let made = try defs.instrAt(regIndex(elemAtData(x))) 'source'
+				if f.instrAt(made).op == Opcode.opDatum then return
+			end 'source'
 		end 'split'
 		throw PlaceFault.broken("reads an element and names no place that says of what")
 	end 'raw'

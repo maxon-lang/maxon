@@ -8,28 +8,34 @@
 // none carries none and no pass reads it; a pass that lays instructions out again carries the column with them (keepSpan),
 // and one that makes an instruction gives it the span of what it stands for.
 
-export typealias SpanList = Array with Word
-
-// noSpan is the span of an instruction that no statement of the source made, such as the zero of a slot that SSA
-// construction reads: it belongs to the statement whose code runs before it.
-export let noSpan = -1 as Word
+export typealias SpanList = Array with table.IndexWord
 
 // A span's fields, from the lowest bit: the delta, then the origin.
 let spanDeltaBits = 32 as Count
 
-let spanDeltaMask = 4294967295 as Word
+let spanDeltaMask = 4294967295 as Count
 
 // aheadBit marks the span of an instruction that a pass moved to where it runs though its statement does not, as out of a
 // loop: its code is still the statement's, and no stop of the statement is there.
-let aheadBit = 4611686018427387904 as Word
+let aheadBit = 4611686018427387904 as Count
 
-export function aheadSpan(s Word) returns Word
-	if s == noSpan then return noSpan
-	return s or aheadBit
+export function packedSpan(s table.IndexWord) returns Count
+	return try table.readIndex(s) otherwise panic("ir: a missing span has no packed value")
+end 'packedSpan'
+
+export function spanFromPacked(value Count) returns table.IndexWord
+	if value > i64.max then panic("ir: a packed span past its high bit")
+	return table.indexWord(value)
+end 'spanFromPacked'
+
+export function aheadSpan(s table.IndexWord) returns table.IndexWord
+	let value = try table.readIndex(s) otherwise return table.vacant
+	return table.indexWord(value or aheadBit)
 end 'aheadSpan'
 
-export function isAheadSpan(s Word) returns bool
-	return s != noSpan and (s and aheadBit) != 0
+export function isAheadSpan(s table.IndexWord) returns bool
+	let value = try table.readIndex(s) otherwise return false
+	return (value and aheadBit) != 0
 end 'isAheadSpan'
 
 // ownBody is the site of an instruction of the function's own body; sites[s] is s + 1.
@@ -57,9 +63,9 @@ export typealias SpanOrigins = Array with SpanOrigin
 export type InlineSite
 	export var callee as ast.FuncID
 	export var name as String
-	export var call as Word
+	export var call as table.IndexWord
 
-	export static function make(callee ast.FuncID, consumes name String, call Word) returns InlineSite
+	export static function make(callee ast.FuncID, consumes name String, call table.IndexWord) returns InlineSite
 		return InlineSite{callee: callee, name: name, call: call}
 	end 'make'
 end 'InlineSite'
@@ -67,15 +73,16 @@ end 'InlineSite'
 export typealias InlineSiteList = Array with InlineSite
 
 // spanAtOrigin is the span of the source that is delta from where the origin's declaration starts.
-export function spanAtOrigin(origin Count, delta diag.U32) returns Word
-	let field = try (origin as Word) shl spanDeltaBits otherwise panic("ir: an origin of a span past memory")
-	return field or (delta as Word)
+export function spanAtOrigin(origin Count, delta diag.U32) returns table.IndexWord
+	if origin >= (aheadBit shr spanDeltaBits) then panic("ir: a span origin overlaps its ahead bit")
+	let field = try origin shl spanDeltaBits otherwise panic("ir: an origin of a span past memory")
+	return table.indexWord(field or (delta as Count))
 end 'spanAtOrigin'
 
 // ownSpan is the span of the source that is delta from where the anchor of module starts, in the function's own body, whose
 // origin it adds to origins when they do not hold it yet; a module of no source (the built-in declarations') has none.
-export function ownSpan(mutates origins SpanOrigins, module diag.ModuleID, anchor Count, delta diag.U32) returns Word
-	if module < 0 then return noSpan
+export function ownSpan(mutates origins SpanOrigins, module diag.ModuleID, anchor Count, delta diag.U32) returns table.IndexWord
+	if module < 0 then return table.vacant
 	for o in 0 upto origins.count() 'origins'
 		if origins.get(o).module == module and origins.get(o).anchor == anchor and origins.get(o).site == ownBody then return spanAtOrigin(o, delta: delta)
 	end 'origins'
@@ -84,84 +91,83 @@ export function ownSpan(mutates origins SpanOrigins, module diag.ModuleID, ancho
 end 'ownSpan'
 
 // ownSpanAt is ownSpan of the source at offset in the text of module.
-export function ownSpanAt(mutates origins SpanOrigins, p ast.Project, module diag.ModuleID, offset diag.U32) returns Word
-	if module < 0 then return noSpan
+export function ownSpanAt(mutates origins SpanOrigins, p ast.Project, module diag.ModuleID, offset diag.U32) returns table.IndexWord
+	if module < 0 then return table.vacant
 	let anchor = p.moduleAt(ast.modIndex(module)).anchors.anchorOf(offset)
 	return ownSpan(origins, module: module, anchor: anchor, delta: p.moduleAt(ast.modIndex(module)).anchors.offsetFrom(anchor, offset: offset))
 end 'ownSpanAt'
 
 // spanPlace is where a span of a list whose origins are origins is in the text of its module as p has it.
-export function spanPlace(p ast.Project, origins SpanOrigins, s Word) returns diag.U32
+export function spanPlace(p ast.Project, origins SpanOrigins, s table.IndexWord) returns diag.U32
 	return p.moduleAt(ast.modIndex(spanModule(origins, s: s))).anchors.offsetAt(originOf(origins, s: s).anchor, delta: spanDelta(s))
 end 'spanPlace'
 
-export function spanOrigin(s Word) returns Count
-	if s == noSpan then panic("ir: the origin of no span")
-	return ((s and (aheadBit - 1)) shr spanDeltaBits) as Count
+export function spanOrigin(s table.IndexWord) returns Count
+	return (packedSpan(s) and (aheadBit - 1)) shr spanDeltaBits
 end 'spanOrigin'
 
 // spanDelta is how far the source of a span is from where its origin's declaration starts.
-export function spanDelta(s Word) returns diag.U32
-	return (s and spanDeltaMask) as diag.U32
+export function spanDelta(s table.IndexWord) returns diag.U32
+	return (packedSpan(s) and spanDeltaMask) as diag.U32
 end 'spanDelta'
 
-function originOf(origins SpanOrigins, s Word) returns borrowed SpanOrigin
+function originOf(origins SpanOrigins, s table.IndexWord) returns borrowed SpanOrigin
 	return try origins.get(spanOrigin(s)) otherwise panic("ir: a span whose origin its list does not hold")
 end 'originOf'
 
 // spanModule is the module of the source a span of a list whose origins are origins is in.
-export function spanModule(origins SpanOrigins, s Word) returns diag.ModuleID
+export function spanModule(origins SpanOrigins, s table.IndexWord) returns diag.ModuleID
 	return originOf(origins, s: s).module
 end 'spanModule'
 
 // spanAnchor is the anchor, of its module, of a span of a list whose origins are origins.
-export function spanAnchor(origins SpanOrigins, s Word) returns Count
+export function spanAnchor(origins SpanOrigins, s table.IndexWord) returns Count
 	return originOf(origins, s: s).anchor
 end 'spanAnchor'
 
 // undeclaredSpan is the span of the code of a function of module that no declaration stands for, which origins gets the origin of, and
 // isUndeclaredSpan whether a span is one: no code of a declaration starts where the module's text does with that anchor.
-function undeclaredSpan(mutates origins SpanOrigins, module diag.ModuleID) returns Word
+function undeclaredSpan(mutates origins SpanOrigins, module diag.ModuleID) returns table.IndexWord
 	return ownSpan(origins, module: module, anchor: ast.moduleTextAnchor, delta: 0)
 end 'undeclaredSpan'
 
-export function isUndeclaredSpan(origins SpanOrigins, s Word) returns bool
+export function isUndeclaredSpan(origins SpanOrigins, s table.IndexWord) returns bool
 	return spanAnchor(origins, s: s) == ast.moduleTextAnchor and spanDelta(s) == 0
 end 'isUndeclaredSpan'
 
 // spanSite is the site of a span of a list whose origins are origins: ownBody, or s + 1 for the site s.
-export function spanSite(origins SpanOrigins, s Word) returns Count
+export function spanSite(origins SpanOrigins, s table.IndexWord) returns Count
 	return originOf(origins, s: s).site
 end 'spanSite'
 
 // calledFrom is the span of the call that the copy holding s, a span of a list whose origins are origins, stands for (calls, by
-// site): noSpan where s is in the function's own body, or where no statement made that call.
-export function calledFrom(origins SpanOrigins, calls SpanList, s Word) returns Word
+// site): absent where s is in the function's own body, or where no statement made that call.
+export function calledFrom(origins SpanOrigins, calls SpanList, s table.IndexWord) returns table.IndexWord
 	let site = spanSite(origins, s: s)
-	if site == ownBody then return noSpan
+	if site == ownBody then return table.vacant
 	return try calls.get(table.predecessor(site)) otherwise panic("ir: an inline site without its call")
 end 'calledFrom'
 
 // outermostSpan is s, a span of a list whose origins are origins, or for one in a copy the span of the call that its
-// outermost site replaced (calls, by site), which is in the function's own body: noSpan where no statement made that call.
-export function outermostSpan(origins SpanOrigins, calls SpanList, s Word) returns Word
+// outermost site replaced (calls, by site), which is in the function's own body: absent where no statement made that call.
+export function outermostSpan(origins SpanOrigins, calls SpanList, s table.IndexWord) returns table.IndexWord
 	// With no inline site there is no copy, and no origin to read.
 	if calls.count() == 0 then return s
 	var at = s
-	while at != noSpan and spanSite(origins, s: at) != ownBody 'copies'
+	while at != table.vacant and spanSite(origins, s: at) != ownBody 'copies'
 		at = calledFrom(origins, calls: calls, s: at)
 	end 'copies'
 	return at
 end 'outermostSpan'
 
 // movedSpan is s, a span of a list whose origins were appended to another's from base on, as a span of that list.
-export function movedSpan(s Word, base Count) returns Word
-	if s == noSpan then return noSpan
+export function movedSpan(s table.IndexWord, base Count) returns table.IndexWord
+	if s == table.vacant then return table.vacant
 	return atOriginOf(s, origin: try base + spanOrigin(s) otherwise panic("ir: an origin of a span past memory"))
 end 'movedSpan'
 
 // atOriginOf is s, a span, as a span of the origin in place of its own.
-export function atOriginOf(s Word, origin Count) returns Word
+export function atOriginOf(s table.IndexWord, origin Count) returns table.IndexWord
 	let moved = spanAtOrigin(origin, delta: spanDelta(s))
 	return aheadSpan(moved) if isAheadSpan(s) else moved
 end 'atOriginOf'
@@ -183,16 +189,16 @@ export function movedSite(site Count, siteBase Count, copySite Count) returns Co
 	return try siteBase + site otherwise panic("ir: an inline site past memory")
 end 'movedSite'
 
-// spanAt is the span of instruction k of f, or noSpan when f keeps none.
-export function spanAt(f IrFunction, k Count) returns Word
-	if not f.keepsSpans then return noSpan
+// spanAt is the span of instruction k of f, or absent when f keeps none.
+export function spanAt(f IrFunction, k Count) returns table.IndexWord
+	if not f.keepsSpans then return table.vacant
 	return f.spanAt(k)
 end 'spanAt'
 
 // namedPlace is name with where a span of f, a function of p, is: the file, line and column of the statement it is of, as panicLocation
 // names a panic's, or name alone for no span.
-export function namedPlace(p ast.Project, f IrFunction, name String, span Word) returns String
-	if span == noSpan then return name.clone()
+export function namedPlace(p ast.Project, f IrFunction, name String, span table.IndexWord) returns String
+	if span == table.vacant then return name.clone()
 	let m = p.moduleAt(ast.modIndex(spanModule(f.origins, s: span)))
 	return "{name} ({ast.columnLocation(m, offset: spanPlace(p, origins: f.origins, s: span))})"
 end 'namedPlace'
@@ -211,21 +217,21 @@ export type SourcePlaces
 	end 'of'
 
 	// named is what namedPlace gives of the project.
-	export function named(f IrFunction, name String, span Word) returns String
-		if span == noSpan then return name.clone()
+	export function named(f IrFunction, name String, span table.IndexWord) returns String
+		if span == table.vacant then return name.clone()
 		let places = try modules.get(ast.modIndex(spanModule(f.origins, s: span))) otherwise panic("ir: a span of a module past the program's")
 		return "{name} ({places.columnLocation(spanAnchor(f.origins, s: span), delta: spanDelta(span))})"
 	end 'named'
 end 'SourcePlaces'
 
-// termSpanAt is the span of the terminator of block b of f, or noSpan when f keeps none.
-export function termSpanAt(f IrFunction, b Count) returns Word
-	if not f.keepsSpans then return noSpan
+// termSpanAt is the span of the terminator of block b of f, or absent when f keeps none.
+export function termSpanAt(f IrFunction, b Count) returns table.IndexWord
+	if not f.keepsSpans then return table.vacant
 	return f.blockAt(b).term.span
 end 'termSpanAt'
 
 // withSpan is t with the span span: that of the terminator t is made in place of, or of what a pass made t for.
-export function withSpan(consumes t Term, span Word) returns Term
+export function withSpan(consumes t Term, span table.IndexWord) returns Term
 	var spanned = t
 	spanned.span = span
 	return spanned
@@ -249,12 +255,12 @@ export function keepSpan(mutates out SpanList, f IrFunction, k Count)
 end 'keepSpan'
 
 // addSpan puts the span of an instruction that a pass makes at the end of out, when f keeps spans.
-export function addSpan(mutates out SpanList, f IrFunction, span Word)
+export function addSpan(mutates out SpanList, f IrFunction, span table.IndexWord)
 	if f.keepsSpans then out.push(span)
 end 'addSpan'
 
 // pushSpan gives the instruction a pass has just put at the end of f's instructions its span, when f keeps spans.
-export function pushSpan(mutates f IrFunction, span Word)
+export function pushSpan(mutates f IrFunction, span table.IndexWord)
 	if f.keepsSpans then f.spans.push(span)
 end 'pushSpan'
 
@@ -279,7 +285,7 @@ end 'InlineCopy'
 
 // inlineInto records in f that the call at span call is replaced by a copy of callee, and the calls that callee holds copies
 // of: the callee's own body is the new site, and its site s + 1 is that site's field plus s + 1, the sites appended after it.
-export function inlineInto(mutates f IrFunction, callee IrFunction, call Word) returns InlineCopy
+export function inlineInto(mutates f IrFunction, callee IrFunction, call table.IndexWord) returns InlineCopy
 	let site = table.successor(f.inlineSites)
 	f.debug.push(DebugEntry.site(callee.decl, call: call))
 	let base = appendOrigins(f.origins, from: callee.origins, siteBase: site, copySite: site)

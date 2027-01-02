@@ -260,17 +260,17 @@ export function block(index Count) returns BlockID
 	return try index as BlockID otherwise panic("too many blocks")
 end 'block'
 
-// declaredLocal is a new local binding of f named name, of no type, held in slot (noBinding: in no slot).
-export function declaredLocal(mutates f IrFunction, name String, slot Count, byRef bool = false) returns Count
+// declaredLocal is a new local binding of f named name, of no type, held in slot (table.vacant: in no slot).
+export function declaredLocal(mutates f IrFunction, name String, slot table.IndexWord, byRef bool = false) returns Count
 	let binding = f.debug.count()
-	f.debug.push(DebugEntry.local(name.clone(), ty: ast.noType, param: noBinding, slot: slot, byRef: byRef, body: ownBody))
+	f.debug.push(DebugEntry.local(name.clone(), ty: ast.noType, param: table.vacant, slot: slot, byRef: byRef, body: ownBody))
 	return binding
 end 'declaredLocal'
 
 // passedAddress is a new parameter by reference of f named name, which a call passes the address in r before instruction
 // offset of the entry block.
 export function passedAddress(mutates f IrFunction, name String, r Reg, offset Count) returns Count
-	let binding = declaredLocal(f, name: name, slot: noBinding, byRef: true)
+	let binding = declaredLocal(f, name: name, slot: table.vacant, byRef: true)
 	holdIn(f, binding: binding, r: r, block: 0, offset: offset)
 	return binding
 end 'passedAddress'
@@ -278,8 +278,8 @@ end 'passedAddress'
 function declaredField(mutates f IrFunction, first Count, offset Count) returns Count
 	let binding = f.debug.count()
 	var local = f.debugAt(first).clone()
-	local.binding = first
-	local.piece = offset
+	local.binding = table.indexWord(first)
+	local.piece = DebugPiece.at(offset)
 	f.debug.push(local)
 	return binding
 end 'declaredField'
@@ -293,7 +293,7 @@ export function passedField(mutates f IrFunction, first Count, offset Count, r R
 end 'passedField'
 
 // spanEach gives span to each instruction of f that has none.
-export function spanEach(mutates f IrFunction, span Word)
+export function spanEach(mutates f IrFunction, span table.IndexWord)
 	while f.spans.count() < f.instrs.count() 'spans'
 		f.spans.push(span)
 	end 'spans'
@@ -594,11 +594,22 @@ export type BpFn
 	end 'nothing'
 
 	// bin is left and right by op. A sum is what left is: an address that a number moves is one.
-	export function bin(mutates self, block BlockID, op BinOp, left Reg, right Reg, fail BlockID) returns Reg
+	export function bin(mutates self, block BlockID, op BinOp, left Reg, right Reg, fail BlockTarget) returns Reg
 		let r = b.f.newRegLike(left) if op == BinOp.binAdd else b.f.newReg(IrKind.kindScalar)
 		b.emit(block, i: newBin(r, op: op, left: left, right: right, unsigned: false, fail: fail))
 		return r
 	end 'bin'
+
+	export function returnsBin(mutates self, block BlockID, left Reg, right Reg, op BinOp = BinOp.binAdd, fail BlockTarget = BlockTarget.absent) returns Reg
+		let result = self.bin(block, op: op, left: left, right: right, fail: fail)
+		b.terminate(block, t: newRet(result))
+		return result
+	end 'returnsBin'
+
+	export function returnsSumWithConstant(mutates self, block BlockID, left Reg, value Word)
+		let right = self.konst(block, value: value)
+		_ = self.returnsBin(block, left: left, right: right)
+	end 'returnsSumWithConstant'
 
 	export function cmp(mutates self, block BlockID, op CmpOp, left Reg, right Reg) returns Reg
 		let r = b.f.newReg(IrKind.kindScalar)
@@ -634,7 +645,7 @@ export type BpFn
 
 	// holdsNamed declares a local of the name that r gives from offset of block on, and gives its binding.
 	export function holdsNamed(mutates self, name String, r Reg, block BlockID, offset Count) returns Count
-		let binding = declaredLocal(b.f, name: name, slot: noBinding)
+		let binding = declaredLocal(b.f, name: name, slot: table.vacant)
 		holdIn(b.f, binding: binding, r: r, block: blockIndex(block), offset: offset)
 		return binding
 	end 'holdsNamed'
@@ -742,14 +753,14 @@ export type FnBuilder
 		return dst
 	end 'constant'
 
-	export function bin(mutates self, op BinOp, left Reg, right Reg, unsigned bool, fail BlockID) returns Reg
+	export function bin(mutates self, op BinOp, left Reg, right Reg, unsigned bool, fail BlockTarget) returns Reg
 		let dst = self.reg()
 		self.emit(newBin(dst, op: op, left: left, right: right, unsigned: unsigned, fail: fail))
 		return dst
 	end 'bin'
 
 	export function add(mutates self, left Reg, right Reg) returns Reg
-		return self.bin(BinOp.binAdd, left: left, right: right, unsigned: false, fail: noBlock)
+		return self.bin(BinOp.binAdd, left: left, right: right, unsigned: false, fail: BlockTarget.absent)
 	end 'add'
 
 	// elementAt is the element of 1 shl shift bytes, extended with zeros, at index plus disp of the buffer data.

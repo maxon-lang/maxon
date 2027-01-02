@@ -92,7 +92,7 @@ function leaveReturn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	l.b.forgetReturned(l.cur)
 	dropAround(l, p: p, ms: ms, n: 0 as Count)
 	if hasSharedCleanup(l, dest: ExitDest.ret) 'shared'
-		if storeSlot then storeReturnValue(l, v: returned.register())
+		if storeSlot then storeExitValue(l, v: returned.register(), kind: ExitValue.result)
 		leaveThrough(l, p: p, ms: ms, dest: ExitDest.ret)
 		return
 	end 'shared'
@@ -105,7 +105,7 @@ end 'leaveReturn'
 
 function leaveThrow(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, error Reg)
 	if hasSharedCleanup(l, dest: ExitDest.throwErr) 'shared'
-		storeThrowError(l, error: error)
+		storeExitValue(l, v: error, kind: ExitValue.thrown)
 		leaveThrough(l, p: p, ms: ms, dest: ExitDest.throwErr)
 		return
 	end 'shared'
@@ -121,12 +121,7 @@ function leaveThrough(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 			return
 		end 'jumpDirect'
 	end 'direct'
-	var entry = noBlock
-	if let floor = try dest.lowestScope(l.scopes.count()) 'lowest'
-		entry = leaveFromScope(l, p: p, ms: ms, dest: dest, floor: floor)
-	end 'lowest' else 'none'
-		entry = exitTerminal(l, p: p, ms: ms, dest: dest)
-	end 'none'
+	let entry = try leaveFromScope(l, p: p, ms: ms, dest: dest) otherwise exitTerminal(l, p: p, ms: ms, dest: dest)
 	if dest.leavesFunction() then l.exitsEmitted = table.successor(l.exitsEmitted)
 	// The ladder and the jump's target are shared with paths that leave other scopes, so the scopes a jump leaves end in the
 	// jumping block; a block made to end them in would be code that only a build with debug info has.
@@ -134,7 +129,8 @@ function leaveThrough(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	if not l.b.terminated(l.cur) then l.b.terminate(l.cur, t: newJump(entry))
 end 'leaveThrough'
 
-function leaveFromScope(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, dest ExitDest, floor Count) returns BlockID
+function leaveFromScope(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, dest ExitDest) returns BlockID throws Miss
+	let floor = try dest.lowestScope(l.scopes.count()) otherwise throw Miss.notFound
 	var hasInline = false
 	var lowScope = floor
 	var lowIdx = 0 as Count
@@ -177,25 +173,20 @@ function ladderFrom(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 			break 'find'
 		end 'hit'
 	end 'find'
-	if idx == l.scopes.scopeAt(scope).ladders.count() 'add'
-		l.scopes.scopeAt(scope).ladders.push(ScopeLadder.make(dest.clone(), parent: parent))
-	end 'add'
 	let resume = l.cur
 	let savedPos = l.b.pos
-	l.b.pos = noSpan
-	let hasDrain = (try l.scopes.scopeAt(scope).ladders.get(idx) otherwise panic("Scope.ladders: index out of range")).drainBlock != noBlock
-	if not hasDrain 'drain'
+	l.b.pos = table.vacant
+	if idx == l.scopes.scopeAt(scope).ladders.count() 'add'
+		var drain = parent
 		if drainsThis 'makeDrain'
-			let blk = l.b.newBlock()
-			l.cur = blk
+			drain = l.b.newBlock()
+			l.cur = drain
 			emitDrain(l, p: p, ms: ms, scope: scope)
-			// shrinkWith emits a loop that advances l.cur, so terminate l.cur rather than blk.
+			// shrinkWith emits a loop that advances l.cur, so terminate l.cur rather than drain.
 			l.b.terminate(l.cur, t: newJump(parent))
-			(try l.scopes.scopeAt(scope).ladders.get(idx) otherwise panic("Scope.ladders: index out of range")).drainBlock = blk
-		end 'makeDrain' else 'noDrain'
-			(try l.scopes.scopeAt(scope).ladders.get(idx) otherwise panic("Scope.ladders: index out of range")).drainBlock = parent
-		end 'noDrain'
-	end 'drain'
+		end 'makeDrain'
+		l.scopes.scopeAt(scope).ladders.push(ScopeLadder.make(dest.clone(), parent: parent, drain: drain))
+	end 'add'
 	while (try l.scopes.scopeAt(scope).ladders.get(idx) otherwise panic("Scope.ladders: index out of range")).steps.count() < needed 'grow'
 		let j = (try l.scopes.scopeAt(scope).ladders.get(idx) otherwise panic("Scope.ladders: index out of range")).steps.count()
 		let prev = (try l.scopes.scopeAt(scope).ladders.get(idx) otherwise panic("Scope.ladders: index out of range")).drainBlock if j == 0 else try (try l.scopes.scopeAt(scope).ladders.get(idx) otherwise panic("Scope.ladders: index out of range")).steps.get(table.predecessor(j)) otherwise panic("ScopeLadder.steps: index out of range")
@@ -232,7 +223,7 @@ end 'openExitTerminal'
 function exitTerminal(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, dest ExitDest) returns BlockID
 	let resume = l.cur
 	let savedPos = l.b.pos
-	l.b.pos = noSpan
+	l.b.pos = table.vacant
 	let blk = match dest 'dest'
 		ret gives returnTerminal(l, p: p, ms: ms)
 		throwErr gives throwTerminal(l, p: p, ms: ms)
@@ -247,23 +238,16 @@ end 'exitTerminal'
 function returnTerminal(mutates l Lowerer, p ast.Project, ms ast.ModuleState) returns BlockID
 	if l.retTerms.count() == 0 'base'
 		let blk = openExitTerminal(l)
+		var value as Reg
 		if not l.resultSize.isNone() 'inPlace'
-			let area = areaReg(l, kind: IrKind.kindScalar)
-			let last = giveBack(l, p: p, ms: ms, term: newRet(area))
-			l.b.terminate(l.cur, t: last)
-		end 'inPlace' else if l.retSlot == noSlot 'void'
-			let v = konst(l, value: 0 as Word)
-			let last = giveBack(l, p: p, ms: ms, term: newRet(v))
-			l.b.terminate(l.cur, t: last)
-		end 'void' else if l.b.f.lendsResult 'lent'
-			let v = load(l, slot: slotIndex(l.retSlot))
-			let last = giveBack(l, p: p, ms: ms, term: newRet(v))
-			l.b.terminate(l.cur, t: last)
-		end 'lent' else 'value'
-			let v = fetch(l, slot: slotIndex(l.retSlot))
-			let last = giveBack(l, p: p, ms: ms, term: newRet(v))
-			l.b.terminate(l.cur, t: last)
-		end 'value'
+			value = areaReg(l, kind: IrKind.kindScalar)
+		end 'inPlace' else if let slot = try table.readIndex(l.retSlot) 'result'
+			value = load(l, slot: slot) if l.b.f.lendsResult else fetch(l, slot: slot)
+		end 'result' else 'void'
+			value = konst(l, value: 0 as Word)
+		end 'void'
+		let last = giveBack(l, p: p, ms: ms, term: newRet(value))
+		l.b.terminate(l.cur, t: last)
 		l.retTerms.push(blk)
 	end 'base'
 	return extendWipeChain(l, isThrow: false)
@@ -273,7 +257,8 @@ end 'returnTerminal'
 function throwTerminal(mutates l Lowerer, p ast.Project, ms ast.ModuleState) returns BlockID
 	if l.throwTerms.count() == 0 'base'
 		let blk = openExitTerminal(l)
-		let err = fetch(l, slot: slotIndex(l.errSlot))
+		let slot = try table.readIndex(l.errSlot) otherwise panic("ir: an error returned without a slot")
+		let err = fetch(l, slot: slot)
 		let last = giveBack(l, p: p, ms: ms, term: newThrow(err))
 		l.b.terminate(l.cur, t: last)
 		l.throwTerms.push(blk)
@@ -300,16 +285,22 @@ function extendWipeChain(mutates l Lowerer, isThrow bool) returns BlockID
 	return try (l.throwTerms.get(l.wipes.count()) if isThrow else l.retTerms.get(l.wipes.count())) otherwise panic("Lowerer.wipes: chain past end")
 end 'extendWipeChain'
 
-function storeReturnValue(mutates l Lowerer, v Reg)
-	if l.retSlot == noSlot then l.retSlot = indexOf(l.b.f.newFormSlot(regForm(l, v: v)))
-	// borrow: true preserves OperandUse.keeps so datumsStayFrozen accepts lent datums.
-	emit(l, i: newStoreSlot(slotIndex(l.retSlot), src: v, borrow: l.b.f.lendsResult and owning(regKind(l, v: v))))
-end 'storeReturnValue'
+enum ExitValue
+	result
+	thrown
+	chunkFailure
+end 'ExitValue'
 
-function storeThrowError(mutates l Lowerer, error Reg)
-	if l.errSlot == noSlot then l.errSlot = indexOf(l.b.f.newFormSlot(regForm(l, v: error)))
-	emit(l, i: newStoreSlot(slotIndex(l.errSlot), src: error, borrow: false))
-end 'storeThrowError'
+function storeExitValue(mutates l Lowerer, v Reg, kind ExitValue)
+	let form = regForm(l, v: v)
+	let slot = match kind 'destination'
+		result gives ensureSlot(l.b.f, place: l.retSlot, form: form)
+		thrown gives ensureSlot(l.b.f, place: l.errSlot, form: form)
+		chunkFailure gives ensureSlot(l.b.f, place: l.chunk.errorSlot, form: form)
+	end 'destination'
+	// borrow: true preserves OperandUse.keeps so datumsStayFrozen accepts lent datums.
+	emit(l, i: newStoreSlot(slot, src: v, borrow: kind == ExitValue.result and l.b.f.lendsResult and owning(form.kind())))
+end 'storeExitValue'
 
 // endBindings ends, for the debug info, the bindings declared in the scopes from depth inwards, where the code being
 // lowered leaves them: one entry, whatever the number of bindings, so that a function's exits cost what they are.
@@ -335,12 +326,11 @@ end 'DeclaredIn'
 
 // declareLocal opens, for the debug info, the scope of the local that slot holds, in the scope `in` names.
 function declareLocal(mutates l Lowerer, slot Count, in DeclaredIn)
-	let binding = slotBinding(l, slot: slot)
-	if binding == noBinding then return
+	let binding = try slotBinding(l, slot: slot) otherwise return
 	var scope = table.predecessor(l.scopes.count())
 	if in == DeclaredIn.block then scope = enclosingBlockScope(l, below: l.scopes.count())
 	let depth = declaredBelow(l, scope: table.successor(scope))
-	l.b.f.debugAt(binding).depth = depth
+	l.b.f.debugAt(binding).depth = table.indexWord(depth)
 	// The scope that declares it lies at or just below the top, and each from it up counts it.
 	for i in scope upto l.scopes.count() 'above'
 		let counted = table.successor(l.scopes.scopeAt(i).declaredThrough)
@@ -354,8 +344,8 @@ end 'declareLocal'
 function shadowLent(mutates l Lowerer, binding Count, depth Count)
 	let lent = l.b.f.debugAt(binding).lentForScope
 	while l.lentNames.count() > 0 'left'
-		let outerDepth = l.b.f.debugAt(l.lentNames.last()).depth
-		if outerDepth == noBinding or outerDepth < depth then break 'left'
+		let outerDepth = try table.readIndex(l.b.f.debugAt(l.lentNames.last()).depth) otherwise break 'left'
+		if outerDepth < depth then break 'left'
 		_ = l.lentNames.pop()
 	end 'left'
 	for outer in l.lentNames 'outer'
@@ -367,22 +357,19 @@ end 'shadowLent'
 
 // awaitSlot says, for the debug info, that the local that slot holds has no value from here until something gives it one.
 function awaitSlot(mutates l Lowerer, slot Count)
-	let binding = slotBinding(l, slot: slot)
-	if binding == noBinding then return
+	let binding = try slotBinding(l, slot: slot) otherwise return
 	l.b.f.debug.push(DebugEntry.awaited(binding, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
 end 'awaitSlot'
 
 // endMoved says the same of the local that slot holds, which has just been read to move its value out.
 function endMoved(mutates l Lowerer, slot Count)
-	let binding = slotBinding(l, slot: slot)
-	if binding != noBinding then l.b.endMovedLocal(binding, block: l.cur)
+	let binding = try slotBinding(l, slot: slot) otherwise return
+	l.b.endMovedLocal(binding, block: l.cur)
 end 'endMoved'
 
-// slotBinding is the binding of the debug info that slot holds, or noBinding where the function keeps no spans or the slot
-// holds none.
-function slotBinding(l Lowerer, slot Count) returns Count
-	if not l.b.keepsSpans or slot >= l.slotBindings.count() then return noBinding
-	return table.itemAt(l.slotBindings, at: slot)
+function slotBinding(l Lowerer, slot Count) returns Count throws Miss
+	if not l.b.keepsSpans or slot >= l.slotBindings.count() then throw Miss.notFound
+	return try table.readIndex(table.itemAt(l.slotBindings, at: slot)) otherwise throw Miss.notFound
 end 'slotBinding'
 
 // pushDrainScope opens the scope of a walk of a drain over the array that slot holds: leaving it, however the walk ends,

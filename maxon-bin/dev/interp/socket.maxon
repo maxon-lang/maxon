@@ -98,8 +98,7 @@ typealias Datagrams = Array with Datagram
 // peer sent and it has not read, and datagrams what came to a datagram socket; backlog are a listener's connections that no
 // accept has taken, and connectors the connects that wait for room in it. readEnded is whether the peer has ended its sending,
 // sendEnded whether this end can send no more (its own shutdown or the peer's close), and refused whether a connect was
-// refused or a datagram found no socket at its address, which the next read reports. A deadline is a time of the clock, or
-// noTimer; a connect waits until the write deadline.
+// refused or a datagram found no socket at its address, which the next read reports. A connect uses the write deadline.
 type LoopSocket
 	var kind as SocketKind
 	var local as ByteArray
@@ -115,23 +114,22 @@ type LoopSocket
 	var readEnded as bool
 	var sendEnded as bool
 	var refused as bool
-	var readDeadline as Count
-	var writeDeadline as Count
+	var readDeadline as Deadline
+	var writeDeadline as Deadline
 	var timedOut as bool
 	var keepAliveMs as Count
 
 	static function make(kind SocketKind, local ByteArray, localPort Count) returns LoopSocket
-		return LoopSocket{kind: kind, local: local.clone(), localPort: localPort, peer: 0, remote: ByteArray.create(0), remotePort: 0, inbound: ByteArray.create(0), datagrams: Datagrams.create(0), datagramBytes: 0, backlog: project.CountList.create(0), connectors: project.CountList.create(0), readEnded: false, sendEnded: false, refused: false, readDeadline: noTimer, writeDeadline: noTimer, timedOut: false, keepAliveMs: 0}
+		return LoopSocket{kind: kind, local: local.clone(), localPort: localPort, peer: 0, remote: ByteArray.create(0), remotePort: 0, inbound: ByteArray.create(0), datagrams: Datagrams.create(0), datagramBytes: 0, backlog: project.CountList.create(0), connectors: project.CountList.create(0), readEnded: false, sendEnded: false, refused: false, readDeadline: Deadline.absent, writeDeadline: Deadline.absent, timedOut: false, keepAliveMs: 0}
 	end 'make'
 
-	// deadlineIn is the deadline of the reads or of the sends: the time of the clock, or noTimer for none.
-	function deadlineIn(mode Count) returns Count
+	function deadlineIn(mode Count) returns borrowed Deadline
 		if mode == readingMode then return readDeadline
 		if mode == sendingMode then return writeDeadline
 		panic("interp: no mode {mode}")
 	end 'deadlineIn'
 
-	function setDeadlineIn(mutates self, mode Count, due Count)
+	function setDeadlineIn(mutates self, mode Count, consumes due Deadline)
 		if mode == readingMode 'reading'
 			readDeadline = due
 			return
@@ -697,8 +695,7 @@ end 'keptTaken'
 
 // modeExpired is whether the deadline of a mode of a socket has passed.
 function modeExpired(vm Vm, s Count, mode Count) returns bool
-	let deadline = vm.machine.loopback.socketAt(s).deadlineIn(mode)
-	return deadline != noTimer and deadline <= vm.clockNanos
+	return vm.machine.loopback.socketAt(s).deadlineIn(mode).passed(vm.clockNanos)
 end 'modeExpired'
 
 // preparedStep is resumed's step of an entry that reads, sends or accepts, whose first call is refused where the mode's deadline
@@ -726,15 +723,17 @@ end 'refusedUnwaited'
 // deadline's timer where there is one.
 function awaitMode(mutates vm Vm, x ir.Instr, s Count, mode Count) returns Step
 	takeBack(vm, s: s, mode: mode)
-	let deadline = vm.machine.loopback.socketAt(s).deadlineIn(mode)
+	let deadline = vm.machine.loopback.socketAt(s).deadlineIn(mode).clone()
 	if isCancelled(vm) then return Step.cancelled
-	if modeExpired(vm, s: s, mode: mode) then return Step.expired
+	if deadline.passed(vm.clockNanos) then return Step.expired
 	if keptTaken(vm, s: s, mode: mode) then return Step.attempt
 	let t = vm.cur
 	vm.machine.loopback.modeAt(s, mode: mode).waiter = t
 	vm.machine.loopback.modeAt(s, mode: mode).owner = vm.pid
 	vm.socketWaits.set(t, s: s, mode: mode, ending: WaitEnd.parked)
-	if deadline != noTimer then armTimer(vm, t: t, wake: deadline)
+	if let at = try deadline.time() 'timed'
+		armTimer(vm, t: t, wake: at)
+	end 'timed'
 	noteParkRow(vm, x: x)
 	waitHere(vm, reason: ParkKind.event, subject: noParkSubject)
 	return Step.parked
@@ -1023,7 +1022,7 @@ function entrySocketConnect(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws H
 	end 'first'
 	while step == Step.attempt 'attempt'
 		if vm.machine.loopback.socketAt(s).kind == SocketKind.connected 'made'
-			vm.machine.loopback.socketAt(s).writeDeadline = noTimer
+			vm.machine.loopback.socketAt(s).writeDeadline = Deadline.absent
 			registered(vm, s: s)
 			try giveSocket(vm, f: f, x: x, s: s)
 			return
@@ -1335,12 +1334,15 @@ function entrySocketSetWriteDeadline(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 end 'entrySocketSetWriteDeadline'
 
 function entrySocketWriteDeadline(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	giveNum(vm, x: x, n: ir.wordOfBits(vm.machine.loopback.socketAt(descriptorArg(vm, f: f, x: x, i: 0, kind: DescriptorKind.socket)).writeDeadline))
+	let s = descriptorArg(vm, f: f, x: x, i: 0, kind: DescriptorKind.socket)
+	let saved = vm.machine.loopback.socketAt(s).writeDeadline.savedWord()
+	giveNum(vm, x: x, n: ir.wordOfBits(saved as Count))
 end 'entrySocketWriteDeadline'
 
 function entrySocketRestoreWriteDeadline(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let s = descriptorArg(vm, f: f, x: x, i: 0, kind: DescriptorKind.socket)
-	vm.machine.loopback.socketAt(s).writeDeadline = countArg(vm, f: f, x: x, i: 1)
+	let saved = countArg(vm, f: f, x: x, i: 1) as table.IndexWord
+	vm.machine.loopback.socketAt(s).writeDeadline = Deadline.restored(saved)
 end 'entrySocketRestoreWriteDeadline'
 
 // entrySocketSetKeepAlive records the idle time before a probe, which nothing on the loopback ever needs.

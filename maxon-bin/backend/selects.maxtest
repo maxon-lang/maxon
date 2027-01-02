@@ -74,11 +74,6 @@ function returns(mutates built ir.BpFn, block ir.BlockID, value ir.Reg)
 	built.b.terminate(block, t: ir.newRet(value))
 end 'returns'
 
-function returnsSum(mutates built ir.BpFn, block ir.BlockID, left ir.Reg, right ir.Reg)
-	let result = built.bin(block, op: ir.BinOp.binAdd, left: left, right: right, fail: ir.noBlock)
-	returns(built, block: block, value: result)
-end 'returnsSum'
-
 function returnsOrdered(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg, op ir.CmpOp, unsigned bool)
 	let holds = built.cmpUnsigned(entry, op: op, left: x, right: y) if unsigned else built.cmp(entry, op: op, left: x, right: y)
 	let result = built.select(entry, kind: ir.SelectKind.selectWord, cond: holds, ifTrue: x, ifFalse: y)
@@ -102,8 +97,7 @@ end 'extremes'
 // returnsSpread returns the maximum of x and y less their minimum.
 function returnsSpread(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg)
 	let (_, low, high) = extremes(built, entry: entry, x: x, y: y)
-	let result = built.bin(entry, op: ir.BinOp.binSub, left: high, right: low, fail: ir.noBlock)
-	returns(built, block: entry, value: result)
+	_ = built.returnsBin(entry, left: high, right: low, op: ir.BinOp.binSub)
 end 'returnsSpread'
 
 // choosesAndBranches chooses the lower of x and y, and with two choices the higher too, and then branches on the same
@@ -119,7 +113,7 @@ function choosesAndBranches(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y
 	let no = built.block()
 	built.branchWith(entry, cond: below, ifTrue: yes, trueArgs: ir.RegList.create(0), ifFalse: no, falseArgs: ir.RegList.create(0))
 	returns(built, block: yes, value: low)
-	returnsSum(built, block: no, left: low, right: high)
+	_ = built.returnsBin(no, left: low, right: high)
 end 'choosesAndBranches'
 
 function countAt(mutates built ir.BpFn, block ir.BlockID, counter CounterPlace, place CounterPlace)
@@ -130,15 +124,15 @@ function returnsThree(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Re
 	let (below, low, high) = extremes(built, entry: entry, x: x, y: y)
 	let five = built.konst(entry, value: 5)
 	let third = built.select(entry, kind: ir.SelectKind.selectWord, cond: below, ifTrue: five, ifFalse: x)
-	let sum = built.bin(entry, op: ir.BinOp.binAdd, left: low, right: high, fail: ir.noBlock)
-	returnsSum(built, block: entry, left: sum, right: third)
+	let sum = built.bin(entry, op: ir.BinOp.binAdd, left: low, right: high, fail: ir.BlockTarget.absent)
+	_ = built.returnsBin(entry, left: sum, right: third)
 end 'returnsThree'
 
 // returnsChoiceAndOther reads y again after choosing it or x, which nothing else reads: the choice takes x's register.
 function returnsChoiceAndOther(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg)
 	let below = built.cmpUnsigned(entry, op: ir.CmpOp.cmpLt, left: x, right: y)
 	let low = built.select(entry, kind: ir.SelectKind.selectWord, cond: below, ifTrue: x, ifFalse: y)
-	returnsSum(built, block: entry, left: low, right: y)
+	_ = built.returnsBin(entry, left: low, right: y)
 end 'returnsChoiceAndOther'
 
 // returnsAgainst chooses x or y by x against a constant, the constant on the left where first.
@@ -152,7 +146,7 @@ end 'returnsAgainst'
 // returnsApart has a sum, which writes the flags, between the comparison and the select that reads it.
 function returnsApart(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg)
 	let below = built.cmp(entry, op: ir.CmpOp.cmpLt, left: x, right: y)
-	let sum = built.bin(entry, op: ir.BinOp.binAdd, left: x, right: y, fail: ir.noBlock)
+	let sum = built.bin(entry, op: ir.BinOp.binAdd, left: x, right: y, fail: ir.BlockTarget.absent)
 	let result = built.select(entry, kind: ir.SelectKind.selectWord, cond: below, ifTrue: sum, ifFalse: y)
 	returns(built, block: entry, value: result)
 end 'returnsApart'
@@ -168,15 +162,15 @@ function returnsPressed(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.
 	var sums = ir.RegList.create(0)
 	for i in 0 upto pressedValues 'sums'
 		let k = built.konst(entry, value: (i + 1) as ir.Word)
-		sums.push(built.bin(entry, op: ir.BinOp.binAdd, left: x, right: k, fail: ir.noBlock))
+		sums.push(built.bin(entry, op: ir.BinOp.binAdd, left: x, right: k, fail: ir.BlockTarget.absent))
 	end 'sums'
 	let below = built.cmp(entry, op: ir.CmpOp.cmpLt, left: x, right: y)
 	let low = built.select(entry, kind: ir.SelectKind.selectWord, cond: below, ifTrue: x, ifFalse: y)
 	let zero = built.konst(entry, value: 0)
 	var total = built.select(entry, kind: ir.SelectKind.selectWord, cond: below, ifTrue: zero, ifFalse: try sums.get(0) otherwise panic("no sum"))
-	total = built.bin(entry, op: ir.BinOp.binAdd, left: total, right: low, fail: ir.noBlock)
+	total = built.bin(entry, op: ir.BinOp.binAdd, left: total, right: low, fail: ir.BlockTarget.absent)
 	for r in sums 'summed'
-		total = built.bin(entry, op: ir.BinOp.binAdd, left: total, right: r, fail: ir.noBlock)
+		total = built.bin(entry, op: ir.BinOp.binAdd, left: total, right: r, fail: ir.BlockTarget.absent)
 	end 'summed'
 	returns(built, block: entry, value: total)
 end 'returnsPressed'

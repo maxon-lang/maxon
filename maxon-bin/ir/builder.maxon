@@ -1,6 +1,6 @@
 // blockIndex is the place of a block in the lists a builder keeps by block.
 export function blockIndex(b BlockID) returns Count
-	return try b as Count otherwise panic("ir: a block that does not exist is used")
+	return b as Count
 end 'blockIndex'
 
 export function regIndex(r Reg) returns Count
@@ -120,8 +120,9 @@ export function addBlockEdges(mutates g Graph, f IrFunction, mutates edges Succe
 	g.clearEdges()
 	for b in 0 upto f.blocks.count() 'blocks'
 		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
-			let target = failTarget(f.instrAt(k))
-			if target != noBlock then g.addEdge(b, dest: blockIndex(target))
+			if let target = try failTarget(f.instrAt(k)).read() 'checked'
+				g.addEdge(b, dest: blockIndex(target))
+			end 'checked'
 		end 'instrs'
 		visitBlock(edges, f: f, b: b)
 		for e in 0 upto edges.out.count() 'edges'
@@ -130,28 +131,35 @@ export function addBlockEdges(mutates g Graph, f IrFunction, mutates edges Succe
 	end 'blocks'
 end 'addBlockEdges'
 
+export typealias BlockMap = Array with table.IndexWord
+
+export function mappedBlock(ids BlockMap, b BlockID) returns BlockID
+	let id = try table.readIndex(table.itemAt(ids, at: blockIndex(b))) otherwise panic("ir: reached edge to a dropped block")
+	return blockOf(id)
+end 'mappedBlock'
+
 // RenumberVisitor makes a terminator with the blocks it names in its record, not in the cases pool, renumbered.
 type RenumberVisitor implements TermVisitor
-	var newID as BlockIDList
+	var newID as BlockMap
 	// target and other are those of the terminator being renumbered.
 	var target as BlockID
 	var other as BlockID
 
-	static function new(consumes newID BlockIDList) returns RenumberVisitor
-		return RenumberVisitor{newID: newID, target: noBlock, other: noBlock}
+	static function new(consumes newID BlockMap) returns RenumberVisitor
+		return RenumberVisitor{newID: newID, target: 0, other: 0}
 	end 'new'
 
 	function visitJump(mutates self, f IrFunction, t Term)
-		target = try newID.get(blockIndex(t.target)) otherwise panic("newID: index out of range")
+		target = mappedBlock(newID, b: t.target)
 	end 'visitJump'
 
 	function visitBranch(mutates self, f IrFunction, t Term)
-		target = try newID.get(blockIndex(t.target)) otherwise panic("newID: index out of range")
-		other = try newID.get(blockIndex(t.other)) otherwise panic("newID: index out of range")
+		target = mappedBlock(newID, b: t.target)
+		other = mappedBlock(newID, b: t.other)
 	end 'visitBranch'
 
 	function visitSwitch(mutates self, f IrFunction, t Term)
-		target = try newID.get(blockIndex(t.target)) otherwise panic("newID: index out of range")
+		target = mappedBlock(newID, b: t.target)
 	end 'visitSwitch'
 
 	function visitRet(mutates self, f IrFunction, t Term)
@@ -176,11 +184,39 @@ function renumberedTerm(mutates renumber RenumberVisitor, f IrFunction, t Term) 
 	return out
 end 'renumberedTerm'
 
-// failTarget is the block an instruction goes to when its check fails, or noBlock for one that has no check.
-export function failTarget(x Instr) returns BlockID
+export union BlockTarget implements Cloneable
+	absent
+	to(block BlockID)
+
+	export function same(other BlockTarget) returns bool
+		let b = try self.read() otherwise return not other.hasTarget()
+		let at = try other.read() otherwise return false
+		return b == at
+	end 'same'
+
+	export function hasTarget() returns bool
+		return match self 'target'
+			absent gives false
+			to(_) gives true
+		end 'target'
+	end 'hasTarget'
+
+	export function read() returns BlockID throws Miss
+		return match self 'target'
+			absent throws Miss.notFound
+			to(b) gives b
+		end 'target'
+	end 'read'
+
+	export function required() returns BlockID
+		return try self.read() otherwise panic("ir: a required block target is missing")
+	end 'required'
+end 'BlockTarget'
+
+export function failTarget(x Instr) returns BlockTarget
 	// Most instructions cannot fail, and asking instrCanFail first spares them the dispatch.
-	if not instrCanFail(x) then return noBlock
-	return try instrFail(x) otherwise panic("ir: an instruction that can fail has no failure block")
+	if not instrCanFail(x) then return BlockTarget.absent
+	return BlockTarget.to(try instrFail(x) otherwise panic("ir: an instruction that can fail has no failure block"))
 end 'failTarget'
 
 // setFail changes the block an instruction that can fail goes to.
@@ -192,8 +228,9 @@ end 'setFail'
 // addFailures puts on out the block that each instruction of block b from from on that can fail goes to.
 export function addFailures(f IrFunction, b Count, from Count, mutates out Array with Count)
 	for k in from upto f.blockAt(b).endAt 'instrs'
-		let target = failTarget(f.instrAt(k))
-		if target != noBlock then out.push(blockIndex(target))
+		if let target = try failTarget(f.instrAt(k)).read() 'checked'
+			out.push(blockIndex(target))
+		end 'checked'
 	end 'instrs'
 end 'addFailures'
 
@@ -226,7 +263,7 @@ export type Builder
 	// keepsSpans is whether the functions it makes keep their instructions' spans: then pos is the span of what is being
 	// lowered, which emit gives each instruction, in spans.
 	export var keepsSpans as bool
-	export var pos as Word
+	export var pos as table.IndexWord
 	var spans as SpanList
 	// blockSizes are, when it keeps spans, how many instructions each block has so far: the offset of an anchor made now.
 	var blockSizes as Array with Count
@@ -238,7 +275,7 @@ export type Builder
 	var moved as MovedEndList
 
 	export static function new() returns Builder
-		return Builder{f: IrFunction.new(ast.noFunc, name: "", paramCount: 0 as Count), instrBlock: Array.create(0), terms: TermList.create(0), paramRegs: RegList.create(0), paramBlock: Array.create(0), keepsSpans: false, pos: noSpan, spans: SpanList.create(0), blockSizes: Array.create(0), placeIndex: PlaceIndex.new(), started: false, moved: MovedEndList.create(0)}
+		return Builder{f: IrFunction.new(ast.noFunc, name: "", paramCount: 0 as Count), instrBlock: Array.create(0), terms: TermList.create(0), paramRegs: RegList.create(0), paramBlock: Array.create(0), keepsSpans: false, pos: table.vacant, spans: SpanList.create(0), blockSizes: Array.create(0), placeIndex: PlaceIndex.new(), started: false, moved: MovedEndList.create(0)}
 	end 'new'
 
 	// start begins the builder's function in the unused one that new leaves in f.
@@ -249,7 +286,7 @@ export type Builder
 		f.name = name
 		f.paramCount = paramCount
 		f.keepsSpans = keepsSpans
-		pos = noSpan
+		pos = table.vacant
 	end 'start'
 
 	// blockParam adds a parameter to the end of a block's parameters, a register that each edge into the block sets.
@@ -289,7 +326,7 @@ export type Builder
 	// forgetReturned takes back the ends of the locals that the return being lowered moved in block: a stop on the return
 	// reads them, and the function has nothing after it.
 	function forgetReturned(mutates self, block BlockID)
-		let at = blockIndex(block)
+		let at = table.indexWord(blockIndex(block))
 		var i = f.debug.count()
 		var k = moved.count()
 		while k > 0 'backwards'
@@ -298,7 +335,7 @@ export type Builder
 			if here and f.debugAt(i).kind == DebugKind.debugStatement then return
 			if table.itemAt(moved, at: table.predecessor(k)).entry != i then continue 'backwards'
 			k = table.predecessor(k)
-			if here then (try f.debug.get(i) otherwise panic("ir: a moved local's end past the debug list")).block = noAnchor
+			if here then (try f.debug.get(i) otherwise panic("ir: a moved local's end past the debug list")).dropAnchor()
 		end 'backwards'
 	end 'forgetReturned'
 
@@ -319,7 +356,7 @@ export type Builder
 	end 'terminate'
 
 	// fallInto ends a block with a jump to target that no statement wrote, which goes on with the code of the statement
-	// before it, as an instruction of noSpan does: a jump that closes a branch's arm or a loop's body, given the if's or the
+	// before it, as an instruction of an absent span does: a jump that closes a branch's arm or a loop's body, given the if's or the
 	// loop's line, would stop a step there before the line after it.
 	export function fallInto(mutates self, block BlockID, target BlockID)
 		try terms.set(blockIndex(block), value: newJump(target)) otherwise panic("terms: index out of range")
@@ -498,8 +535,8 @@ export type Builder
 	// coroutine.
 	export function callRuntime(mutates self, dst CallDestination, symbol Rt, args RegList, routine ast.FuncID, proven bool, lends bool = false) returns Instr
 		let start = self.arguments(args)
-		var stored = noRoutine
-		if routine != ast.noFunc then stored = self.callee(routine)
+		var stored = table.vacant
+		if routine != ast.noFunc then stored = table.indexWord(try self.callee(routine) as Count otherwise panic("ir: routine before the callees"))
 		return newCallRuntime(dst, symbol: symbol, argsStart: start, argsCount: regOf(args.count()), routine: stored, proven: proven, ownedResult: not lends and rtResult(symbol) != RtResult.unowned and self.holdsOwned(dst))
 	end 'callRuntime'
 
@@ -696,8 +733,7 @@ export type Builder
 		var failTo as Array with Count
 		failTo = Array.create(0)
 		for i in 0 upto f.instrs.count() 'fails'
-			let target = failTarget(f.instrAt(i))
-			if target != noBlock 'edge'
+			if let target = try failTarget(f.instrAt(i)).read() 'edge'
 				failFrom.push(try instrBlock.get(i) otherwise panic("instrBlock: index out of range"))
 				failTo.push(blockIndex(target))
 			end 'edge'
@@ -746,8 +782,7 @@ export type Builder
 			end 'live'
 		end 'blocks'
 		for i in 0 upto f.instrs.count() 'fails'
-			let target = failTarget(f.instrAt(i))
-			if target != noBlock 'jumps'
+			if let target = try failTarget(f.instrAt(i)).read() 'jumps'
 				if (try reached.get(try instrBlock.get(i) otherwise panic("instrBlock: index out of range")) otherwise panic("reached: index out of range")) 'live'
 					let at = blockIndex(target)
 					table.countUp(into, at: at)
@@ -764,8 +799,7 @@ export type Builder
 		let into = self.edgesInto(reached)
 		var live = reached
 		for i in 0 upto f.instrs.count() 'each'
-			let target = failTarget(f.instrAt(i))
-			if target != noBlock 'fails'
+			if let target = try failTarget(f.instrAt(i)).read() 'fails'
 				if (try live.get(try instrBlock.get(i) otherwise panic("instrBlock: index out of range")) otherwise panic("reached: index out of range")) and (try into.get(blockIndex(target)) otherwise panic("into: index out of range")) > 1 'shared'
 					let own = self.newBlock()
 					self.fallInto(own, target: target)
@@ -793,28 +827,27 @@ export type Builder
 	// gives the local's slot a value.
 	function placeMovedEnds(mutates self)
 		if moved.isEmpty() then return
-		var nextStatement = Array.filled(terms.count(), value: noAnchor)
+		var nextStatement = Array.create(terms.count()) as Array with table.IndexWord
+		nextStatement.resize(terms.count())
 		var waiting = moved.count()
 		var i = f.debug.count()
 		while waiting > 0 'backwards'
 			i = table.predecessor(i)
-			if f.debugAt(i).kind == DebugKind.debugStatement then table.setItemAt(nextStatement, at: f.debugAt(i).block, value: f.debugAt(i).offset)
+			if f.debugAt(i).kind == DebugKind.debugStatement then table.setItemAt(nextStatement, at: f.debugAt(i).requiredBlock(), value: table.indexWord(f.debugAt(i).offset))
 			let last = table.predecessor(waiting)
 			if table.itemAt(moved, at: last).entry != i then continue 'backwards'
 			waiting = last
-			let block = f.debugAt(i).block
-			if block == noAnchor then continue 'backwards'
+			let block = try table.readIndex(f.debugAt(i).block) otherwise continue 'backwards'
 			let later = table.itemAt(moved, at: last).later
 			self.placeMovedEnd(i, later: later, block: block, statement: table.itemAt(nextStatement, at: block))
 		end 'backwards'
 		listEdgeEntries(f)
 	end 'placeMovedEnds'
 
-	// statement is where the next statement of the block starts, or noAnchor.
-	function placeMovedEnd(mutates self, entry Count, later Count, block Count, statement Count)
-		let slot = f.debugAt(f.debugAt(entry).binding).slot
+	function placeMovedEnd(mutates self, entry Count, later Count, block Count, statement table.IndexWord)
+		let slot = f.debugAt(f.debugAt(entry).requiredBinding()).requiredSlot()
 		let size = table.itemAt(blockSizes, at: block)
-		let limit = size if statement == noAnchor else statement
+		let limit = try table.readIndex(statement) otherwise size
 		var offset = f.debugAt(entry).offset
 		var k = later
 		var given = false
@@ -828,17 +861,17 @@ export type Builder
 		end 'following'
 		f.debugAt(entry).offset = offset
 		var edges = 0 as Count
-		if not given and statement == noAnchor 'out'
+		if not given and statement == table.vacant 'out'
 			var next = SuccessorVisitor.new()
 			visitTerm(next, f: f, t: try terms.get(block) otherwise panic("ir: a moved local's end in no block"))
 			edges = next.out.count()
 			// A block that nothing follows has no code past its statement: a stop on the statement reads the local.
-			if edges == 0 then f.debugAt(entry).block = noAnchor
-			if edges > 0 then f.debugAt(entry).edge = 0
+			if edges == 0 then f.debugAt(entry).dropAnchor()
+			if edges > 0 then f.debugAt(entry).edge = table.indexWord(0)
 		end 'out'
 		for edge in 1 upto edges 'others'
 			var other = f.debugAt(entry).clone()
-			other.edge = edge
+			other.edge = table.indexWord(edge)
 			f.debug.push(other)
 		end 'others'
 	end 'placeMovedEnd'
@@ -878,46 +911,43 @@ export type Builder
 		listed = Array.create(0)
 		table.arrange(f.instrs, source: order, taken: listed)
 		for k in 0 upto total 'renumber'
-			let target = failTarget(f.instrAt(k))
-			if target != noBlock then setFail(try f.instrs.get(k) otherwise panic("instrs: index out of range"), fail: try renumber.newID.get(blockIndex(target)) otherwise panic("newID: index out of range"))
+			if let target = try failTarget(f.instrAt(k)).read() 'checked'
+				setFail(try f.instrs.get(k) otherwise panic("instrs: index out of range"), fail: mappedBlock(renumber.newID, b: target))
+			end 'checked'
 		end 'renumber'
 		renumberCases(f, newID: renumber.newID)
 		if keepsSpans then renumberAnchors(f, newID: renumber.newID)
 		for r in 0 upto f.lazyRegions.count() 'regions'
-			var region = f.lazyRegions.get(r).clone()
-			region.entry = try renumber.newID.get(blockIndex(region.entry)) otherwise panic("newID: index out of range")
-			region.exit = (try renumber.newID.get(blockIndex(region.exit)) otherwise panic("newID: index out of range")) if (try reached.get(blockIndex(region.exit)) otherwise panic("reached: index out of range")) else noBlock
-			region.release = try renumber.newID.get(blockIndex(region.release)) otherwise panic("newID: index out of range")
-			region.releaseExit = (try renumber.newID.get(blockIndex(region.releaseExit)) otherwise panic("newID: index out of range")) if (try reached.get(blockIndex(region.releaseExit)) otherwise panic("reached: index out of range")) else noBlock
-			f.lazyRegions.set(r, value: region)
+			f.lazyRegions.get(r).renumber(renumber.newID)
 		end 'regions'
 	end 'layBlocks'
 end 'Builder'
 
-// renumberAnchors gives the anchors of f's debug entries the numbers newID gives their blocks, and noAnchor in a block no
+// renumberAnchors maps each anchor by newID and drops it where no
 // path reaches. A block keeps its instructions in the order they were emitted, so an offset stays.
-function renumberAnchors(mutates f IrFunction, newID BlockIDList)
+function renumberAnchors(mutates f IrFunction, newID BlockMap)
 	for i in 0 upto f.debug.count() 'entries'
-		if not f.debugAt(i).anchored() or f.debugAt(i).block == noAnchor then continue 'entries'
-		let id = try newID.get(f.debugAt(i).block) otherwise panic("newID: index out of range")
-		if id == noBlock 'dropped'
+		if not f.debugAt(i).anchored() then continue 'entries'
+		let b = try table.readIndex(f.debugAt(i).block) otherwise continue 'entries'
+		let mapped = table.itemAt(newID, at: b)
+		if table.hasIndex(mapped) 'kept'
+			(try f.debug.get(i) otherwise panic("ir: an anchored entry past the debug list")).block = mapped
+		end 'kept' else 'dropped'
 			dropEntry(f, i: i)
-		end 'dropped' else 'kept'
-			(try f.debug.get(i) otherwise panic("ir: an anchored entry past the debug list")).block = blockIndex(id)
-		end 'kept'
+		end 'dropped'
 	end 'entries'
 end 'renumberAnchors'
 
-// keptNumbers numbers the reached blocks from 0 in their order, and gives the others noBlock.
-function keptNumbers(reached Array with bool) returns BlockIDList
-	var newID = BlockIDList.create(0)
+// Only reached blocks receive a number.
+function keptNumbers(reached Array with bool) returns BlockMap
+	var newID = BlockMap.create(0)
 	var kept = 0 as Count
 	for b in 0 upto reached.count() 'number'
 		if reached.get(b) 'live'
-			newID.push(blockOf(kept))
+			newID.push(table.indexWord(kept))
 			kept = table.successor(kept)
 		end 'live' else 'dropped'
-			newID.push(noBlock)
+			newID.push(table.vacant)
 		end 'dropped'
 	end 'number'
 	return newID
@@ -936,8 +966,9 @@ export function dropUnreached(mutates f IrFunction)
 		let b = blockIndex(work.pop())
 		visitBlock(next, f: f, b: b)
 		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'fails'
-			let target = failTarget(f.instrAt(k))
-			if target != noBlock then next.out.push(target)
+			if let target = try failTarget(f.instrAt(k)).read() 'checked'
+				next.out.push(target)
+			end 'checked'
 		end 'fails'
 		for i in 0 upto next.out.count() 'visit'
 			markRoot(reached, work: work, root: next.out.get(i))
@@ -956,8 +987,9 @@ export function dropUnreached(mutates f IrFunction)
 		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
 			if f.keepsSpans then moves.reachAt(b, k: k, block: blocks.count(), to: instrs.count() - first)
 			var x = f.instrAt(k).clone()
-			let target = failTarget(x)
-			if target != noBlock then setFail(x, fail: try renumber.newID.get(blockIndex(target)) otherwise panic("newID: index out of range"))
+			if let target = try failTarget(x).read() 'checked'
+				setFail(x, fail: mappedBlock(renumber.newID, b: target))
+			end 'checked'
 			instrs.push(x)
 			if f.keepsSpans then spans.push(f.spanAt(k))
 		end 'instrs'
@@ -980,14 +1012,14 @@ function markRoot(mutates reached Array with bool, mutates work BlockIDList, roo
 end 'markRoot'
 
 // renumberCases numbers the targets of the cases that the kept switches use.
-function renumberCases(mutates f IrFunction, newID BlockIDList)
+function renumberCases(mutates f IrFunction, newID BlockMap)
 	for blk in 0 upto f.blocks.count() 'each'
 		if f.blocks.get(blk).term.kind != TermKind.termSwitch then continue 'each'
 		let start = switchCasesStart(f.blocks.get(blk).term)
 		let count = switchCasesCount(f.blocks.get(blk).term)
 		for i in 0 upto count 'cases'
 			let at = try start + i otherwise panic("ir: a case list is out of range")
-			f.caseAt(at).target = try newID.get(blockIndex(f.caseAt(at).target)) otherwise panic("newID: index out of range")
+			f.caseAt(at).target = mappedBlock(newID, b: f.caseAt(at).target)
 		end 'cases'
 	end 'each'
 end 'renumberCases'

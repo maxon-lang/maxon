@@ -1,9 +1,6 @@
 // The graph algorithms that the IR's flow and the machine IR's blocks share. A graph is over nodes numbered from 0 up
 // to a count, node 0 its entry. Each algorithm is linear or near it, since they run on every function of every build.
 
-// noLoop is the loop of a node that no loop holds, and the parent of an outermost loop.
-export let noLoop = -1 as Index
-
 // iteratedDominatorNodes is the most reached nodes whose dominators findDominators iterates for: up to about this size the
 // iteration takes fewer instructions than Lengauer and Tarjan's algorithm, and its quadratic shape, a join below a long chain,
 // stays a few thousand steps.
@@ -384,8 +381,8 @@ end 'Graph'
 // and how many loops do. The rest of its arrays are the scratch of find, reused from one graph to the next.
 export type GraphLoops
 	export var header as Array with Count
-	export var parent as Array with Index
-	export var loopOf as Array with Index
+	var parent as Array with table.IndexWord
+	var loopOf as Array with table.IndexWord
 	export var depth as Array with Count
 	// The place of each loop in the preorder of the loops' tree, and the place past the last of the loops it holds, itself
 	// included: a loop holds exactly the loops whose places are from the one up to the other.
@@ -413,10 +410,7 @@ export type GraphLoops
 		let nodes = g.nodeCount()
 		header.clear()
 		parent.clear()
-		loopOf.clear()
-		for n in 0 upto nodes 'none'
-			loopOf.push(noLoop)
-		end 'none'
+		table.resetIndices(loopOf, n: nodes)
 		table.resetCounts(depth, n: nodes)
 		if g.retreatTo.isEmpty() 'acyclic'
 			place.clear()
@@ -433,10 +427,11 @@ export type GraphLoops
 		end 'marks'
 		for head in g.order 'headers'
 			if self.depthAt(head) == 0 then continue 'headers'
-			let id = try header.count() as Index otherwise panic("ir: more loops than an index")
-			table.setItemAt(loopOf, at: head, value: id)
+			let id = header.count()
+			if id > i32.max then panic("ir: too many loop headers for an index")
+			table.setItemAt(loopOf, at: head, value: table.indexWord(id))
 			header.push(head)
-			parent.push(noLoop)
+			parent.push(table.vacant)
 		end 'headers'
 		table.fillPlaces(representative, n: nodes)
 		work.clear()
@@ -446,12 +441,11 @@ export type GraphLoops
 			self.collect(g, head: self.headerAt(next))
 		end 'loops'
 		for n in g.order 'depths'
-			let id = self.loopOfAt(n)
-			if id == noLoop then continue 'depths'
-			let head = self.headerAt(id as Count)
+			let id = try table.readIndex(self.loopOfAt(n)) otherwise continue 'depths'
+			let head = self.headerAt(id)
 			if n == head 'header'
-				let up = self.parentAt(id as Count)
-				if up != noLoop then table.setItemAt(depth, at: n, value: table.successor(self.depthAt(self.headerAt(up as Count))))
+				let up = try table.readIndex(self.parentAt(id)) otherwise continue 'depths'
+				table.setItemAt(depth, at: n, value: table.successor(self.depthAt(self.headerAt(up))))
 			end 'header' else 'member'
 				table.setItemAt(depth, at: n, value: self.depthAt(head))
 			end 'member'
@@ -473,12 +467,11 @@ export type GraphLoops
 				if not g.reachedAt(q) or (n == head and g.rpoAt(q) < first) then continue 'preds'
 				let member = self.root(q)
 				if member == head then continue 'preds'
-				let inner = self.loopOfAt(member)
-				if inner == noLoop 'ordinary'
+				if let inner = try table.readIndex(self.loopOfAt(member)) 'nested'
+					table.setItemAt(parent, at: inner, value: id)
+				end 'nested' else 'ordinary'
 					table.setItemAt(loopOf, at: member, value: id)
-				end 'ordinary' else 'nested'
-					table.setItemAt(parent, at: inner as Count, value: id)
-				end 'nested'
+				end 'ordinary'
 				table.setItemAt(representative, at: member, value: head)
 				work.push(member)
 			end 'preds'
@@ -509,20 +502,18 @@ export type GraphLoops
 		while l > 0 'sizes'
 			l = l - 1
 			table.countUp(placeEnd, at: l)
-			let up = self.parentAt(l)
-			if up != noLoop then try placeEnd.set(up as Count, value: try table.itemAt(placeEnd, at: up as Count) + table.itemAt(placeEnd, at: l) otherwise panic("ir: more loops than memory")) otherwise panic("placeEnd: index out of range")
+			let up = try table.readIndex(self.parentAt(l)) otherwise continue 'sizes'
+			let size = try table.itemAt(placeEnd, at: up) + table.itemAt(placeEnd, at: l) otherwise panic("ir: more loops than memory")
+			table.setItemAt(placeEnd, at: up, value: size)
 		end 'sizes'
-		table.resetCounts(work, n: loops)
-		var rootFree = 0 as Count
+		// Outermost loops share the final cursor, the one for the whole forest.
+		let forest = loops
+		table.resetCounts(work, n: table.successor(loops))
 		for at in 0 upto loops 'places'
-			let up = self.parentAt(at)
-			let first = rootFree if up == noLoop else table.itemAt(work, at: up as Count)
+			let up = try table.readIndex(self.parentAt(at)) otherwise forest
+			let first = table.itemAt(work, at: up)
 			let past = try first + table.itemAt(placeEnd, at: at) otherwise panic("ir: more loops than memory")
-			if up == noLoop 'root'
-				rootFree = past
-			end 'root' else 'inner'
-				try work.set(up as Count, value: past) otherwise panic("work: index out of range")
-			end 'inner'
+			table.setItemAt(work, at: up, value: past)
 			try place.set(at, value: first) otherwise panic("place: index out of range")
 			try placeEnd.set(at, value: past) otherwise panic("placeEnd: index out of range")
 			try work.set(at, value: table.successor(first)) otherwise panic("work: index out of range")
@@ -531,9 +522,8 @@ export type GraphLoops
 
 	// holds is whether the loop holds the node.
 	export function holds(loop Count, node Count) returns bool
-		let l = self.loopOfAt(node)
-		if l == noLoop then return false
-		let at = self.placeAt(l as Count)
+		let l = try table.readIndex(self.loopOfAt(node)) otherwise return false
+		let at = self.placeAt(l)
 		return at >= self.placeAt(loop) and at < self.placeEndAt(loop)
 	end 'holds'
 
@@ -553,11 +543,24 @@ export type GraphLoops
 		return table.itemAt(header, at: at)
 	end 'headerAt'
 
-	export function loopOfAt(at Count) returns borrowed Index
+	export function outermost(loop Count) returns Count
+		var at = loop
+		while true 'up'
+			at = try table.readIndex(self.parentAt(at)) otherwise return at
+		end 'up'
+	end 'outermost'
+
+	export function takeLoop(mutates link table.IndexWord) returns Count throws Miss
+		let loop = try table.readIndex(link) otherwise throw Miss.notFound
+		link = self.parentAt(loop)
+		return loop
+	end 'takeLoop'
+
+	export function loopOfAt(at Count) returns borrowed table.IndexWord
 		return table.itemAt(loopOf, at: at)
 	end 'loopOfAt'
 
-	export function parentAt(at Count) returns borrowed Index
+	export function parentAt(at Count) returns borrowed table.IndexWord
 		return table.itemAt(parent, at: at)
 	end 'parentAt'
 end 'GraphLoops'

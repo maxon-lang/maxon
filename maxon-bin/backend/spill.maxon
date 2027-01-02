@@ -698,11 +698,10 @@ type Spiller
 		table.setItemAt(stale, at: b, value: true)
 		if editedLoops.isEmpty() then return
 		var l = graph.loops.loopOfAt(b)
-		while l != ir.noLoop 'around'
-			let loop = countOfIndex(l)
+		while true 'around'
+			let loop = try graph.loops.takeLoop(l) otherwise break 'around'
 			if table.itemAt(editedLoops, at: loop) then return
 			table.setItemAt(editedLoops, at: loop, value: true)
-			l = graph.loops.parentAt(loop)
 		end 'around'
 	end 'editBlock'
 
@@ -880,8 +879,7 @@ type Spiller
 	// with a loop, for that loop's hot path. Every use of r that the cut reaches reads a reload, or a constant made again,
 	// instead; a value that keeps no use and is a constant loses its definition. Outside a loop split the sweep is in cutBlock,
 	// whose later reloads it is told of; a reload in another block makes that one wait, if the round has still to sweep it.
-	function split(mutates self, mutates fn MirFunction, r MReg, cutBlock Count, cutPos Count, region ir.Index)
-		let scanning = region == ir.noLoop
+	function split(mutates self, mutates fn MirFunction, r MReg, cutBlock Count, cutPos Count, scanning bool)
 		let v = vregIndex(r)
 		let rootReg = (try root.get(v) otherwise panic("root: index out of range")).clone()
 		let owner = try madeOwner.get(v) otherwise panic("madeOwner: index out of range")
@@ -890,7 +888,7 @@ type Spiller
 		reach.clear()
 		reachAnchor.clear()
 		if self.isMade(r) 'local'
-			if region != ir.noLoop or (try madeOut.get(v) otherwise panic("madeOut: index out of range")) 'live'
+			if not scanning or (try madeOut.get(v) otherwise panic("madeOut: index out of range")) 'live'
 				panic("backend: a split of a reload that is live out of its block")
 			end 'live'
 			if self.usesAhead(v) > 0 'read'
@@ -898,7 +896,7 @@ type Spiller
 				reach.push(first)
 			end 'read'
 		end 'local' else 'walk'
-			self.reachUses(fn, v: v, r: r, cutBlock: cutBlock, cutPos: cutPos, region: region)
+			self.reachUses(fn, v: v, r: r, cutBlock: cutBlock, cutPos: cutPos, scanning: scanning)
 		end 'walk'
 		anchorBlock.clear()
 		anchorPos.clear()
@@ -911,10 +909,10 @@ type Spiller
 			let at = self.entryAt(e)
 			var x = graph.blockAtAt(at)
 			var run = runAfterCut as Count
-			if region == ir.noLoop and x == cutBlock and at < cutPos then run = runBeforeCut
+			if scanning and x == cutBlock and at < cutPos then run = runBeforeCut
 			var pos = at
 			var hoisted = false
-			let to = self.hoistedTo(fn, x: x, cutBlock: cutBlock, cutPos: cutPos, region: region, defBlock: defBlock, class: classIndex(fn.classAt(v)))
+			let to = self.hoistedTo(fn, x: x, cutBlock: cutBlock, cutPos: cutPos, scanning: scanning, defBlock: defBlock, class: classIndex(fn.classAt(v)))
 			if to != x 'hoist'
 				self.noteHoist(x, to: to)
 				x = to
@@ -1053,19 +1051,17 @@ type Spiller
 	// instruction, where the cut is not past that. A sweep that makes every point fit (Relief.all) does not hoist it into
 	// a loop whose entry the registers of the value's class do not hold (entryFits): such a loop reloads inside it. The
 	// reliefs before it hoist all the same, since what they leave in registers is what E5001 counts.
-	function hoistedTo(fn MirFunction, x Count, cutBlock Count, cutPos Count, region ir.Index, defBlock Count, class Count) returns Count
+	function hoistedTo(fn MirFunction, x Count, cutBlock Count, cutPos Count, scanning bool, defBlock Count, class Count) returns Count
 		var to = x
-		var l = graph.loops.loopOfAt(x)
-		while l != ir.noLoop 'hoist'
-			let loop = countOfIndex(l)
+		while true 'hoist'
+			let loop = try table.readIndex(graph.loops.loopOfAt(to)) otherwise break 'hoist'
 			let pre = table.itemAt(graph.preheader, at: loop)
-			if self.holdsCut(loop, cutBlock: cutBlock, region: region) or graph.loops.holds(loop, node: defBlock) or pre == graph.loops.headerAt(loop) 'stays'
+			if graph.loops.holds(loop, node: cutBlock) or graph.loops.holds(loop, node: defBlock) or pre == graph.loops.headerAt(loop) 'stays'
 				break 'hoist'
 			end 'stays'
 			if sweeping == Relief.all and not self.entryFits(loop, c: class) then break 'hoist'
-			if region == ir.noLoop and pre == cutBlock and table.predecessor(fn.blockAt(pre).endAt) < cutPos then break 'hoist'
+			if scanning and pre == cutBlock and table.predecessor(fn.blockAt(pre).endAt) < cutPos then break 'hoist'
 			to = pre
-			l = graph.loops.loopOfAt(to)
 		end 'hoist'
 		return to
 	end 'hoistedTo'
@@ -1073,10 +1069,12 @@ type Spiller
 	// A reload may pass any proper descendant of the outermost loop it leaves. Their places form one run.
 	function noteHoist(mutates self, x Count, to Count)
 		if editedLoops.isEmpty() then return
-		var loop = countOfIndex(graph.loops.loopOfAt(x))
+		var loop = try table.readIndex(graph.loops.loopOfAt(x)) otherwise panic("backend: a reload hoisted outside every loop")
 		let into = graph.loops.loopOfAt(to)
-		while graph.loops.parentAt(loop) != into 'out'
-			loop = countOfIndex(graph.loops.parentAt(loop))
+		while true 'out'
+			let parent = graph.loops.parentAt(loop)
+			if parent == into then break 'out'
+			loop = try table.readIndex(parent) otherwise panic("backend: a reload hoisted across unrelated loops")
 		end 'out'
 		var at = table.successor(graph.loops.placeAt(loop))
 		let past = graph.loops.placeEndAt(loop)
@@ -1088,27 +1086,21 @@ type Spiller
 		end 'mark'
 	end 'noteHoist'
 
-	function holdsCut(loop Count, cutBlock Count, region ir.Index) returns bool
-		if region != ir.noLoop then return graph.loops.holds(loop, node: graph.loops.headerAt(countOfIndex(region)))
-		return graph.loops.holds(loop, node: cutBlock)
-	end 'holdsCut'
-
 	// reachUses finds the uses of the register r, with index v and its own liveness, that a path from the cut reaches
 	// before r's definition. A cut in a loop that r is live throughout reaches the whole loop, round its back edge, and what
 	// its header reaches; any other reaches what a path with no edge back does, since round a loop that holds the definition
 	// the path meets that first.
-	function reachUses(mutates self, fn MirFunction, v Count, r MReg, cutBlock Count, cutPos Count, region ir.Index)
-		if region != ir.noLoop and not lv.enters(cutBlock, v: v) then panic("backend: a split around a loop of a value not live into it")
+	function reachUses(mutates self, fn MirFunction, v Count, r MReg, cutBlock Count, cutPos Count, scanning bool)
+		if not scanning and not lv.enters(cutBlock, v: v) then panic("backend: a split around a loop of a value not live into it")
 		let before = table.itemAt(passed, at: v)
 		var reached = emptySet
 		if lv.numbered(v) 'leaves'
-			let around = self.loopAround(cutBlock, defBlock: self.defBlockOf(r))
 			if not onwardFound then self.findOnward()
-			if around == ir.noLoop 'point'
+			if let around = try self.loopAround(cutBlock, defBlock: self.defBlockOf(r)) 'loop'
+				reached = self.onwardFrom(graph.loops.headerAt(around))
+			end 'loop' else 'point'
 				reached = self.reachedFromEnd(cutBlock)
-			end 'point' else 'loop'
-				reached = self.onwardFrom(graph.loops.headerAt(countOfIndex(around)))
-			end 'loop'
+			end 'point'
 			table.setItemAt(passed, at: v, value: blockSets.union(before, b: reached))
 			anyPassed = true
 		end 'leaves'
@@ -1135,13 +1127,14 @@ type Spiller
 		end 'uses'
 	end 'takeUsesIn'
 
-	// loopAround is the outermost loop that holds the block at but not the block defBlock, or noLoop.
-	function loopAround(at Count, defBlock Count) returns ir.Index
-		var around = ir.noLoop
-		var l = graph.loops.loopOfAt(at)
-		while l != ir.noLoop and not graph.loops.holds(countOfIndex(l), node: defBlock) 'up'
-			around = l
-			l = graph.loops.parentAt(countOfIndex(l))
+	// loopAround is the outermost loop that holds the block at but not the block defBlock.
+	function loopAround(at Count, defBlock Count) returns Count throws Miss
+		var around = try table.readIndex(graph.loops.loopOfAt(at)) otherwise throw Miss.notFound
+		if graph.loops.holds(around, node: defBlock) then throw Miss.notFound
+		while true 'up'
+			let parent = try table.readIndex(graph.loops.parentAt(around)) otherwise break 'up'
+			if graph.loops.holds(parent, node: defBlock) then break 'up'
+			around = parent
 		end 'up'
 		return around
 	end 'loopAround'
@@ -1153,7 +1146,9 @@ type Spiller
 	// from outside such a loop is live across the loop's call, which Relief.calls limits. A piece that the round made is
 	// judged by the value whose uses it took.
 	function onlyStackedAhead(mutates self, r MReg, b Count, k Count, endAt Count) returns bool
-		if self.loopAround(b, defBlock: self.defBlockOf(r)) != ir.noLoop then return false
+		if let loop = try table.readIndex(graph.loops.loopOfAt(b)) 'inside'
+			if not graph.loops.holds(loop, node: self.defBlockOf(r)) then return false
+		end 'inside'
 		let owner = table.itemAt(madeOwner, at: vregIndex(r))
 		if not stackedUses.isAhead(owner, at: k, endAt: endAt, reached: reachedPast, sets: blockSets) then return false
 		return not otherUses.isAhead(owner, at: k, endAt: endAt, reached: reachedPast, sets: blockSets)
@@ -1380,7 +1375,7 @@ type Spiller
 				if let was = try table.readIndex(movedFrom.get(i)) 'moved'
 					spans.push(fn.spanAt(was))
 				end 'moved' else 'added'
-					spans.push(ir.noSpan)
+					spans.push(table.vacant)
 				end 'added'
 			end 'each'
 			moves.apply(fn, spans: spans)
@@ -1493,7 +1488,9 @@ type Spiller
 			let innermost = graph.loops.loopOfAt(b)
 			for c in 0 upto classCount 'classes'
 				var next = noDistance as Count
-				if innermost != ir.noLoop then next = table.itemAt(callSeen, at: addCounts(pointSlots(countOfIndex(innermost)), b: c))
+				if let at = try table.readIndex(innermost) 'loop'
+					next = table.itemAt(callSeen, at: addCounts(pointSlots(at), b: c))
+				end 'loop'
 				try loopCallAfter.set(addCounts(pointSlots(b), b: c), value: next) otherwise panic("Spiller.loopCallAfter: an index past the end")
 				var own = noDistance as Count
 				var k = fn.blockAt(b).endAt
@@ -1508,11 +1505,10 @@ type Spiller
 				end 'instrs'
 				if own == noDistance or graph.coldAt(b) then continue 'classes'
 				var l = innermost
-				while l != ir.noLoop 'up'
-					let loop = countOfIndex(l)
+				while true 'up'
+					let loop = try graph.loops.takeLoop(l) otherwise break 'up'
 					result.callSteps = table.successor(result.callSteps)
 					try callSeen.set(addCounts(pointSlots(loop), b: c), value: own) otherwise panic("Spiller.callSeen: an index past the end")
-					l = graph.loops.parentAt(loop)
 				end 'up'
 			end 'classes'
 		end 'blocks'
@@ -1752,7 +1748,7 @@ function loopTier(mutates fn MirFunction, mutates s Spiller)
 			if loopOver then over = true
 			for i in 0 upto s.victims.count() 'take'
 				let r = (try s.victims.get(i) otherwise panic("victims: index out of range")).clone()
-				s.split(fn, r: r, cutBlock: head, cutPos: 0, region: indexOfCount(loop))
+				s.split(fn, r: r, cutBlock: head, cutPos: 0, scanning: false)
 			end 'take'
 		end 'loops'
 		if not over then break 'levels'
@@ -1772,16 +1768,16 @@ function measureLoops(fn MirFunction, mutates s Spiller)
 	for o in 0 upto fn.order.count() 'blocks'
 		let b = fn.order.get(o) as Count
 		if not s.graph.isHot(b) then continue 'blocks'
-		let l = s.graph.loops.loopOfAt(b)
-		if l != ir.noLoop then raiseLoop(s, loop: countOfIndex(l), endAt: fn.blockAt(b).endAt, mostG: s.mostIn(b, c: 0), mostX: s.mostIn(b, c: 1))
+		let l = try table.readIndex(s.graph.loops.loopOfAt(b)) otherwise continue 'blocks'
+		raiseLoop(s, loop: l, endAt: fn.blockAt(b).endAt, mostG: s.mostIn(b, c: 0), mostX: s.mostIn(b, c: 1))
 	end 'blocks'
 	// A loop comes after the one it is in, so each has what its inner loops need before the loop around it takes it.
 	var loop = loops
 	while loop > 0 'around'
 		loop = loop - 1
-		let around = s.graph.loops.parentAt(loop)
+		let around = try table.readIndex(s.graph.loops.parentAt(loop)) otherwise continue 'around'
 		let at = pointSlots(loop)
-		if around != ir.noLoop then raiseLoop(s, loop: countOfIndex(around), endAt: s.loopEndAt(loop), mostG: s.loopMaxAt(at), mostX: s.loopMaxAt(table.successor(at)))
+		raiseLoop(s, loop: around, endAt: s.loopEndAt(loop), mostG: s.loopMaxAt(at), mostX: s.loopMaxAt(table.successor(at)))
 	end 'around'
 end 'measureLoops'
 
@@ -2252,7 +2248,7 @@ function makeRoom(mutates fn MirFunction, mutates s Spiller, b Count, k Count, i
 			continue 'over'
 		end 'bracket'
 		leave(fn, s: s, r: victim)
-		s.split(fn, r: victim, cutBlock: b, cutPos: table.successor(k), region: ir.noLoop)
+		s.split(fn, r: victim, cutBlock: b, cutPos: table.successor(k), scanning: true)
 		t = table.predecessor(t)
 		if callAfter != noDistance then crossing = table.predecessor(crossing)
 	end 'over'
@@ -2382,7 +2378,7 @@ function leavesPlain(fn MirFunction, s Spiller, b Count, k Count, r MReg, distan
 	let defBlock = s.defBlockOf(r)
 	for e in s.lv.usesOf.rowStart(v) upto s.lv.usesOf.rowEnd(v) 'uses'
 		let x = s.graph.blockAtAt(s.entryAt(e))
-		if x != b and s.hoistedTo(fn, x: x, cutBlock: b, cutPos: table.successor(k), region: ir.noLoop, defBlock: defBlock, class: classIndex(fn.classAt(v))) == b then return false
+		if x != b and s.hoistedTo(fn, x: x, cutBlock: b, cutPos: table.successor(k), scanning: true, defBlock: defBlock, class: classIndex(fn.classAt(v))) == b then return false
 	end 'uses'
 	return true
 end 'leavesPlain'
@@ -2410,7 +2406,12 @@ function gatherVictims(fn MirFunction, mutates s Spiller, b Count, k Count, c Co
 	// A call itself may need room even for a class it preserves. Its victims include values set aside for a later call.
 	let atCall = relief == Relief.calls and callAfter == noDistance
 	if not atCall and table.itemAt(s.movableCount, at: c) == 0 then return
-	let l = s.graph.loops.loopOfAt(b)
+	var looped = false
+	var loop = 0 as Count
+	if let inner = try table.readIndex(s.graph.loops.loopOfAt(b)) 'inside'
+		looped = true
+		loop = inner
+	end 'inside'
 	let plain = table.itemAt(s.plainFrom, at: try k - fn.blockAt(b).first otherwise panic("backend: a point before its block"))
 	let members = s.sReg.count() if atCall else s.movable.count()
 	for m in 0 upto members 'members'
@@ -2427,18 +2428,19 @@ function gatherVictims(fn MirFunction, mutates s Spiller, b Count, k Count, c Co
 			tier = tierConstant
 		end 'constant' else if table.itemAt(s.stored, at: vregIndex(s.rootAt(v))) 'stored'
 			tier = tierStored
-		end 'stored' else if l != ir.noLoop and not s.graph.loops.holds(countOfIndex(l), node: s.defBlockOf(r)) 'outside'
+		end 'stored' else if looped and not s.graph.loops.holds(loop, node: s.defBlockOf(r)) 'outside'
 			tier = tierStored
 		end 'outside'
-		if l != ir.noLoop and s.graph.coldAt(b) and not s.isMade(r) and hotIn(s, v: v, loop: countOfIndex(l)) 'hot'
-			tier = tierHotInLoop
-		end 'hot'
+		if looped and s.graph.coldAt(b) and not s.isMade(r) and hotIn(s, v: v, loop: loop) then tier = tierHotInLoop
 		let distance = nextUseOf(s, j: j)
 		if (relief == Relief.constants or relief == Relief.lengthened) and not before and distance == table.successor(k) 'adjacent'
 			continue 'members'
 		end 'adjacent'
 		if relief == Relief.stacked and not s.onlyStackedAhead(r, b: b, k: k, endAt: fn.blockAt(b).endAt) then continue 'members'
-		if relief == Relief.round and not goesRound(fn, s: s, r: r, b: b, k: k) then continue 'members'
+		if relief == Relief.round 'round'
+			s.result.roundSteps = table.successor(s.result.roundSteps)
+			if not looped or not goesRound(fn, s: s, r: r, loop: loop, k: k) then continue 'members'
+		end 'round'
 		if s.waitsForStore(fn, r: r, k: k, next: distance) then continue 'members'
 		if relief != Relief.all and not leavesPlain(fn, s: s, b: b, k: k, r: r, distance: distance, plain: plain) then continue 'members'
 		s.victimHeap.push(victimKey(tier, distance: distance), minor: v)

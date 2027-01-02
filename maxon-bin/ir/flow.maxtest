@@ -1,0 +1,29 @@
+test 'an undefined register does not equal the constant at instruction zero'
+	var f = IrFunction.new(ast.noFunc, name: "definitions", paramCount: 0)
+	let first = f.newReg(IrKind.kindScalar)
+	let missing = f.newReg(IrKind.kindScalar)
+	f.instrs.push(newConst(first, value: 42))
+	var defs = Defs.new()
+	defs.reset(f.regs.count())
+	defs.define(first, home: 0, at: table.indexWord(0))
+	if sameValue(f, defs: defs, x: first, y: missing) then panic("an undefined register inherited a constant")
+end 'an undefined register does not equal the constant at instruction zero'
+
+test 'a parameter and instruction zero share a segment but not a definition site'
+	var defs = Defs.new()
+	defs.reset(3)
+	let param = regOf(0)
+	let result = regOf(1)
+	defs.define(param, home: 0, at: table.vacant)
+	defs.define(result, home: 0, at: table.indexWord(0))
+	defs.define(result, home: 1, at: table.indexWord(1))
+	if defs.place(param) != 0 or defs.place(result) != 1 then panic("wrong definition order")
+	if defs.againReg.count() != 1 or defs.againReg.get(0) != result or defs.againSeg.get(0) != 1 then panic("lost duplicate")
+	if defs.segAt(1) != 0 or (try defs.instrAt(1) otherwise panic("missing definition")) != 0 then panic("lost the first definition")
+	if defs.hasInstruction(0) or defs.hasInstruction(2) then panic("spurious instruction")
+	match defs.site(2) 'missing'
+		absent then return
+		parameter then panic("undefined register became a parameter")
+		instruction(_) then panic("undefined register acquired a defining instruction")
+	end 'missing'
+end 'a parameter and instruction zero share a segment but not a definition site'

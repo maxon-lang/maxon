@@ -5,7 +5,7 @@ test 'panicName identifies the function when its declaration tables are unavaila
 	let fallback = "module 0, declaration ID {decl}"
 	if panicName(f) != fallback then panic("missing declaration in {panicName(f)}")
 	f.keepsSpans = true
-	f.spans.push(noSpan)
+	f.spans.push(table.vacant)
 	f.spans.push(spanAtOrigin(9, delta: 7))
 	f.origins.push(SpanOrigin.make(3, anchor: 0, site: 1))
 	f.spans.push(spanAtOrigin(0, delta: 18))
@@ -36,7 +36,7 @@ function nestingCallee(count Count) returns IrFunction
 	return callee
 end 'nestingCallee'
 
-function expectSpan(f IrFunction, span Word, module diag.ModuleID, site Count, delta diag.U32, what String)
+function expectSpan(f IrFunction, span table.IndexWord, module diag.ModuleID, site Count, delta diag.U32, what String)
 	if spanModule(f.origins, s: span) != module then panic("{what}: module {spanModule(f.origins, s: span)}, not {module}")
 	if spanSite(f.origins, s: span) != site then panic("{what}: site {spanSite(f.origins, s: span)}, not {site}")
 	if spanDelta(span) != delta then panic("{what}: delta {spanDelta(span)}, not {delta}")
@@ -53,7 +53,7 @@ test 'an own span names its declaration once'
 	if first == beside then panic("two declarations of a module name one place")
 	if f.origins.count() != 3 then panic("{f.origins.count()} origins of three declarations")
 	expectSpan(f, span: other, module: 4 as diag.ModuleID, site: ownBody, delta: 10, what: "the other module's span")
-	if ownSpan(f.origins, module: -1 as diag.ModuleID, anchor: 0, delta: 10) != noSpan then panic("a module of no source has a span")
+	if ownSpan(f.origins, module: -1 as diag.ModuleID, anchor: 0, delta: 10) != table.vacant then panic("a module of no source has a span")
 end 'an own span names its declaration once'
 
 // The sites of a copy are numbered after the caller's with no ceiling: one past 65535, the most a 16-bit field of a span named,
@@ -82,8 +82,8 @@ test 'carryLocals preserves piece and remaps body depth reg slot and block'
 	_ = ownSpan(caller.origins, module: 1 as diag.ModuleID, anchor: 0, delta: 0)
 	_ = caller.newSlot(IrKind.kindScalar)
 	_ = caller.newSlot(IrKind.kindScalar)
-	var outer = DebugEntry.local("outer", ty: ast.noType, param: noBinding, slot: 0, byRef: false, body: ownBody)
-	outer.depth = 0
+	var outer = DebugEntry.local("outer", ty: ast.noType, param: table.vacant, slot: table.indexWord(0), byRef: false, body: ownBody)
+	outer.depth = table.indexWord(0)
 	caller.debug.push(outer)
 	let callSpan = ownSpan(caller.origins, module: 1 as diag.ModuleID, anchor: 0, delta: 12)
 	var callee = keptFunction(2)
@@ -93,12 +93,12 @@ test 'carryLocals preserves piece and remaps body depth reg slot and block'
 	callee.instrs.push(newLoadParam(rParam, param: 0))
 	callee.instrs.push(newConst(rField, value: 42))
 	callee.blocks.push(Block.make(0, endAt: 2, params: 0, paramCount: 0, term: newRet(rField), origin: originOfBlock(0)))
-	var pieceLocal = DebugEntry.local("pt", ty: ast.noType, param: noBinding, slot: noBinding, byRef: false, body: ownBody)
-	pieceLocal.depth = 3
-	pieceLocal.piece = wordBytes
+	var pieceLocal = DebugEntry.local("pt", ty: ast.noType, param: table.vacant, slot: table.vacant, byRef: false, body: ownBody)
+	pieceLocal.depth = table.indexWord(3)
+	pieceLocal.piece = DebugPiece.at(wordBytes)
 	callee.debug.push(pieceLocal)
 	var val = DebugEntry.value(0, reg: rField, block: 0, offset: 2)
-	val.slot = 1
+	val.slot = table.indexWord(1)
 	callee.debug.push(val)
 	callee.debug.push(DebugEntry.scopesEnd(0, block: 0, offset: 2))
 	let copy = inlineInto(caller, callee: callee, call: callSpan)
@@ -118,29 +118,29 @@ test 'carryLocals preserves piece and remaps body depth reg slot and block'
 	carryLocals(caller, callee: callee, at: rel, copy: copy, arguments: RegList.create(0), lent: LentWords.create(0), places: places, locals: locals)
 	let carriedLocal = caller.debugAt(before)
 	if carriedLocal.kind != DebugKind.debugLocal then panic("carried local has wrong kind")
-	if carriedLocal.piece != wordBytes then panic("carried piece is {carriedLocal.piece}, not {wordBytes}")
+	if not carriedLocal.piece.atOffset(wordBytes) then panic("carried piece is {carriedLocal.piece.requiredOffset()}, not {wordBytes}")
 	if carriedLocal.body != copy.site then panic("carried body is {carriedLocal.body}, not {copy.site}")
-	if carriedLocal.depth != 3 then panic("carried depth is {carriedLocal.depth}, not 3")
+	if carriedLocal.requiredDepth() != 3 then panic("carried depth is {carriedLocal.requiredDepth()}, not 3")
 	let carriedVal = caller.debugAt(table.successor(before))
 	if carriedVal.kind != DebugKind.debugValue then panic("carried value has wrong kind")
-	if carriedVal.binding != before then panic("carried value binding is {carriedVal.binding}, not {before}")
+	if carriedVal.requiredBinding() != before then panic("carried value binding is {carriedVal.requiredBinding()}, not {before}")
 	if carriedVal.reg.required() != regOf(11) then panic("carried value reg is %{carriedVal.reg.required()}, not %11")
-	if carriedVal.slot != 3 then panic("carried value slot is {carriedVal.slot}, not 3")
-	if carriedVal.block != 5 then panic("carried value block is b{carriedVal.block}, not b5")
+	if carriedVal.requiredSlot() != 3 then panic("carried value slot is {carriedVal.requiredSlot()}, not 3")
+	if carriedVal.requiredBlock() != 5 then panic("carried value block is b{carriedVal.requiredBlock()}, not b5")
 	if carriedVal.offset != 1 then panic("carried value offset is {carriedVal.offset}, not 1")
 	let carriedEnd = caller.debugAt(before + 2)
 	if not carriedEnd.endsScopes() then panic("carried end of scopes has wrong kind")
 	if carriedEnd.body != copy.site then panic("carried end body is {carriedEnd.body}, not {copy.site}")
-	if carriedEnd.depth != 0 then panic("carried end depth is {carriedEnd.depth}, not 0")
+	if carriedEnd.requiredDepth() != 0 then panic("carried end depth is {carriedEnd.requiredDepth()}, not 0")
 	if not carriedEnd.endsScopeOf(carriedLocal) then panic("a carried end of scopes does not end the local of its body")
 	if carriedEnd.endsScopeOf(caller.debugAt(0)) then panic("a carried end of scopes ends a local of the caller")
 end 'carryLocals preserves piece and remaps body depth reg slot and block'
 
 test 'carryLocals gives the second name of a parameter by reference the copy s first one'
 	var caller = keptFunction(1)
-	_ = declaredLocal(caller, name: "own", slot: noBinding)
+	_ = declaredLocal(caller, name: "own", slot: table.vacant)
 	var callee = keptFunction(2)
-	let calleeFirst = declaredLocal(callee, name: "passed", slot: noBinding, byRef: true)
+	let calleeFirst = declaredLocal(callee, name: "passed", slot: table.vacant, byRef: true)
 	_ = declaredField(callee, first: calleeFirst, offset: wordBytes)
 	let rel = Relocation.make(RegList.create(0), blocks: BlockIDList.create(0), args: 0, cases: 0, slots: 0, bodies: 0, frameBoxes: 0, strings: 0, types: 0, callees: 0, places: 0, datums: Array.create(0), tables: Array.create(0))
 	let first = caller.debug.count()
@@ -148,7 +148,7 @@ test 'carryLocals gives the second name of a parameter by reference the copy s f
 	var locals = CopyLocals.new()
 	carryLocals(caller, callee: callee, at: rel, copy: InlineCopy.make(0, site: 1), arguments: RegList.create(0), lent: LentWords.create(0), places: places, locals: locals)
 	let second = caller.debugAt(table.successor(first))
-	if second.binding != first or second.piece != wordBytes or not second.byRef then panic("the second name is of entry {second.binding}, {second.piece} bytes past, not of {first}")
+	if second.requiredBinding() != first or not second.piece.atOffset(wordBytes) or not second.byRef then panic("the second name is of entry {second.requiredBinding()}, {second.piece.requiredOffset()} bytes past, not of {first}")
 end 'carryLocals gives the second name of a parameter by reference the copy s first one'
 
 function returnFirstParameter(mutates f IrFunction) returns Reg
@@ -161,7 +161,7 @@ end 'returnFirstParameter'
 function parameterCallee(decl ast.FuncID, byRef bool) returns IrFunction
 	var callee = keptFunction(decl)
 	for name in ["changed", "given"] 'params'
-		callee.debug.push(DebugEntry.local(name.clone(), ty: ast.noType, param: callee.debug.count(), slot: noBinding, byRef: byRef, body: ownBody))
+		callee.debug.push(DebugEntry.local(name.clone(), ty: ast.noType, param: table.indexWord(callee.debug.count()), slot: table.vacant, byRef: byRef, body: ownBody))
 	end 'params'
 	callee.paramCount = callee.debug.count()
 	let first = returnFirstParameter(callee)
@@ -182,7 +182,7 @@ test 'carryLocals gives a parameter the argument at the copy s entry'
 	var text = ""
 	for i in 0 upto caller.debug.count() 'entries'
 		let e = caller.debugAt(i)
-		if e.anchored() then text = "{text}{caller.debugAt(e.binding).name} %{e.reg.required()};"
+		if e.anchored() then text = "{text}{caller.debugAt(e.requiredBinding()).name} %{e.reg.required()};"
 	end 'entries'
 	if text != "changed %4;given %5;" then panic("the copy's entry says '{text}'")
 end 'carryLocals gives a parameter the argument at the copy s entry'
@@ -194,7 +194,7 @@ test 'carryLocals indexes ends at the relocated entry once for many parameters'
 	var arguments = RegList.create(0)
 	for i in 0 upto count 'params'
 		arguments.push(caller.newReg(IrKind.kindScalar))
-		callee.debug.push(DebugEntry.local("p{i}", ty: ast.noType, param: i, slot: noBinding, byRef: false, body: ownBody))
+		callee.debug.push(DebugEntry.local("p{i}", ty: ast.noType, param: table.indexWord(i), slot: table.vacant, byRef: false, body: ownBody))
 	end 'params'
 	callee.paramCount = count
 	_ = returnFirstParameter(callee)
@@ -216,8 +216,8 @@ test 'carryLocals indexes ends at the relocated entry once for many parameters'
 		for i in 0 upto count 'values'
 			let binding = first + i
 			let ended = caller.debugAt(binding + count)
-			if not ended.awaiting or ended.binding != binding or ended.offset != (0 if skipped else 1) then panic("lost the end of parameter {i}")
-			if not skipped then expectMovedValue(caller, at: values + i, binding: binding, r: i, block: 3, offset: 0)
+			if not ended.awaiting or ended.requiredBinding() != binding or ended.offset != (0 if skipped else 1) then panic("lost the end of parameter {i}")
+			if not skipped then expectMovedValue(caller, at: values + i, binding: binding, r: i, block: table.indexWord(3), offset: 0)
 		end 'values'
 	end 'copies'
 end 'carryLocals indexes ends at the relocated entry once for many parameters'
@@ -229,8 +229,8 @@ test 'carryLocals gives a lent variable each value of the parameter it is lent f
 	callee.debug.push(DebugEntry.definition(1, reg: DebugRegister.absent, block: 0, offset: 0))
 	callee.debug.push(DebugEntry.lent(0, word: 0, block: 0, offset: 0))
 	var caller = keptFunction(4)
-	let level = declaredLocal(caller, name: "level", slot: noBinding)
-	let rest = declaredLocal(caller, name: "rest", slot: noBinding)
+	let level = declaredLocal(caller, name: "level", slot: table.vacant)
+	let rest = declaredLocal(caller, name: "rest", slot: table.vacant)
 	let rel = Relocation.make(regs2(regOf(3), b: regOf(2)), blocks: BlockIDList from [blockOf(0)], args: 0, cases: 0, slots: 0, bodies: 0, frameBoxes: 0, strings: 0, types: 0, callees: 0, places: 0, datums: Array.create(0), tables: Array.create(0))
 	var places = AnchorMoves.new()
 	places.begin(callee)
@@ -240,7 +240,17 @@ test 'carryLocals gives a lent variable each value of the parameter it is lent f
 	var text = ""
 	for i in 0 upto caller.debug.count() 'entries'
 		let e = caller.debugAt(i)
-		if e.anchored() and (e.binding == level or e.binding == rest) then text = "{text}{caller.debugAt(e.binding).name} {e.kind} {"%{e.reg.required()}" if e.reg.present() else "absent"};"
+		if e.anchored() and (e.requiredBinding() == level or e.requiredBinding() == rest) then text = "{text}{caller.debugAt(e.requiredBinding()).name} {e.kind} {"%{e.reg.required()}" if e.reg.present() else "absent"};"
 	end 'entries'
 	if text != "level debugValue %3;rest debugEnd absent;level debugLent absent;" then panic("the lent variables are said '{text}'")
 end 'carryLocals gives a lent variable each value of the parameter it is lent for'
+
+test 'packed spans keep zero and the largest ahead origin distinct from absence'
+	let first = spanAtOrigin(0, delta: 0)
+	if first == table.vacant or packedSpan(first) != 0 or spanFromPacked(0) != first then panic("lost the first span")
+	if aheadSpan(table.vacant) != table.vacant or movedSpan(table.vacant, base: 1) != table.vacant then panic("invented a span")
+	let lastOrigin = table.predecessor(aheadBit shr spanDeltaBits)
+	let last = aheadSpan(spanAtOrigin(lastOrigin, delta: 4294967295))
+	if not isAheadSpan(last) or spanOrigin(last) != lastOrigin or spanDelta(last) != 4294967295 then panic("the origin overlaps the flag or delta")
+	if spanFromPacked(packedSpan(last)) != last then panic("lost the largest span")
+end 'packed spans keep zero and the largest ahead origin distinct from absence'

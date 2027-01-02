@@ -126,7 +126,7 @@ type Rewriting
 	// the arguments of f from argsStart, and gives the block, which a check fails to.
 	function trapCall(mutates self, symbol ir.Rt, argsStart ir.Reg, argsCount ir.Reg) returns ir.BlockID
 		let fail = ir.blockOf(try own + trapEnds.count() otherwise panic("opt: a function with more blocks than memory"))
-		traps.push(ir.newCallRuntime(ir.CallDestination.discarded, symbol: symbol, argsStart: argsStart, argsCount: argsCount, routine: ir.noRoutine, proven: false, ownedResult: false))
+		traps.push(ir.newCallRuntime(ir.CallDestination.discarded, symbol: symbol, argsStart: argsStart, argsCount: argsCount, routine: table.vacant, proven: false, ownedResult: false))
 		trapEnds.push(traps.count())
 		return fail
 	end 'trapCall'
@@ -152,7 +152,7 @@ type Rewriting
 				f.instrs.push((try traps.get(i) otherwise panic("opt: a trap's instruction past the list")).clone())
 				if f.keepsSpans then spans.push(try trapSpans.get(i) otherwise panic("opt: a trap's span past the list"))
 			end 'instrs'
-			let span = (try trapSpans.get(table.predecessor(past)) otherwise panic("opt: a trap's span past the list")) if f.keepsSpans else ir.noSpan
+			let span = (try trapSpans.get(table.predecessor(past)) otherwise panic("opt: a trap's span past the list")) if f.keepsSpans else table.vacant
 			f.blocks.push(ir.Block.make(first, endAt: f.instrs.count(), params: f.blockParams.count(), paramCount: 0, term: ir.withSpan(ir.newTrap(), span: span), origin: ir.originTrap))
 			from = past
 		end 'traps'
@@ -262,8 +262,7 @@ export type Expander
 	// trapOf adds the trap block of the check of x, a call of the entry symbol, and gives it: the call itself, whose entry
 	// traps, or the panic of the try it carries.
 	function trapOf(mutates self, mutates f ir.IrFunction, x ir.Instr, symbol ir.Rt) returns ir.BlockID
-		let failure = ir.callFailure(f, x: x)
-		if failure == ir.noFailure then return rw.trapCall(symbol, argsStart: x.a, argsCount: x.b)
+		let failure = try ir.callFailure(f, x: x) otherwise return rw.trapCall(symbol, argsStart: x.a, argsCount: x.b)
 		let site = f.newReg(ir.IrKind.kindString)
 		rw.traps.push(ir.newStr(site, text: failure, character: false))
 		let message = f.newReg(ir.IrKind.kindString)

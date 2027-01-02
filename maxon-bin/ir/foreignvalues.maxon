@@ -87,22 +87,32 @@ union ForeignPointers
 	end 'number'
 end 'ForeignPointers'
 
+typealias ForeignFailureBlocks = Array with table.IndexWord
+
 type ForeignCall
 	var route as ForeignRoute
 	var from as ast.ForeignScope
 	var area as ForeignArea
 	var pointers as ForeignPointers
-	var failures as BlockIDList
+	var failures as ForeignFailureBlocks
 
 	static function make(consumes route ForeignRoute, consumes from ast.ForeignScope) returns ForeignCall
-		return ForeignCall{route: route, from: from, area: ForeignArea.absent, pointers: ForeignPointers.none, failures: BlockIDList.filled(ForeignFailure.allCases.count(), value: noBlock)}
+		return ForeignCall{route: route, from: from, area: ForeignArea.absent, pointers: ForeignPointers.none, failures: ForeignFailureBlocks.filled(ForeignFailure.allCases.count(), value: table.vacant)}
 	end 'make'
+
+	function failureBlock(failure ForeignFailure) returns BlockID throws Miss
+		let at = try table.readIndex(table.itemAt(failures, at: failure.ordinal)) otherwise throw Miss.notFound
+		return blockOf(at)
+	end 'failureBlock'
 
 	// failing is the block that a failure of the call goes to.
 	function failing(mutates self, failure ForeignFailure, mutates l Lowerer) returns BlockID
-		let at = failure.ordinal
-		if table.itemAt(failures, at: at) == noBlock then table.setItemAt(failures, at: at, value: l.b.newBlock())
-		return table.itemAt(failures, at: at)
+		if let existing = try self.failureBlock(failure) 'found'
+			return existing
+		end 'found'
+		let made = l.b.newBlock()
+		table.setItemAt(failures, at: failure.ordinal, value: table.indexWord(blockIndex(made)))
+		return made
 	end 'failing'
 
 	// require has the call fail with the failure where cond is false.
@@ -332,20 +342,22 @@ end 'lendTextAt'
 type GivenValue
 	var v as Reg
 	var ty as ast.TypeID
-	var after as BlockID
+	var after as BlockTarget
 
 	// begin writes the null pointer at the offset at of the area for a null.
 	static function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, at Reg, t ast.TypeID, v Reg, nullable bool) returns GivenValue
-		if not nullable then return GivenValue{v: v, ty: t, after: noBlock}
+		if not nullable then return GivenValue{v: v, ty: t, after: BlockTarget.absent}
 		let null = konst(l, value: 0 as Word)
 		giveWord(l, call: call, at: at, v: null)
 		let given = isNotNull(l, p: p, ms: ms, t: t, v: v)
 		let after = whenBegin(l, cond: given)
-		return GivenValue{v: givenValue(l, p: p, ms: ms, t: t, v: v), ty: ast.heldCrossing(p, ms: ms, t: t), after: after}
+		return GivenValue{v: givenValue(l, p: p, ms: ms, t: t, v: v), ty: ast.heldCrossing(p, ms: ms, t: t), after: BlockTarget.to(after)}
 	end 'begin'
 
 	function finish(mutates l Lowerer)
-		if after != noBlock then goTo(l, target: after)
+		if let target = try after.read() 'nullable'
+			goTo(l, target: target)
+		end 'nullable'
 	end 'finish'
 end 'GivenValue'
 

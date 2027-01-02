@@ -90,7 +90,7 @@ export type InstanceSet
 	// asks are the functions that the bodies being followed ask for, those of each body that readings holds after those of the one before,
 	// and askSteps the step to each where the search tells what is refused.
 	var asks as ast.FuncIDList
-	var askSteps as table.Places
+	var askSteps as Array with table.IndexWord
 	var readings as ReadingList
 	// stubs are the stubs that the use being read runs, of a search that tells what is refused: each use of one is refused.
 	var stubs as ast.FuncIDList
@@ -110,7 +110,7 @@ export type InstanceSet
 	var bodyVerdicts as ast.FuncFlagMap
 
 	export static function new() returns InstanceSet
-		return InstanceSet{list: ast.FuncIDList.create(0), found: table.IntMap.new(), expanded: ast.FuncIDList.create(0), recordsCalls: false, marksLets: false, soundOnly: false, lowers: ast.FuncIDList.create(0), discarding: table.IntMap.new(), calls: CallRecord.new(), stored: ast.StoredWalk.new(), copies: 0, frames: FrameList.create(0), keyMentions: ast.TypeFlagMap.new(), frameOf: table.IntMap.new(), around: OuterFrame.unframed, reading: SearchedCode.nowhere, asks: ast.FuncIDList.create(0), askSteps: table.Places.create(0), readings: ReadingList.create(0), stubs: ast.FuncIDList.create(0), every: EveryUse.new(), refusals: Refusals.new(false), heldTypes: table.IntMap.new(), reads: ast.TargetReads.none(), foundByName: SymbolsFound.unasked, reach: RefusedReach.new(), bodyVerdicts: ast.FuncFlagMap.new()}
+		return InstanceSet{list: ast.FuncIDList.create(0), found: table.IntMap.new(), expanded: ast.FuncIDList.create(0), recordsCalls: false, marksLets: false, soundOnly: false, lowers: ast.FuncIDList.create(0), discarding: table.IntMap.new(), calls: CallRecord.new(), stored: ast.StoredWalk.new(), copies: 0, frames: FrameList.create(0), keyMentions: ast.TypeFlagMap.new(), frameOf: table.IntMap.new(), around: OuterFrame.unframed, reading: SearchedCode.nowhere, asks: ast.FuncIDList.create(0), askSteps: Array.create(0), readings: ReadingList.create(0), stubs: ast.FuncIDList.create(0), every: EveryUse.new(), refusals: Refusals.new(false), heldTypes: table.IntMap.new(), reads: ast.TargetReads.none(), foundByName: SymbolsFound.unasked, reach: RefusedReach.new(), bodyVerdicts: ast.FuncFlagMap.new()}
 	end 'new'
 
 	// isFoundByName is whether the runtime function of a link symbol is one that the link of p's build or a tool finds by name
@@ -215,7 +215,7 @@ export type InstanceSet
 
 	// asked notes that the use that the search is at asks for the instance target, whose type arguments it has by source, where none
 	// did before, or no such use where the search tells what is refused. at is the step through the use.
-	function asked(mutates self, target ast.FuncID, module diag.ModuleID, site ast.NodeID, source TypeSource, at Count)
+	function asked(mutates self, target ast.FuncID, module diag.ModuleID, site ast.NodeID, source TypeSource, at table.IndexWord)
 		let known = frameOf.has(target as Count)
 		if known and (not refusals.tells or self.keepsUse(target, module: module, site: site)) then return
 		if not known then frameOf.insert(target as Count, value: frames.count())
@@ -231,7 +231,7 @@ export type InstanceSet
 		return false
 	end 'keepsUse'
 
-	function enterStored(mutates self, code ast.StoredCode, module diag.ModuleID, site ast.NodeID, consumes written ast.TypeIDList, consumes by MadeUse, outer OuterFrame, at Count)
+	function enterStored(mutates self, code ast.StoredCode, module diag.ModuleID, site ast.NodeID, consumes written ast.TypeIDList, consumes by MadeUse, outer OuterFrame, at table.IndexWord)
 		stored.inside.push(code.clone())
 		around = OuterFrame.unframed
 		if code.params.isEmpty() then return
@@ -239,7 +239,7 @@ export type InstanceSet
 	end 'enterStored'
 
 	// pushStored adds the frame of a use of stored code, in the code whose frame is at outer, and gives its place.
-	function pushStored(mutates self, code ast.StoredCode, module diag.ModuleID, site ast.NodeID, consumes written ast.TypeIDList, consumes by MadeUse, outer OuterFrame, at Count) returns Count
+	function pushStored(mutates self, code ast.StoredCode, module diag.ModuleID, site ast.NodeID, consumes written ast.TypeIDList, consumes by MadeUse, outer OuterFrame, at table.IndexWord) returns Count
 		let place = frames.count()
 		frames.push(Frame.make(FrameCode.stored(code.clone()), module: module, site: site, source: TypeSource.written(written, by: by), around: outer.clone(), at: at))
 		return place
@@ -247,7 +247,7 @@ export type InstanceSet
 
 	// usedAgain adds the use at site of module of stored code that the search has gone through, whose frame is the one at first: all that
 	// the code asks for was asked for there, and what it needs of a type argument is refused of this use as of that one.
-	function usedAgain(mutates self, code ast.StoredCode, module diag.ModuleID, site ast.NodeID, consumes written ast.TypeIDList, consumes by MadeUse, at Count, first Count)
+	function usedAgain(mutates self, code ast.StoredCode, module diag.ModuleID, site ast.NodeID, consumes written ast.TypeIDList, consumes by MadeUse, at table.IndexWord, first Count)
 		let outer = around.clone()
 		let place = self.pushStored(code, module: module, site: site, written: written, by: by, outer: outer, at: at)
 		table.pushPlace(every.ofStored, key: first, place: place)
@@ -1614,7 +1614,7 @@ end 'heldSet'
 export function findInstances(p ast.Project, mutates ms ast.ModuleState, callers ast.FuncIDList, mutates errs diag.ErrorList) returns InstanceSet
 	var found = InstanceSet.new()
 	for fn in callers 'callers'
-		if ast.isConcrete(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fn) then searchRoot(p, ms: ms, root: fn, at: noStep, found: found)
+		if ast.isConcrete(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fn) then searchRoot(p, ms: ms, root: fn, at: table.vacant, found: found)
 		if not found.refusals.refused then continue 'callers'
 		tellRefusals(p, ms: ms, callers: callers, errs: errs)
 		if errs.count() == 0 then panic("ir: a search refused what the one that tells it does not")
@@ -1683,7 +1683,7 @@ end 'rootOrder'
 // searchRoot searches from root, a function with no type parameters, through the step at: it follows each body that a use asks for
 // before it follows what a later use of the same body does, up to where the search stops. The bodies being followed are listed, and
 // not calls of this one inside each other, since a program's own are as many as its longest chain of calls.
-function searchRoot(p ast.Project, mutates ms ast.ModuleState, root ast.FuncID, at Count, mutates found InstanceSet)
+function searchRoot(p ast.Project, mutates ms ast.ModuleState, root ast.FuncID, at table.IndexWord, mutates found InstanceSet)
 	var errs = diag.ErrorList.create(0)
 	followBody(p, ms: ms, fn: root, copied: ast.noFunc, at: at, found: found, errs: errs)
 	while found.readings.count() > 0 and not found.refusals.isOver() 'follow'
@@ -1691,7 +1691,7 @@ function searchRoot(p ast.Project, mutates ms ast.ModuleState, root ast.FuncID, 
 		let ask = table.itemAt(found.readings, at: innermost).next
 		if ask < table.itemAt(found.readings, at: innermost).last 'next'
 			found.readings.get(innermost).next = table.successor(ask)
-			follow(p, ms: ms, target: table.itemAt(found.asks, at: ask), at: table.itemAt(found.askSteps, at: ask) if found.refusals.tells else noStep, found: found, errs: errs)
+			follow(p, ms: ms, target: table.itemAt(found.asks, at: ask), at: table.itemAt(found.askSteps, at: ask) if found.refusals.tells else table.vacant, found: found, errs: errs)
 			continue 'follow'
 		end 'next'
 		found.refusals.over = table.itemAt(found.readings, at: innermost).ended
@@ -1705,7 +1705,7 @@ end 'searchRoot'
 // follow reads the body of target, which a use of the innermost body followed asks for through the step at, where none did
 // before: an instance, or an expanded function, whose copy at that use makes the calls in its body. Of those, one of a function being
 // copied is a recursion that no copy ends.
-function follow(p ast.Project, mutates ms ast.ModuleState, target ast.FuncID, at Count, mutates found InstanceSet, mutates errs diag.ErrorList)
+function follow(p ast.Project, mutates ms ast.ModuleState, target ast.FuncID, at table.IndexWord, mutates found InstanceSet, mutates errs diag.ErrorList)
 	let expansion = ast.expandedBy(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target), tt: ms.types, reads: p.types)
 	let copied = ast.noFunc if expansion == ast.Expansion.notExpanded else target
 	if copied != ast.noFunc and found.isCopying(target) 'recursion'
@@ -1722,7 +1722,7 @@ function follow(p ast.Project, mutates ms ast.ModuleState, target ast.FuncID, at
 end 'follow'
 
 // followBody reads what the body of fn, come to through the step at, asks for, and makes it the innermost that the search follows.
-function followBody(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, copied ast.FuncID, at Count, mutates found InstanceSet, mutates errs diag.ErrorList)
+function followBody(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, copied ast.FuncID, at table.IndexWord, mutates found InstanceSet, mutates errs diag.ErrorList)
 	let first = found.asks.count()
 	found.refusals.enter(at)
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).genericOrigin == ast.noFunc 'plain'
@@ -1735,13 +1735,14 @@ function followBody(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, co
 end 'followBody'
 
 // refuseCopy refuses the call of target through the step at, in a copy that some copy of target makes (E3987).
-function refuseCopy(p ast.Project, ms ast.ModuleState, target ast.FuncID, expansion ast.Expansion, at Count, mutates found InstanceSet)
+function refuseCopy(p ast.Project, ms ast.ModuleState, target ast.FuncID, expansion ast.Expansion, at table.IndexWord, mutates found InstanceSet)
 	found.refusals.refused = true
 	if not found.refusals.tells then return
-	let use = table.itemAt(found.refusals.steps, at: at).clone()
+	let step = requiredStep(at)
+	let use = table.itemAt(found.refusals.steps, at: step)
 	let message = "'{writtenName(p, ms: ms, fn: target)}' {expansion.reason()}, so each call of it is a copy of its body, and this call reaches it again, which no copy would end: end the recursion in a function that is not copied into its calls, or {expansion.remedy()} in one of the functions of the cycle"
 	let refusal = diag.CompileError.atSite(diag.errExpansionRecursion, message: message, site: diag.Site.make(use.module, offset: p.moduleAt(ast.modIndex(use.module)).tree.startOf(use.site)))
-	found.refusals.add(p, refusal: refusal, at: at, ends: true, fault: "")
+	found.refusals.add(p, refusal: refusal, at: step, ends: true, fault: "")
 	found.refusals.over = true
 end 'refuseCopy'
 
@@ -1758,7 +1759,7 @@ function findSoundInstances(p ast.Project, mutates ms ast.ModuleState, functions
 		if not ast.isConcrete(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fn) or not hasSoundBody(p, ms: ms, f: fn, known: found.bodyVerdicts, reach: found.reach) then continue 'callers'
 		let listed = found.list.count()
 		let expanded = found.expanded.count()
-		searchRoot(p, ms: ms, root: fn, at: noStep, found: found)
+		searchRoot(p, ms: ms, root: fn, at: table.vacant, found: found)
 		if not found.refusals.refused then continue 'callers'
 		found.rollBack(listed, toExpanded: expanded)
 		left.insert(fn as Count, value: false)

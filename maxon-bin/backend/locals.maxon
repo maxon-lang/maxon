@@ -50,7 +50,7 @@ export type DebugLocal implements Cloneable
 	export var second as bool
 	export var byRef as bool
 	export var body as Count
-	export var piece as Count
+	export var piece as ir.DebugPiece
 	export var given as Count
 	export var ofParam as bool
 	export var byAddress as bool
@@ -59,7 +59,7 @@ export type DebugLocal implements Cloneable
 	// declared is, until orderLocals has put the records of the function in order, where its debug list has the variable's declaration.
 	var declared as Count
 
-	static function make(consumes name String, ty Count, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, inData bool, start Count, stop Count, second bool, byRef bool, body Count, piece Count, given Count = 0, ofParam bool = false, byAddress bool = false, isPayload bool = false, payloadCase Count = 0, declared Count = 0) returns DebugLocal
+	static function make(consumes name String, ty Count, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, inData bool, start Count, stop Count, second bool, byRef bool, body Count, consumes piece ir.DebugPiece, given Count = 0, ofParam bool = false, byAddress bool = false, isPayload bool = false, payloadCase Count = 0, declared Count = 0) returns DebugLocal
 		return DebugLocal{name: name, ty: ty, kind: kind, value: value, inData: inData, start: start, stop: stop, second: second, byRef: byRef, body: body, piece: piece, given: given, ofParam: ofParam, byAddress: byAddress, isPayload: isPayload, payloadCase: payloadCase, declared: declared}
 	end 'make'
 end 'DebugLocal'
@@ -68,14 +68,14 @@ end 'DebugLocal'
 function pushLocal(mutates u CodeUnit, f ir.IrFunction, binding Count, ty Count, held LocalFold, start Count, stop Count, second bool, isPayload bool = false, payloadCase Count = 0)
 	let entry = f.debugAt(binding)
 	let body = u.unitBody(entry.body)
-	var piece = entry.piece
+	var piece = entry.piece.clone()
 	var isSecond = second
-	if piece != ir.noPiece 'splitPiece'
-		if second then piece = try piece + wordBytes otherwise panic("backend: a split piece offset past memory")
+	if not piece.isWhole() 'splitPiece'
+		if second then piece = ir.DebugPiece.at(addCounts(piece.requiredOffset(), b: wordBytes))
 		isSecond = false
 	end 'splitPiece'
 	// How far a place lies past an address is told of the register or slot that holds it, and an optimized-out record has neither.
-	if entry.byRef and held.kind == mxdbg.MxdbgLocKind.optimizedOut then piece = ir.noPiece
+	if entry.byRef and held.kind == mxdbg.MxdbgLocKind.optimizedOut then piece = ir.DebugPiece.whole
 	u.debugLocals.push(DebugLocal.make(entry.name.clone(), ty: ty, kind: held.kind, value: held.value, inData: held.inData, start: start, stop: stop, second: isSecond, byRef: entry.byRef, body: body, piece: piece, given: entry.given, ofParam: entry.ofParam, byAddress: entry.byAddress, isPayload: isPayload, payloadCase: payloadCase, declared: f.declarationOf(binding)))
 end 'pushLocal'
 
@@ -86,7 +86,7 @@ function pushReach(mutates u CodeUnit, f ir.IrFunction, binding Count, def Strin
 	let ty = u.debugTypeOf(entry.ty)
 	pushLocal(u, f: f, binding: binding, ty: ty, held: LocalFold.make(mxdbg.MxdbgLocKind.optimizedOut, value: 0, inData: false), start: start, stop: stop, second: false)
 	let last = table.predecessor(u.debugLocals.count())
-	let label = "{entry.name}+{entry.piece}#{def}" if entry.piece != ir.noPiece else "{entry.name}#{def}"
+	let label = "{entry.name}+{entry.piece.requiredOffset()}#{def}" if not entry.piece.isWhole() else "{entry.name}#{def}"
 	(try u.debugLocals.get(last) otherwise panic("debugLocals: index out of range")).name = label
 end 'pushReach'
 
@@ -196,7 +196,7 @@ end 'namedValues'
 // slot names none, since the slot's own records hold it.
 function nameValue(mutates named MNamedList, sel Selector, f ir.IrFunction, entry ir.DebugEntry)
 	let r = try entry.reg.read() otherwise return
-	nameRegister(named, sel: sel, f: f, binding: entry.binding, r: r)
+	nameRegister(named, sel: sel, f: f, binding: entry.requiredBinding(), r: r)
 end 'nameValue'
 
 // nameRegister names the virtual registers of the IR register r, two for a String.
@@ -218,16 +218,18 @@ end 'nameSlot'
 // nameLocal names the words of the binding where the function holds them for its whole body: the incoming words of the
 // parameter its place is found from and the slot of the frame it stays in.
 function nameLocal(mutates named MNamedList, sel Selector, f ir.IrFunction, binding Count)
-	nameParam(named, sel: sel, f: f, binding: binding, place: f.debugAt(binding).incomingPlace())
-	if f.debugAt(binding).slot != ir.noBinding 'framed'
-		nameSlot(named, sel: sel, f: f, binding: binding, slot: f.debugAt(binding).slot)
+	if let place = try table.readIndex(f.debugAt(binding).incomingPlace()) 'incoming'
+		nameParam(named, sel: sel, f: f, binding: binding, place: place)
+	end 'incoming'
+	if let slot = try table.readIndex(f.debugAt(binding).slot) 'framed'
+		nameSlot(named, sel: sel, f: f, binding: binding, slot: slot)
 	end 'framed'
 end 'nameLocal'
 
 // nameParam names the words of the parameter at place, when the binding is one: the register the prologue copied each into,
 // or where it is on the stack.
 function nameParam(mutates named MNamedList, sel Selector, f ir.IrFunction, binding Count, place Count)
-	if place == ir.noBinding or place >= sel.paramWordAt.count() then return
+	if place >= sel.paramWordAt.count() then return
 	let w = sel.paramWordAt.get(place)
 	let value = paramValue(f, place: place)
 	nameParamWord(named, sel: sel, binding: binding, w: w, word: firstWord, value: value)
@@ -773,12 +775,12 @@ type LocalHarvest
 		if not any then return
 		ir.countReads(f, counts: reads, scratch: readRegs)
 		for i in 0 upto f.debug.count() 'definitions'
-			let b = table.itemAt(fn.anchorBlock, at: i)
-			if not f.debugAt(i).definesRegisterValue() or b == ir.noAnchor then continue 'definitions'
+			if not f.debugAt(i).definesRegisterValue() then continue 'definitions'
+			let b = try table.readIndex(table.itemAt(fn.anchorBlock, at: i)) otherwise continue 'definitions'
 			let r = ir.regIndex(f.debugAt(i).reg.required())
 			let fused = table.itemAt(reads, at: r) > 0 and table.itemAt(spareConstants.defAt, at: r) == ir.notConstant
 			if not (f.debugAt(i).lost or fused) then continue 'definitions'
-			let at = try fn.blockAt(b).first + table.itemAt(fn.anchorOffset, at: i) otherwise panic("backend: an anchor past memory")
+			let at = fn.anchorPlace(b, i: i)
 			let place = firstColouredAtLeast(c, from: c.origBlockAt(b).first, to: c.origBlockAt(b).endAt, at: at)
 			if let earlier = try table.readIndex(table.itemAt(nowhereAt, at: r)) 'again'
 				if earlier <= place then continue 'definitions'
@@ -963,9 +965,10 @@ type LocalHarvest
 	// that the entry names, which slots lays out.
 	function lendWords(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, convs Conventions, system ast.TargetSystem, slots FrameSlots, firstRecord Count)
 		for i in 0 upto f.debug.count() 'lent'
-			let b = table.itemAt(fn.anchorBlock, at: i)
-			if f.debugAt(i).kind != ir.DebugKind.debugLent or b == ir.noAnchor or lay.codeEndAt(b) == notPlaced then continue 'lent'
-			let at = try fn.blockFirst(b) + table.itemAt(fn.anchorOffset, at: i) otherwise panic("backend: an anchor past memory")
+			if f.debugAt(i).kind != ir.DebugKind.debugLent then continue 'lent'
+			let b = try table.readIndex(table.itemAt(fn.anchorBlock, at: i)) otherwise continue 'lent'
+			if lay.codeEndAt(b) == notPlaced then continue 'lent'
+			let at = fn.anchorPlace(b, i: i)
 			let byAddress = f.debugAt(i).byRef
 			let k = try callBefore(fn, b: b, at: at) otherwise 'missing'
 				if byAddress then continue 'lent'
@@ -976,10 +979,14 @@ type LocalHarvest
 				continue 'lent'
 			end 'returned'
 			let (start, stop) = suspendedRange(fn, lay: lay, b: b, k: k)
-			let binding = f.debugAt(i).binding
-			let word = figureOf(f.debugAt(i).param)
-			let slot = f.debugAt(i).slot
-			let held = LocalFold.make(mxdbg.MxdbgLocKind.lent, value: word, inData: false) if slot == ir.noBinding else slotFold(fn, slots: slots, slot: slot)
+			let binding = f.debugAt(i).requiredBinding()
+			let word = figureOf(f.debugAt(i).requiredParam())
+			var held as LocalFold
+			if let slot = try table.readIndex(f.debugAt(i).slot) 'copy'
+				held = slotFold(fn, slots: slots, slot: slot)
+			end 'copy' else 'callee'
+				held = LocalFold.make(mxdbg.MxdbgLocKind.lent, value: word, inData: false)
+			end 'callee'
 			if f.debugAt(binding).kind == ir.DebugKind.debugHeld 'place'
 				heldHarvest.lend(binding, held: held, start: start, stop: stop)
 				continue 'lent'
@@ -1011,7 +1018,8 @@ type LocalHarvest
 	// from the return on until the word is in its place, at the instruction stored, or the register is written. A word that nothing is to
 	// read, and so nothing stores, is said for the one instruction at the return, where a step out of the function called stops.
 	function returnWord(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, convs Conventions, system ast.TargetSystem, entry ir.DebugEntry, b Count, call Count, stored Count, firstRecord Count)
-		let number = wordResult(fn.arch, system: system, index: entry.param)
+		let binding = entry.requiredBinding()
+		let number = wordResult(fn.arch, system: system, index: entry.requiredParam())
 		let start = codeFrom(fn, lay: lay, b: b, k: table.successor(call))
 		let back = codeFrom(fn, lay: lay, b: b, k: stored)
 		var stop = start
@@ -1021,22 +1029,24 @@ type LocalHarvest
 			if writesRegister(fn.instrAt(j), fn: fn, convs: convs, number: number) then break 'behind'
 		end 'behind'
 		let held = LocalFold.make(mxdbg.MxdbgLocKind.register, value: number as mxdbg.MxdbgRecordFigure, inData: false)
-		if f.debugAt(entry.binding).kind == ir.DebugKind.debugHeld 'place'
-			heldHarvest.lend(entry.binding, held: held, start: start, stop: min(stop, back))
+		if f.debugAt(binding).kind == ir.DebugKind.debugHeld 'place'
+			heldHarvest.lend(binding, held: held, start: start, stop: min(stop, back))
 			return
 		end 'place'
 		// The slot of the variable has what the call was passed until the word is stored.
 		for r in firstRecord upto u.debugLocals.count() 'slots'
-			if isRecordOf(u, r: r, f: f, binding: entry.binding) and not isInRegister(u, r: r) then takeOut(u, r: r, start: start, stop: back)
+			if isRecordOf(u, r: r, f: f, binding: binding) and not isInRegister(u, r: r) then takeOut(u, r: r, start: start, stop: back)
 		end 'slots'
-		self.sayHeld(u, f: f, binding: entry.binding, held: held, firstRecord: firstRecord, start: start, stop: stop, isPayload: entry.isPayload, payloadCase: entry.payloadCase)
+		self.sayHeld(u, f: f, binding: binding, held: held, firstRecord: firstRecord, start: start, stop: stop, isPayload: entry.isPayload, payloadCase: entry.payloadCase)
 	end 'returnWord'
 
 	// lendSlots says of the slot that f's binding is in over the code from start up to stop that the function called has its word, held,
 	// where it has it apart.
 	function lendSlots(mutates self, u CodeUnit, f ir.IrFunction, binding Count, held LocalFold, firstRecord Count, start Count, stop Count)
-		let slot = f.debugAt(binding).slot
-		let bits = ir.wholeSlot if slot == ir.noBinding else f.slotBitsAt(slot)
+		var bits = ir.wholeSlot
+		if let slot = try table.readIndex(f.debugAt(binding).slot) 'slotted'
+			bits = f.slotBitsAt(slot)
+		end 'slotted'
 		for r in firstRecord upto u.debugLocals.count() 'records'
 			let record = table.itemAt(u.debugLocals, at: r)
 			if record.start > start or record.stop < stop or not isRecordOf(u, r: r, f: f, binding: binding) then continue 'records'
@@ -1364,7 +1374,7 @@ type LocalHarvest
 			let count = u.debugLocals.count()
 			if count > first 'joins'
 				let last = table.predecessor(count)
-				if table.itemAt(u.debugLocals, at: last).kind == held.kind and table.itemAt(u.debugLocals, at: last).value == held.value and table.itemAt(u.debugLocals, at: last).inData == held.inData and table.itemAt(u.debugLocals, at: last).ofParam == f.debugAt(binding).ofParam and table.itemAt(u.debugLocals, at: last).byRef == f.debugAt(binding).byRef and table.itemAt(u.debugLocals, at: last).byAddress == f.debugAt(binding).byAddress and (not f.debugAt(binding).byRef or held.kind == mxdbg.MxdbgLocKind.optimizedOut or table.itemAt(u.debugLocals, at: last).piece == f.debugAt(binding).piece) and table.itemAt(u.debugLocals, at: last).stop >= start 'same'
+				if table.itemAt(u.debugLocals, at: last).kind == held.kind and table.itemAt(u.debugLocals, at: last).value == held.value and table.itemAt(u.debugLocals, at: last).inData == held.inData and table.itemAt(u.debugLocals, at: last).ofParam == f.debugAt(binding).ofParam and table.itemAt(u.debugLocals, at: last).byRef == f.debugAt(binding).byRef and table.itemAt(u.debugLocals, at: last).byAddress == f.debugAt(binding).byAddress and (not f.debugAt(binding).byRef or held.kind == mxdbg.MxdbgLocKind.optimizedOut or table.itemAt(u.debugLocals, at: last).piece.order(f.debugAt(binding).piece) == Ordering.equalTo) and table.itemAt(u.debugLocals, at: last).stop >= start 'same'
 					if stop > table.itemAt(u.debugLocals, at: last).stop then (try u.debugLocals.get(last) otherwise panic("debugLocals: index out of range")).stop = stop
 					continue 'pending'
 				end 'same'
@@ -1389,7 +1399,7 @@ type LocalHarvest
 		placedStart.clear()
 		placedRecord.clear()
 		for (i, entry) in named.enumerated() 'params'
-			if f.debugAt(entry.binding).incomingPlace() == ir.noBinding then continue 'params'
+			if not table.hasIndex(f.debugAt(entry.binding).incomingPlace()) then continue 'params'
 			if requests.isEmpty() 'first'
 				ir.resetFlags(repeated, n: f.debug.count() * recordWords)
 				table.resetIndices(requestOf, n: table.predecessor(keyFirst.count()))
@@ -1548,7 +1558,7 @@ end 'incomingStackDisp'
 // parameter by reference by the box its place is in.
 function isPartName(f ir.IrFunction, binding Count) returns bool
 	let entry = f.debugAt(binding)
-	return entry.piece != ir.noPiece and not (entry.byRef and entry.binding == ir.noBinding)
+	return not entry.piece.isWhole() and not (entry.byRef and not table.hasIndex(entry.binding))
 end 'isPartName'
 
 // optimizedOutOver adds a record to u that the named word entry, of f, is optimized out from start up to stop.
@@ -1598,11 +1608,11 @@ end 'localBaseOrder'
 function localOrder(f ir.IrFunction, a Count, b Count) returns Ordering
 	let byBase = localBaseOrder(f, a: a, b: b)
 	if byBase != Ordering.equalTo then return byBase
-	return table.countOrder(splitPieceOf(f, i: a), b: splitPieceOf(f, i: b))
+	return splitPieceOf(f, i: a).order(splitPieceOf(f, i: b))
 end 'localOrder'
 
-function splitPieceOf(f ir.IrFunction, i Count) returns Count
-	return ir.noPiece if f.debugAt(i).byRef else f.debugAt(i).piece
+function splitPieceOf(f ir.IrFunction, i Count) returns ir.DebugPiece
+	return ir.DebugPiece.whole if f.debugAt(i).byRef else f.debugAt(i).piece.clone()
 end 'splitPieceOf'
 
 function bindingGroup(groups IndexList, binding Count) returns Count
@@ -1920,7 +1930,7 @@ end 'foldConstantTypes'
 
 // typeValueOf is the word that the record k of u holds by its type alone, where it is optimized out and whole.
 function typeValueOf(p ast.Project, ms ast.ModuleState, u CodeUnit, k Count) returns Count throws Miss
-	if table.itemAt(u.debugLocals, at: k).kind != mxdbg.MxdbgLocKind.optimizedOut or table.itemAt(u.debugLocals, at: k).piece != ir.noPiece then throw Miss.notFound
+	if table.itemAt(u.debugLocals, at: k).kind != mxdbg.MxdbgLocKind.optimizedOut or not table.itemAt(u.debugLocals, at: k).piece.isWhole() then throw Miss.notFound
 	return try constantBitsOfType(p, ms: ms, t: try u.debugTypeRoots.get(table.itemAt(u.debugLocals, at: k).ty) otherwise panic("backend: a local of a type the unit does not name"))
 end 'typeValueOf'
 
@@ -1978,7 +1988,7 @@ function nameAndWordOrder(list DebugLocalList, a Count, b Count) returns Orderin
 	if byBody != Ordering.equalTo then return byBody
 	let byName = table.itemAt(list, at: a).name.compare(table.itemAt(list, at: b).name)
 	if byName != Ordering.equalTo then return byName
-	let byPiece = table.countOrder(table.itemAt(list, at: a).piece, b: table.itemAt(list, at: b).piece)
+	let byPiece = table.itemAt(list, at: a).piece.order(table.itemAt(list, at: b).piece)
 	if byPiece != Ordering.equalTo then return byPiece
 	return table.countOrder(1 if table.itemAt(list, at: a).second else 0, b: 1 if table.itemAt(list, at: b).second else 0)
 end 'nameAndWordOrder'

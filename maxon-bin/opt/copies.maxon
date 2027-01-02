@@ -210,8 +210,7 @@ export type Copies
 				for w in 0 upto regs.count() 'writes'
 					try defAt.set(ir.regIndex(regs.get(w)), value: table.indexWord(k)) otherwise panic("defAt: index out of range")
 				end 'writes'
-				let fail = ir.failTarget(f.instrAt(k))
-				if fail != ir.noBlock 'fails'
+				if let fail = try ir.failTarget(f.instrAt(k)).read() 'fails'
 					let t = ir.blockIndex(fail)
 					table.countUp(preds, at: t)
 				end 'fails'
@@ -295,8 +294,9 @@ export type Copies
 					spoiled = true
 				end 'changes'
 				if f.instrAt(j).op == ir.Opcode.opCopy then made.push(f.instrAt(j).requiredResult())
-				let fail = ir.failTarget(f.instrAt(j))
-				if fail != ir.noBlock and not self.enter(f, t: ir.blockIndex(fail)) then return false
+				if let fail = try ir.failTarget(f.instrAt(j)).read() 'failure'
+					if not self.enter(f, t: ir.blockIndex(fail)) then return false
+				end 'failure'
 			end 'instrs'
 			if not dropped 'onward'
 				if not self.goesOn(f, b: b, c: c) then return false
@@ -536,8 +536,9 @@ export type Copies
 			end 'dropAt'
 			if j > k 'shared'
 				if not self.lendsAll(f, x: f.instrAt(j), r: c) then return false
-				let fail = ir.failTarget(f.instrAt(j))
-				if fail != ir.noBlock and not self.endsUnchanged(f, t: ir.blockIndex(fail), c: c) then return false
+				if let fail = try ir.failTarget(f.instrAt(j)).read() 'failure'
+					if not self.endsUnchanged(f, t: ir.blockIndex(fail), c: c) then return false
+				end 'failure'
 			end 'shared'
 			if f.instrAt(j).op == ir.Opcode.opStoreField and ir.storeFieldObj(f.instrAt(j)) == base 'store'
 				if shareByte(bytesIn(ir.storeFieldOffset(f.instrAt(j))), aBytes: ir.placedBytes(f.instrAt(j).placed()), b: bytesIn(field), bBytes: bytes) then return false
@@ -586,11 +587,11 @@ export type Copies
 		let at = try j - f.blockAt(b).first otherwise panic("opt: a drop before its block")
 		for i in 0 upto f.debug.count() 'entries'
 			let entry = f.debugAt(i)
-			if not entry.definesRegisterValue() or ir.regIndex(entry.reg.required()) != c or self.failsTo(entry.block) then continue 'entries'
-			if entry.edge != ir.noAnchor or entry.block != b or entry.offset > at 'past'
+			if not entry.definesRegisterValue() or ir.regIndex(entry.reg.required()) != c or self.failsTo(entry.requiredBlock()) then continue 'entries'
+			if entry.edge != table.vacant or entry.block != table.indexWord(b) or entry.offset > at 'past'
 				(try f.debug.get(i) otherwise panic("opt: a debug entry past the list")).reg = ir.DebugRegister.held(out)
 			end 'past' else if lastsPast(f, i: i, at: at) 'held'
-				let binding = entry.binding
+				let binding = entry.requiredBinding()
 				ir.holdIn(f, binding: binding, r: out, block: b, offset: table.successor(at))
 			end 'held'
 		end 'entries'
@@ -607,7 +608,7 @@ export type Copies
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 				if editor.isRemoved(k) then continue 'instrs'
 				let x = f.instrAt(k)
-				if ir.failTarget(x) != ir.noBlock then return false
+				if ir.instrCanFail(x) then return false
 				if x.op == ir.Opcode.opCallRuntime 'entry'
 					if not readsOrSays(ir.callRuntimeSymbol(x)) then return false
 				end 'entry' else if motionOf(x) == Motion.clobber or not self.lendsAll(f, x: x, r: c) 'other'
@@ -649,9 +650,9 @@ function lastsPast(f ir.IrFunction, i Count, at Count) returns bool
 	let def = f.debugAt(i)
 	for n in 0 upto f.debug.count() 'entries'
 		let e = f.debugAt(n)
-		if not e.changesBinding() or e.block != def.block or e.edge != ir.noAnchor or e.offset > table.successor(at) then continue 'entries'
+		if not e.changesBinding() or e.block != def.block or e.edge != table.vacant or e.offset > table.successor(at) then continue 'entries'
 		if e.offset < def.offset or (e.offset == def.offset and n <= i) then continue 'entries'
-		let ends = e.endsScopeOf(f.debugAt(def.binding)) if e.endsScopes() else e.binding == def.binding
+		let ends = e.endsScopeOf(f.debugAt(def.requiredBinding())) if e.endsScopes() else e.binding == def.binding
 		if ends then return false
 	end 'entries'
 	return true

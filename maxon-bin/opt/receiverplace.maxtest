@@ -141,11 +141,11 @@ function expectLengthsOf(label String, f ir.IrFunction, box ir.Reg, count Count)
 	if lengths != count then panic("{label}: {lengths} lengths, not {count}")
 end 'expectLengthsOf'
 
-// declaredVariable is a new variable of f's debug list, the parameter at param (ir.noBinding: none), by reference where
+// declaredVariable is a new variable of f's debug list, the parameter at param when present, by reference where
 // byRef says so.
-function declaredVariable(mutates f ir.IrFunction, name String, param Count, byRef bool) returns Count
+function declaredVariable(mutates f ir.IrFunction, name String, param table.IndexWord, byRef bool) returns Count
 	let variable = f.debug.count()
-	f.debug.push(ir.DebugEntry.local(name.clone(), ty: ast.noType, param: param, slot: ir.noBinding, byRef: byRef, body: ir.ownBody))
+	f.debug.push(ir.DebugEntry.local(name.clone(), ty: ast.noType, param: param, slot: table.vacant, byRef: byRef, body: ir.ownBody))
 	return variable
 end 'declaredVariable'
 
@@ -159,7 +159,7 @@ function expectVariable(label String, f ir.IrFunction, variable Count, byRef boo
 	var found = 0 as Count
 	for i in 0 upto f.debug.count() 'entries'
 		let e = f.debugAt(i)
-		if e.kind != ir.DebugKind.debugValue or e.binding != variable then continue 'entries'
+		if e.kind != ir.DebugKind.debugValue or e.binding != table.indexWord(variable) then continue 'entries'
 		let expected = match definition 'register'
 			absent panic("{label}: unexpected definition naming %{e.reg.required()}")
 			names(r) gives r
@@ -189,14 +189,14 @@ test 'a method that only reads its place loads it once, at its entry, and the de
 	var built = m.returned(second)
 	let addressAgain = ir.loadAtAddr(built.instrAt(5))
 	built.keepsSpans = true
-	ir.spanEach(built, span: ir.noSpan)
-	let receiver = declaredVariable(built, name: "self", param: 0, byRef: true)
+	ir.spanEach(built, span: table.vacant)
+	let receiver = declaredVariable(built, name: "self", param: table.indexWord(0), byRef: true)
 	// A copy's variable of the address, one of another address, and a value the method loaded.
-	let copied = declaredVariable(built, name: "copied", param: ir.noBinding, byRef: true)
+	let copied = declaredVariable(built, name: "copied", param: table.vacant, byRef: true)
 	ir.holdIn(built, binding: copied, r: addressAgain, block: 1, offset: 2)
-	let elsewhere = declaredVariable(built, name: "elsewhere", param: ir.noBinding, byRef: true)
+	let elsewhere = declaredVariable(built, name: "elsewhere", param: table.vacant, byRef: true)
 	ir.holdIn(built, binding: elsewhere, r: other, block: 1, offset: 2)
-	let held = declaredVariable(built, name: "held", param: ir.noBinding, byRef: false)
+	let held = declaredVariable(built, name: "held", param: table.vacant, byRef: false)
 	ir.holdIn(built, binding: held, r: again, block: 1, offset: 3)
 	let declared = built.debug.count()
 	var fns = ir.IrFunctionList.create(0)
@@ -211,8 +211,8 @@ test 'a method that only reads its place loads it once, at its entry, and the de
 	// The variables pushed past those declared, and the one definition, are the second self.
 	if f.debug.count() != declared + 2 then panic("only reads: {f.debug.count()} entries, not {declared + 2}")
 	expectVariable("self by value", f: f, variable: declared, byRef: false, definition: ExpectedDefinition.names(box))
-	if f.debugAt(declared).param != ir.noBinding or f.debugAt(declared).name != "self" then panic("only reads: the second self is a parameter")
-	if f.debugAt(declared + 1).block != 0 or f.debugAt(declared + 1).offset != 2 then panic("only reads: self by value is not defined past the load")
+	if f.debugAt(declared).param != table.vacant or f.debugAt(declared).name != "self" then panic("only reads: the second self is a parameter")
+	if f.debugAt(declared + 1).block != table.indexWord(0) or f.debugAt(declared + 1).offset != 2 then panic("only reads: self by value is not defined past the load")
 	expectVariable("a copy's self", f: f, variable: copied, byRef: false, definition: ExpectedDefinition.names(box))
 	expectVariable("another address", f: f, variable: elsewhere, byRef: true, definition: ExpectedDefinition.names(other))
 	expectVariable("a value", f: f, variable: held, byRef: false, definition: ExpectedDefinition.names(box))
@@ -228,8 +228,8 @@ test 'a method that only passes its place on reads nothing and keeps self by ref
 	emitWordCall(m.bp, block: m.entry, callee: kept, args: ir.regs1(address))
 	var built = m.returned(m.entry)
 	built.keepsSpans = true
-	ir.spanEach(built, span: ir.noSpan)
-	let receiver = declaredVariable(built, name: "self", param: 0, byRef: true)
+	ir.spanEach(built, span: table.vacant)
+	let receiver = declaredVariable(built, name: "self", param: table.indexWord(0), byRef: true)
 	var fns = ir.IrFunctionList.create(0)
 	fns.push(keeper)
 	fns.push(built)

@@ -3,8 +3,8 @@
 // Reg is a virtual register, an index into the registers of its function.
 export typealias Reg = int(0 to 2147483647)
 
-// BlockID is a basic block, an index into the blocks of its function, or noBlock.
-export typealias BlockID = int(-1 to 2147483647)
+// BlockID is a basic block, an index into the blocks of its function.
+export typealias BlockID = int(0 to 2147483647)
 
 // Index is a small field of a record: an index into a pool or a count of one.
 export typealias Index = int(-1 to 2147483647)
@@ -16,12 +16,6 @@ export typealias Word = int(i64.min to i64.max)
 export typealias FlagBits = bits(32)
 
 export typealias ResultBits = bits(32)
-
-// noBlock is the failure block of an operation that cannot fail.
-export let noBlock = -1 as BlockID
-
-// noRoutine is the routine of a runtime call that stores none.
-export let noRoutine = -1 as Index
 
 // Opcode says what an Instr does, which is also what each of its fields means.
 export enum Opcode
@@ -968,6 +962,9 @@ let flagTimed = 262144 as FlagBits
 // flagReceived is on an operation with an optional result when a register receives it
 let flagReceived = 524288 as FlagBits
 
+// flagRoutine is on a CallRuntime whose entry stores a function to call later.
+let flagRoutine = 1048576 as FlagBits
+
 // flagIndexed is on a Switch whose cases are the consecutive values from the first one's, which native code makes an indexed
 // jump of.
 let flagIndexed = 1 as FlagBits
@@ -1585,11 +1582,11 @@ export type Term
 	export var targetArgs as Index
 	export var otherArgs as Index
 	export var flags as FlagBits
-	export var span as Word
+	export var span as table.IndexWord
 	export var passed as TestsPassed
 
 	export static function make(kind TermKind) returns Term
-		return Term{kind: kind, value: 0 as Reg, target: 0 as BlockID, other: 0 as BlockID, first: 0 as Index, count: 0 as Index, args: 0 as Index, targetArgs: 0 as Index, otherArgs: 0 as Index, flags: 0 as FlagBits, span: noSpan, passed: 0}
+		return Term{kind: kind, value: 0 as Reg, target: 0 as BlockID, other: 0 as BlockID, first: 0 as Index, count: 0 as Index, args: 0 as Index, targetArgs: 0 as Index, otherArgs: 0 as Index, flags: 0 as FlagBits, span: table.vacant, passed: 0}
 	end 'make'
 end 'Term'
 
@@ -1951,15 +1948,17 @@ end 'newBodyAddress'
 // Bin is Left Op Right; when Checked, it goes to Fail when the result does not fit, which for a
 // signed '/' is i64.min / -1. MulHi is the high word of the 128-bit product, which a division by a constant is
 // made of, and always fits.
-export function newBin(dst Reg, op BinOp, left Reg, right Reg, unsigned bool, fail BlockID, proven bool = false, fits bool = false) returns Instr
+export function newBin(dst Reg, op BinOp, left Reg, right Reg, unsigned bool, fail BlockTarget, proven bool = false, fits bool = false) returns Instr
 	var r = Instr.make(Opcode.opBin)
 	r.resultBits = dst as ResultBits
 	r.setSub(binOpCode(op))
 	r.a = left
 	r.b = right
 	if unsigned then r.flags = r.flags or flagUnsigned
-	r.c = fail as Index
-	if fail != noBlock then r.flags = r.flags or flagChecked
+	if let target = try fail.read() 'fail'
+		r.flags = r.flags or flagChecked
+		r.c = target as Index
+	end 'fail'
 	if proven then r.flags = r.flags or flagProven
 	if fits then r.flags = r.flags or flagFits
 	return r
@@ -2028,12 +2027,14 @@ function newIntToFloat(dst Reg, src Reg, unsigned bool) returns Instr
 end 'newIntToFloat'
 
 // FloatToInt truncates Src toward zero. When Checked, it goes to Fail for a NaN or a result outside the signed word.
-function newFloatToInt(dst Reg, src Reg, fail BlockID) returns Instr
+function newFloatToInt(dst Reg, src Reg, fail BlockTarget) returns Instr
 	var r = Instr.make(Opcode.opFloatToInt)
 	r.resultBits = dst as ResultBits
 	r.a = src
-	r.c = fail as Index
-	if fail != noBlock then r.flags = r.flags or flagChecked
+	if let target = try fail.read() 'fail'
+		r.flags = r.flags or flagChecked
+		r.c = target as Index
+	end 'fail'
 	return r
 end 'newFloatToInt'
 
@@ -2078,12 +2079,14 @@ end 'newIntToF32'
 
 // F32ToInt truncates the float32 Src toward zero. When Checked, it goes to Fail for a NaN or a result outside the
 // signed word.
-export function newF32ToInt(dst Reg, src Reg, fail BlockID) returns Instr
+export function newF32ToInt(dst Reg, src Reg, fail BlockTarget) returns Instr
 	var r = Instr.make(Opcode.opF32ToInt)
 	r.resultBits = dst as ResultBits
 	r.a = src
-	r.c = fail as Index
-	if fail != noBlock then r.flags = r.flags or flagChecked
+	if let target = try fail.read() 'fail'
+		r.flags = r.flags or flagChecked
+		r.c = target as Index
+	end 'fail'
 	return r
 end 'newF32ToInt'
 
@@ -2105,12 +2108,14 @@ export function newF64Narrow(dst Reg, src Reg) returns Instr
 end 'newF64Narrow'
 
 // Neg negates; when Checked, it goes to Fail for i64.min.
-export function newNeg(dst Reg, src Reg, fail BlockID) returns Instr
+export function newNeg(dst Reg, src Reg, fail BlockTarget) returns Instr
 	var r = Instr.make(Opcode.opNeg)
 	r.resultBits = dst as ResultBits
 	r.a = src
-	r.c = fail as Index
-	if fail != noBlock then r.flags = r.flags or flagChecked
+	if let target = try fail.read() 'fail'
+		r.flags = r.flags or flagChecked
+		r.c = target as Index
+	end 'fail'
 	return r
 end 'newNeg'
 
@@ -2693,13 +2698,16 @@ end 'newCall'
 
 // CallRuntime applies the runtime entry Symbol to Args; Routine is what the entry stores to call
 // later (the destructor of a cown).
-export function newCallRuntime(dst CallDestination, symbol Rt, argsStart Reg, argsCount Reg, routine Index, proven bool, ownedResult bool) returns Instr
+export function newCallRuntime(dst CallDestination, symbol Rt, argsStart Reg, argsCount Reg, routine table.IndexWord, proven bool, ownedResult bool) returns Instr
 	var r = Instr.make(Opcode.opCallRuntime)
 	r.setDestination(dst)
 	r.imm = try rtCode(symbol) as Word otherwise panic("ir: callRuntime symbol is out of range")
 	r.a = argsStart
 	r.b = argsCount
-	r.c = routine
+	if let callee = try table.readIndex(routine) 'routine'
+		r.flags = r.flags or flagRoutine
+		r.c = indexOf(callee)
+	end 'routine'
 	if proven then r.flags = r.flags or flagProven
 	if ownedResult then r.flags = r.flags or flagOwnedResult
 	return r
@@ -3644,7 +3652,7 @@ end 'binHasFail'
 
 export function binFail(x Instr) returns BlockID throws Miss
 	if not binHasFail(x) then throw Miss.notFound
-	return x.c as BlockID
+	return try x.c as BlockID otherwise panic("ir: a failure block before the first")
 end 'binFail'
 
 export function binProven(x Instr) returns bool
@@ -3759,7 +3767,7 @@ end 'floatToIntHasFail'
 
 function floatToIntFail(x Instr) returns BlockID throws Miss
 	if not floatToIntHasFail(x) then throw Miss.notFound
-	return x.c as BlockID
+	return try x.c as BlockID otherwise panic("ir: a failure block before the first")
 end 'floatToIntFail'
 
 export function f32BinOp(x Instr) returns FBinOp
@@ -3824,7 +3832,7 @@ end 'f32ToIntHasFail'
 
 function f32ToIntFail(x Instr) returns BlockID throws Miss
 	if not f32ToIntHasFail(x) then throw Miss.notFound
-	return x.c as BlockID
+	return try x.c as BlockID otherwise panic("ir: a failure block before the first")
 end 'f32ToIntFail'
 
 export function f32WidenSrc(x Instr) returns Reg
@@ -3849,7 +3857,7 @@ end 'negHasFail'
 
 function negFail(x Instr) returns BlockID throws Miss
 	if not negHasFail(x) then throw Miss.notFound
-	return x.c as BlockID
+	return try x.c as BlockID otherwise panic("ir: a failure block before the first")
 end 'negFail'
 
 export function complementSrc(x Instr) returns Reg
@@ -3931,7 +3939,7 @@ end 'guardBound'
 
 export function guardFail(x Instr) returns BlockID
 	if x.op != Opcode.opGuard then wrongInstr("guardFail", found: x.op)
-	return x.c as BlockID
+	return try x.c as BlockID otherwise panic("ir: a failure block before the first")
 end 'guardFail'
 
 export function lengthSrc(x Instr) returns Reg
@@ -3956,7 +3964,7 @@ end 'boundsLength'
 
 export function boundsFail(x Instr) returns BlockID
 	if x.op != Opcode.opBounds then wrongInstr("boundsFail", found: x.op)
-	return x.c as BlockID
+	return try x.c as BlockID otherwise panic("ir: a failure block before the first")
 end 'boundsFail'
 
 export function elemAddrArr(x Instr) returns Reg
@@ -4562,7 +4570,7 @@ end 'callRuntimeArgsCount'
 
 function callRuntimeHasRoutine(x Instr) returns bool
 	if x.op != Opcode.opCallRuntime then wrongInstr("callRuntimeHasRoutine", found: x.op)
-	return x.c != noRoutine
+	return (x.flags and flagRoutine) != 0
 end 'callRuntimeHasRoutine'
 
 export function callRuntimeRoutine(f IrFunction, x Instr) returns ast.FuncID throws Miss
@@ -7719,7 +7727,9 @@ export function relocateInstr(mutates x Instr, at Relocation)
 		x.resultBits = renamedReg(at.names, r: resultRegister(x)) as ResultBits
 		x.a = renamedReg(at.names, r: x.a)
 		x.b = renamedReg(at.names, r: x.b)
-		if (x.flags and flagChecked) != 0 then x.c = relocatedBlock(at.blocks, b: x.c as BlockID) as Index
+		if (x.flags and flagChecked) != 0 'fail'
+			x.c = relocatedBlock(at.blocks, b: try x.c as BlockID otherwise panic("ir: a failure block before the first")) as Index
+		end 'fail'
 		return
 	end 'opBin'
 	if x.op == Opcode.opCmp 'opCmp'
@@ -7760,7 +7770,9 @@ export function relocateInstr(mutates x Instr, at Relocation)
 	if x.op == Opcode.opFloatToInt 'opFloatToInt'
 		x.resultBits = renamedReg(at.names, r: resultRegister(x)) as ResultBits
 		x.a = renamedReg(at.names, r: x.a)
-		if (x.flags and flagChecked) != 0 then x.c = relocatedBlock(at.blocks, b: x.c as BlockID) as Index
+		if (x.flags and flagChecked) != 0 'fail'
+			x.c = relocatedBlock(at.blocks, b: try x.c as BlockID otherwise panic("ir: a failure block before the first")) as Index
+		end 'fail'
 		return
 	end 'opFloatToInt'
 	if x.op == Opcode.opF32Bin 'opF32Bin'
@@ -7788,7 +7800,9 @@ export function relocateInstr(mutates x Instr, at Relocation)
 	if x.op == Opcode.opF32ToInt 'opF32ToInt'
 		x.resultBits = renamedReg(at.names, r: resultRegister(x)) as ResultBits
 		x.a = renamedReg(at.names, r: x.a)
-		if (x.flags and flagChecked) != 0 then x.c = relocatedBlock(at.blocks, b: x.c as BlockID) as Index
+		if (x.flags and flagChecked) != 0 'fail'
+			x.c = relocatedBlock(at.blocks, b: try x.c as BlockID otherwise panic("ir: a failure block before the first")) as Index
+		end 'fail'
 		return
 	end 'opF32ToInt'
 	if x.op == Opcode.opF32Widen 'opF32Widen'
@@ -7804,7 +7818,9 @@ export function relocateInstr(mutates x Instr, at Relocation)
 	if x.op == Opcode.opNeg 'opNeg'
 		x.resultBits = renamedReg(at.names, r: resultRegister(x)) as ResultBits
 		x.a = renamedReg(at.names, r: x.a)
-		if (x.flags and flagChecked) != 0 then x.c = relocatedBlock(at.blocks, b: x.c as BlockID) as Index
+		if (x.flags and flagChecked) != 0 'fail'
+			x.c = relocatedBlock(at.blocks, b: try x.c as BlockID otherwise panic("ir: a failure block before the first")) as Index
+		end 'fail'
 		return
 	end 'opNeg'
 	if x.op == Opcode.opComplement 'opComplement'
@@ -7844,7 +7860,7 @@ export function relocateInstr(mutates x Instr, at Relocation)
 	end 'opRotateLeft32'
 	if x.op == Opcode.opGuard 'opGuard'
 		x.a = renamedReg(at.names, r: x.a)
-		x.c = relocatedBlock(at.blocks, b: x.c as BlockID) as Index
+		x.c = relocatedBlock(at.blocks, b: try x.c as BlockID otherwise panic("ir: a failure block before the first")) as Index
 		return
 	end 'opGuard'
 	if x.op == Opcode.opLength 'opLength'
@@ -7855,7 +7871,7 @@ export function relocateInstr(mutates x Instr, at Relocation)
 	if x.op == Opcode.opBounds 'opBounds'
 		x.a = renamedReg(at.names, r: x.a)
 		x.b = renamedReg(at.names, r: x.b)
-		x.c = relocatedBlock(at.blocks, b: x.c as BlockID) as Index
+		x.c = relocatedBlock(at.blocks, b: try x.c as BlockID otherwise panic("ir: a failure block before the first")) as Index
 		return
 	end 'opBounds'
 	if x.op == Opcode.opElemAddr 'opElemAddr'
@@ -8119,7 +8135,7 @@ export function relocateInstr(mutates x Instr, at Relocation)
 	if x.op == Opcode.opCallRuntime 'opCallRuntime'
 		if (x.flags and flagReceived) != 0 then x.resultBits = renamedReg(at.names, r: resultRegister(x)) as ResultBits
 		x.a = shiftedReg(x.a, by: at.args)
-		if x.c != noRoutine then x.c = shiftedIndex(x.c, by: at.callees)
+		if (x.flags and flagRoutine) != 0 then x.c = shiftedIndex(x.c, by: at.callees)
 		return
 	end 'opCallRuntime'
 	if x.op == Opcode.opWhen 'opWhen'
@@ -8979,7 +8995,7 @@ function placeInstr(mutates x Instr, mutates at BodyPlaces)
 								x.resultBits = placedReg(at.regs, v: resultRegister(x), count: 1) as ResultBits
 							end 'value'
 							x.a = placedReg(at.args, v: x.a, count: callRuntimeArgsCount(x))
-							if x.c != noRoutine then x.c = placedIndex(at.callees, v: x.c, count: 1)
+							if (x.flags and flagRoutine) != 0 then x.c = placedIndex(at.callees, v: x.c, count: 1)
 							return
 						end 'opCallRuntime'
 						if x.op == Opcode.opWhen 'opWhen'
@@ -10598,7 +10614,9 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 		end 'routine'
 		if callRuntimeProven(x) then text = "{text} proven"
 		if callRuntimeOwnedResult(x) then text = "{text} gives owned"
-		if callFailure(f, x: x) != noFailure then text = "{text} fails {failureText(f, at: callFailure(f, x: x))}"
+		if let failure = try callFailure(f, x: x) 'failure'
+			text = "{text} fails {failureText(f, at: failure)}"
+		end 'failure'
 		return text
 	end 'opCallRuntime'
 	if x.op == Opcode.opWhen 'opWhen'

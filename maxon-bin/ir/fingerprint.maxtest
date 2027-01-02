@@ -51,6 +51,28 @@ test 'scalar fingerprints frame full words between single byte operands'
 	if not actual.digest().equals(expected.digest()) then panic("scalar operands have the wrong framing")
 end 'scalar fingerprints frame full words between single byte operands'
 
+test 'a lazy region keeps exit zero distinct from an unreachable release exit'
+	var region = LazyRegion.make(1, exit: 1, value: 0, release: 2, releaseExit: 3)
+	var ids = BlockMap.create(0)
+	ids.push(table.vacant)
+	ids.push(table.indexWord(0))
+	ids.push(table.indexWord(1))
+	ids.push(table.vacant)
+	region.renumber(ids)
+	if region.exit.required() != 0 or region.releaseExit.hasTarget() then panic("wrong lazy exits")
+	var actual = table.Hasher.new()
+	addExit(actual, target: region.exit)
+	addExit(actual, target: region.releaseExit)
+	var expected = table.Hasher.new()
+	expected.addByte(0)
+	expected.addByte(255)
+	if not actual.digest().equals(expected.digest()) then panic("wrong lazy exit framing")
+	var blocks = BlockIDList.create(0)
+	blocks.push(2)
+	if relocatedExit(blocks, target: region.exit).required() != 2 then panic("lost exit zero")
+	if relocatedExit(blocks, target: region.releaseExit).hasTarget() then panic("invented a release exit")
+end 'a lazy region keeps exit zero distinct from an unreachable release exit'
+
 function expectDigestChange(mutates previous table.Digest, p ast.Project, ms ast.ModuleState, f IrFunction, field String)
 	let current = loweredDigest(p, ms: ms, f: f)
 	if previous.equals(current) then panic("changing {field} left the function digest unchanged")
@@ -82,7 +104,7 @@ test 'the digest distinguishes function headers and instructions in nested bodie
 	var b = FnBuilder.new(inner, name: "inner", paramCount: 0)
 	let left = b.constant(0)
 	let right = b.constant(1)
-	let result = b.bin(BinOp.binSub, left: left, right: right, unsigned: false, fail: 1)
+	let result = b.bin(BinOp.binSub, left: left, right: right, unsigned: false, fail: BlockTarget.to(1))
 	b.finish(newRet(result))
 	b.finish(newThrow(left))
 	f.bodies = oneFunction(b.f.clone())
@@ -124,8 +146,8 @@ test 'the digest distinguishes blocks and their edges independently of source sp
 	b.f.blocks.push(Block.make(2, endAt: 2, params: 0, paramCount: 1, term: newRet(param), origin: originUnmarked))
 	b.f.blocks.push(Block.make(2, endAt: 2, params: 1, paramCount: 1, term: newRet(other), origin: originUnmarked))
 	var previous = loweredDigest(p, ms: ms, f: b.f)
-	spanEach(b.f, span: 7)
-	b.f.blockAt(0).term.span = 7
+	spanEach(b.f, span: spanFromPacked(7))
+	b.f.blockAt(0).term.span = spanFromPacked(7)
 	if not previous.equals(loweredDigest(p, ms: ms, f: b.f)) then panic("the digest depends on source spans")
 	markOrigins(b.f)
 	if not previous.equals(loweredDigest(p, ms: ms, f: b.f)) then panic("the digest depends on the origins of the code")

@@ -481,8 +481,9 @@ type HandOver
 			let r = reads.pop()
 			if table.itemAt(isCarried, at: ir.regIndex(r)) or f.holdsAt(r) == ir.Representation.word then continue 'sources'
 			table.setItemAt(isCarried, at: ir.regIndex(r), value: true)
-			let made = ways.flow.defs.instrAt(ir.regIndex(r))
-			if made != ir.noDef then ir.instrReads(f, x: f.instrAt(made as Count), out: reads)
+			if let made = try ways.flow.defs.instrAt(ir.regIndex(r)) 'defined'
+				ir.instrReads(f, x: f.instrAt(made), out: reads)
+			end 'defined'
 		end 'sources'
 	end 'carry'
 
@@ -980,8 +981,8 @@ type HandOver
 	function isPlace(f ir.IrFunction, into ir.Reg) returns bool
 		if table.itemAt(holdsOwn, at: ir.regIndex(into)) then return not ownIsUsed
 		if table.itemAt(isArea, at: ir.regIndex(into)) then return true
-		let made = ways.flow.defs.instrAt(ir.regIndex(into))
-		return made != ir.noDef and f.instrAt(made as Count).op == ir.Opcode.opAlloc
+		let made = try ways.flow.defs.instrAt(ir.regIndex(into)) otherwise return false
+		return f.instrAt(made).op == ir.Opcode.opAlloc
 	end 'isPlace'
 
 	function kindOf(into ir.Reg) returns Destination
@@ -1171,7 +1172,7 @@ type HandOver
 
 	// defOf is the instruction that makes the address into of a destination.
 	function defOf(into ir.Reg) returns Count
-		return try ways.flow.defs.instrAt(ir.regIndex(into)) as Count otherwise panic("opt: a destination that no instruction makes the address of")
+		return try ways.flow.defs.instrAt(ir.regIndex(into)) otherwise panic("opt: a destination that no instruction makes the address of")
 	end 'defOf'
 
 	// standsFor is the register that stands for the destination whose address r holds: r, but one for all that hold the function's own area.
@@ -1794,7 +1795,7 @@ type HandOver
 		if user < f.instrs.count() 'instr'
 			editor.replace(user, x: x)
 		end 'instr' else 'term'
-			editor.append(user - f.instrs.count(), x: x, span: ir.noSpan)
+			editor.append(user - f.instrs.count(), x: x, span: table.vacant)
 		end 'term'
 	end 'put'
 
@@ -1929,12 +1930,14 @@ type HandOver
 	// (ir.DebugEntry.lentForScope), so that the debugger makes the address of one again that no register holds: past each change of a
 	// place the local has no value (endShown). Where another local of its name is in scope too, the debugger would show one for the other.
 	function lendPlaces(mutates self, mutates f ir.IrFunction)
-		var depths = table.StringMap.new() as table.StringMap with Count
+		var depths = table.StringMap.new() as table.StringMap with table.IndexWord
 		var isShared = table.StringMap.new() as table.StringMap with bool
 		for binding in 0 upto timesGiven.count() 'names'
 			if f.debugAt(binding).kind != ir.DebugKind.debugLocal then continue 'names'
 			let name = "{f.debugAt(binding).body} {f.debugAt(binding).name}"
-			if depths.has(name) and depths.getOr(name, fallback: 0) != f.debugAt(binding).depth then isShared.insert(name.clone(), value: true)
+			if let other = try depths.copied(name) 'prior'
+				if other != f.debugAt(binding).depth then isShared.insert(name.clone(), value: true)
+			end 'prior'
 			depths.insert(name, value: f.debugAt(binding).depth)
 		end 'names'
 		for binding in 0 upto timesGiven.count() 'locals'
@@ -2074,7 +2077,7 @@ type HandOver
 		for e in 0 upto f.debug.count() 'entries'
 			if not saysOfBinding(f.debugAt(e)) or not f.debugAt(e).holdsRegister() then continue 'entries'
 			let number = table.itemAt(addressOf, at: ir.regIndex(f.debugAt(e).reg.required()))
-			let binding = f.debugAt(e).binding
+			let binding = f.debugAt(e).requiredBinding()
 			if number == otherMark 'elsewhere'
 				table.setItemAt(isElsewhere, at: binding, value: true)
 				continue 'entries'
@@ -2092,19 +2095,21 @@ type HandOver
 		changedAt.clear()
 		changes.clear()
 		// The block whose edges were read last, which the entries of its other edges come right behind.
-		var read = ir.noAnchor
+		var read = table.vacant
 		for e in f.edgeEntries 'onEdges'
 			// One whose edge a pass dropped stays listed.
-			if not f.debugAt(e).changesBinding() or f.debugAt(e).block == ir.noAnchor or f.debugAt(e).edge == ir.noAnchor then continue 'onEdges'
-			if f.debugAt(e).block != read then ir.visitBlock(editor.edges, f: f, b: f.debugAt(e).block)
+			if not f.debugAt(e).changesBinding() or f.debugAt(e).block == table.vacant then continue 'onEdges'
+			let slot = try table.readIndex(f.debugAt(e).edge) otherwise continue 'onEdges'
+			if f.debugAt(e).block != read then ir.visitBlock(editor.edges, f: f, b: f.debugAt(e).requiredBlock())
 			read = f.debugAt(e).block
-			let to = ir.blockIndex(editor.edges.outAt(f.debugAt(e).edge))
+			let to = ir.blockIndex(editor.edges.outAt(slot))
 			changedAt.push(userAtPlace(f, b: to, offset: 0))
 			changes.push(e)
 		end 'onEdges'
 		for e in 0 upto f.debug.count() 'inBlocks'
-			if not f.debugAt(e).changesBinding() or f.debugAt(e).block == ir.noAnchor or f.debugAt(e).edge != ir.noAnchor then continue 'inBlocks'
-			changedAt.push(userAtPlace(f, b: f.debugAt(e).block, offset: f.debugAt(e).offset))
+			if not f.debugAt(e).changesBinding() or f.debugAt(e).edge != table.vacant then continue 'inBlocks'
+			let block = try table.readIndex(f.debugAt(e).block) otherwise continue 'inBlocks'
+			changedAt.push(userAtPlace(f, b: block, offset: f.debugAt(e).offset))
 			changes.push(e)
 		end 'inBlocks'
 		changesAt.build(changedAt, targets: changes, nodes: ways.segmentOf.count())
@@ -2126,14 +2131,13 @@ type HandOver
 		let s = table.itemAt(ways.segmentOf, at: user)
 		for at in changesAt.rowStart(user) upto changesAt.rowEnd(user) 'changes'
 			let e = changesAt.entryAt(at)
-			let binding = f.debugAt(e).binding
-			if binding == ir.noBinding 'scopes'
+			let binding = try table.readIndex(f.debugAt(e).binding) otherwise 'scopes'
 				scopeEnds.push(e)
 				continue 'changes'
 			end 'scopes'
 			let number = table.itemAt(addressOf, at: ir.regIndex(f.debugAt(e).reg.required())) if f.debugAt(e).holdsRegister() else otherMark
 			// What one of several edges into a block gives a local, another may not give it.
-			let isJoined = f.debugAt(e).edge != ir.noAnchor and ways.flow.graph.pred.rowLength(s) != 1
+			let isJoined = f.debugAt(e).edge != table.vacant and ways.flow.graph.pred.rowLength(s) != 1
 			let isHeld = number != otherMark and not isJoined and marks.isOf(self.heldCell(number), number: number, graph: ways.flow.graph, s: s) and ways.isOneWay(self.foundAt(number).first, last: user)
 			if not isHeld 'another'
 				marks.mark(self.bindingCell(binding), what: otherMark, graph: ways.flow.graph, s: s)
@@ -2364,7 +2368,7 @@ type HandOver
 		if goesOn then marks.mark(self.heldCell(number), what: otherMark, graph: ways.flow.graph, s: s)
 		var given = table.itemAt(lastGiven, at: table.predecessor(number))
 		while given != 0 'locals'
-			let binding = f.debugAt(table.predecessor(given)).binding
+			let binding = f.debugAt(table.predecessor(given)).requiredBinding()
 			let says = marks.lastOf(self.bindingCell(binding), graph: ways.flow.graph, s: s)
 			let multiple = table.itemAt(timesGiven, at: binding) > 1
 			var holds = multiple
@@ -2426,7 +2430,7 @@ end 'userAtPlace'
 
 // saysOfBinding is whether entry says what one binding holds from a place of the function on.
 function saysOfBinding(entry ir.DebugEntry) returns bool
-	return entry.changesBinding() and entry.binding != ir.noBinding and entry.block != ir.noAnchor
+	return entry.changesBinding() and entry.binding != table.vacant and entry.block != table.vacant
 end 'saysOfBinding'
 
 // keepsReference is whether x stores an address, which a load may then give again.

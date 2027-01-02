@@ -284,7 +284,9 @@ function visitExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	end 'charLit'
 	if k == ast.NodeKind.nameExpr then return visitNameExpr(l, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.selfExpr 'selfExpr'
-		if l.selfOwner != noSlot then return ownedRead(l, p: p, ms: ms, slot: slotIndex(l.selfOwner), e: e)
+		if let slot = try table.readIndex(l.selfOwner) 'owner'
+			return ownedRead(l, p: p, ms: ms, slot: slot, e: e)
+		end 'owner'
 		return selfReg(l, p: p, ms: ms)
 	end 'selfExpr'
 	if k == ast.NodeKind.binaryExpr then return visitBinaryExpr(l, p: p, ms: ms, e: e)
@@ -441,7 +443,7 @@ function visitStructLitExpr(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 		return arrayNew(l, p: p, ms: ms, box: box)
 	end 'emptyArray'
 	if p.typingAt(l.mi).castLiterals.has(e as Count) then return castLiteral(l, p: p, ms: ms, e: e, elements: lit.ordered, ty: ty)
-	return record(l, p: p, ms: ms, t: ty, tag: noTag, values: literalValues(p, ms: ms, e: e, module: l.module))
+	return record(l, p: p, ms: ms, t: ty, tag: table.vacant, values: literalValues(p, ms: ms, e: e, module: l.module))
 end 'visitStructLitExpr'
 
 // literalValues is the value of each field of the struct literal e, written in module: the expression it gives, or the
@@ -536,13 +538,21 @@ end 'integerCast'
 // part of is a copy.
 function takenCast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, src ast.TypeID, target ast.TypeID, form ast.CastForm) returns Reg
 	let mark = l.pending.count()
-	let slot = recoveredSlot(l, p: p, ms: ms, e: e)
-	var v = load(l, slot: slotIndex(slot)) if slot != noSlot else lowerExpr(l, p: p, ms: ms, e: ast.castExprE(p.moduleAt(l.mi).tree, id: e))
+	var slot = table.vacant
+	var v as Reg
+	if let at = try recoveredSlot(l, p: p, ms: ms, e: e) 'held'
+		slot = table.indexWord(at)
+		v = load(l, slot: at)
+	end 'held' else 'temporary'
+		v = lowerExpr(l, p: p, ms: ms, e: ast.castExprE(p.moduleAt(l.mi).tree, id: e))
+	end 'temporary'
 	var numbers = RegList.create(0)
 	let from = applyType(l, p: p, ms: ms, t: src)
 	let into = applyType(l, p: p, ms: ms, t: target)
 	checkedCast(l, p: p, ms: ms, v: v, src: from, target: into, form: form, fails: arithInfoAt(p, module: l.module, node: e).fails, numbers: numbers, at: e)
-	if slot != noSlot then v = fetch(l, slot: slotIndex(slot))
+	if let at = try table.readIndex(slot) 'taken'
+		v = fetch(l, slot: at)
+	end 'taken'
 	popPending(l, n: mark)
 	var next = 0 as Count
 	return movedCast(l, p: p, ms: ms, site: e, v: v, src: src, target: target, form: form, numbers: numbers, next: next)
@@ -864,8 +874,9 @@ function localRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	if loc.isLazy then return lazyRead(l, p: p, ms: ms, loc: loc)
 	if loc.isCapture and not isByRef(l, local: loc) then return captureRead(l, p: p, ms: ms, loc: loc)
 	if not isByRef(l, local: loc) 'byValue'
-		let owner = ownerOf(l, id: id, isSelf: loc.isSelf)
-		if owner != noSlot then return ownedRead(l, p: p, ms: ms, slot: slotIndex(owner), e: e)
+		if let owner = try ownerOf(l, id: id, isSelf: loc.isSelf) 'owned'
+			return ownedRead(l, p: p, ms: ms, slot: owner, e: e)
+		end 'owned'
 		return paramReg(l, index: loc.paramIndex, form: formOf(l, p: p, ms: ms, t: loc.ty))
 	end 'byValue'
 	return refRead(l, p: p, ms: ms, loc: loc)
@@ -909,7 +920,7 @@ function builtAgain(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		for i in 0 upto lit.ordered.count() 'each'
 			values.push(partAgain(l, p: p, node: lit.ordered.get(i), t: ast.typeArgAt(ms.types, reads: p.types, t: ty, index: i)))
 		end 'each'
-		return record(l, p: p, ms: ms, t: ty, tag: noTag, values: values)
+		return record(l, p: p, ms: ms, t: ty, tag: table.vacant, values: values)
 	end 'tuple'
 	return lowerCollectionLit(l, p: p, ms: ms, e: literal, ty: ty, again: true)
 end 'builtAgain'
@@ -1439,7 +1450,7 @@ function visitCallExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		for i in 0 upto c.info(p).ordered.count() 'each'
 			values.push(ExprRef.make(l.module, node: c.info(p).orderedAt(i)))
 		end 'each'
-		return record(l, p: p, ms: ms, t: exprType(p, module: l.module, node: node), tag: indexOf(c.info(p).unionCase), values: values)
+		return record(l, p: p, ms: ms, t: exprType(p, module: l.module, node: node), tag: table.indexWord(c.info(p).unionCase), values: values)
 	end 'ctor'
 	panic("lower: unresolved call")
 end 'visitCallExpr'
@@ -1757,14 +1768,14 @@ end 'checkedCallee'
 // record is a new box of the fields of the type t, which the tag, when it has one, makes a union: values are the
 // expression of each field, computed in valueOrder. The box is in flight while they are, and owns each one once it is
 // stored.
-function record(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, tag Index, values ExprRefList) returns Reg
-	let tagged = tag != noTag
+function record(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, tag table.IndexWord, values ExprRefList) returns Reg
+	let tagged = table.hasIndex(tag)
 	let count = values.count()
 	let applied = applyType(l, p: p, ms: ms, t: t)
 	var caseIndex = 0 as Count
 	var box as Reg
 	if tagged 'union'
-		caseIndex = try tag as Count otherwise panic("ir: a case index is out of range")
+		caseIndex = try table.readIndex(tag) otherwise panic("ir: a tagged record without a case")
 		if not ast.heldAsBox(ms.types, reads: p.types, t: applied) 'word'
 			return unionWord(l, p: p, ms: ms, t: applied, caseIndex: caseIndex, values: values)
 		end 'word'
@@ -2268,7 +2279,7 @@ function visitMemberExpr(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		return konst(l, value: try member.enumCase as Word otherwise panic("ir: a case index is out of range"))
 	end 'enumCase'
 	if kind == ast.MemberKind.memberUnionCase 'unionCase'
-		return record(l, p: p, ms: ms, t: exprType(p, module: l.module, node: e), tag: indexOf(member.enumCase), values: ExprRefList.create(0))
+		return record(l, p: p, ms: ms, t: exprType(p, module: l.module, node: e), tag: table.indexWord(member.enumCase), values: ExprRefList.create(0))
 	end 'unionCase'
 	if kind == ast.MemberKind.memberAllCases or kind == ast.MemberKind.memberAllCaseNames 'caseList'
 		return lowerCaseList(l, p: p, ms: ms, e: e, member: member)
@@ -2840,8 +2851,7 @@ function lowerOperator(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	guardOperand(l, p: p, ms: ms, c: c, fails: fails, flag: ast.failDivZero, errorCase: ast.errorDivisionByZero, kind: GuardKind.guardNonZero, at: e)
 	guardOperand(l, p: p, ms: ms, c: c, fails: fails, flag: ast.failShift, errorCase: ast.errorNegativeShift, kind: GuardKind.guardNonNegative, at: e)
 	let overflow = overflowTo(l, p: p, ms: ms, fails: fails, at: e)
-	var wordFail = noBlock
-	if hasFail(fails, flag: ast.failOverflow) then wordFail = overflow
+	let wordFail = overflow.clone() if hasFail(fails, flag: ast.failOverflow) else BlockTarget.absent
 	let (readsUnsigned, proven, fits) = binReading(l, p: p, ms: ms, op: binOp, e: e, unsigned: unsigned, facts: arith.operands.proven(), wordFail: wordFail)
 	emit(l, i: newBin(d, op: binOp, left: left, right: c, unsigned: readsUnsigned, fail: wordFail, proven: proven, fits: fits))
 	let ty = exprType(p, module: l.module, node: e)
@@ -2889,10 +2899,10 @@ end 'cutToPattern'
 // binReading is how the Bin of the operator op of the binary expression e reads its operands, which unsigned says the word
 // of, and what it says the checker proved of them by facts: whether it reads them as unsigned, whether it is Proven and
 // whether it Fits. wordFail is where it fails; a division that can fail carries no proof.
-function binReading(l Lowerer, p ast.Project, mutates ms ast.ModuleState, op BinOp, e ast.NodeID, unsigned bool, facts ast.OperandFacts, wordFail BlockID) returns (bool, bool, bool)
+function binReading(l Lowerer, p ast.Project, mutates ms ast.ModuleState, op BinOp, e ast.NodeID, unsigned bool, facts ast.OperandFacts, wordFail BlockTarget) returns (bool, bool, bool)
 	let readsUnsigned = unsigned or signFree(l, p: p, ms: ms, op: op, e: e)
 	if not isDivisionOp(op) then return (readsUnsigned, isShiftOp(op) and facts.countBelowWord, false)
-	if wordFail != noBlock 'checked'
+	if wordFail.hasTarget() 'checked'
 		if facts.noPairWord then panic("ir: the quotient of node {e as Count} is proven never to overflow, and can")
 		return (readsUnsigned, false, false)
 	end 'checked'
@@ -2933,11 +2943,9 @@ function neverNegative(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns 
 	return not ast.typeEntry(ms.types, reads: p.types, t: t).minVal.isNeg()
 end 'neverNegative'
 
-// overflowTo is where the operation at the node at, which can fail as fails says, goes when its result does not fit, or
-// noBlock when it always fits.
-function overflowTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fails Byte, at ast.NodeID) returns BlockID
-	if (fails and (ast.failOverflow or ast.failBelow or ast.failAbove)) == 0 then return noBlock
-	return failure(l, p: p, ms: ms, source: FailureSource.literal(ast.errorOverflow), errDrop: ast.noType, raised: Raised.errorOf(p.builtins.arithmeticErrorTy, at: at))
+function overflowTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fails Byte, at ast.NodeID) returns BlockTarget
+	if (fails and (ast.failOverflow or ast.failBelow or ast.failAbove)) == 0 then return BlockTarget.absent
+	return BlockTarget.to(failure(l, p: p, ms: ms, source: FailureSource.literal(ast.errorOverflow), errDrop: ast.noType, raised: Raised.errorOf(p.builtins.arithmeticErrorTy, at: at)))
 end 'overflowTo'
 
 function visitUnaryExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
@@ -2953,8 +2961,7 @@ function visitUnaryExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	if op == "not" 'not'
 		emit(l, i: newComplement(d, src: v))
 	end 'not' else 'neg'
-		var wordFail = noBlock
-		if hasFail(fails, flag: ast.failOverflow) then wordFail = overflow
+		let wordFail = overflow.clone() if hasFail(fails, flag: ast.failOverflow) else BlockTarget.absent
 		emit(l, i: newNeg(d, src: v, fail: wordFail))
 	end 'neg'
 	requireInt(p, ms: ms, t: ty)
@@ -2972,7 +2979,7 @@ end 'negatedTruth'
 
 // rangeCheck checks that a result computed in a word, unsigned or signed, is in its type's range, where fails says it may
 // not be. The word is the operands', which the type of the result need not share.
-function rangeCheck(mutates l Lowerer, p ast.Project, ms ast.ModuleState, v Reg, t ast.TypeID, unsigned bool, fails Byte, fail BlockID)
+function rangeCheck(mutates l Lowerer, p ast.Project, ms ast.ModuleState, v Reg, t ast.TypeID, unsigned bool, fails Byte, fail BlockTarget)
 	if unsigned 'unsigned'
 		fit(l, p: p, ms: ms, v: v, target: t, source: p.builtins.anonU64Ty, fails: fails, fail: fail)
 	end 'unsigned' else 'signed'
@@ -2983,7 +2990,7 @@ end 'rangeCheck'
 // fit checks that a value of the type source is in the range of target, which goes to fail when it is not. It checks only
 // the bounds that fails says the value may be past, below or above: the range analysis proved the others. A known target that
 // gives the type other bounds and so needs other guards answers otherwise (ast.TargetRead.range).
-function fit(mutates l Lowerer, p ast.Project, ms ast.ModuleState, v Reg, target ast.TypeID, source ast.TypeID, fails Byte, fail BlockID)
+function fit(mutates l Lowerer, p ast.Project, ms ast.ModuleState, v Reg, target ast.TypeID, source ast.TypeID, fails Byte, fail BlockTarget)
 	if ast.typeKind(ms.types, reads: p.types, t: source) == ast.TypeKind.constInt then return
 	requireInt(p, ms: ms, t: source)
 	let to = ast.typeEntry(ms.types, reads: p.types, t: target)
@@ -2993,12 +3000,12 @@ function fit(mutates l Lowerer, p ast.Project, ms ast.ModuleState, v Reg, target
 	noteFitJudged(l, e: to, fixed: fromBounds, isTarget: true, fails: fails)
 	noteFitJudged(l, e: from, fixed: toBounds, isTarget: false, fails: fails)
 	let guards = fitGuards(toBounds, from: fromBounds, fails: fails)
-	if guards.negative then emit(l, i: newGuard(v, kind: GuardKind.guardNonNegative, bound: 0 as Word, fail: fail))
+	if guards.negative then emit(l, i: newGuard(v, kind: GuardKind.guardNonNegative, bound: 0 as Word, fail: fail.required()))
 	if guards.atLeast 'atLeast'
-		emit(l, i: newGuard(v, kind: GuardKind.guardUnsignedAtLeast if guards.unsigned else GuardKind.guardSignedAtLeast, bound: wordOf(guards.least), fail: fail))
+		emit(l, i: newGuard(v, kind: GuardKind.guardUnsignedAtLeast if guards.unsigned else GuardKind.guardSignedAtLeast, bound: wordOf(guards.least), fail: fail.required()))
 	end 'atLeast'
 	if guards.atMost 'atMost'
-		emit(l, i: newGuard(v, kind: GuardKind.guardUnsignedAtMost if guards.unsigned else GuardKind.guardSignedAtMost, bound: wordOf(guards.most), fail: fail))
+		emit(l, i: newGuard(v, kind: GuardKind.guardUnsignedAtMost if guards.unsigned else GuardKind.guardSignedAtMost, bound: wordOf(guards.most), fail: fail.required()))
 	end 'atMost'
 end 'fit'
 

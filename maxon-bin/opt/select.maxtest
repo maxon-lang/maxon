@@ -60,7 +60,7 @@ end 'converted'
 test 'the definitions of a side that if-conversion removes go to the branch, ending what a register held'
 	var p = ir.irProject()
 	var (f, n, more) = conditionalUpdate(p, tested: Tested.countIsOne)
-	let slot = ir.declaredLocal(f, name: "slot", slot: ir.noBinding)
+	let slot = ir.declaredLocal(f, name: "slot", slot: table.vacant)
 	f.debug.push(ir.DebugEntry.definition(slot, reg: ir.DebugRegister.absent, block: updateSide, offset: 1))
 	let updated = declaredAt(f, name: "updated", r: more, block: updateSide, offset: 1)
 	let stopped = declaredAt(f, name: "stopped", r: n, block: updateJoin, offset: 0)
@@ -77,7 +77,7 @@ end 'the definitions of a side that if-conversion removes go to the branch, endi
 test 'if-conversion ends what only the edge past its side gave'
 	var p = ir.irProject()
 	var (f, n, _) = conditionalUpdate(p, tested: Tested.countIsOne)
-	let passed = ir.declaredLocal(f, name: "passed", slot: ir.noBinding)
+	let passed = ir.declaredLocal(f, name: "passed", slot: table.vacant)
 	definedOnEdge(f, binding: passed, r: n, block: updateBody, slot: ir.falseSlot)
 	converted(p, f: f)
 	expectEntries(f, binding: passed, block: updateBody, want: "%{n}@1;end@1;", label: "a local the direct edge gave")
@@ -116,7 +116,7 @@ type Aside
 	// oneMore is the sum of r and 1, which the side makes.
 	function oneMore(mutates self, r ir.Reg) returns ir.Reg
 		let one = b.konst(side, value: 1)
-		return b.bin(side, op: ir.BinOp.binAdd, left: r, right: one, fail: ir.noBlock)
+		return b.bin(side, op: ir.BinOp.binAdd, left: r, right: one, fail: ir.BlockTarget.absent)
 	end 'oneMore'
 
 	// finish ends the side in a jump that passes taken to the join, which returns it.
@@ -208,7 +208,7 @@ function guardedUpdates(mutates p ast.Project, count Count, shown bool) returns 
 		let below = b.cmp(at, op: ir.CmpOp.cmpLt, left: x, right: y)
 		b.branchWith(at, cond: below, ifTrue: side, trueArgs: ir.RegList.create(0), ifFalse: join, falseArgs: ir.regs1(n))
 		let one = b.konst(side, value: 1)
-		let more = b.bin(side, op: ir.BinOp.binAdd, left: n, right: one, fail: ir.noBlock)
+		let more = b.bin(side, op: ir.BinOp.binAdd, left: n, right: one, fail: ir.BlockTarget.absent)
 		b.b.emit(side, i: ir.newGuard(more, kind: ir.GuardKind.guardSignedAtMost, bound: guardedMost, fail: outOfRange))
 		b.jumpTo(side, target: join, args: ir.regs1(more))
 		n = b.param(join)
@@ -290,7 +290,7 @@ function spanned(consumes f ir.IrFunction) returns ir.IrFunction
 end 'spanned'
 
 // expectAddedUnder holds the one operation op of block b of f, from instruction from on, to being code of the statement at span.
-function expectAddedUnder(span ir.Word, f ir.IrFunction, b Count, from Count, op ir.Opcode, label String)
+function expectAddedUnder(span table.IndexWord, f ir.IrFunction, b Count, from Count, op ir.Opcode, label String)
 	var made = 0 as Count
 	for k in from upto f.blockAt(b).endAt 'instrs'
 		if f.instrAt(k).op != op then continue 'instrs'
@@ -341,11 +341,11 @@ test 'two counted sides stay with their counters alone'
 	a.b.branchOn(entry, op: ir.CmpOp.cmpLt, left: x, right: y, ifTrue: taken, ifFalse: other)
 	a.b.tally(taken, name: "cov.test.f", index: 0)
 	let more = a.b.konst(taken, value: 1)
-	let up = a.b.bin(taken, op: ir.BinOp.binAdd, left: x, right: more, fail: ir.noBlock)
+	let up = a.b.bin(taken, op: ir.BinOp.binAdd, left: x, right: more, fail: ir.BlockTarget.absent)
 	a.b.jumpTo(taken, target: join, args: ir.regs2(up, b: y))
 	a.b.tally(other, name: "cov.test.f", index: 1)
 	let less = a.b.konst(other, value: 1)
-	let down = a.b.bin(other, op: ir.BinOp.binSub, left: y, right: less, fail: ir.noBlock)
+	let down = a.b.bin(other, op: ir.BinOp.binSub, left: y, right: less, fail: ir.BlockTarget.absent)
 	a.b.jumpTo(other, target: join, args: ir.regs2(x, b: down))
 	let first = a.b.param(join)
 	_ = a.b.param(join)
@@ -368,7 +368,7 @@ test 'a proof of an operation of a side is gone where it runs on both ways'
 	var a = Aside.make(p)
 	a.branch(a.join, passes: ir.regs1(a.y))
 	let sum = a.b.b.f.newReg(ir.IrKind.kindScalar)
-	a.b.b.emit(a.side, i: ir.newBin(sum, op: ir.BinOp.binAdd, left: a.x, right: a.y, unsigned: false, fail: ir.noBlock, proven: true))
+	a.b.b.emit(a.side, i: ir.newBin(sum, op: ir.BinOp.binAdd, left: a.x, right: a.y, unsigned: false, fail: ir.BlockTarget.absent, proven: true))
 	var f = a.finish(sum)
 	var converter = Converter.new()
 	if not converter.convert(f, floats: Array.create(0)) then panic("select: a proven sum is not made on both ways")

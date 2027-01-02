@@ -1,6 +1,6 @@
 // joinedAt is a new local of f named name, whose definition before instruction offset of block only names the parameter r.
 function joinedAt(mutates f ir.IrFunction, name String, r ir.Reg, block Count, offset Count) returns Count
-	let binding = ir.declaredLocal(f, name: name, slot: ir.noBinding)
+	let binding = ir.declaredLocal(f, name: name, slot: table.vacant)
 	var entry = ir.DebugEntry.value(binding, reg: r, block: block, offset: offset)
 	entry.joined = true
 	f.debug.push(entry)
@@ -64,7 +64,7 @@ function pushesThrough(mutates built Counting, into ir.BlockID, growing Growing,
 	built.bp.b.f.args.push(owned)
 	built.bp.b.f.args.push(at)
 	built.bp.b.f.args.push(value)
-	built.bp.b.emit(into, i: ir.newCallRuntime(ir.CallDestination.discarded, symbol: symbol, argsStart: start, argsCount: ir.regOf(3), routine: ir.noRoutine, proven: false, ownedResult: false))
+	built.bp.b.emit(into, i: ir.newCallRuntime(ir.CallDestination.discarded, symbol: symbol, argsStart: start, argsCount: ir.regOf(3), routine: table.vacant, proven: false, ownedResult: false))
 end 'pushesThrough'
 
 // bufferOf is the read, in into, of the buffer of the array src.
@@ -127,7 +127,7 @@ test 'the sum that a raw access of a loop folds stays in the loop, and one that 
 		let written = c.added(2, left: base, right: c.one)
 		c.bp.b.emit(c.block(2), i: ir.newStoreRaw(written, src: word, width: width))
 		let kept = c.added(2, left: base, right: c.ten)
-		let distance = c.bp.bin(c.block(2), op: ir.BinOp.binSub, left: kept, right: base, fail: ir.noBlock)
+		let distance = c.bp.bin(c.block(2), op: ir.BinOp.binSub, left: kept, right: base, fail: ir.BlockTarget.absent)
 		let next = c.added(2, left: i, right: distance)
 		c.jump(2, to: 1, args: ir.regs1(next))
 		var f = c.found(3, result: i)
@@ -291,7 +291,7 @@ type KeyedPushes
 		let into = built.block(at)
 		built.bp.b.emit(into, i: ir.newWordTag(key, word: of))
 		let one = built.one
-		return built.bp.bin(into, op: ir.BinOp.binSub, left: key, right: one, fail: ir.noBlock)
+		return built.bp.bin(into, op: ir.BinOp.binSub, left: key, right: one, fail: ir.BlockTarget.absent)
 	end 'tagOf'
 
 	// test ends the block at at in a branch to the block at arm where tag is that of the case of key, and to other.
@@ -395,7 +395,7 @@ function expectInLoop(f ir.IrFunction, op ir.Opcode, want Count, label String)
 	facts.find(f, flow: analysis.flow)
 	var found = 0 as Count
 	for s in 0 upto analysis.flow.segCount() 'segs'
-		if facts.loops.loopOfAt(s) == ir.noLoop then continue 'segs'
+		if not table.hasIndex(facts.loops.loopOfAt(s)) then continue 'segs'
 		for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
 			if f.instrAt(k).op == op then found = table.successor(found)
 		end 'instrs'
@@ -736,7 +736,7 @@ function hoistedDivision(proof DivisionProof) returns ir.IrFunction
 		c.bp.branchOn(head, op: ir.CmpOp.cmpLt, left: d, right: hundred, ifTrue: body, ifFalse: other)
 	end 'branches'
 	let q = c.bp.b.f.newReg(ir.IrKind.kindScalar)
-	c.bp.b.emit(body, i: ir.newBin(q, op: ir.BinOp.binDiv, left: thousand, right: d, unsigned: true, fail: ir.noBlock, proven: true))
+	c.bp.b.emit(body, i: ir.newBin(q, op: ir.BinOp.binDiv, left: thousand, right: d, unsigned: true, fail: ir.BlockTarget.absent, proven: true))
 	c.bp.b.emit(body, i: ir.newStoreRaw(place, src: q, width: ir.RawWidth.width64))
 	c.bp.b.terminate(body, t: ir.newJump(latch))
 	c.bp.b.terminate(failure, t: ir.newTrap())
@@ -764,8 +764,8 @@ end 'standsBelowProof'
 // holdsOnEntry is whether a branch on the divisor alone enters segment s, on the side where its comparison holds.
 function holdsOnEntry(f ir.IrFunction, s Count, analysis Analysis) returns bool
 	let (cond, holds) = try enteringBranch(f, flow: analysis.flow, s: s) otherwise return false
-	let x = f.instrAt(try analysis.flow.defs.instrAt(ir.regIndex(cond)) as Count otherwise return false)
-	return holds and f.instrAt(try analysis.flow.defs.instrAt(ir.regIndex(ir.cmpLeft(x))) as Count otherwise return false).op == ir.Opcode.opLoadParam
+	let x = f.instrAt(try analysis.flow.defs.instrAt(ir.regIndex(cond)) otherwise return false)
+	return holds and f.instrAt(try analysis.flow.defs.instrAt(ir.regIndex(ir.cmpLeft(x))) otherwise return false).op == ir.Opcode.opLoadParam
 end 'holdsOnEntry'
 
 test 'a division stays under the branch that proves its operands, and leaves its loop only behind a guard that does'
@@ -778,7 +778,7 @@ test 'a division stays under the branch that proves its operands, and leaves its
 		for s in 0 upto analysis.flow.segCount() 'segs'
 			for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
 				if f.instrAt(k).op != ir.Opcode.opBin or not ir.isProvenNarrowDivision(f.instrAt(k)) then continue 'instrs'
-				let looped = facts.loops.loopOfAt(s) != ir.noLoop
+				let looped = table.hasIndex(facts.loops.loopOfAt(s))
 				if looped != (proof == DivisionProof.branch) then panic("{proof.name}: the division is in the loop: {looped}")
 				if not standsBelowProof(f, s: s, analysis: analysis) then panic("{proof.name}: the division stands where nothing says what its divisor is")
 			end 'instrs'

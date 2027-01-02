@@ -34,33 +34,36 @@ test 'a place of the statements of a chain is at each turn of a repeated search,
 	table.assertEqStr(shown, expected: "14 3+4 taken; 28 3+4 fallen; 38 3+4 taken; 48 3+4 taken; 59 14+4 always; ", label: "the places of a chain in and past the search")
 end 'a place of the statements of a chain is at each turn of a repeated search, on the arm that its branch has there'
 
-test 'repeated rows preserve line entries, conditional stops and unsettled names at actual instruction boundaries'
-	let rows = projectedSearch()
+function replayUnit(bytes Count) returns CodeUnit
 	var u = CodeUnit.new()
 	u.beginSection(SectionKind.compiled)
-	for _ in 0 upto 64 'code'
-		u.asm.code.push(0)
-	end 'code'
-	u.pushRow(0, span: 1, continues: false)
-	u.pushRow(10, span: 2, continues: false)
-	u.markAt(10, s: 2, from: RowArrival.starts, arrival: RowArrival.enters)
-	u.pushRow(14, span: 3, continues: false)
+	u.asm.code.resize(bytes)
+	return u
+end 'replayUnit'
+
+test 'repeated rows preserve line entries, conditional stops and unsettled names at actual instruction boundaries'
+	let rows = projectedSearch()
+	var u = replayUnit(64)
+	u.pushRow(0, span: statementSpan(1), continues: false)
+	u.pushRow(10, span: statementSpan(2), continues: false)
+	u.markAt(10, s: statementSpan(2), from: RowArrival.starts, arrival: RowArrival.enters)
+	u.pushRow(14, span: statementSpan(3), continues: false)
 	u.resumeRow(2)
-	u.pushRow(20, span: 4, continues: true)
-	u.pushRow(25, span: 5, continues: false)
-	var place = DebugPlace.make(14, span: 3, when: mxdbg.MxdbgPlaceWhen.taken)
+	u.pushRow(20, span: statementSpan(4), continues: true)
+	u.pushRow(25, span: statementSpan(5), continues: false)
+	var place = DebugPlace.make(14, span: statementSpan(3), when: mxdbg.MxdbgPlaceWhen.taken)
 	u.debugUnsettled.add("index", body: ir.ownBody)
 	place.unsettledCount = 1
 	place.elements = true
 	u.debugPlaces.push(place)
-	u.debugPlaces.push(DebugPlace.make(20, span: 4, when: mxdbg.MxdbgPlaceWhen.behind))
-	u.debugPlaces.push(DebugPlace.make(25, span: 5, when: mxdbg.MxdbgPlaceWhen.always))
+	u.debugPlaces.push(DebugPlace.make(20, span: statementSpan(4), when: mxdbg.MxdbgPlaceWhen.behind))
+	u.debugPlaces.push(DebugPlace.make(25, span: statementSpan(5), when: mxdbg.MxdbgPlaceWhen.always))
 	removedRecord(u, name: "index", ty: 0, held: true, start: 14, stop: 20, value: 7)
 	let reg = LocalFold.make(mxdbg.MxdbgLocKind.register, value: 4, inData: false)
 	u.debugHeld.push(DebugHeld.make(6, stop: 14, offset: 0, bits: 1, base: reg.clone(), element: reg.clone(), index: HeldIndex.at(reg.clone())))
 	rows.projectRows(u, locals: 0, held: 0, places: 0, firstEntry: 0, statements: StatementPlaces.new())
 	if not u.lineOffsets.equals([0, 10, 14, 20, 28, 34, 38, 44, 48, 54, 59]) then panic("wrong row offsets")
-	if not u.lineSpans.equals([1, 2, 3, 2, 3, 2, 3, 2, 3, 4, 5]) then panic("wrong repeated spans")
+	if not u.lineSpans.equals([statementSpan(1), statementSpan(2), statementSpan(3), statementSpan(2), statementSpan(3), statementSpan(2), statementSpan(3), statementSpan(2), statementSpan(3), statementSpan(4), statementSpan(5)]) then panic("wrong repeated spans")
 	if u.debugLocals.count() != 4 or u.debugHeld.count() != 4 then panic("a turn is missing a location")
 	if u.debugPlaces.count() != 9 then panic("lost a statement place")
 	for i in 0 upto 4 'turns'
@@ -107,7 +110,7 @@ test 'repeated rows move a place at an omitted unconditional jump to the next tu
 	end 'turns'
 	rows.finish(80)
 	let other = table.itemAt(rows.runs, at: 1)
-	let onJump = DebugPlace.make(33, span: 5, when: mxdbg.MxdbgPlaceWhen.behind)
+	let onJump = DebugPlace.make(33, span: statementSpan(5), when: mxdbg.MxdbgPlaceWhen.behind)
 	let earlier = other.placed(table.itemAt(other.turns, at: 1), source: onJump)
 	if earlier.at != 70 or earlier.when != mxdbg.MxdbgPlaceWhen.always then panic("missing fallthrough stop")
 	let last = other.placed(other.last(), source: onJump)
@@ -121,10 +124,10 @@ end 'repeated rows move a place at an omitted unconditional jump to the next tur
 test 'repeated rows project resume places added out of address order'
 	let rows = projectedSearch()
 	var places = DebugPlaceList.create(0)
-	places.push(DebugPlace.make(14, span: 1, when: mxdbg.MxdbgPlaceWhen.always))
-	places.push(DebugPlace.make(25, span: 2, when: mxdbg.MxdbgPlaceWhen.always))
-	places.push(DebugPlace.make(5, span: 3, when: mxdbg.MxdbgPlaceWhen.taken))
-	places.push(DebugPlace.make(14, span: 4, when: mxdbg.MxdbgPlaceWhen.always))
+	places.push(DebugPlace.make(14, span: statementSpan(1), when: mxdbg.MxdbgPlaceWhen.always))
+	places.push(DebugPlace.make(25, span: statementSpan(2), when: mxdbg.MxdbgPlaceWhen.always))
+	places.push(DebugPlace.make(5, span: statementSpan(3), when: mxdbg.MxdbgPlaceWhen.taken))
+	places.push(DebugPlace.make(14, span: statementSpan(4), when: mxdbg.MxdbgPlaceWhen.always))
 	var projected = DebugPlaceList.create(0)
 	rows.projectPlaces(places, first: 0, projected: projected)
 	var at = project.CountList.create(0)
@@ -134,20 +137,16 @@ test 'repeated rows project resume places added out of address order'
 		spans.push(entry.span)
 	end 'places'
 	if not at.equals([5, 14, 14, 28, 28, 38, 38, 48, 48, 59]) then panic("a resume place entered the wrong loop")
-	if not spans.equals([3, 1, 4, 1, 4, 1, 4, 1, 4, 2]) then panic("order changed at a shared address")
+	if not spans.equals([statementSpan(3), statementSpan(1), statementSpan(4), statementSpan(1), statementSpan(4), statementSpan(1), statementSpan(4), statementSpan(1), statementSpan(4), statementSpan(2)]) then panic("order changed at a shared address")
 end 'repeated rows project resume places added out of address order'
 
 test 'repeated rows preserve a statement on an omitted latch before the next turn'
 	var rows = projectedSearch()
 	try rows.runs.get(0).turns.get(2).branches.set(2, value: false) otherwise panic("missing latch test")
-	var u = CodeUnit.new()
-	u.beginSection(SectionKind.compiled)
-	for _ in 0 upto 60 'code'
-		u.asm.code.push(0)
-	end 'code'
-	u.pushRow(10, span: 1, continues: false)
-	u.pushRow(20, span: 2, continues: false)
-	u.debugPlaces.push(DebugPlace.make(10, span: 3, when: mxdbg.MxdbgPlaceWhen.always))
+	var u = replayUnit(60)
+	u.pushRow(10, span: statementSpan(1), continues: false)
+	u.pushRow(20, span: statementSpan(2), continues: false)
+	u.debugPlaces.push(DebugPlace.make(10, span: statementSpan(3), when: mxdbg.MxdbgPlaceWhen.always))
 	var statements = StatementPlaces.new()
 	statements.stopAt.push(20)
 	statements.stopKept.push(StopKept.row(1))
@@ -157,9 +156,9 @@ test 'repeated rows preserve a statement on an omitted latch before the next tur
 	for place in u.debugPlaces 'places'
 		spans.push(place.span)
 		at.push(place.at)
-		if place.span == 2 and place.when != mxdbg.MxdbgPlaceWhen.lineEntry then panic("a step skips the jump")
+		if place.span == statementSpan(2) and place.when != mxdbg.MxdbgPlaceWhen.lineEntry then panic("a step skips the jump")
 	end 'places'
-	if not spans.equals([3, 2, 3, 2, 3, 2, 3]) then panic("a stop is missing or out of order")
+	if not spans.equals([statementSpan(3), statementSpan(2), statementSpan(3), statementSpan(2), statementSpan(3), statementSpan(2), statementSpan(3)]) then panic("a stop is missing or out of order")
 	if not at.equals([10, 20, 20, 34, 34, 44, 44]) then panic("a stop is at the wrong instruction")
 	if not u.lineOffsets.equals([10, 20, 34, 44, 54]) then panic("a stop replaced an actual row")
 end 'repeated rows preserve a statement on an omitted latch before the next turn'

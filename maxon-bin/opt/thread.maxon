@@ -128,11 +128,13 @@ type ParamSlots
 		heldParams.clear()
 		ways.index(f, homed: homed)
 		for i in 0 upto f.debug.count() 'joined'
-			if not f.debugAt(i).definesRegisterValue() or f.debugAt(i).edge != ir.noAnchor or f.debugAt(i).offset != 0 then continue 'joined'
+			if not f.debugAt(i).definesRegisterValue() or f.debugAt(i).edge != table.vacant or f.debugAt(i).offset != 0 then continue 'joined'
 			let slot = try homed.slotFor(f.debugAt(i).reg.required()) otherwise continue 'joined'
-			if not homed.isHome(f.debugAt(i).block, r: f.debugAt(i).reg.required()) then continue 'joined'
-			if not ways.boundAgain(f, binding: f.debugAt(i).binding, param: f.debugAt(i).reg.required(), slot: slot, home: f.debugAt(i).block, homed: homed) 'kept'
-				heldBindings.push(f.debugAt(i).binding)
+			let block = f.debugAt(i).requiredBlock()
+			if not homed.isHome(block, r: f.debugAt(i).reg.required()) then continue 'joined'
+			let binding = f.debugAt(i).requiredBinding()
+			if not ways.boundAgain(f, binding: binding, param: f.debugAt(i).reg.required(), slot: slot, home: block, homed: homed) 'kept'
+				heldBindings.push(binding)
 				heldParams.push(f.debugAt(i).reg.required())
 			end 'kept'
 		end 'joined'
@@ -142,10 +144,10 @@ type ParamSlots
 		for i in 0 upto f.debug.count() 'entries'
 			if not f.debugAt(i).definesRegisterValue() then continue 'entries'
 			let slot = try homed.slotFor(f.debugAt(i).reg.required()) otherwise continue 'entries'
-			let block = f.debugAt(i).block
+			let block = f.debugAt(i).requiredBlock()
 			// A block no path reaches goes with what it says, and takes no slot.
 			if homed.isHome(block, r: f.debugAt(i).reg.required()) or not walk.reached(block) then continue 'entries'
-			f.debug.get(i).slot = slot
+			f.debug.get(i).slot = table.indexWord(slot)
 			f.debug.get(i).reg = ir.DebugRegister.absent
 		end 'entries'
 	end 'nameInDebug'
@@ -195,7 +197,7 @@ type ParamSlots
 	function definitionOf(f ir.IrFunction, held Count) returns Count
 		let row = ir.regIndex(try heldParams.get(held) otherwise panic("opt: a held binding past its parameters"))
 		for x in givenBy.rowStart(row) upto givenBy.rowEnd(row) 'given'
-			if f.debugAt(givenBy.entryAt(x)).binding == table.itemAt(heldBindings, at: held) then return givenBy.entryAt(x)
+			if f.debugAt(givenBy.entryAt(x)).binding == table.indexWord(table.itemAt(heldBindings, at: held)) then return givenBy.entryAt(x)
 		end 'given'
 		panic("opt: a binding that no definition gives its parameter")
 	end 'definitionOf'
@@ -258,13 +260,13 @@ type ParamSlots
 			if first < endAt 'held'
 				editor.replace(first, x: x)
 			end 'held' else 'empty'
-				editor.append(b, x: x, span: ir.noSpan)
+				editor.append(b, x: x, span: table.vacant)
 			end 'empty'
 		end 'ahead'
 		if first < endAt and ahead.count() > 0 then editor.replace(first, x: f.instrAt(first).clone())
 		for e in storesByBlock.rowStart(b) upto storesByBlock.rowEnd(b) 'behind'
 			let at = storesByBlock.entryAt(e)
-			editor.append(b, x: ir.newStoreSlot(table.itemAt(homed.storeSlots, at: at), src: ir.renamedReg(names, r: try homed.stored.get(at) otherwise panic("opt: a store past its list")), borrow: false), span: ir.noSpan)
+			editor.append(b, x: ir.newStoreSlot(table.itemAt(homed.storeSlots, at: at), src: ir.renamedReg(names, r: try homed.stored.get(at) otherwise panic("opt: a store past its list")), borrow: false), span: table.vacant)
 		end 'behind'
 		for i in 0 upto loaded.count() 'restore'
 			let r = loaded.get(i)
@@ -701,8 +703,9 @@ export type Threader
 					end 'const'
 				end 'defines'
 				// A block that a failure enters is entered by more than the edge the count saw.
-				let fail = ir.failTarget(f.instrAt(k))
-				if fail != ir.noBlock then table.setItemAt(walkable, at: ir.blockIndex(fail), value: false)
+				if let fail = try ir.failTarget(f.instrAt(k)).read() 'failure'
+					table.setItemAt(walkable, at: ir.blockIndex(fail), value: false)
+				end 'failure'
 			end 'instrs'
 		end 'defs'
 	end 'joinFacts'
@@ -1173,13 +1176,13 @@ export type Threader
 	function carryAnchors(mutates self, mutates f ir.IrFunction, p Count, e Count, t Count, leftBy Count, side ir.BlockID, argsStart Count, argsCount Count, ahead CountersAlong)
 		if not f.keepsSpans then return
 		var block = p
-		var edge = e
+		var edge = table.indexWord(e)
 		let dest = ir.blockIndex(editor.edges.outAt(e))
 		if table.itemAt(madeEdge, at: dest) 'made'
 			block = dest
-			edge = ir.noAnchor
+			edge = table.vacant
 		end 'made' else if passedCopied.count() + sideCopied.count() > 0 'behind'
-			edge = ir.noAnchor
+			edge = table.vacant
 		end 'behind'
 		anchors.carryPast(f, past: t, leftBy: leftBy, block: block, offset: ahead.passed, copied: passedCopied, edge: edge, argsStart: argsStart, argsCount: argsCount)
 		table.setItemAt(bypassed, at: t, value: true)

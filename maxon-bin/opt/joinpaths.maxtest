@@ -47,7 +47,7 @@ end 'expectSaid'
 // definedOnEdge adds a definition of binding to the register r on the edge in slot of the branch that ends block.
 function definedOnEdge(mutates f ir.IrFunction, binding Count, r ir.Reg, block Count, slot Count)
 	var entry = ir.DebugEntry.value(binding, reg: r, block: block, offset: ir.ownCount(f, b: block))
-	entry.edge = slot
+	entry.edge = table.indexWord(slot)
 	ir.pushDebug(f, entry: entry)
 end 'definedOnEdge'
 
@@ -113,7 +113,7 @@ test 'a join that sends both sides of a branch along the first one drops the sta
 	f = foldedBlocks(p, f: f, count: 1, label: "statements")
 	var kept = ""
 	for entry in f.debug 'entries'
-		if entry.kind == ir.DebugKind.debugStatement and entry.block != ir.noAnchor then kept = "{kept}{ir.spanDelta(entry.call)} "
+		if entry.kind == ir.DebugKind.debugStatement and entry.block != table.vacant then kept = "{kept}{ir.spanDelta(entry.call)} "
 	end 'entries'
 	if kept != "1 3 4 " then panic("the statements that stay are {kept}, not the branch's, the one both sides ran and the one past them")
 end 'a join that sends both sides of a branch along the first one drops the statements of that side alone'
@@ -139,7 +139,7 @@ function expectChainedKept(first Count, count Count, otherFirst Count, otherCoun
 	f = foldedBlocks(p, f: f, count: 1, label: "chained statements")
 	var kept = ""
 	for entry in f.debug 'entries'
-		if entry.kind != ir.DebugKind.debugChained or entry.block == ir.noAnchor then continue 'entries'
+		if entry.kind != ir.DebugKind.debugChained or entry.block == table.vacant then continue 'entries'
 		kept = "{kept}{ir.spanDelta(table.itemAt(f.chained, at: entry.chainFirst()))}-{ir.spanDelta(table.itemAt(f.chained, at: table.predecessor(entry.chainStop())))} "
 	end 'entries'
 	table.assertEqStr(kept, expected: want, label: "what stays of {count} chained statements from {first} beside {otherCount} from {otherFirst} and {alone}")
@@ -181,10 +181,10 @@ test 'a join of two edges into one block ends what one of them alone gave, and k
 	let x = branchOnParam(c, ifTrue: bothJoin, trueArgs: ir.regs1(seven), ifFalse: bothJoin, falseArgs: ir.regs1(eight))
 	_ = c.bp.param(c.block(bothJoin))
 	var f = returned(c, at: bothJoin, result: x)
-	let unalike = ir.declaredLocal(f, name: "unalike", slot: ir.noBinding)
+	let unalike = ir.declaredLocal(f, name: "unalike", slot: table.vacant)
 	definedOnEdge(f, binding: unalike, r: seven, block: 0, slot: ir.trueSlot)
 	definedOnEdge(f, binding: unalike, r: eight, block: 0, slot: ir.falseSlot)
-	let both = ir.declaredLocal(f, name: "both", slot: ir.noBinding)
+	let both = ir.declaredLocal(f, name: "both", slot: table.vacant)
 	definedOnEdge(f, binding: both, r: x, block: 0, slot: ir.trueSlot)
 	definedOnEdge(f, binding: both, r: x, block: 0, slot: ir.falseSlot)
 	foldedChecked(p, f: f, label: "edges")
@@ -198,12 +198,12 @@ test 'the definitions on the edges of a branch whose sides are swapped go with t
 	var p = ir.irProject()
 	(var f, let x, let ten, _) = negatedBothWays(p)
 	keepSpans(f)
-	let taken = ir.declaredLocal(f, name: "taken", slot: ir.noBinding)
+	let taken = ir.declaredLocal(f, name: "taken", slot: table.vacant)
 	definedOnEdge(f, binding: taken, r: ten, block: 0, slot: ir.trueSlot)
 	foldedChecked(p, f: f, label: "swapped")
 	if ir.branchCond(f.blockAt(0).term) != x then panic("swapped: the branch is not on the bool")
 	for i in 0 upto f.debug.count() 'entries'
 		let e = f.debugAt(i)
-		if e.anchored() and e.binding == taken and e.edge != ir.falseSlot then panic("swapped: a definition of the side taken on the negation is on edge {e.edge}")
+		if e.anchored() and e.binding == table.indexWord(taken) and e.edge != table.indexWord(ir.falseSlot) then panic("swapped: a definition of the side taken on the negation is on edge {e.requiredEdge()}")
 	end 'entries'
 end 'the definitions on the edges of a branch whose sides are swapped go with their sides'

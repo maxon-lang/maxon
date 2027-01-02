@@ -34,7 +34,8 @@ type Watch
 
 	// poisoned is what the row of a watch that was given back holds in a run that takes no row again.
 	static function poisoned() returns Watch
-		return Watch{number: noRow, mask: noRow, pending: noRow, waiter: noRow, record: noRow, posted: false, live: false}
+		let poison = PoisonedRow.pattern()
+		return Watch{number: poison, mask: poison, pending: poison, waiter: poison, record: poison, posted: false, live: false}
 	end 'poisoned'
 end 'Watch'
 
@@ -50,10 +51,10 @@ type InterruptWatches
 	var draws as Rng
 	var waitEnds as WaitEnds
 	var waitWatches as project.CountList
-	var deadlines as project.CountList
+	var deadlines as Array with Deadline
 
 	static function new(seed ir.Word) returns InterruptWatches
-		var watches = InterruptWatches{pool: RowPool.new(), rows: Watches.create(0), made: 0, words: 0, draws: Rng.stream(seed, of: DrawStream.hubDeliveries), waitEnds: WaitEnds.create(0), waitWatches: project.CountList.create(0), deadlines: project.CountList.create(0)}
+		var watches = InterruptWatches{pool: RowPool.new(), rows: Watches.create(0), made: 0, words: 0, draws: Rng.stream(seed, of: DrawStream.hubDeliveries), waitEnds: WaitEnds.create(0), waitWatches: project.CountList.create(0), deadlines: Array.create(0)}
 		watches.rows.push(Watch.make(0, number: 0))
 		return watches
 	end 'new'
@@ -113,7 +114,7 @@ type InterruptWatches
 	function setWait(mutates self, t Count, w Count, ending WaitEnd)
 		while waitEnds.count() <= t 'grow'
 			waitWatches.push(0)
-			deadlines.push(noTimer)
+			deadlines.push(Deadline.absent)
 			waitEnds.push(WaitEnd.none)
 		end 'grow'
 		try waitWatches.set(t, value: w) otherwise panic("interp: no wait of thread {t}")
@@ -125,7 +126,7 @@ type InterruptWatches
 		if t < waitEnds.count() then self.setWait(t, w: 0, ending: WaitEnd.none)
 	end 'forgetThread'
 
-	function setDeadline(mutates self, t Count, at Count)
+	function setDeadline(mutates self, t Count, consumes at Deadline)
 		table.setItemAt(deadlines, at: t, value: at)
 	end 'setDeadline'
 end 'InterruptWatches'
@@ -259,15 +260,17 @@ function entryOsInterruptNext(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 		giveNum(vm, x: x, n: interruptCancelled)
 		return
 	end 'cancelledAlready'
-	let deadline = table.itemAt(vm.watches.deadlines, at: t)
-	if deadline != noTimer and deadline <= vm.clockNanos 'passed'
+	let deadline = table.itemAt(vm.watches.deadlines, at: t).clone()
+	if deadline.passed(vm.clockNanos) 'passed'
 		giveNum(vm, x: x, n: interruptExpired)
 		return
 	end 'passed'
 	if vm.watches.at(w).waiter != 0 then panic("interp: a next waits on a watch that a next waits on")
 	vm.watches.at(w).waiter = t
 	vm.watches.setWait(t, w: w, ending: WaitEnd.parked)
-	if deadline != noTimer then armTimer(vm, t: t, wake: deadline)
+	if let at = try deadline.time() 'timed'
+		armTimer(vm, t: t, wake: at)
+	end 'timed'
 	waitHere(vm, reason: ParkKind.interruptWatch, subject: noParkSubject)
 end 'entryOsInterruptNext'
 

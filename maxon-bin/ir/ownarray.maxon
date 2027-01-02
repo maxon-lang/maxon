@@ -21,9 +21,9 @@ end 'growingCall'
 
 // constantAt is the constant that r is.
 function constantAt(l Lowerer, r Reg) returns Word
-	let at = definedAt(l, r: r)
-	if at == l.b.f.instrs.count() or l.b.f.instrAt(at).op != Opcode.opConst then panic("ir: the bytes of an element of an array that an entry grows are no constant")
-	return constValue(l.b.f.instrAt(at))
+	let made = definingInstruction(l, r: r)
+	if made.op != Opcode.opConst then panic("ir: the bytes of an element of an array that an entry grows are no constant")
+	return constValue(made)
 end 'constantAt'
 
 // ownArray is the array arr, which something is about to grow, as one that may be written: the place that arr was read from
@@ -34,9 +34,7 @@ end 'constantAt'
 // (grownFaults). A length that is needed is asked of arr before, where it may already be in a register. packed is
 // whether it is an array of bytes.
 function ownArray(mutates l Lowerer, arr Reg, packed bool) returns Reg
-	let at = definedAt(l, r: arr)
-	if at == l.b.f.instrs.count() then panic("ir: an array grows that no instruction gave")
-	let read = l.b.f.instrAt(at).clone()
+	let read = definingInstruction(l, r: arr).clone()
 	if makesOwned(read) or makesRoom(read) then return arr
 	if read.op == Opcode.opLoadSlot 'slot'
 		if let place = try lentPlaceOf(l, slot: loadSlotSlot(read)) 'lent'
@@ -46,17 +44,26 @@ function ownArray(mutates l Lowerer, arr Reg, packed bool) returns Reg
 		emit(l, i: newOwnSlot(d, slot: loadSlotSlot(read), src: arr, packed: packed))
 		return d
 	end 'slot'
-	if read.op == Opcode.opLoadField then return ownArrayAt(l, base: loadFieldObj(read), offset: loadFieldOffset(read), key: noKey, arr: arr, packed: packed, place: loadFieldPlace(read))
-	if read.op == Opcode.opLoadAt then return ownArrayAt(l, base: loadAtAddr(read), offset: 0, key: noKey, arr: arr, packed: packed, place: loadAtPlace(read))
+	if read.op == Opcode.opLoadField then return ownArrayAt(l, base: loadFieldObj(read), offset: loadFieldOffset(read), key: ArrayPayload.plain, arr: arr, packed: packed, place: loadFieldPlace(read))
+	if read.op == Opcode.opLoadAt then return ownArrayAt(l, base: loadAtAddr(read), offset: 0, key: ArrayPayload.plain, arr: arr, packed: packed, place: loadAtPlace(read))
 	panic("ir: an array grows that a {read.op.name} gave, which is no read of a place that holds one")
 end 'ownArray'
 
-// noKey is the key of an OwnAt of a place that holds the array itself.
-let noKey = 0 as Count
+union ArrayPayload
+	plain
+	keyed(key Count)
 
-function ownArrayAt(mutates l Lowerer, base Reg, offset Count, key Count, arr Reg, packed bool, place Placed) returns Reg
+	function encoded() returns Count
+		return match self 'payload'
+			plain gives 0
+			keyed(k) gives k
+		end 'payload'
+	end 'encoded'
+end 'ArrayPayload'
+
+function ownArrayAt(mutates l Lowerer, base Reg, offset Count, key ArrayPayload, arr Reg, packed bool, place Placed) returns Reg
 	let d = newReg(l, kind: IrKind.kindManaged)
-	emit(l, i: newOwnAt(d, base: base, offset: offset, src: arr, packed: packed, key: key, place: place))
+	emit(l, i: newOwnAt(d, base: base, offset: offset, src: arr, packed: packed, key: key.encoded(), place: place))
 	return d
 end 'ownArrayAt'
 
@@ -86,23 +93,23 @@ function ownElement(mutates l Lowerer, held Count, index Count, bytes Word, arr 
 	end 'sized'
 	let call = runtimeCall(l, dst: CallDestination.received(place), symbol: symbol, args: args, routine: ast.noFunc, proven: true)
 	emit(l, i: call)
-	return ownArrayAt(l, base: place, offset: 0, key: noKey, arr: arr, packed: packed, place: at)
+	return ownArrayAt(l, base: place, offset: 0, key: ArrayPayload.plain, arr: arr, packed: packed, place: at)
 end 'ownElement'
 
 // ownPayload is ownLent of a payload of the subject. A tagged word holds its payload with the case's key.
 function ownPayload(mutates l Lowerer, subject SubjectPlace, form PayloadForm, arr Reg, packed bool, at Placed) returns Reg
 	let outer = load(l, slot: subject.at)
 	return match form 'form'
-		inBox(offset) gives ownArrayAt(l, base: outer, offset: offset, key: noKey, arr: arr, packed: packed, place: at)
-		whole gives ownSubject(l, subject: subject, addr: outer, key: noKey, arr: arr, packed: packed, at: at)
-		inWord(caseIndex) gives ownSubject(l, subject: subject, addr: outer, key: ast.taggedKeyOf(caseIndex), arr: arr, packed: packed, at: at)
+		inBox(offset) gives ownArrayAt(l, base: outer, offset: offset, key: ArrayPayload.plain, arr: arr, packed: packed, place: at)
+		whole gives ownSubject(l, subject: subject, addr: outer, key: ArrayPayload.plain, arr: arr, packed: packed, at: at)
+		inWord(caseIndex) gives ownSubject(l, subject: subject, addr: outer, key: ArrayPayload.keyed(ast.taggedKeyOf(caseIndex)), arr: arr, packed: packed, at: at)
 		scalar panic("ir: an array grows that is the payload of a union held as a scalar")
 	end 'form'
 end 'ownPayload'
 
 // ownSubject is ownPayload where the word at the subject's place, at addr, holds the array, so a new array changes what
 // every variable that is lent that place holds.
-function ownSubject(mutates l Lowerer, subject SubjectPlace, addr Reg, key Count, arr Reg, packed bool, at Placed) returns Reg
+function ownSubject(mutates l Lowerer, subject SubjectPlace, addr Reg, key ArrayPayload, arr Reg, packed bool, at Placed) returns Reg
 	let owned = ownArrayAt(l, base: addr, offset: 0, key: key, arr: arr, packed: packed, place: at)
 	subjectGrown(l, subject: subject, owned: owned, key: key)
 	return owned
@@ -115,16 +122,6 @@ export function makesRoom(x Instr) returns bool
 	let symbol = callRuntimeSymbol(x)
 	return symbol == Rt.rtArrayNewWith or symbol == Rt.rtBytesNewWith or symbol == Rt.rtArrayNewZeroed or symbol == Rt.rtBytesNewZeroed
 end 'makesRoom'
-
-// definedAt is the instruction that gives r, or the count of the instructions where none does.
-function definedAt(l Lowerer, r Reg) returns Count
-	var at = l.b.f.instrs.count()
-	while at > 0 'back'
-		at = at - 1
-		if definesResult(l.b.f.instrAt(at), r: r) then return at
-	end 'back'
-	return l.b.f.instrs.count()
-end 'definedAt'
 
 // lentPlaceOf is the place among the lent places whose variable has the slot.
 function lentPlaceOf(l Lowerer, slot Count) returns Count throws Miss

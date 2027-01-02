@@ -84,8 +84,8 @@ type ReachFlow
 		order.clear()
 		pairs.clear()
 		for i in 0 upto n 'entries'
-			if f.debug.get(i).kind != ir.DebugKind.debugValue or table.itemAt(fn.anchorBlock, at: i) == ir.noAnchor then continue 'entries'
-			let key = table.pairKey(definedValue(f, entry: i, paramOfReg: paramOfReg), value: f.debug.get(i).binding)
+			if f.debug.get(i).kind != ir.DebugKind.debugValue or not table.hasIndex(table.itemAt(fn.anchorBlock, at: i)) then continue 'entries'
+			let key = table.pairKey(definedValue(f, entry: i, paramOfReg: paramOfReg), value: f.debug.get(i).requiredBinding())
 			keys.push(key)
 			order.push(i)
 			pairs.push(key)
@@ -148,10 +148,9 @@ type ReachFlow
 		for i in 0 upto n 'entries'
 			let entry = f.debug.get(i)
 			if not entry.changesBinding() then continue 'entries'
-			if not entry.endsScopes() then table.setItemAt(tracked, at: entry.binding, value: true)
-			let b = table.itemAt(fn.anchorBlock, at: i)
-			if b == ir.noAnchor then continue 'entries'
-			let place = try fn.blockAt(b).first + table.itemAt(fn.anchorOffset, at: i) otherwise panic("backend: an anchor past memory")
+			if not entry.endsScopes() then table.setItemAt(tracked, at: entry.requiredBinding(), value: true)
+			let b = try table.readIndex(table.itemAt(fn.anchorBlock, at: i)) otherwise continue 'entries'
+			let place = fn.anchorPlace(b, i: i)
 			// The end of a block is the start of the one laid after it: what happens at the end comes first, and a block's
 			// entries stay together.
 			let ends = place == fn.blockAt(b).endAt and place > fn.blockAt(b).first
@@ -163,7 +162,7 @@ type ReachFlow
 		stops.clear()
 		for o in order 'ordered'
 			let i = table.itemAt(targets, at: o)
-			starts.push(table.itemAt(fn.anchorBlock, at: i))
+			starts.push(fn.anchorBlockAt(i))
 			stops.push(i)
 		end 'ordered'
 		eventsOf.build(starts, targets: stops, nodes: fn.blocks.count())
@@ -172,7 +171,7 @@ type ReachFlow
 		for o in order 'bindings'
 			let i = table.itemAt(targets, at: o)
 			if f.debugAt(i).endsScopes() then continue 'bindings'
-			starts.push(f.debugAt(i).binding)
+			starts.push(f.debugAt(i).requiredBinding())
 			stops.push(i)
 		end 'bindings'
 		eventsByBinding.build(starts, targets: stops, nodes: n)
@@ -181,8 +180,8 @@ type ReachFlow
 	function orderByScopes(mutates self, f ir.IrFunction)
 		depths = 0
 		for i in 0 upto f.debug.count() 'depths'
-			let depth = f.debug.get(i).depth
-			if depth != ir.noBinding then depths = max(depths, depth)
+			let depth = try table.readIndex(f.debug.get(i).depth) otherwise continue 'depths'
+			depths = max(depths, depth)
 		end 'depths'
 		depths = addCounts(depths, b: 2)
 		keys.clear()
@@ -207,10 +206,10 @@ type ReachFlow
 			var past = 0 as Count
 			// An end of scopes ends only what takes effect before it: a definition that follows it holds, its local declared after.
 			if entry.endsScopes() 'scopes'
-				if entry.depth != ir.noBinding then from = self.firstScoped(self.scopeKey(f, body: entry.body, depth: entry.depth))
-				if entry.depth != ir.noBinding then past = self.firstScoped(self.scopeKey(f, body: entry.body, depth: ir.noBinding))
+				from = self.firstScoped(self.scopeKey(f, body: entry.body, depth: entry.requiredDepth()))
+				past = self.firstScoped(self.scopeKey(f, body: entry.body, depth: table.predecessor(depths)))
 			end 'scopes' else if entry.changesBinding() 'binding'
-				let key = self.scopedKey(f, binding: entry.binding)
+				let key = self.scopedKey(f, binding: entry.requiredBinding())
 				from = self.firstScoped(key)
 				past = self.firstScoped(table.successor(key))
 			end 'binding'
@@ -220,12 +219,13 @@ type ReachFlow
 	end 'orderByScopes'
 
 	function scopedKey(f ir.IrFunction, binding Count) returns Count
-		return addCounts(self.scopeKey(f, body: f.debugAt(binding).body, depth: f.debugAt(binding).depth), b: binding)
+		let depth = try table.readIndex(f.debugAt(binding).depth) otherwise table.predecessor(depths)
+		return addCounts(self.scopeKey(f, body: f.debugAt(binding).body, depth: depth), b: binding)
 	end 'scopedKey'
 
 	// scopeKey is before the scopedKey of each binding of body declared at depth, and after those of a lesser depth.
 	function scopeKey(f ir.IrFunction, body Count, depth Count) returns Count
-		return try (body * depths + min(depth, table.predecessor(depths))) * f.debug.count() otherwise panic("backend: a scope's key past a count")
+		return try (body * depths + depth) * f.debug.count() otherwise panic("backend: a scope's key past a count")
 	end 'scopeKey'
 
 	function firstScoped(key Count) returns Count
@@ -316,7 +316,7 @@ type ReachFlow
 		for x in eventsOf.rowStart(b) upto eventsOf.rowEnd(b) 'events'
 			let i = eventsOf.entryAt(x)
 			steps = table.successor(steps)
-			let at = try fn.blockAt(b).first + table.itemAt(fn.anchorOffset, at: i) otherwise panic("backend: an anchor past memory")
+			let at = fn.anchorPlace(b, i: i)
 			if not adding 'edges'
 				let next = exits.before(edge, past: edges, point: at)
 				self.carry(g, b: b, from: edge, past: next, pool: pool)
@@ -328,7 +328,7 @@ type ReachFlow
 				if pool.holds(heldPairs, number: given) or taken.has(scope) then continue 'events'
 				self.endHeld(fn, b: b, at: at, entry: i, pool: pool)
 				taken.add(scope)
-				table.setItemAt(takenFrom, at: f.debugAt(i).binding, value: at)
+				table.setItemAt(takenFrom, at: f.debugAt(i).requiredBinding(), value: at)
 			end 'defined' else 'ended'
 				self.endHeld(fn, b: b, at: at, entry: i, pool: pool)
 			end 'ended'

@@ -5523,7 +5523,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   one would be shown for the other. No debug entry keeps a copy or a register, so the code is the same with debug info and without. When `BoxSlots`
   (`maxon-bin/opt/boxes.maxon`) or `FrameAreas` (`maxon-bin/opt/frameareas.maxon`) splits an aggregate into per-field slots on
   a function with `f.keepsSpans`, `SplitDebug` (`opt/splitdebug.maxon`) mints one piece `debugLocal` per distinct byte offset
-  (`DebugEntry.piece`, with `ir.noPiece` for a whole local) for each local bound to a promoted class, finds the class each
+  (`DebugEntry.piece`, with `ir.DebugPiece.whole` for a whole local) for each local bound to a promoted class, finds the class each
   such local holds in one sweep of the dominator tree for all of them (`opt/splitsweep`), replaces the whole-local
   `debugValue` with `debugEnd` and piece `debugValue` entries carrying a transient `slot`, emits piece updates on field
   stores, moves and drops, and leaves SSA construction what holds each class where a block starts (`SplitJoins`). In the SSA
@@ -5695,7 +5695,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   for writing. A field or element address can also use arithmetic on surviving operands. A scoped loan keeps the
   intermediate boxes of its recipe intact, but an arbitrary outgoing argument gives no such guarantee, so its recipe
   uses no intermediate loads. This works in a forwarder with no named locals. A
-  split-aggregate piece binding (`DebugLocal.piece != ir.noPiece`) emits
+  split-aggregate piece binding (an explicit offset in `DebugLocal.piece`) emits
   uniform 64-bit word records (a two-word String piece at offset `off` emits its first word at `off` and its second word at
   `off + 8`, both without the `secondWord` flag), describes a piece by its constant where its register is made from constants,
   placed or not, so constant-folded fields are captured, and suppresses the whole-local `optimizedOut` record whenever any record of that `(body, name)` is placed. The encoder

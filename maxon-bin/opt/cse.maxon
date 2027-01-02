@@ -243,7 +243,7 @@ export type Cse
 
 	function nextFoldedAddress(f ir.IrFunction, start Count) returns (Count, InstructionIndex) throws Miss
 		for i in start upto f.debug.count() 'entries'
-			if not f.debugAt(i).definesRegisterValue() or not f.debugAt(f.debugAt(i).binding).lentForScope then continue 'entries'
+			if not f.debugAt(i).definesRegisterValue() or not f.debugAt(f.debugAt(i).requiredBinding()).lentForScope then continue 'entries'
 			let k = try self.foldedInstruction(f.debugAt(i).reg.required()) otherwise continue 'entries'
 			if f.instrAt(k as Count).op == ir.Opcode.opElemAddrAt then return (i, k)
 		end 'entries'
@@ -432,11 +432,13 @@ export type Cse
 		versions = 0
 		for i in 0 upto analysis.flow.graph.order.count() 'order'
 			let s = analysis.flow.graph.orderAt(i)
-			let head = facts.headerOfAt(s)
-			let looped = head != ir.noLoop
-			let loopWrites = looped and (try facts.clobbers.get(loopIndex(head)) otherwise panic("LoopFacts.clobbers: an index past the end"))
+			var loopWrites = false
+			var loopWritesOutside = false
+			if let loop = try table.readIndex(facts.headerOfAt(s)) 'header'
+				loopWrites = table.itemAt(facts.clobbers, at: loop)
+				loopWritesOutside = table.itemAt(facts.clobbersOutside, at: loop)
+			end 'header'
 			settleVersion(s, entries: entry, exits: exit, versions: versions, loopWrites: loopWrites, writes: table.hasIndex(table.itemAt(facts.lastClobber, at: s)), analysis: analysis, facts: facts)
-			let loopWritesOutside = looped and table.itemAt(facts.clobbersOutside, at: loopIndex(head))
 			settleVersion(s, entries: outsideEntry, exits: outsideExit, versions: versions, loopWrites: loopWritesOutside, writes: table.hasIndex(table.itemAt(facts.lastOutside, at: s)), analysis: analysis, facts: facts)
 		end 'order'
 		table.resetIndices(parent, n: versions)
@@ -697,8 +699,8 @@ export type Cse
 
 	// isTruth is whether the operation that defines r gives 0 or 1.
 	function isTruth(f ir.IrFunction, r ir.Reg, analysis Analysis) returns bool
-		let at = analysis.flow.defs.instrAt(ir.regIndex(r))
-		return at != ir.noDef and ir.givesTruth(f.instrAt(at as Count))
+		let at = try analysis.flow.defs.instrAt(ir.regIndex(r)) otherwise return false
+		return ir.givesTruth(f.instrAt(at))
 	end 'isTruth'
 
 	// readKnown makes each instruction of segment s that stays read the number that a register it reads is known to be. It
@@ -1070,13 +1072,10 @@ end 'nextVersion'
 // every one outside the loop) ends with the same one in exits and loopWrites says the loop it heads leaves it as it is.
 function agreedVersion(s Count, exits Array with table.IndexWord, loopWrites bool, analysis Analysis, facts LoopFacts) returns Count throws Miss
 	if s == 0 or loopWrites then throw Miss.notFound
-	let head = facts.headerOfAt(s)
 	var v = table.vacant
 	for e in analysis.flow.graph.pred.rowStart(s) upto analysis.flow.graph.pred.rowEnd(s) 'preds'
 		let p = analysis.flow.graph.pred.entryAt(e)
-		if not analysis.flow.graph.reachedAt(p) or (head != ir.noLoop and facts.loops.holds(loopIndex(head), node: p)) 'skip'
-			continue 'preds'
-		end 'skip'
+		if not analysis.flow.graph.reachedAt(p) or goesRound(p, to: s, facts: facts) then continue 'preds'
 		let incoming = table.itemAt(exits, at: p)
 		if table.hasIndex(v) and v != incoming then throw Miss.notFound
 		v = incoming
@@ -1112,8 +1111,3 @@ function joinPlaces(mutates f ir.IrFunction, into Count, k Count)
 	if plainStore(f.instrAt(into)) or kept == ir.rawPlace or gone == ir.rawPlace or ir.sameStorage(f, a: kept, b: gone) then return
 	f.instrAt(into).setPlace(ir.rawPlace)
 end 'joinPlaces'
-
-// loopIndex is the loop that an index of ir.GraphLoops names, which is not ir.noLoop.
-function loopIndex(l ir.Index) returns Count
-	return try l as Count otherwise panic("opt: a loop below 0")
-end 'loopIndex'

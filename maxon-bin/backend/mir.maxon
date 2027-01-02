@@ -560,18 +560,18 @@ type MirFunction
 	// lays the instructions out again carries them (keepSpan); what allocation adds has none, so it is the code of the
 	// statement whose code it is among.
 	var keepsSpans as bool
-	var pos as ir.Word
+	var pos as table.IndexWord
 	var spans as ir.SpanList
 	// anchorBlock and anchorOffset are, when it keeps spans, by entry of its IR function's debug list, the block and how many
-	// of its instructions come before the place where that entry's anchor is (ir.DebugEntry), and ir.noAnchor for an entry
+	// of its instructions come before the place where that entry's anchor is (ir.DebugEntry), and a vacant block for an entry
 	// that has none or whose definition never happens. A pass that lays the instructions out again carries them (MirMoves),
 	// and the one that renumbers blocks (entryFirst) renumbers them, up to the input of colouring, where the harvest reads them.
-	var anchorBlock as project.CountList
+	var anchorBlock as IndexList
 	var anchorOffset as project.CountList
 	// anchorEdge is, by entry, the edge its anchor happens on alone (ir.DebugEntry's edge), whose block's end is the anchor's
-	// place, or ir.noAnchor for one that happens on every path through its place. prepareBlocks moves each to the start of
+	// place, or vacant for one that happens on every path through its place. prepareBlocks moves each to the start of
 	// the block the edge enters once the edge is the only way into it (placeEdgeAnchors).
-	var anchorEdge as project.CountList
+	var anchorEdge as IndexList
 	// anchorRank is, by entry, what orders the entries whose anchors share a place here, from different places of the IR:
 	// they take effect by rank, and by their order in the list within one. A pass that lays the instructions out again keeps
 	// the order of the places it brings together, so no rank changes.
@@ -600,7 +600,7 @@ type MirFunction
 	var areaBases as MRegList
 
 	static function new(symbol String, canThrow bool, arch ast.TargetArch) returns MirFunction
-		return MirFunction{symbol: symbol.clone(), origin: ir.originUnmarked, arch: arch, instrs: MInstrList.create(0), blocks: MBlockList.create(0), order: MBlockIDList.create(0), blockParams: MRegList.create(0), edges: MEdgeList.create(0), edgeArgs: MRegList.create(0), copies: MCopyList.create(0), symbols: NameList.create(0), symbolAddends: project.CountList.create(0), entryArgs: Array.create(0), entryStarts: project.CountList.create(0), classes: RegClassList.create(0), fixedSlots: 0, spillSlots: 0, savedRegs: 0, canThrow: canThrow, floatResult: false, stringResult: false, wordResults: 0, level: ast.CpuLevel.baseline, outgoingBytes: 0, incomingStack: false, belowFrame: 0, readsContext: false, callsRegister: false, standsForC: false, keepsSpans: false, pos: ir.noSpan, spans: ir.SpanList.create(0), anchorBlock: project.CountList.create(0), anchorOffset: project.CountList.create(0), anchorEdge: project.CountList.create(0), anchorRank: project.CountList.create(0), lengthened: Array.create(0), rereads: Array.create(0), wide: Array.create(0), holdsWide: false, areaBytes: 0, areaObjects: AreaObjects.create(0), takesInBody: false, takePlace: AreaTakePlace.prologue, asksForCallees: false, areaAt: Array.create(0), areaBases: MRegList.create(0), passedOn: Array.create(0)}
+		return MirFunction{symbol: symbol.clone(), origin: ir.originUnmarked, arch: arch, instrs: MInstrList.create(0), blocks: MBlockList.create(0), order: MBlockIDList.create(0), blockParams: MRegList.create(0), edges: MEdgeList.create(0), edgeArgs: MRegList.create(0), copies: MCopyList.create(0), symbols: NameList.create(0), symbolAddends: project.CountList.create(0), entryArgs: Array.create(0), entryStarts: project.CountList.create(0), classes: RegClassList.create(0), fixedSlots: 0, spillSlots: 0, savedRegs: 0, canThrow: canThrow, floatResult: false, stringResult: false, wordResults: 0, level: ast.CpuLevel.baseline, outgoingBytes: 0, incomingStack: false, belowFrame: 0, readsContext: false, callsRegister: false, standsForC: false, keepsSpans: false, pos: table.vacant, spans: ir.SpanList.create(0), anchorBlock: IndexList.create(0), anchorOffset: project.CountList.create(0), anchorEdge: IndexList.create(0), anchorRank: project.CountList.create(0), lengthened: Array.create(0), rereads: Array.create(0), wide: Array.create(0), holdsWide: false, areaBytes: 0, areaObjects: AreaObjects.create(0), takesInBody: false, takePlace: AreaTakePlace.prologue, asksForCallees: false, areaAt: Array.create(0), areaBases: MRegList.create(0), passedOn: Array.create(0)}
 	end 'new'
 
 	// noteBelowFrame says that the function's code takes bytes of the stack below its frame for a call.
@@ -825,6 +825,14 @@ type MirFunction
 		return try (try instrs.get(k) otherwise panic("backend: no instruction {k}")).aux as Count otherwise panic("backend: a branch to an edge below 0")
 	end 'edgeOf'
 
+	function anchorBlockAt(i Count) returns Count
+		return try table.readIndex(table.itemAt(anchorBlock, at: i)) otherwise panic("backend: a missing anchor block")
+	end 'anchorBlockAt'
+
+	function anchorPlace(b Count, i Count) returns Count
+		return try self.blockFirst(b) + table.itemAt(anchorOffset, at: i) otherwise panic("backend: an anchor past memory")
+	end 'anchorPlace'
+
 	// blockFirst, blockEnd, blockDepth and blockLikelihood are where block b starts and ends, how many loops hold it and how
 	// often it runs.
 	function blockFirst(b Count) returns Count
@@ -847,9 +855,9 @@ type MirFunction
 		return table.itemAt(blocks, at: b).likelihood
 	end 'blockLikelihood'
 
-	// spanAt is the span of instruction k, or ir.noSpan when the function keeps none.
-	function spanAt(k Count) returns ir.Word
-		if not keepsSpans then return ir.noSpan
+	// spanAt is the span of instruction k, or an absent span when the function keeps none.
+	function spanAt(k Count) returns table.IndexWord
+		if not keepsSpans then return table.vacant
 		return try spans.get(k) otherwise panic("spans: index out of range")
 	end 'spanAt'
 
@@ -977,11 +985,11 @@ type MirMoves
 		return table.itemAt(startRound, at: k) == round
 	end 'reached'
 
-	// fill gives each instruction of block b the pass did not reach the start of the next one of the block it did, or none.
-	function fill(mutates self, b Count)
+	// An anchor with no later instruction in its block moves to the new end of that block.
+	function fill(mutates self, b Count, endAt Count)
 		if table.itemAt(filledRound, at: b) == round then return
 		table.setItemAt(filledRound, at: b, value: round)
-		var next = ir.noAnchor
+		var next = endAt
 		var k = table.itemAt(ends, at: b)
 		while k > table.itemAt(firsts, at: b) 'back'
 			k = table.predecessor(k)
@@ -1000,25 +1008,24 @@ type MirMoves
 		let laid = exchange(spans, value: ir.SpanList.create(0))
 		spans = exchange(fn.spans, value: laid)
 		for i in 0 upto fn.anchorBlock.count() 'anchors'
-			let b = table.itemAt(fn.anchorBlock, at: i)
-			if b == ir.noAnchor then continue 'anchors'
+			let b = try table.readIndex(table.itemAt(fn.anchorBlock, at: i)) otherwise continue 'anchors'
 			let k = try table.itemAt(firsts, at: b) + table.itemAt(fn.anchorOffset, at: i) otherwise panic("backend: an anchor past memory")
 			if k > table.itemAt(ends, at: b) then panic("backend: anchor {i} lies past the end of block {b}, whose range a pass before changed without MirMoves: offset {table.itemAt(fn.anchorOffset, at: i)}, block {table.itemAt(firsts, at: b)} to {table.itemAt(ends, at: b)}, {firsts.count()} blocks, now {fn.blocks.count()}")
 			let first = fn.blockAt(b).first
 			let endAt = fn.blockAt(b).endAt
-			if k < table.itemAt(ends, at: b) and not self.reached(k) then self.fill(b)
-			let to = table.itemAt(starts, at: k) if k < table.itemAt(ends, at: b) else ir.noAnchor
+			if k < table.itemAt(ends, at: b) and not self.reached(k) then self.fill(b, endAt: endAt)
+			let to = table.itemAt(starts, at: k) if k < table.itemAt(ends, at: b) else endAt
 			// What a pass lays before a block's first instruction it keeps can sit at the end of the block before it.
-			let at = endAt if to == ir.noAnchor or to > endAt else (first if to < first else to)
+			let at = endAt if to > endAt else (first if to < first else to)
 			table.setItemAt(fn.anchorOffset, at: i, value: try at - first otherwise panic("backend: an anchor before its block"))
 		end 'anchors'
 	end 'apply'
 end 'MirMoves'
 
 function omitAnchor(mutates fn MirFunction)
-	fn.anchorBlock.push(ir.noAnchor)
+	fn.anchorBlock.push(table.vacant)
 	fn.anchorOffset.push(0)
-	fn.anchorEdge.push(ir.noAnchor)
+	fn.anchorEdge.push(table.vacant)
 	fn.anchorRank.push(0)
 end 'omitAnchor'
 
@@ -1063,7 +1070,7 @@ let firstPlaceRank = 2 as Count
 type MirPlaces
 	var active as bool
 	var slots as ir.SuccessorVisitor
-	var termBlock as Count
+	var termBlock as table.IndexWord
 	var termSwitch as bool
 	var slotFirst as project.CountList
 	var slotEdge as Array with SlotEdge
@@ -1083,7 +1090,7 @@ type MirPlaces
 	var lateAt as table.IntMap with Count
 
 	static function new() returns MirPlaces
-		return MirPlaces{active: false, slots: ir.SuccessorVisitor.new(), termBlock: ir.noAnchor, termSwitch: false, slotFirst: project.CountList.create(0), slotEdge: Array.create(0), slotBlock: project.CountList.create(0), slotOffset: project.CountList.create(0), startBlock: project.CountList.create(0), startOffset: project.CountList.create(0), endBlock: project.CountList.create(0), endOffset: project.CountList.create(0), afterBlock: project.CountList.create(0), afterOffset: project.CountList.create(0), heldTo: project.CountList.create(0), lateAt: table.IntMap.new()}
+		return MirPlaces{active: false, slots: ir.SuccessorVisitor.new(), termBlock: table.vacant, termSwitch: false, slotFirst: project.CountList.create(0), slotEdge: Array.create(0), slotBlock: project.CountList.create(0), slotOffset: project.CountList.create(0), startBlock: project.CountList.create(0), startOffset: project.CountList.create(0), endBlock: project.CountList.create(0), endOffset: project.CountList.create(0), afterBlock: project.CountList.create(0), afterOffset: project.CountList.create(0), heldTo: project.CountList.create(0), lateAt: table.IntMap.new()}
 	end 'new'
 
 	function begin(mutates self, f ir.IrFunction)
@@ -1100,7 +1107,7 @@ type MirPlaces
 		slotEdge.clear()
 		slotBlock.clear()
 		slotOffset.clear()
-		termBlock = ir.noAnchor
+		termBlock = table.vacant
 		lateAt = table.IntMap.new()
 	end 'begin'
 
@@ -1111,12 +1118,12 @@ type MirPlaces
 	end 'givenLate'
 
 	// offsetOf is how many instructions of its block come before entry i of f's debug list takes effect.
-	function offsetOf(f ir.IrFunction, i Count) returns Count
+	function offsetOf(f ir.IrFunction, i Count, b Count) returns Count
 		let offset = f.debugAt(i).offset
 		if not f.debugAt(i).holdsRegister() then return offset
 		let at = lateAt.getOr(ir.regIndex(f.debugAt(i).reg.required()), fallback: f.instrs.count())
-		let first = f.blockAt(f.debugAt(i).block).first
-		if at < first or at >= f.blockAt(f.debugAt(i).block).endAt then return offset
+		let first = f.blockAt(b).first
+		if at < first or at >= f.blockAt(b).endAt then return offset
 		return max(offset, table.successor(at - first))
 	end 'offsetOf'
 
@@ -1137,20 +1144,21 @@ type MirPlaces
 			slotBlock.push(0)
 			slotOffset.push(0)
 		end 'slots'
-		termBlock = b
+		termBlock = table.indexWord(b)
 		termSwitch = f.blockAt(b).term.kind == ir.TermKind.termSwitch
 	end 'openTerm'
 
 	function closeTerm(mutates self)
-		termBlock = ir.noAnchor
+		termBlock = table.vacant
 	end 'closeTerm'
 
 	// edgeMade says that selection made machine edge edge to target with the arguments from start on, count of them, about to
 	// be taken where fn is being written. A switch's lowering names the slot itself (claim): its fallback's edge comes first.
 	function edgeMade(mutates self, fn MirFunction, target ir.BlockID, start Count, count Count, edge Imm32)
-		if not active or termBlock == ir.noAnchor or termSwitch then return
+		if not active or termSwitch then return
+		let term = try table.readIndex(termBlock) otherwise return
 		var found = table.vacant
-		let first = table.itemAt(slotFirst, at: termBlock)
+		let first = table.itemAt(slotFirst, at: term)
 		for s in 0 upto slots.out.count() 'slots'
 			if slots.outAt(s) != target or slots.argsStartAt(s) != start or slots.argsCountAt(s) != count then continue 'slots'
 			if not table.itemAt(slotEdge, at: addCounts(first, b: s)).available() then continue 'slots'
@@ -1171,8 +1179,9 @@ type MirPlaces
 	end 'claim'
 
 	function record(mutates self, fn MirFunction, slot Count, consumes value SlotEdge)
-		if not active or termBlock == ir.noAnchor then return
-		let at = try table.itemAt(slotFirst, at: termBlock) + slot otherwise panic("backend: a slot past memory")
+		if not active then return
+		let term = try table.readIndex(termBlock) otherwise return
+		let at = try table.itemAt(slotFirst, at: term) + slot otherwise panic("backend: a slot past memory")
 		let b = fn.writing()
 		table.setItemAt(slotEdge, at: at, value: value)
 		table.setItemAt(slotBlock, at: at, value: b)
@@ -1195,82 +1204,82 @@ type MirPlaces
 		// An entry that stays at the end of its edge's block happens after all that block holds, its end among it.
 		let lastRank = f.instrs.count() + firstPlaceRank + 1
 		for i in 0 upto f.debug.count() 'entries'
-			let b = f.debugAt(i).block
-			if not f.debugAt(i).anchored() or b == ir.noAnchor 'none'
+			if not f.debugAt(i).anchored() 'none'
 				omitAnchor(fn)
 				continue 'entries'
 			end 'none'
-			var edge = ir.noAnchor
-			var at = 0 as Count
-			let onEdge = f.debugAt(i).edge != ir.noAnchor
-			// A jump's one edge is taken by the jump itself, so what happens on it happens past the jump's code.
-			let jumps = f.blockAt(b).term.kind == ir.TermKind.termJump
-			if onEdge and not jumps 'onEdge'
-				at = try table.itemAt(slotFirst, at: b) + f.debugAt(i).edge otherwise panic("backend: a slot past memory")
-				edge = try table.itemAt(slotEdge, at: at).selected() otherwise 'untaken'
-					omitAnchor(fn)
-					continue 'entries'
-				end 'untaken'
-			end 'onEdge'
-			fn.anchorEdge.push(edge)
-			let offset = self.offsetOf(f, i: i)
-			if onEdge 'onItsEdge'
-				fn.anchorRank.push(lastRank)
-			end 'onItsEdge' else if f.debugAt(i).joined and offset == 0 'entering'
-				fn.anchorRank.push(joinedEntryRank)
-			end 'entering' else 'inPlace'
-				fn.anchorRank.push(try offset + firstPlaceRank otherwise panic("backend: a rank past memory"))
-			end 'inPlace'
-			let k = try f.blockAt(b).first + offset otherwise panic("backend: an anchor past memory")
-			if f.debugAt(i).kind == ir.DebugKind.debugValue and f.debugAt(i).param != ir.noBinding 'entered'
-				// The prologue, which takes the parameters out of where they are passed, is a block of its own, the first.
-				fn.anchorBlock.push(fn.orderAt(0) as Count)
-				fn.anchorOffset.push(0)
-			end 'entered' else if onEdge and not jumps 'edge'
-				fn.anchorBlock.push(table.itemAt(slotBlock, at: at))
-				fn.anchorOffset.push(table.itemAt(slotOffset, at: at))
-			end 'edge' else if jumps and (onEdge or self.endsAfterJump(f, i: i)) 'jumped'
-				fn.anchorBlock.push(table.itemAt(afterBlock, at: b))
-				fn.anchorOffset.push(table.itemAt(afterOffset, at: b))
-			end 'jumped' else if k >= f.blockAt(b).endAt 'end'
-				fn.anchorBlock.push(table.itemAt(endBlock, at: b))
-				fn.anchorOffset.push(table.itemAt(endOffset, at: b))
-			end 'end' else 'start'
-				fn.anchorBlock.push(table.itemAt(startBlock, at: k))
-				fn.anchorOffset.push(table.itemAt(startOffset, at: k))
-			end 'start'
+			match f.debugAt(i).anchor() 'place'
+				dropped then omitAnchor(fn)
+				inBlock(b) then self.anchorInBlock(f, fn: fn, i: i, b: b)
+				onEdge(b, slot) then self.anchorOnEdge(f, fn: fn, b: b, slot: slot, rank: lastRank)
+			end 'place'
 		end 'entries'
 	end 'anchor'
+
+	function anchorOnEdge(f ir.IrFunction, mutates fn MirFunction, b Count, slot Count, rank Count)
+		// A jump's one edge is taken by the jump itself, so what happens on it happens past the jump's code.
+		if f.blockAt(b).term.kind == ir.TermKind.termJump 'jump'
+			fn.anchorEdge.push(table.vacant)
+			self.afterJump(fn, b: b)
+		end 'jump' else 'branch'
+			let at = try table.itemAt(slotFirst, at: b) + slot otherwise panic("backend: a slot past memory")
+			let edge = try table.itemAt(slotEdge, at: at).selected() otherwise 'untaken'
+				omitAnchor(fn)
+				return
+			end 'untaken'
+			fn.anchorEdge.push(table.indexWord(edge))
+			fn.anchorBlock.push(table.indexWord(table.itemAt(slotBlock, at: at)))
+			fn.anchorOffset.push(table.itemAt(slotOffset, at: at))
+		end 'branch'
+		fn.anchorRank.push(rank)
+	end 'anchorOnEdge'
+
+	function afterJump(mutates fn MirFunction, b Count)
+		fn.anchorBlock.push(table.indexWord(table.itemAt(afterBlock, at: b)))
+		fn.anchorOffset.push(table.itemAt(afterOffset, at: b))
+	end 'afterJump'
+
+	function anchorInBlock(f ir.IrFunction, mutates fn MirFunction, i Count, b Count)
+		fn.anchorEdge.push(table.vacant)
+		let offset = self.offsetOf(f, i: i, b: b)
+		if f.debugAt(i).joined and offset == 0 'entering'
+			fn.anchorRank.push(joinedEntryRank)
+		end 'entering' else 'inPlace'
+			fn.anchorRank.push(try offset + firstPlaceRank otherwise panic("backend: a rank past memory"))
+		end 'inPlace'
+		let k = try f.blockAt(b).first + offset otherwise panic("backend: an anchor past memory")
+		if f.debugAt(i).kind == ir.DebugKind.debugValue and table.hasIndex(f.debugAt(i).param) 'entered'
+			// The prologue, which takes the parameters out of where they are passed, is a block of its own, the first.
+			fn.anchorBlock.push(table.indexWord(fn.orderAt(0) as Count))
+			fn.anchorOffset.push(0)
+		end 'entered' else if f.blockAt(b).term.kind == ir.TermKind.termJump and k >= f.blockAt(b).endAt and f.debugAt(i).endsScopes() and i >= table.itemAt(heldTo, at: b) 'jumped'
+			// A stop on the jump still has the locals it leaves unless another event at the same point follows the end.
+			self.afterJump(fn, b: b)
+		end 'jumped' else if k >= f.blockAt(b).endAt 'end'
+			fn.anchorBlock.push(table.indexWord(table.itemAt(endBlock, at: b)))
+			fn.anchorOffset.push(table.itemAt(endOffset, at: b))
+		end 'end' else 'start'
+			fn.anchorBlock.push(table.indexWord(table.itemAt(startBlock, at: k)))
+			fn.anchorOffset.push(table.itemAt(startOffset, at: k))
+		end 'start'
+	end 'anchorInBlock'
 
 	// findHeld finds heldTo of each block of f.
 	function findHeld(mutates self, f ir.IrFunction)
 		for i in 0 upto f.debug.count() 'entries'
-			if atBlockEnd(f, i: i) and f.debugAt(i).changesBinding() and not f.debugAt(i).endsScopes() then table.setItemAt(heldTo, at: f.debugAt(i).block, value: table.successor(i))
+			if not f.debugAt(i).changesBinding() or f.debugAt(i).endsScopes() or table.hasIndex(f.debugAt(i).edge) then continue 'entries'
+			let b = try table.readIndex(f.debugAt(i).block) otherwise continue 'entries'
+			if addCounts(f.blockAt(b).first, b: f.debugAt(i).offset) >= f.blockAt(b).endAt then table.setItemAt(heldTo, at: b, value: table.successor(i))
 		end 'entries'
 	end 'findHeld'
-
-	// endsAfterJump is whether entry i of f's debug list, in a block that jumps, is an end of the scopes that the jump leaves,
-	// which takes effect once the jump's code has run: a stop on a `break` still has the locals it leaves. An end that another
-	// entry at the block's end follows stays before the jump's code, ahead of what that entry says.
-	function endsAfterJump(f ir.IrFunction, i Count) returns bool
-		if not atBlockEnd(f, i: i) or not f.debugAt(i).endsScopes() then return false
-		return i >= table.itemAt(heldTo, at: f.debugAt(i).block)
-	end 'endsAfterJump'
 end 'MirPlaces'
-
-// atBlockEnd is whether entry i of f's debug list happens where its block's instructions end, on whichever edge it leaves.
-function atBlockEnd(f ir.IrFunction, i Count) returns bool
-	if not f.debugAt(i).anchored() or f.debugAt(i).block == ir.noAnchor or f.debugAt(i).edge != ir.noAnchor then return false
-	let b = f.debugAt(i).block
-	return addCounts(f.blockAt(b).first, b: f.debugAt(i).offset) >= f.blockAt(b).endAt
-end 'atBlockEnd'
 
 // padSpans gives the instructions a pass has added since the last whose span it kept, up to count of them, no span, when
 // fn keeps spans: what allocation adds is the code of the statement whose code it is among.
 function padSpans(mutates out ir.SpanList, fn MirFunction, count Count)
 	if fn.keepsSpans 'kept'
 		while out.count() < count 'added'
-			out.push(ir.noSpan)
+			out.push(table.vacant)
 		end 'added'
 	end 'kept'
 end 'padSpans'

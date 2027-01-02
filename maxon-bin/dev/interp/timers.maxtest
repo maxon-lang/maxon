@@ -4,10 +4,10 @@ type ListedTimers
 	var whens as project.CountList
 	var armedRecords as project.CountList
 	var list as project.CountList
-	var next as Count
+	var next as Deadline
 
 	static function new(timers Count) returns ListedTimers
-		var t = ListedTimers{whens: project.CountList.create(0), armedRecords: project.CountList.create(0), list: project.CountList.create(0), next: noTimer}
+		var t = ListedTimers{whens: project.CountList.create(0), armedRecords: project.CountList.create(0), list: project.CountList.create(0), next: Deadline.absent}
 		while t.whens.count() <= timers 'rows'
 			t.whens.push(0)
 			t.armedRecords.push(0)
@@ -26,7 +26,7 @@ type ListedTimers
 	function setWhen(mutates self, t Count, at Count)
 		try whens.set(t, value: at) otherwise panic("timers: no timer {t}")
 		if takeOut(list, value: t) then list.push(t)
-		if next == noTimer or at < next then next = at
+		self.includeTime(at)
 	end 'setWhen'
 
 	function arm(mutates self, t Count, record Count, at Count)
@@ -43,7 +43,7 @@ type ListedTimers
 	function takeDue(mutates self, now Count) returns project.CountList
 		var due = project.CountList.create(0)
 		var kept = project.CountList.create(0)
-		var earliest = noTimer
+		next = Deadline.absent
 		let current = exchange(list, value: project.CountList.create(0))
 		for t in current 'timers'
 			let at = self.when(t)
@@ -52,10 +52,9 @@ type ListedTimers
 				continue 'timers'
 			end 'off'
 			kept.push(t)
-			if earliest == noTimer or at < earliest then earliest = at
+			self.includeTime(at)
 		end 'timers'
 		list = kept
-		next = earliest
 		var sorted = project.CountList.create(0)
 		for t in due 'insert'
 			var at = sorted.count()
@@ -69,13 +68,19 @@ type ListedTimers
 		return sorted
 	end 'takeDue'
 
-	function earliest(mutates self) returns Count
-		var at = noTimer
+	function includeTime(mutates self, at Count)
+		if let before = try next.time() 'timed'
+			if before <= at then return
+		end 'timed'
+		next = Deadline.atTime(at)
+	end 'includeTime'
+
+	function earliest(mutates self) returns Deadline
+		next = Deadline.absent
 		for t in list 'timers'
-			if self.armed(t) != 0 and (at == noTimer or self.when(t) < at) then at = self.when(t)
+			if self.armed(t) != 0 and not next.passed(self.when(t)) then next = Deadline.atTime(self.when(t))
 		end 'timers'
-		next = at
-		return at
+		return next.clone()
 	end 'earliest'
 end 'ListedTimers'
 
@@ -89,7 +94,7 @@ function expectSameDue(step Count, got project.CountList, wanted project.CountLi
 end 'expectSameDue'
 
 function expectSameNext(step Count, got Timers, wanted ListedTimers)
-	if got.next != wanted.next then panic("step {step}: next is {got.next}, expected {wanted.next}")
+	if not got.next.equals(wanted.next) then panic("step {step}: next timer disagrees with the swept list")
 	if got.armedCount != armedCountOf(wanted) then panic("step {step}: {got.armedCount} armed timers, expected {armedCountOf(wanted)}")
 end 'expectSameNext'
 
@@ -130,13 +135,32 @@ test 'timers come due in the order that a swept list gives'
 				listed.setWhen(t, at: at)
 			end 'armed'
 		end 'move' else if choice == 7 'earliest'
-			if timers.earliest() != listed.earliest() then panic("step {step}: the earliest timer is due at another time")
+			if not timers.earliest().equals(listed.earliest()) then panic("step {step}: the earliest timer is due at another time")
 		end 'earliest' else 'sweep'
 			now = try now + rng.intN(3) otherwise panic("timers: a time past a word")
-			if listed.next != noTimer and listed.next <= now 'due'
-				expectSameDue(step, got: timers.takeDue(now), wanted: listed.takeDue(now))
-			end 'due'
+			if listed.next.passed(now) then expectSameDue(step, got: timers.takeDue(now), wanted: listed.takeDue(now))
 		end 'sweep'
 		expectSameNext(step, got: timers, wanted: listed)
 	end 'steps'
 end 'timers come due in the order that a swept list gives'
+
+test 'the earliest timer can be absent, due at zero or due at the clock end'
+	var timers = Timers.new()
+	let first = timers.add()
+	let last = timers.add()
+	let none = timers.earliest()
+	if none.armed() or none.passed(0) then panic("empty heap has a deadline")
+	if Deadline.restored(none.savedWord()).armed() then panic("saved absence armed a timer")
+	timers.arm(last, record: 1, at: clockAfter(clockEnd, by: 1))
+	timers.arm(first, record: 2, at: 0)
+	let zero = timers.earliest()
+	if not zero.passed(0) or zero.equals(none) then panic("lost the timer at zero")
+	if not Deadline.restored(zero.savedWord()).equals(zero) then panic("lost the saved zero deadline")
+	timers.disarm(first)
+	let latest = timers.earliest()
+	if (try latest.time() otherwise panic("lost the last timer")) != clockEnd then panic("clock did not saturate")
+	if not Deadline.restored(latest.savedWord()).equals(latest) then panic("lost the saved last deadline")
+	if not latest.earlier(none).equals(latest) or not none.earlier(latest).equals(latest) then panic("absent time won")
+	timers.disarm(last)
+	if timers.earliest().armed() then panic("a disarmed timer is still the minimum")
+end 'the earliest timer can be absent, due at zero or due at the clock end'

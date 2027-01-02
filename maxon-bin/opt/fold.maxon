@@ -81,7 +81,7 @@ export type Fold
 	var livePreds as Array with Count
 	var queuedTerm as Array with bool
 	var preds as table.Csr
-	var newID as ir.BlockIDList
+	var newID as ir.BlockMap
 	var reached as Array with bool
 	// absorbed is, by block, whether compact lays it out at the end of its one predecessor, which only jumps to it.
 	var absorbed as Array with bool
@@ -150,7 +150,7 @@ export type Fold
 	var differing as ir.RegList
 
 	export static function new(arch ast.TargetArch) returns Fold
-		return Fold{arch: arch, instrsBefore: 0, instrsAfter: 0, branchesFolded: 0, paramsRemoved: 0, checksDecided: 0, defs: ir.Defs.new(), repl: ir.RegList.create(0), known: Array.create(0), value: ir.WordList.create(0), useHead: Array.create(0), useTail: Array.create(0), useItem: Array.create(0), useNext: Array.create(0), regLive: Array.create(0), paramOf: Array.create(0), dead: Array.create(0), instrBlock: Array.create(0), queuedInstr: Array.create(0), liveInstr: Array.create(0), chainFirst: Array.create(0), chainLast: Array.create(0), chainNext: Array.create(0), blockDead: Array.create(0), livePreds: Array.create(0), queuedTerm: Array.create(0), preds: table.Csr.new(), newID: ir.BlockIDList.create(0), reached: Array.create(0), absorbed: Array.create(0), rank: Array.create(0), graph: ir.Graph.new(), asLaidOut: false, failFrom: Array.create(0), failTo: Array.create(0), paramBlock: Array.create(0), paramGone: Array.create(0), queuedParam: Array.create(0), queue: Array.create(0), head: 0, tail: 0, dying: Array.create(0), dyingTop: 0, walk: Array.create(0), walkTop: 0, into: Array.create(0), marks: Array.create(0), marksTop: 0, order: Array.create(0), source: Array.create(0), taken: Array.create(0), orderCount: 0, useCount: 0, regCount: 0, pairFrom: Array.create(0), pairTo: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), lowParams: Array.create(0), rewrite: Rewrite.new(), blocks: 0, spans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), raising: false, condition: Condition.new(), landings: ir.Landings.new(), anchors: ir.PastAnchors.new(), indexed: false, lost: Array.create(0), lostWork: ir.RegList.create(0), differing: ir.RegList.create(0)}
+		return Fold{arch: arch, instrsBefore: 0, instrsAfter: 0, branchesFolded: 0, paramsRemoved: 0, checksDecided: 0, defs: ir.Defs.new(), repl: ir.RegList.create(0), known: Array.create(0), value: ir.WordList.create(0), useHead: Array.create(0), useTail: Array.create(0), useItem: Array.create(0), useNext: Array.create(0), regLive: Array.create(0), paramOf: Array.create(0), dead: Array.create(0), instrBlock: Array.create(0), queuedInstr: Array.create(0), liveInstr: Array.create(0), chainFirst: Array.create(0), chainLast: Array.create(0), chainNext: Array.create(0), blockDead: Array.create(0), livePreds: Array.create(0), queuedTerm: Array.create(0), preds: table.Csr.new(), newID: ir.BlockMap.create(0), reached: Array.create(0), absorbed: Array.create(0), rank: Array.create(0), graph: ir.Graph.new(), asLaidOut: false, failFrom: Array.create(0), failTo: Array.create(0), paramBlock: Array.create(0), paramGone: Array.create(0), queuedParam: Array.create(0), queue: Array.create(0), head: 0, tail: 0, dying: Array.create(0), dyingTop: 0, walk: Array.create(0), walkTop: 0, into: Array.create(0), marks: Array.create(0), marksTop: 0, order: Array.create(0), source: Array.create(0), taken: Array.create(0), orderCount: 0, useCount: 0, regCount: 0, pairFrom: Array.create(0), pairTo: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), lowParams: Array.create(0), rewrite: Rewrite.new(), blocks: 0, spans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), raising: false, condition: Condition.new(), landings: ir.Landings.new(), anchors: ir.PastAnchors.new(), indexed: false, lost: Array.create(0), lostWork: ir.RegList.create(0), differing: ir.RegList.create(0)}
 	end 'new'
 
 	// foldFunction folds the function f, which keeps the verifier's rules, and the bodies of its behaviours and closures;
@@ -240,7 +240,7 @@ export type Fold
 				let r = ir.regIndex(f.blockParamAt(e))
 				try paramOf.set(r, value: table.successor(e)) otherwise panic("paramOf: index out of range")
 				try defs.defined.set(r, value: true) otherwise panic("Defs.defined: an index past the end")
-				try defs.instr.set(r, value: ir.noDef) otherwise panic("Defs.instr: an index past the end")
+				try defs.instr.set(r, value: table.vacant) otherwise panic("Defs.instr: an index past the end")
 			end 'params'
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 				try instrBlock.set(k, value: b) otherwise panic("instrBlock: index out of range")
@@ -251,10 +251,9 @@ export type Fold
 				for w in 0 upto regs.count() 'writes'
 					let r = ir.regIndex(regs.get(w))
 					try defs.defined.set(r, value: true) otherwise panic("Defs.defined: an index past the end")
-					try defs.instr.set(r, value: ir.indexOf(k)) otherwise panic("Defs.instr: an index past the end")
+					try defs.instr.set(r, value: table.indexWord(k)) otherwise panic("Defs.instr: an index past the end")
 				end 'writes'
-				let fail = ir.failTarget(f.instrAt(k))
-				if fail != ir.noBlock 'fails'
+				if let fail = try ir.failTarget(f.instrAt(k)).read() 'fails'
 					table.countUp(livePreds, at: ir.blockIndex(fail))
 					goesBack = goesBack or ir.blockIndex(fail) <= b
 					failFrom.push(b)
@@ -369,8 +368,9 @@ export type Fold
 	end 'drainDying'
 
 	function dropFailEdge(mutates self, f ir.IrFunction, k Count)
-		let fail = ir.failTarget(f.instrAt(k))
-		if fail != ir.noBlock then self.dropEdge(f, target: fail)
+		if let fail = try ir.failTarget(f.instrAt(k)).read() 'failure'
+			self.dropEdge(f, target: fail)
+		end 'failure'
 	end 'dropFailEdge'
 
 	function dropTermEdges(mutates self, f ir.IrFunction, b Count)
@@ -955,7 +955,7 @@ export type Fold
 
 	// removeCheck drops the failure edge of the instruction k, whose check its operands pass.
 	function removeCheck(mutates self, f ir.IrFunction, k Count)
-		self.dropEdge(f, target: ir.failTarget(f.instrAt(k)))
+		self.dropEdge(f, target: ir.failTarget(f.instrAt(k)).required())
 	end 'removeCheck'
 
 	// failHere makes the instruction k, whose check its constants fail, the end of its block: a jump to its failure block.
@@ -965,11 +965,11 @@ export type Fold
 		if k < f.blockAt(b).first or k >= f.blockAt(b).endAt 'appended'
 			panic("opt: an instruction a rule put before another fails on its constants")
 		end 'appended'
-		let fail = ir.failTarget(f.instrAt(k))
+		let fail = ir.failTarget(f.instrAt(k)).required()
 		if f.keepsSpans 'debug'
 			self.indexAnchors(f)
 			let ran = try k - f.blockAt(b).first otherwise panic("opt: an instruction before its block")
-			anchors.dropUnrun(f, b: b, ran: ran, kept: ir.noAnchor)
+			anchors.dropUnrun(f, b: b, ran: ran, kept: table.vacant)
 		end 'debug'
 		self.replaceTerm(f, b: b, t: ir.newJump(fail))
 		checksDecided = table.successor(checksDecided)
@@ -1007,8 +1007,8 @@ export type Fold
 		let oldFail = ir.failTarget(f.instrAt(k))
 		if let operand = try rewrite.kind.replacement() 'reg'
 			try dead.set(k, value: true) otherwise panic("dead: index out of range")
-			if oldFail != ir.noBlock 'checked'
-				self.dropEdge(f, target: oldFail)
+			if let target = try oldFail.read() 'checked'
+				self.dropEdge(f, target: target)
 				checksDecided = table.successor(checksDecided)
 			end 'checked'
 			self.copyOf(f.instrAt(k).requiredResult(), v: operand)
@@ -1025,9 +1025,9 @@ export type Fold
 		let lastPre = f.instrs.count()
 		ir.putInstr(f, k: k, x: rewrite.instr.clone())
 		let newFail = ir.failTarget(f.instrAt(k))
-		if newFail != oldFail 'moved'
-			if newFail != ir.noBlock then panic("opt: a rule sends the failure of an instruction to another block")
-			self.dropEdge(f, target: oldFail)
+		if not newFail.same(oldFail) 'moved'
+			if newFail.hasTarget() then panic("opt: a rule sends the failure of an instruction to another block")
+			self.dropEdge(f, target: oldFail.required())
 			checksDecided = table.successor(checksDecided)
 		end 'moved'
 		self.addUses(f, k: k)
@@ -1053,7 +1053,7 @@ export type Fold
 		table.resetIndices(useTail, n: regCount)
 		table.resetCounts(paramOf, n: regCount)
 		ir.resetFlags(defs.defined, n: regCount)
-		ir.resetIndexes(defs.instr, n: regCount)
+		table.resetIndices(defs.instr, n: regCount)
 		ir.resetFlags(defs.lowWord, n: regCount)
 		ir.resetFlags(lost, n: regCount)
 	end 'beginRegs'
@@ -1069,7 +1069,7 @@ export type Fold
 			put(useTail, at: r, v: table.vacant)
 			put(paramOf, at: r, v: 0)
 			put(defs.defined, at: r, v: false)
-			put(defs.instr, at: r, v: ir.noDef)
+			put(defs.instr, at: r, v: table.vacant)
 			put(defs.lowWord, at: r, v: false)
 			put(lost, at: r, v: false)
 			regCount = table.successor(r)
@@ -1078,7 +1078,7 @@ export type Fold
 
 	// insert appends the instruction x, which defines a register, to the chain of anchor in block b, with the span of what
 	// it stands for and its origin, and gives its index.
-	function insert(mutates self, mutates f ir.IrFunction, consumes x ir.Instr, b Count, anchor Count, span ir.Word, origin ir.BlockOrigin) returns Count
+	function insert(mutates self, mutates f ir.IrFunction, consumes x ir.Instr, b Count, anchor Count, span table.IndexWord, origin ir.BlockOrigin) returns Count
 		let j = f.instrs.count()
 		let r = ir.regIndex(x.requiredResult())
 		var made = x
@@ -1092,7 +1092,7 @@ export type Fold
 		put(chainLast, at: anchorOf(j), v: table.vacant)
 		put(chainNext, at: j, v: table.vacant)
 		try defs.defined.set(r, value: true) otherwise panic("Defs.defined: an index past the end")
-		try defs.instr.set(r, value: ir.indexOf(j)) otherwise panic("Defs.instr: an index past the end")
+		try defs.instr.set(r, value: table.indexWord(j)) otherwise panic("Defs.instr: an index past the end")
 		chainAppend(chainFirst, tail: chainLast, next: chainNext, at: anchor, link: j)
 		return j
 	end 'insert'
@@ -1410,7 +1410,7 @@ export type Fold
 		paramsRemoved = table.successor(paramsRemoved)
 		// The constant stands where the block starts, so it is code of what the block starts with.
 		let starts = f.instrAt(f.blockAt(b).first).origin() if f.blockAt(b).first < f.blockAt(b).endAt else f.blockAt(b).origin
-		_ = self.insert(f, x: ir.newConst(p, value: c), b: b, anchor: b, span: ir.noSpan, origin: starts)
+		_ = self.insert(f, x: ir.newConst(p, value: c), b: b, anchor: b, span: table.vacant, origin: starts)
 		self.learn(p, v: c)
 	end 'visitParam'
 
@@ -1449,8 +1449,9 @@ export type Fold
 			let b = try walk.get(walkTop) otherwise panic("walk: index out of range")
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 				if not (try dead.get(k) otherwise panic("dead: index out of range")) 'live'
-					let fail = ir.failTarget(f.instrAt(k))
-					if fail != ir.noBlock then markOnce(reached, stack: walk, top: walkTop, i: ir.blockIndex(fail))
+					if let fail = try ir.failTarget(f.instrAt(k)).read() 'failure'
+						markOnce(reached, stack: walk, top: walkTop, i: ir.blockIndex(fail))
+					end 'failure'
 				end 'live'
 			end 'instrs'
 			ir.visitBlock(successors, f: f, b: b)
@@ -1514,9 +1515,8 @@ export type Fold
 		while marksTop > 0 'marks'
 			marksTop = marksTop - 1
 			let i = try marks.get(marksTop) otherwise panic("marks: index out of range")
-			let def = defs.instrAt(i)
-			if def != ir.noDef 'instr'
-				self.markInstr(f, k: def as Count)
+			if let def = try defs.instrAt(i) 'instr'
+				self.markInstr(f, k: def)
 				continue 'marks'
 			end 'instr'
 			let link = table.itemAt(paramOf, at: i)
@@ -1602,27 +1602,18 @@ export type Fold
 		if f.keepsSpans then moves.close(b, block: block, to: try source.count() - first otherwise panic("opt: a block that ends before it starts"))
 	end 'layInstrs'
 
-	// renumbered is the new number of the block target that an edge which stays goes to. One that is gone or absorbed has
-	// none: an edge to it is a fault of the fold.
-	function renumbered(f ir.IrFunction, target ir.BlockID) returns ir.BlockID
-		let id = try newID.get(ir.blockIndex(target)) otherwise panic("newID: index out of range")
-		if id == ir.noBlock then panic("opt: an edge of {ir.panicName(f)} goes to b{ir.blockIndex(target)}, which is gone or absorbed")
-		return id
-	end 'renumbered'
-
 	// compact lays out the blocks that live, numbered again in their order, with the instructions that are read or have an
 	// effect, the parameters that stay and the edges that pass them. A block and the run of blocks it absorbs (findAbsorbed)
 	// are laid out as one block, in its place and with its number.
 	function compact(mutates self, mutates f ir.IrFunction)
 		let joined = self.findAbsorbed(f)
 		var n = 0 as Count
+		table.resetIndices(newID, n: blocks)
 		for b in 0 upto blocks 'number'
 			if self.laysOut(b) 'kept'
-				put(newID, at: b, v: ir.blockOf(n))
+				table.setItemAt(newID, at: b, value: table.indexWord(n))
 				n = table.successor(n)
-			end 'kept' else 'gone'
-				put(newID, at: b, v: ir.noBlock)
-			end 'gone'
+			end 'kept'
 		end 'number'
 		// source lists the instructions that stay, in their new order, and then the others, which are dropped.
 		source.clear()
@@ -1667,8 +1658,9 @@ export type Fold
 		var spare = ir.Instr.make(ir.Opcode.opNone)
 		for k in 0 upto kept 'renumber'
 			var x = exchange(f.instrAt(k), value: spare)
-			let fail = ir.failTarget(x)
-			if fail != ir.noBlock then ir.setFail(x, fail: self.renumbered(f, target: fail))
+			if let fail = try ir.failTarget(x).read() 'failure'
+				ir.setFail(x, fail: ir.mappedBlock(newID, b: fail))
+			end 'failure'
 			spare = exchange(f.instrAt(k), value: x)
 		end 'renumber'
 		if f.keepsSpans then moves.apply(f)
@@ -1683,7 +1675,7 @@ export type Fold
 		if kind == ir.TermKind.termJump 'jump'
 			let target = ir.jumpTarget(t)
 			let start = self.edgeArgs(f, target: target, start: ir.jumpArgsStart(t), count: ir.jumpArgsCount(t))
-			return ir.inPlaceOf(ir.newJumpWith(self.renumbered(f, target: target), argsStart: ir.indexOf(start), argsCount: ir.indexOf(try f.args.count() - start otherwise panic("opt: arguments out of order"))), old: t)
+			return ir.inPlaceOf(ir.newJumpWith(ir.mappedBlock(newID, b: target), argsStart: ir.indexOf(start), argsCount: ir.indexOf(try f.args.count() - start otherwise panic("opt: arguments out of order"))), old: t)
 		end 'jump'
 		if kind == ir.TermKind.termBranch 'branch'
 			let yes = ir.branchIfTrue(t)
@@ -1692,7 +1684,7 @@ export type Fold
 			let start = self.edgeArgs(f, target: yes, start: ir.branchTrueArgsStart(t), count: ir.branchTrueArgsCount(t))
 			let middle = f.args.count()
 			_ = self.edgeArgs(f, target: no, start: ir.branchFalseArgsStart(t), count: ir.branchFalseArgsCount(t))
-			return ir.inPlaceOf(ir.newBranchWith(ir.branchCond(t), ifTrue: self.renumbered(f, target: yes), trueArgsStart: ir.indexOf(start), trueArgsCount: ir.indexOf(try middle - start otherwise panic("opt: arguments out of order")), ifFalse: self.renumbered(f, target: no), falseArgsCount: ir.indexOf(try f.args.count() - middle otherwise panic("opt: arguments out of order"))), old: t)
+			return ir.inPlaceOf(ir.newBranchWith(ir.branchCond(t), ifTrue: ir.mappedBlock(newID, b: yes), trueArgsStart: ir.indexOf(start), trueArgsCount: ir.indexOf(try middle - start otherwise panic("opt: arguments out of order")), ifFalse: ir.mappedBlock(newID, b: no), falseArgsCount: ir.indexOf(try f.args.count() - middle otherwise panic("opt: arguments out of order"))), old: t)
 		end 'branch'
 		if kind == ir.TermKind.termSwitch 'switch'
 			let first = ir.switchCasesStart(t)
@@ -1703,12 +1695,12 @@ export type Fold
 				let target = f.caseAt(at).target
 				let caseValue = f.caseAt(at).value
 				let start = self.edgeArgs(f, target: target, start: f.caseAt(at).argsStart(), count: f.caseAt(at).argsCount())
-				let newTarget = self.renumbered(f, target: target)
+				let newTarget = ir.mappedBlock(newID, b: target)
 				f.cases.push(ir.SwitchCase.make(caseValue, target: newTarget, args: ir.indexOf(start), argCount: ir.indexOf(try f.args.count() - start otherwise panic("opt: arguments out of order"))))
 			end 'cases'
 			let fallback = ir.switchFallback(t)
 			let start = self.edgeArgs(f, target: fallback, start: ir.switchFallbackArgsStart(t), count: ir.switchFallbackArgsCount(t))
-			return ir.inPlaceOf(ir.newSwitchWith(ir.switchIndexed(t), value: ir.switchValue(t), casesFirst: ir.indexOf(cases), casesCount: ir.indexOf(count), fallback: self.renumbered(f, target: fallback), fallbackArgsStart: ir.indexOf(start), fallbackArgsCount: ir.indexOf(try f.args.count() - start otherwise panic("opt: arguments out of order"))), old: t)
+			return ir.inPlaceOf(ir.newSwitchWith(ir.switchIndexed(t), value: ir.switchValue(t), casesFirst: ir.indexOf(cases), casesCount: ir.indexOf(count), fallback: ir.mappedBlock(newID, b: fallback), fallbackArgsStart: ir.indexOf(start), fallbackArgsCount: ir.indexOf(try f.args.count() - start otherwise panic("opt: arguments out of order"))), old: t)
 		end 'switch'
 		if kind == ir.TermKind.termRet or kind == ir.TermKind.termTrap or kind == ir.TermKind.termThrow 'exits'
 			return t.clone()

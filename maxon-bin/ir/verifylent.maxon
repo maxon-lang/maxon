@@ -6,16 +6,17 @@
 // the box says what an address in it is one of (lentToBodies).
 
 // Lent is what an address is one of, as Lies has it of a register: how what lies there is moved, and how many bytes one takes.
-typealias Lent = (Count, Count)
+typealias Lent = (AddressFact, AddressFact)
 
 function nothingLent() returns Lent
-	return (untold, untold)
+	return (AddressFact.untold, AddressFact.untold)
 end 'nothingLent'
 
 // lentWhole is the address of a value of the type t that is kept as holding, and lentVariable that of a variable of the type.
 function lentWhole(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, t ast.TypeID, holding ast.HoldingKind) returns Lent
 	let place = StoragePlace.make(StoragePlaceKind.whole, owner: t, holding: holding)
-	return (movedBits(laidAccess(p, tt: tt, place: place)) as Count, memo.stride(p, tt: tt, t: t, holding: holding))
+	let moved = movedBits(laidAccess(p, tt: tt, place: place))
+	return (AddressFact.known(moved as AddressMeasure), AddressFact.of(memo.stride(p, tt: tt, t: t, holding: holding)))
 end 'lentWhole'
 
 function lentVariable(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, t ast.TypeID) returns Lent
@@ -26,7 +27,7 @@ end 'lentVariable'
 // lentWords is what a register that holds a value of the type t holds the address of, where the type is held in place: its words.
 function lentWords(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, t ast.TypeID) returns Lent
 	if not memo.isHeldInPlace(tt, reads: p.types, t: t) then return nothingLent()
-	return (untold, memo.stride(p, tt: tt, t: t, holding: ast.HoldingKind.inPlace))
+	return (AddressFact.untold, AddressFact.of(memo.stride(p, tt: tt, t: t, holding: ast.HoldingKind.inPlace)))
 end 'lentWords'
 
 // lentParam is what the parameter word word of the function called is given the address of, where the caller passes the address of
@@ -56,7 +57,7 @@ function lentResult(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo,
 	let entry = ast.funcEntry(ft, funcReads: funcReads, f: called)
 	if entry.result != ast.ResultConv.resultBorrowed or not lendsByAddressOf(p, ft: ft, funcReads: funcReads, f: called) then return nothingLent()
 	if memo.isHeldInPlace(tt, reads: p.types, t: entry.retTy) then return lentWords(p, tt: tt, memo: memo, t: entry.retTy)
-	if isLentByte(p, tt: tt, t: entry.retTy) then return (movedAs(1, signed: false) as Count, untold)
+	if isLentByte(p, tt: tt, t: entry.retTy) then return (AddressFact.known(movedAs(1, signed: false) as AddressMeasure), AddressFact.untold)
 	return lentVariable(p, tt: tt, memo: memo, t: entry.retTy)
 end 'lentResult'
 
@@ -81,9 +82,8 @@ function reachedCode(f IrFunction, defs Defs, x Instr) returns ReachedCode
 	if x.op == Opcode.opAsync then return ReachedCode.function(asyncCallee(f, x: x), from: 0)
 	if x.op != Opcode.opCallValue and x.op != Opcode.opCallWitness then return ReachedCode.unknown
 	let start = callValueArgsStart(x) if x.op == Opcode.opCallValue else callWitnessArgsStart(x)
-	let made = defs.instrAt(regIndex(f.argAt(start)))
-	if made == noDef then return ReachedCode.unknown
-	let maker = f.instrAt(made as Count)
+	let made = try defs.instrAt(regIndex(f.argAt(start))) otherwise return ReachedCode.unknown
+	let maker = f.instrAt(made)
 	if x.op == Opcode.opCallValue 'value'
 		if maker.op == Opcode.opClosure or maker.op == Opcode.opFrameClosure or maker.op == Opcode.opBodyValue then return ReachedCode.body(madeBody(f, x: maker))
 		if maker.op == Opcode.opFuncValue then return ReachedCode.function(funcValueCallee(f, x: maker), from: 1)
@@ -115,13 +115,13 @@ function lentFaults(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo,
 	end 'calls'
 	let own = try f.ownParams() otherwise return
 	let wanted = lentResult(p, tt: tt, memo: memo, ft: ft, funcReads: funcReads, called: own)
-	let (moved, stride) = wanted
-	if moved == untold and stride == untold then return
+	let (moved, stride) = wanted.clone()
+	if not moved.tells() and not stride.tells() then return
 	for (b, block) in f.blocks.enumerated() 'returns'
 		if block.term.kind != TermKind.termRet or not lies.tells(retValue(block.term)) then continue 'returns'
 		let r = retValue(block.term)
 		// The byte of a type that a call lends in a byte may be the low one of the word that a variable takes (movesLentByte).
-		if moved == movedAs(1, signed: false) as Count and lies.of(r, kind: LieKind.moved) == movedAs(wordBytes, signed: false) as Count and keepsByteInWord(p, tt: tt, memo: memo, t: ast.funcEntry(ft, funcReads: funcReads, f: own).retTy) then continue 'returns'
+		if moved.says(movedAs(1, signed: false) as Count) and lies.of(r, kind: LieKind.moved).says(movedAs(wordBytes, signed: false) as Count) and keepsByteInWord(p, tt: tt, memo: memo, t: ast.funcEntry(ft, funcReads: funcReads, f: own).retTy) then continue 'returns'
 		try requireLent(lies, r: r, wanted: wanted) otherwise (fault) 'broken'
 			problems.push("{name}: b{b} lends its caller an address that {fault.words()}")
 		end 'broken'
@@ -152,9 +152,8 @@ function lentByCall(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo,
 	var call = x.clone()
 	if x.op == Opcode.opCallRuntime 'await'
 		if callRuntimeSymbol(x) != Rt.rtAsyncAwait and callRuntimeSymbol(x) != Rt.rtAsyncTake then return nothingLent()
-		let made = defs.instrAt(regIndex(callRuntimeArg(f, x: x, i: 0)))
-		if made == noDef then return nothingLent()
-		call = f.instrAt(made as Count).clone()
+		let made = try defs.instrAt(regIndex(callRuntimeArg(f, x: x, i: 0))) otherwise return nothingLent()
+		call = f.instrAt(made).clone()
 		if call.op == Opcode.opStart then return lentByBody(p, tt: tt, memo: memo, ft: ft, funcReads: funcReads, body: f.bodyAt(startBody(f, x: call)))
 	end 'await'
 	let (called, _) = try calledFunction(f, code: reachedCode(f, defs: defs, x: call)) otherwise return nothingLent()
@@ -176,16 +175,19 @@ end 'lentByBody'
 // requireLent holds what lies says of the address in r to wanted.
 function requireLent(lies Lies, r Reg, wanted Lent) throws PlaceFault
 	let (moved, stride) = wanted
-	let said = lies.of(r, kind: LieKind.moved)
-	if moved != untold and said != untold and said != moved 'moved'
-		if said == disputed then throw PlaceFault.broken("is one of places read in two ways, where one of {movedText(moved)} is lent")
-		throw PlaceFault.broken("is one of {movedText(said)}, where one of {movedText(moved)} is lent")
+	if let expected = try moved.amount() 'moved'
+		let said = lies.of(r, kind: LieKind.moved)
+		if said.tells() and not said.says(expected) 'different'
+			let actual = try said.amount() otherwise throw PlaceFault.broken("is one of places read in two ways, where one of {movedText(expected)} is lent")
+			throw PlaceFault.broken("is one of {movedText(actual)}, where one of {movedText(expected)} is lent")
+		end 'different'
 	end 'moved'
+	let bytes = try stride.amount() otherwise return
 	let step = lies.of(r, kind: LieKind.stride)
 	// The step of a buffer of groups says nothing of a whole value.
-	if stride == untold or step == untold or step == inUnits or step == stride then return
-	if step == disputed then throw PlaceFault.broken("is one of values of two sizes, where one of {stride} bytes is lent")
-	throw PlaceFault.broken("is one of a value of {step} bytes, where one of {stride} is lent")
+	if not step.tells() or step.isUnit() or step.says(bytes) then return
+	let size = try step.amount() otherwise throw PlaceFault.broken("is one of values of two sizes, where one of {bytes} bytes is lent")
+	throw PlaceFault.broken("is one of a value of {size} bytes, where one of {bytes} is lent")
 end 'requireLent'
 
 function movedText(moved Count) returns String

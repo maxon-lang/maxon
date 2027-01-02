@@ -73,7 +73,7 @@ type BlockLayout
 	var codeStart as Count
 	var codeAt as project.CountList
 	var codeEnd as project.CountList
-	// firstSpans is the first span of each block's code, noSpan for a block with none, entrySpans the span each block's code
+	// firstSpans is the first span of each block's code, an absent span for a block with none, entrySpans the span each block's code
 	// opens with where no code falls into it, otherEntries whether a branch from the code of another statement goes to it,
 	// and branched whether any branch the encoder writes goes to it (findEntries).
 	var firstSpans as ir.SpanList
@@ -81,7 +81,7 @@ type BlockLayout
 	var otherEntries as BoolList
 	var branched as BoolList
 	// leads are, by block, the statement with no code of its own that the code ahead of the block's first statement with some is
-	// of, and for the entry the code past its frame setup, or noSpan (findLeads). It is empty where none was asked for. chained is
+	// of, and for the entry the code past its frame setup, or an absent span (findLeads). It is empty where none was asked for. chained is
 	// that search's index of the function's chained statements.
 	var leads as ir.SpanList
 	var chained as ir.ChainedIndex
@@ -141,46 +141,46 @@ type BlockLayout
 		firstSpans.clear()
 		for b in 0 upto fn.blocks.count() 'firsts'
 			let k = firstStatementIn(fn, b: b)
-			firstSpans.push(fn.spanAt(k) if k < fn.blockEnd(b) else ir.noSpan)
+			firstSpans.push(fn.spanAt(k) if k < fn.blockEnd(b) else table.vacant)
 		end 'firsts'
 		entrySpans = firstSpans.clone()
-		var current = ir.noSpan
+		var current = table.vacant
 		var fallsIn = true
 		for pos in 0 upto order.count() 'blocks'
 			let b = self.orderAt(pos) as Count
 			let next = self.nextWord(pos)
-			if not fallsIn and self.entrySpan(b) != ir.noSpan then current = self.entrySpan(b)
+			if not fallsIn and self.entrySpan(b) != table.vacant then current = self.entrySpan(b)
 			for k in fn.blockFirst(b) upto fn.blockEnd(b) 'instrs'
 				if startsStatement(fn.spanAt(k)) then current = fn.spanAt(k)
 				if fn.refAt(k) != MRef.edge then continue 'instrs'
 				let target = self.targetAt(fn, k: k)
 				if not isLeftOut(fn, lay: self, k: k, next: next) then try branched.set(target, value: true) otherwise panic("BlockLayout.branched: an index past the end")
 				let first = try firstSpans.get(target) otherwise panic("BlockLayout.firstSpans: an index past the end")
-				if first != ir.noSpan and first != current then try otherEntries.set(target, value: true) otherwise panic("BlockLayout.otherEntries: an index past the end")
-				if self.entrySpan(target) == ir.noSpan then try entrySpans.set(target, value: current) otherwise panic("BlockLayout.entrySpans: an index past the end")
+				if first != table.vacant and first != current then try otherEntries.set(target, value: true) otherwise panic("BlockLayout.otherEntries: an index past the end")
+				if self.entrySpan(target) == table.vacant then try entrySpans.set(target, value: current) otherwise panic("BlockLayout.entrySpans: an index past the end")
 			end 'instrs'
 			fallsIn = fallsOut(fn, lay: self, b: b, next: next)
 		end 'blocks'
 	end 'findEntries'
 
-	// leadOf is the statement that the code ahead of block b's first statement with code belongs to, or noSpan.
-	function leadOf(b Count) returns ir.Word
-		return table.itemAt(leads, at: b) if b < leads.count() else ir.noSpan
+	// leadOf is the statement that the code ahead of block b's first statement with code belongs to, or an absent span.
+	function leadOf(b Count) returns table.IndexWord
+		return table.itemAt(leads, at: b) if b < leads.count() else table.vacant
 	end 'leadOf'
 
 	// instructionsOf is how many instructions of fn other than jumps have the span: the code its statement has of its own.
-	function instructionsOf(mutates self, fn MirFunction, span ir.Word) returns Count
+	function instructionsOf(mutates self, fn MirFunction, span table.IndexWord) returns Count
 		if not codeSpansFound 'find'
 			codeSpansFound = true
 			codeSpans = table.IntMap.new()
 			for k in 0 upto fn.instrs.count() 'instrs'
-				if fn.spanAt(k) == ir.noSpan or isEdgeJump(fn.instrAt(k)) then continue 'instrs'
-				let key = spanMapKey(fn.spanAt(k))
+				if fn.spanAt(k) == table.vacant or isEdgeJump(fn.instrAt(k)) then continue 'instrs'
+				let key = ir.packedSpan(fn.spanAt(k))
 				let before = codeSpans.getOr(key, fallback: 0 as Count)
 				codeSpans.insert(key, value: table.successor(before))
 			end 'instrs'
 		end 'find'
-		return codeSpans.getOr(spanMapKey(span), fallback: 0 as Count)
+		return codeSpans.getOr(ir.packedSpan(span), fallback: 0 as Count)
 	end 'instructionsOf'
 
 	// leavesRow is whether instruction k of fn, written as one with the instruction before it, gives no row. A jump folded
@@ -192,7 +192,7 @@ type BlockLayout
 		if not startsStatement(first) then return false
 		let own = fn.spanAt(k)
 		if ir.isAheadSpan(own) then return true
-		if own == ir.noSpan or own == first then return false
+		if own == table.vacant or own == first then return false
 		return self.instructionsOf(fn, span: first) == 1 and self.instructionsOf(fn, span: own) > 1
 	end 'leavesRow'
 
@@ -207,13 +207,13 @@ type BlockLayout
 	// entrySpan is the span the code of block b is when no code falls into it, from its first instruction on: what
 	// allocation adds before its first span is the code of that statement, and in a block with none, such as the copies on
 	// an edge, the code of the statement whose branch enters it.
-	function entrySpan(b Count) returns borrowed ir.Word
+	function entrySpan(b Count) returns borrowed table.IndexWord
 		return table.itemAt(entrySpans, at: b)
 	end 'entrySpan'
 
 	// entryContinues is whether the entry span of block b is not its own but the statement's whose branch enters it.
 	function entryContinues(b Count) returns bool
-		return (try firstSpans.get(b) otherwise panic("BlockLayout.firstSpans: an index past the end")) == ir.noSpan
+		return (try firstSpans.get(b) otherwise panic("BlockLayout.firstSpans: an index past the end")) == table.vacant
 	end 'entryContinues'
 
 	function hasNext(pos Count) returns bool
@@ -817,12 +817,12 @@ function encodeLaidOut(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayo
 				if isLeftOut(fn, lay: lay, k: encoded, next: next) 'leftOut'
 					// A statement with no code but its jump, such as a `break` that hands values round, keeps a stop on them.
 					let span = fn.spanAt(encoded)
-					if span != ir.noSpan and lay.instructionsOf(fn, span: span) == 0 'empty'
+					if span != table.vacant and lay.instructionsOf(fn, span: span) == 0 'empty'
 						u.noteSpan(span, at: lay.replays.compact(unspannedFrom))
 					end 'empty'
 				end 'leftOut' else 'written'
 					for j in encoded upto k 'spanned'
-						if fn.spanAt(j) != ir.noSpan then unspannedFrom = u.asm.pos()
+						if fn.spanAt(j) != table.vacant then unspannedFrom = u.asm.pos()
 					end 'spanned'
 				end 'written'
 				let offset = lay.replays.compact(at)
@@ -852,7 +852,7 @@ function encodeLaidOut(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayo
 	end 'blocks'
 	if measure then lay.starts.push(u.sectionOffset())
 	if lay.areaEdges.count() == 0 then return
-	if notes then u.noteSpan(ir.noSpan, at: lay.replays.compact(u.asm.pos()))
+	if notes then u.noteSpan(table.vacant, at: lay.replays.compact(u.asm.pos()))
 	emitAreaEdges(u, fn: fn, lay: lay, arch: arch)
 end 'encodeLaidOut'
 
@@ -889,8 +889,8 @@ function tableEntryForm(arch ast.TargetArch) returns FormID
 end 'tableEntryForm'
 
 // startsStatement is whether code of a span is that statement's where it stands: a span, and not one moved ahead of it.
-function startsStatement(span ir.Word) returns bool
-	return span != ir.noSpan and not ir.isAheadSpan(span)
+function startsStatement(span table.IndexWord) returns bool
+	return span != table.vacant and not ir.isAheadSpan(span)
 end 'startsStatement'
 
 // firstStatementIn is the first instruction of block b of fn that has a statement's span, or the block's end.
@@ -901,10 +901,6 @@ function firstStatementIn(fn MirFunction, b Count) returns Count
 	end 'none'
 	return k
 end 'firstStatementIn'
-
-function spanMapKey(span ir.Word) returns Count
-	return try span as Count otherwise panic("backend: a span below its origin")
-end 'spanMapKey'
 
 // isLeftOut is whether instruction k of fn is a jump to next, the block laid out after its own, which is not written.
 function isLeftOut(fn MirFunction, lay BlockLayout, k Count, next table.IndexWord) returns bool

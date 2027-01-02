@@ -29,24 +29,23 @@ function lowerMatch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	popPending(l, n: mark)
 	let join = l.b.newBlock()
 	// The join of a match expression reads the value its arms give, so no break goes there.
-	var brk = noBlock
-	var result = noSlot
+	var statement = false
+	var result = table.vacant
 	match gives 'gives'
-		nothing then brk = join
-		value(ty) then result = indexOf(l.b.f.newFormSlot(formOf(l, p: p, ms: ms, t: ty)))
+		nothing then statement = true
+		value(ty) then result = table.indexWord(l.b.f.newFormSlot(formOf(l, p: p, ms: ms, t: ty)))
 		returned then break
 	end 'gives'
-	pushJumps(l, node: core, brk: brk, cont: noBlock)
+	if statement then pushJumps(l, node: core, brk: join, cont: BlockTarget.absent)
 	let armsRef = ast.matchCoreArmsRef(p.moduleAt(l.mi).tree, id: core)
 	// carried is the body of the next arm, once the arm before it falls through into it.
-	var carried = noBlock
+	var carried = BlockTarget.absent
 	for a in 0 upto p.moduleAt(l.mi).tree.listLen(armsRef) 'arms'
 		let arm = p.moduleAt(l.mi).tree.listAt(armsRef, index: a) as ast.NodeID
 		let patternsRef = ast.matchArmPatternsRef(p.moduleAt(l.mi).tree, id: arm)
-		var body = carried
-		let fallen = carried != noBlock
-		if body == noBlock then body = l.b.newBlock()
-		carried = noBlock
+		let fallen = carried.hasTarget()
+		let body = try carried.read() otherwise l.b.newBlock()
+		carried = BlockTarget.absent
 		// An arm the one before falls into takes the subject apart only where its own patterns enter it: the arm before
 		// took it apart already, so the path that falls in joins the body past that.
 		var entry = body
@@ -98,7 +97,7 @@ function lowerMatch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 			pushScope(l, block: false)
 			match gives 'given'
 				nothing panic("lower: an arm of a match statement gives a value")
-				value(ty) then storeConverted(l, p: p, ms: ms, slot: slotIndex(result), e: value, target: ty)
+				value(ty) then storeConverted(l, p: p, ms: ms, slot: try table.readIndex(result) otherwise panic("lower: a match expression without a result slot"), e: value, target: ty)
 				returned(s) then lowerLentReturn(l, p: p, ms: ms, s: s, e: value)
 			end 'given'
 			popScope(l, p: p, ms: ms)
@@ -113,18 +112,19 @@ function lowerMatch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		popScope(l, p: p, ms: ms)
 		l.lentPlaces.truncate(lentMark)
 		if ast.matchArmFalls(p.moduleAt(l.mi).tree, id: arm) and a + 1 < p.moduleAt(l.mi).tree.listLen(armsRef) 'falls'
-			carried = l.b.newBlock()
-			goTo(l, target: carried)
+			let nextBody = l.b.newBlock()
+			carried = BlockTarget.to(nextBody)
+			goTo(l, target: nextBody)
 		end 'falls' else 'leaves'
 			goTo(l, target: join)
 		end 'leaves'
 		l.cur = next
 	end 'arms'
 	if not l.b.terminated(l.cur) then l.b.terminate(l.cur, t: newTrap())
-	popJumps(l)
+	if statement then popJumps(l)
 	l.cur = join
-	if result == noSlot then return konst(l, value: 0 as Word)
-	return fetch(l, slot: slotIndex(result))
+	let slot = try table.readIndex(result) otherwise return konst(l, value: 0 as Word)
+	return fetch(l, slot: slot)
 end 'lowerMatch'
 
 // casePatternTest is 1 where v, the subject of a match of the type st, is the case or the enum value at caseIndex.

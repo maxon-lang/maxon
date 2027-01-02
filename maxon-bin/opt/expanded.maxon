@@ -50,10 +50,10 @@ end 'copiedCallee'
 // end goes back to the use, and for a read value, what that code gives.
 type LazyEntry
 	var entry as ir.BlockID
-	var exit as ir.BlockID
+	var exit as ir.BlockTarget
 	var value as CopyName
 
-	static function make(entry ir.BlockID, exit ir.BlockID, consumes value CopyName) returns LazyEntry
+	static function make(entry ir.BlockID, consumes exit ir.BlockTarget, consumes value CopyName) returns LazyEntry
 		return LazyEntry{entry: entry, exit: exit, value: value}
 	end 'make'
 end 'LazyEntry'
@@ -106,12 +106,16 @@ type Reach
 		stops.push(b)
 	end 'stopAt'
 
+	function stopAtExit(mutates self, target ir.BlockTarget)
+		let b = try target.read() otherwise return
+		self.stopAt(b)
+	end 'stopAtExit'
+
 	function reached(b Count) returns bool
 		return b < seen.count() and table.itemAt(seen, at: b)
 	end 'reached'
 
 	function reach(mutates self, b ir.BlockID)
-		if b == ir.noBlock then return
 		let at = ir.blockIndex(b)
 		if self.reached(at) then return
 		if at >= seen.count() then seen.resize(table.successor(at))
@@ -122,7 +126,8 @@ type Reach
 	// reachFrom reaches what block b of f goes to from its instruction from on.
 	function reachFrom(mutates self, f ir.IrFunction, b Count, from Count)
 		for k in from upto f.blockAt(b).endAt 'failures'
-			self.reach(ir.failTarget(f.instrAt(k)))
+			let target = try ir.failTarget(f.instrAt(k)).read() otherwise continue 'failures'
+			self.reach(target)
 		end 'failures'
 		if stops.contains(ir.blockOf(b)) then return
 		ir.visitBlock(edges, f: f, b: b)
@@ -243,7 +248,7 @@ type CallExpander
 			var r = self.argumentRegion(callArg(f, call: call, at: param))
 			if params.contains(param) then r = self.copyRegion(f, r: r)
 			let region = f.lazyRegionAt(r)
-			entries.insert(k, value: LazyEntry.make(region.entry, exit: region.exit, value: CopyName.given(region.value)))
+			entries.insert(k, value: LazyEntry.make(region.entry, exit: region.exit.clone(), value: CopyName.given(region.value)))
 			live.reach(region.entry)
 			self.claimReleases(callee, read: k, number: regions.count(), readOf: readOf, p: p, ms: ms)
 			params.push(param)
@@ -257,7 +262,7 @@ type CallExpander
 			let read = readOf.valueAt(at)
 			let r = table.itemAt(regions, at: read)
 			var entry = f.lazyRegionAt(r).release
-			var exit = f.lazyRegionAt(r).releaseExit
+			var exit = f.lazyRegionAt(r).releaseExit.clone()
 			if table.itemAt(released, at: read) 'again'
 				(entry, exit) = self.copyRelease(f, r: r)
 			end 'again'
@@ -311,8 +316,8 @@ type CallExpander
 		let first = f.lazyRegions.count()
 		for i in 0 upto regions.count() 'regions'
 			var region = f.lazyRegionAt(table.itemAt(regions, at: i)).clone()
-			region.remapValue(copyMap.at.names)
-			f.lazyRegions.push(ir.LazyRegion.make(movedBlock(copyMap.at, b: region.entry), exit: movedBlock(copyMap.at, b: region.exit), value: region.value, release: movedBlock(copyMap.at, b: region.release), releaseExit: movedBlock(copyMap.at, b: region.releaseExit)))
+			region.relocate(copyMap.at)
+			f.lazyRegions.push(region)
 		end 'regions'
 		regionOf.resize(f.regs.count())
 		for i in 0 upto args.count() 'args'
@@ -325,22 +330,22 @@ type CallExpander
 
 	// walkRegion has the walk take the code of the region r of f, its argument and its release.
 	function walkRegion(mutates self, f ir.IrFunction, r Count)
-		walk.stopAt(f.lazyRegionAt(r).exit)
-		walk.stopAt(f.lazyRegionAt(r).releaseExit)
+		walk.stopAtExit(f.lazyRegionAt(r).exit)
+		walk.stopAtExit(f.lazyRegionAt(r).releaseExit)
 		walk.reach(f.lazyRegionAt(r).entry)
 		walk.reach(f.lazyRegionAt(r).release)
 	end 'walkRegion'
 
 	// copyRelease appends to f a copy of the release of the region r, and gives the copy's first block and its last.
-	function copyRelease(mutates self, mutates f ir.IrFunction, r Count) returns (ir.BlockID, ir.BlockID)
+	function copyRelease(mutates self, mutates f ir.IrFunction, r Count) returns (ir.BlockID, ir.BlockTarget)
 		walk.start()
-		walk.stopAt(f.lazyRegionAt(r).releaseExit)
+		walk.stopAtExit(f.lazyRegionAt(r).releaseExit)
 		walk.reach(f.lazyRegionAt(r).release)
 		walk.takeRest(f)
 		copyBlocks(f, found: walk.found, anchors: anchors, map: copyMap)
 		regionOf.resize(f.regs.count())
-		let exit = movedBlock(copyMap.at, b: f.lazyRegionAt(r).releaseExit)
-		let entry = movedBlock(copyMap.at, b: f.lazyRegionAt(r).release)
+		let exit = ir.relocatedExit(copyMap.at.blocks, target: f.lazyRegionAt(r).releaseExit)
+		let entry = ir.relocatedBlock(copyMap.at.blocks, b: f.lazyRegionAt(r).release)
 		copyMap.forget()
 		return (entry, exit)
 	end 'copyRelease'
@@ -385,11 +390,10 @@ type CallExpander
 			if splicer.writingAdded then try termHome.set(b, value: table.indexWord(splicer.writing)) otherwise panic("termHome: index out of range")
 			splicer.endBlock(f, t: term)
 		end 'blocks'
-		// An end that no path reaches, after a panic, is noBlock.
 		for i in 0 upto wayBacks.count() 'wayBacks'
-			let exit = (try wayBacks.get(i) otherwise panic("wayBacks: index out of range")).exit
-			let back = (try wayBacks.get(i) otherwise panic("wayBacks: index out of range")).back
-			if exit != ir.noBlock then self.setTerm(f, b: exit, t: ir.newJump(back))
+			let exit = table.itemAt(wayBacks, at: i).exit
+			let back = table.itemAt(wayBacks, at: i).back
+			self.setTerm(f, b: exit, t: ir.newJump(back))
 		end 'wayBacks'
 		splicer.finish(f)
 	end 'rebuild'
@@ -399,7 +403,7 @@ type CallExpander
 	// read of a lazy parameter in the copy, and each release of one, ends its block with a jump into the caller's code that
 	// entered gives it, whose end comes back to a block of its own that goes on with the copy. span is the call's, whose site
 	// the copy is, and at the call's place among f's instructions.
-	function splice(mutates self, mutates f ir.IrFunction, call ir.Instr, callee ir.IrFunction, span ir.Word, at Count, entered CallEntries)
+	function splice(mutates self, mutates f ir.IrFunction, call ir.Instr, callee ir.IrFunction, span table.IndexWord, at Count, entered CallEntries)
 		splicer.open(f, call: call, callee: callee, span: span)
 		// Where the copy reads a lazy parameter, it reads what the argument's code gives.
 		for k in 0 upto callee.instrs.count() 'reads'
@@ -433,11 +437,12 @@ type CallExpander
 				if op == ir.Opcode.opLoadParam then continue 'instrs'
 				if isLazyUse(op) 'use'
 					splicer.reachCopied(k)
-					let into = entered.expect(at, what: "the call of a lazy use").expect(k, what: "a lazy use").entry
-					let exit = entered.expect(at, what: "the call of a lazy use").expect(k, what: "a lazy use").exit
+					let use = entered.expect(at, what: "the call of a lazy use").expect(k, what: "a lazy use")
 					let next = table.successor(piece)
-					wayBacks.push(LazyReturn.make(exit, back: ir.blockOf(try splicer.ownBlocks + next otherwise panic("opt: a function with more blocks than memory"))))
-					splicer.endBlock(f, t: ir.withSpan(ir.newJump(into), span: span))
+					if let exit = try use.exit.read() 'returns'
+						wayBacks.push(LazyReturn.make(exit, back: ir.blockOf(try splicer.ownBlocks + next otherwise panic("opt: a function with more blocks than memory"))))
+					end 'returns'
+					splicer.endBlock(f, t: ir.withSpan(ir.newJump(use.entry), span: span))
 					piece = next
 					splicer.startAdded(piece, params: f.blockParams.count(), count: 0)
 					continue 'instrs'
@@ -481,12 +486,6 @@ function claimIn(callee ir.IrFunction, from Count, upto Count, param Count, numb
 		readOf.insert(k, value: number)
 	end 'instrs'
 end 'claimIn'
-
-// movedBlock is where at puts block b, or noBlock for an end that no path reaches.
-function movedBlock(at ir.Relocation, b ir.BlockID) returns ir.BlockID
-	if b == ir.noBlock then return b
-	return try at.blocks.get(ir.blockIndex(b)) otherwise panic("blocks: index out of range")
-end 'movedBlock'
 
 // collectCopiedCallees puts in out the places among copies of the expanded functions that f and its bodies call.
 function collectCopiedCallees(f ir.IrFunction, copies ir.IrFunctionList, mutates out Array with Count)

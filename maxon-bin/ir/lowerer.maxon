@@ -1,12 +1,11 @@
-// noSlot is the owner slot of a value that no slot owns.
-let noSlot = -1 as Index
-
-let noTag = -1 as Index
-
-// slotIndex is the place of an owner slot, which is one.
-function slotIndex(slot Index) returns Count
-	return try slot as Count otherwise panic("ir: a value that has no slot is read from one")
-end 'slotIndex'
+function ensureSlot(mutates f IrFunction, mutates place table.IndexWord, form RegForm) returns Count
+	if let slot = try table.readIndex(place) 'exists'
+		return slot
+	end 'exists'
+	let slot = f.newFormSlot(form)
+	place = table.indexWord(slot)
+	return slot
+end 'ensureSlot'
 
 // ExprRef is an expression and the module whose tree it is in, for the few that are in another one than the code
 // around them: a constant's value and the default of a field. builtAs is, for a literal nested in a constant that is built
@@ -72,13 +71,13 @@ typealias ExprRefList = Array with ExprRef
 type JumpFrame
 	var node as ast.NodeID
 	var brk as BlockID
-	var cont as BlockID
+	var cont as BlockTarget
 	// depth is the number of scopes open where the loop or match starts: a jump to it leaves the ones above.
 	var depth as Count
 	// around is how many values in flight were around the loop or match (Lowerer.around): a jump to it leaves the others.
 	var around as Count
 
-	static function make(node ast.NodeID, brk BlockID, cont BlockID, depth Count, around Count) returns JumpFrame
+	static function make(node ast.NodeID, brk BlockID, consumes cont BlockTarget, depth Count, around Count) returns JumpFrame
 		return JumpFrame{node: node, brk: brk, cont: cont, depth: depth, around: around}
 	end 'make'
 end 'JumpFrame'
@@ -251,9 +250,9 @@ typealias KeptGroups = Array with KeptGroup
 type KeptHole
 	var block as BlockID
 	var next as BlockID
-	var pos as Word
+	var pos as table.IndexWord
 
-	static function make(block BlockID, next BlockID, pos Word) returns KeptHole
+	static function make(block BlockID, next BlockID, pos table.IndexWord) returns KeptHole
 		return KeptHole{block: block, next: next, pos: pos}
 	end 'make'
 end 'KeptHole'
@@ -366,8 +365,8 @@ type ScopeLadder
 	var drainBlock as BlockID
 	var steps as BlockIDList
 
-	static function make(consumes dest ExitDest, parent BlockID) returns ScopeLadder
-		return ScopeLadder{dest: dest, parent: parent, drainBlock: noBlock, steps: BlockIDList.create(0)}
+	static function make(consumes dest ExitDest, parent BlockID, drain BlockID) returns ScopeLadder
+		return ScopeLadder{dest: dest, parent: parent, drainBlock: drain, steps: BlockIDList.create(0)}
 	end 'make'
 end 'ScopeLadder'
 
@@ -648,35 +647,33 @@ type OpenScopes
 	end 'list'
 end 'OpenScopes'
 
+union HandlerRoute implements Cloneable
+	inTest
+	toCaller
+	toChunk(target BlockID)
+	handled(target BlockID)
+end 'HandlerRoute'
+
 // TryHandler is a try being lowered: where the failures of what it covers go. A failure leaves the scopes and the values
 // in flight that the try did not start with, as a jump out of them would, and jumps to the handler, or for a try that
 // passes its failures on returns the error.
 type TryHandler
-	var propagates as bool
-	var target as BlockID
+	var route as HandlerRoute
 	// depth is how many scopes were open where the try began, and mark how many drops the innermost of them held then.
 	var depth as Count
 	var mark as Count
 	// pending is how many values were in flight where the try began.
 	var pending as Count
-	// binding is the slot of the error that the handler names, or noSlot.
-	var binding as Index
+	// binding is the slot of the error when the handler names it.
+	var binding as table.IndexWord
 	// panics is the panic of a try whose 'otherwise' is a panic with a constant message, which a checked element entry it
 	// covers makes itself where its index is outside (failingAccess), or 0.
 	var panics as ast.NodeID
 	var diverges as bool
-	// ofTest is whether the handler is the one a test's body runs under (lowerTestBody): a failure that reaches it leaves the
-	// test, as TestFailure.
-	var ofTest as bool
 
-	static function make(propagates bool, target BlockID, depth Count, mark Count, pending Count, binding Index) returns TryHandler
-		return TryHandler{propagates: propagates, target: target, depth: depth, mark: mark, pending: pending, binding: binding, panics: 0 as ast.NodeID, diverges: false, ofTest: false}
+	static function make(consumes route HandlerRoute, depth Count = 0, mark Count = 0, pending Count = 0, binding table.IndexWord = table.vacant) returns TryHandler
+		return TryHandler{route: route, depth: depth, mark: mark, pending: pending, binding: binding, panics: 0 as ast.NodeID, diverges: false}
 	end 'make'
-
-	// ofTestBody is the handler of a test's body, which no failure jumps to.
-	static function ofTestBody() returns Self
-		return TryHandler{propagates: false, target: noBlock, depth: 0 as Count, mark: 0 as Count, pending: 0 as Count, binding: noSlot, panics: 0 as ast.NodeID, diverges: false, ofTest: true}
-	end 'ofTestBody'
 end 'TryHandler'
 
 typealias HandlerList = Array with TryHandler
@@ -751,12 +748,11 @@ type LentPlace
 	var ty as ast.TypeID
 	var source as LentSource
 	var at as Placed
-	// byPlace is the second name that the debug info has for the variable while a call has its place by address (nameByPlace), or noBinding
-	// where none was made.
-	var byPlace as Count
+	// byPlace is the second name that the debug info has for the variable while a call has its place by address (nameByPlace).
+	var byPlace as table.IndexWord
 
 	static function make(local ast.LocalID, slot Count, ty ast.TypeID, consumes source LentSource, at Placed) returns LentPlace
-		return LentPlace{local: local, slot: slot, ty: ty, source: source, at: at, byPlace: noBinding}
+		return LentPlace{local: local, slot: slot, ty: ty, source: source, at: at, byPlace: table.vacant}
 	end 'make'
 end 'LentPlace'
 
@@ -804,25 +800,25 @@ end 'CopiedPlace'
 typealias CopiedPlaces = Array with CopiedPlace
 
 // ChunkState is what the lowering of a parallel loop's chunk keeps (parallel.maxon): whether the function being lowered is a
-// chunk; for each parameter of the function around the loop that the body reads, the chunk's slot that holds it, or noSlot;
-// and the slot that holds what a failure in the body leaves, as errors says, or noSlot while nothing in the body can fail.
+// chunk; for each parameter of the function around the loop that the body reads, the chunk's slot that holds it;
+// and the error slot, made when the body can fail.
 // A start body whose call has lazy arguments is active too, once it holds what it was given itself (startreads.maxon): it runs after
 // the code around it has gone on, so it reads each place that it knows by address as its start left it, from a slot of copies, and
-// the area of its result from areaSlot, or noSlot while nothing reads it.
+// the area of its result from areaSlot, made on the first read.
 // unsetSlots are the slots of the locals that the body declares without a value: a call may give one its value by its address, so
 // that no store of the body shows the local to be its own (readsOfFrame).
 type ChunkState
 	var active as bool
 	var copiesPlaces as bool
 	var copies as CopiedPlaces
-	var areaSlot as Index
-	var paramSlots as Array with Index
+	var areaSlot as table.IndexWord
+	var paramSlots as Array with table.IndexWord
 	var unsetSlots as Array with Count
-	var errorSlot as Index
+	var errorSlot as table.IndexWord
 	var errors as ChunkErrors
 
 	static function none() returns ChunkState
-		return ChunkState{active: false, copiesPlaces: false, copies: CopiedPlaces.create(0), areaSlot: noSlot, paramSlots: Array.create(0), unsetSlots: Array.create(0), errorSlot: noSlot, errors: ChunkErrors.make(ast.LoopFailure.failureTaken)}
+		return ChunkState{active: false, copiesPlaces: false, copies: CopiedPlaces.create(0), areaSlot: table.vacant, paramSlots: Array.create(0), unsetSlots: Array.create(0), errorSlot: table.vacant, errors: ChunkErrors.make(ast.LoopFailure.failureTaken)}
 	end 'none'
 end 'ChunkState'
 
@@ -858,8 +854,8 @@ type Lowerer
 	// ownerSlots are the slots that hold the consumes parameters the body names.
 	var ownerSlots as OwnerSlotList
 	var entered as EnteredWords
-	// selfOwner is the slot that owns a consumes self, or noSlot.
-	var selfOwner as Index
+	// selfOwner is the slot that owns a consumes self, where it has one.
+	var selfOwner as table.IndexWord
 	// lentElements is how many elements the tuple has that the function lends, whose frame area is its last parameter, or
 	// 0 (ast.lentTupleElements).
 	var lentElements as Count
@@ -893,10 +889,10 @@ type Lowerer
 	// placed are the parts of the values held in place that the function moves (placedSize).
 	var placed as PlacedRuns
 	// slotSizes are, for each slot of a local that holds a value held in place, what it takes, and none for any other slot; slotLent what the slot of a local bound to a lent tuple, view or interface value holds, and a plain word for any other;
-	// slotAreas the first of the frame boxes of each slot of either, or noArea before its first store.
+	// slotAreas the first of the frame boxes of each slot of either, vacant before its first store.
 	var slotSizes as PlacedSizes
 	var slotLent as LentContents
-	var slotAreas as Array with Index
+	var slotAreas as Array with table.IndexWord
 	// madeAreas are the frame areas that hold a value just made, by the register of the value (MadeArea), which bindFirst gives
 	// to the local first bound to it.
 	var madeAreas as table.IntMap with MadeArea
@@ -925,7 +921,7 @@ type Lowerer
 	// slotBindings are, when the function keeps spans, the binding of the debug info each slot holds (slotNames).
 	var slotBindings as SlotNames
 	// lentNames are the bindings in scope whose place is lent for it (DebugEntry.lentForScope), the outermost first.
-	var lentNames as SlotNames
+	var lentNames as Array with Count
 	// resultSize is what the result of the function takes where it writes it to the area its caller passes as its last parameter,
 	// and none otherwise (resultSize).
 	var resultSize as PlacedSize
@@ -949,16 +945,16 @@ type Lowerer
 	var callWords as WordPlan
 	// elementBox is the first frame box of the area that the function fills with the tuple it returns in registers.
 	var elementBox as Count
-	var retSlot as Index
-	var errSlot as Index
+	var retSlot as table.IndexWord
+	var errSlot as table.IndexWord
 	var retTerms as BlockIDList
 	var throwTerms as BlockIDList
 	var exitsEmitted as Count
 	// mergeConds are, for each conditional of collections lowered so far, whose let a use may build again as another type
 	// (check/refits.maxon), its node followed by the slot that holds the condition it took (refitMerge).
 	var mergeConds as Array with Count
-	// failing is the failure that the next checked element entry carries (failingAccess), noFailure for none.
-	var failing as Index
+	// failing is the failure that the next checked element entry carries (failingAccess) when present.
+	var failing as table.IndexWord
 	// numbers are the registers of the function that hold a number, where the module's lowering records its calls
 	// (noteNumber).
 	var numbers as NumberNotes
@@ -978,7 +974,7 @@ type Lowerer
 	// their bounds: the function's own when it is an instance of a generic function, and those of the function around it for
 	// a body inside that one.
 	static function new(consumes instances LoweringSet, consumes bindParams ast.TypeIDList, consumes bindArgs ast.TypeIDList, consumes bindWitnesses ast.WitnessList) returns Lowerer
-		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotLocals: ast.LocalIDList.create(0), slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: OpenScopes.none(), ownerSlots: OwnerSlotList.create(0), entered: EnteredWords.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), heldCopies: HeldCopies.create(0), startsOwed: table.IntMap.new(), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, placed: PlacedRuns.none(), slotSizes: PlacedSizes.create(0), slotLent: Array.create(0), settledLent: LentValue.unsettled, elementLend: LentValue.unsettled, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), madeAreas: table.IntMap.new(), areaRegs: table.IntMap.new(), slotScopes: table.IntMap.new(), keepScope: KeepScope.outsideBinding, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), lentNames: SlotNames.create(0), resultSize: PlacedSize.none(), lentBytes: 0, captured: ast.GivenBox.none, chunk: ChunkState.none(), given: GivenCall.none(), wipes: WipeList.create(0), words: WordPlan.new(), firstWordSlot: 0 as Count, callWords: WordPlan.new(), elementBox: 0 as Count, retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), errorTables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: TakenExpr.untaken, crossingBoxes: CrossingBoxes.of(ExprRefList.create(0))}
+		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotLocals: ast.LocalIDList.create(0), slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: OpenScopes.none(), ownerSlots: OwnerSlotList.create(0), entered: EnteredWords.create(0), selfOwner: table.vacant, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), heldCopies: HeldCopies.create(0), startsOwed: table.IntMap.new(), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, placed: PlacedRuns.none(), slotSizes: PlacedSizes.create(0), slotLent: Array.create(0), settledLent: LentValue.unsettled, elementLend: LentValue.unsettled, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), madeAreas: table.IntMap.new(), areaRegs: table.IntMap.new(), slotScopes: table.IntMap.new(), keepScope: KeepScope.outsideBinding, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), lentNames: Array.create(0), resultSize: PlacedSize.none(), lentBytes: 0, captured: ast.GivenBox.none, chunk: ChunkState.none(), given: GivenCall.none(), wipes: WipeList.create(0), words: WordPlan.new(), firstWordSlot: 0 as Count, callWords: WordPlan.new(), elementBox: 0 as Count, retSlot: table.vacant, errSlot: table.vacant, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: table.vacant, numbers: NumberNotes.new(), copyables: table.IntMap.new(), errorTables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: TakenExpr.untaken, crossingBoxes: CrossingBoxes.of(ExprRefList.create(0))}
 	end 'new'
 
 	// targetReads and callRecord are the parts of the module's set that lowering writes.
@@ -1008,7 +1004,7 @@ type Lowerer
 		return try keptGroups.get(at) otherwise panic("table: index out of bounds")
 	end 'keptGroupAt'
 
-	function slotAreaAt(at Count) returns borrowed Index
+	function slotAreaAt(at Count) returns table.IndexWord
 		return table.itemAt(slotAreas, at: at)
 	end 'slotAreaAt'
 
@@ -1165,6 +1161,16 @@ end 'regKind'
 function slotForm(l Lowerer, slot Count) returns RegForm
 	return l.b.f.slotFormAt(slot)
 end 'slotForm'
+
+// Lowering asks only for registers it has just made, before the instructions are grouped by block.
+function definingInstruction(l Lowerer, r Reg) returns borrowed Instr
+	var k = l.b.f.instrs.count()
+	while k > 0 'back'
+		k = k - 1
+		if definesResult(l.b.f.instrAt(k), r: r) then return l.b.f.instrAt(k)
+	end 'back'
+	panic("lower: a register that no instruction gives")
+end 'definingInstruction'
 
 function regForm(l Lowerer, v Reg) returns RegForm
 	return l.b.f.formAt(v)
@@ -1431,8 +1437,8 @@ function areaReg(mutates l Lowerer, kind IrKind) returns Reg
 		return area
 	end 'own'
 	if not l.chunk.active then return paramReg(l, index: table.predecessor(l.b.f.paramCount), form: form)
-	if l.chunk.areaSlot == noSlot then l.chunk.areaSlot = indexOf(l.b.f.newFormSlot(form))
-	return load(l, slot: slotIndex(l.chunk.areaSlot))
+	let slot = ensureSlot(l.b.f, place: l.chunk.areaSlot, form: form)
+	return load(l, slot: slot)
 end 'areaReg'
 
 function load(mutates l Lowerer, slot Count) returns Reg
@@ -1469,7 +1475,7 @@ end 'fcompare'
 function wrappingBin(mutates l Lowerer, op BinOp, a Reg, b Reg, unsigned bool) returns Reg
 	let moved = l.b.f.holdsAt(a) == Representation.dataAddress and l.b.f.holdsAt(b) != Representation.dataAddress and (op == BinOp.binAdd or op == BinOp.binSub)
 	let d = newAddress(l) if moved else newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newBin(d, op: op, left: a, right: b, unsigned: unsigned, fail: noBlock))
+	emit(l, i: newBin(d, op: op, left: a, right: b, unsigned: unsigned, fail: BlockTarget.absent))
 	return d
 end 'wrappingBin'
 

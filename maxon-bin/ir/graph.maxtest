@@ -55,10 +55,26 @@ test 'the outer header precedes a nested self loop and an unreachable predecesso
 	var loops = GraphLoops.new()
 	loops.find(g)
 	if loops.loopCount() != 2 or loops.headerAt(0) != 2 or loops.headerAt(1) != 1 then panic("expected outer header 2 before inner header 1")
-	if loops.parentAt(0) != noLoop or loops.parentAt(1) != 0 then panic("the self loop belongs to the outer loop")
+	if table.hasIndex(loops.parentAt(0)) or loops.parentAt(1) != table.indexWord(0) then panic("the self loop belongs to the outer loop")
 	if loops.depthAt(2) != 1 or loops.depthAt(1) != 2 then panic("only the self loop's header belongs to both loops")
 	if loops.depthAt(0) != 0 or loops.depthAt(3) != 0 then panic("a predecessor outside both loops was included")
 end 'the outer header precedes a nested self loop and an unreachable predecessor stays outside'
+
+test 'loop zero is present until the parent walk leaves the outermost loop'
+	var g = Graph.new()
+	g.addEdge(0, dest: 1)
+	g.addEdge(1, dest: 1)
+	g.build(2)
+	var loops = GraphLoops.new()
+	loops.find(g)
+	if table.hasIndex(loops.loopOfAt(0)) then panic("entry belongs to a loop")
+	var link = loops.loopOfAt(1)
+	let loop = try loops.takeLoop(link) otherwise panic("missing first loop")
+	if loop != 0 or table.hasIndex(link) then panic("wrong outermost loop")
+	if let extra = try loops.takeLoop(link) 'extra'
+		panic("unexpected enclosing loop {extra}")
+	end 'extra'
+end 'loop zero is present until the parent walk leaves the outermost loop'
 
 typealias LoopLevelCount = int(0 to 10000)
 
@@ -80,7 +96,7 @@ function nestedLoopWork(mutates loops GraphLoops, levels LoopLevelCount) returns
 		let head = loop + 1
 		let tail = try (exit - head) as Count otherwise panic("a header past the exit")
 		if loops.headerAt(loop as Count) != head or loops.depthAt(head) != head then panic("misplaced loop header {head}")
-		if loops.loopOfAt(tail) != loop as Index or loops.depthAt(tail) != head then panic("misplaced latch {tail}")
+		if loops.loopOfAt(tail) != table.indexWord(loop as Count) or loops.depthAt(tail) != head then panic("misplaced latch {tail}")
 		if not loops.holds(loop as Count, node: levels + 1) then panic("loop {loop} lost its innermost latch")
 	end 'check'
 	return loops.loopWork
@@ -119,8 +135,8 @@ end 'a loop holds the nodes of itself and of the loops in it, and none of the lo
 test 'Flow.buildOrder records segments, fail edges, and reachability without dominators'
 	var b = FnBuilder.new(ast.noFunc, name: "flowOrder", paramCount: 0)
 	let x = b.constant(1)
-	let a = b.bin(BinOp.binAdd, left: x, right: x, unsigned: false, fail: block(1))
-	let c = b.bin(BinOp.binAdd, left: a, right: x, unsigned: false, fail: block(2))
+	let a = b.bin(BinOp.binAdd, left: x, right: x, unsigned: false, fail: BlockTarget.to(block(1)))
+	let c = b.bin(BinOp.binAdd, left: a, right: x, unsigned: false, fail: BlockTarget.to(block(2)))
 	b.finish(newRet(c))
 	b.finish(newRet(x))
 	b.finish(newRet(x))

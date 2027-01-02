@@ -21,7 +21,7 @@ end 'expectReread'
 function expectUsedLast(label String, consumes s TwoWords, r ir.Reg, want bool, at ir.BlockID = 0)
 	var ending = s
 	let other = ending.y
-	_ = returnsReads(ending, block: at, left: r, right: other)
+	_ = ending.b.returnsBin(at, left: r, right: other)
 	expectReread(label, s: ending, r: r, want: want)
 end 'expectUsedLast'
 
@@ -73,7 +73,7 @@ test 'the instruction that uses a value last ends its read where it writes the p
 		let read = fieldRead(s, offset: 8)
 		if calls then emitWordCall(s.b, block: s.entry, callee: writer, args: ir.regs1(read))
 		if not calls then fieldWrite(s, offset: 16, src: read)
-		s.returnsSum(s.x, right: s.y)
+		_ = s.b.returnsBin(s.entry, left: s.x, right: s.y)
 		expectReread("calls {calls}", s: s, r: read, want: not calls)
 	end 'calls'
 end 'the instruction that uses a value last ends its read where it writes the place'
@@ -174,7 +174,7 @@ test 'a value that an edge passes on is used at the end of its block'
 		fieldWrite(s, offset: offset, src: s.y)
 		s.b.jumpTo(s.entry, target: passed, args: ir.regs1(read))
 		let given = s.b.param(passed)
-		_ = returnsReads(s, block: passed, left: given, right: s.y)
+		_ = s.b.returnsBin(passed, left: given, right: s.y)
 		expectReread("a store at {offset}", s: s, r: read, want: offset == 16)
 	end 'stores'
 end 'a value that an edge passes on is used at the end of its block'
@@ -206,7 +206,7 @@ function readThrough(mutates s TwoWords, box ir.Reg, by AddressMade) returns ir.
 		element gives strideAddressOf(s, data: box, index: other)
 		elementOfField gives strideAddressOf(s, data: inBox, index: other)
 		elementAtIt gives strideAddressOf(s, data: other, index: box)
-		sum gives s.b.bin(entry, op: ir.BinOp.binAdd, left: box, right: other, fail: ir.noBlock)
+		sum gives s.b.bin(entry, op: ir.BinOp.binAdd, left: box, right: other, fail: ir.BlockTarget.absent)
 	end 'by'
 	return readPlace(s, address: address)
 end 'readThrough'
@@ -225,7 +225,7 @@ test 'a box is not read again for a use of a field that was read through it, onc
 		let box = placedBox(s, p: p)
 		let field = readThrough(s, box: box, by: AddressMade.field)
 		storesField(s, block: s.entry, obj: s.x if ofPlace else box, offset: 0, src: s.y)
-		_ = returnsReads(s, block: s.entry, left: field, right: s.y)
+		_ = s.b.returnsBin(s.entry, left: field, right: s.y)
 		expectBased("a store at the place of the box {ofPlace}", s: s, box: box, field: field, wantBox: not ofPlace, wantField: true)
 	end 'stores'
 end 'a box is not read again for a use of a field that was read through it, once its own place was written'
@@ -237,7 +237,7 @@ test 'whichever instruction makes the address of a read, a use of the value is o
 		let box = placedBox(s, p: p)
 		let field = readThrough(s, box: box, by: by)
 		fieldWrite(s, offset: 0, src: s.y)
-		_ = returnsReads(s, block: s.entry, left: field, right: s.y)
+		_ = s.b.returnsBin(s.entry, left: field, right: s.y)
 		expectBased(by.name, s: s, box: box, field: field, wantBox: false, wantField: by != AddressMade.elementAtIt and by != AddressMade.sum)
 	end 'by'
 end 'whichever instruction makes the address of a read, a use of the value is one of what the address is made of'
@@ -248,7 +248,7 @@ test 'a read whose address is made of more registers than are looked at is not m
 		var s = TwoWords.start(p)
 		var data = s.x
 		for _ in 0 upto sums 'sums'
-			data = s.b.bin(s.entry, op: ir.BinOp.binAdd, left: data, right: s.y, fail: ir.noBlock)
+			data = s.b.bin(s.entry, op: ir.BinOp.binAdd, left: data, right: s.y, fail: ir.BlockTarget.absent)
 		end 'sums'
 		let index = s.y
 		let address = strideAddressOf(s, data: data, index: index)
@@ -273,7 +273,7 @@ test 'a box from a lent place and its fields are read again across a store of an
 	storesField(s, block: turn, obj: box, offset: 64, src: s.y)
 	var total = s.y
 	for r in fields 'sums'
-		total = s.b.bin(turn, op: ir.BinOp.binAdd, left: total, right: r, fail: ir.noBlock)
+		total = s.b.bin(turn, op: ir.BinOp.binAdd, left: total, right: r, fail: ir.BlockTarget.absent)
 	end 'sums'
 	turnsAgain(s, at: turn, turn: turn, cond: total)
 	fields.push(box)
@@ -291,7 +291,7 @@ test 'a write of the place of a box on one path to the use of its field ends the
 	let (storing, joined) = entersArm(s)
 	storesField(s, block: storing, obj: s.x, offset: 0, src: s.y)
 	jumps(s, from: storing, to: joined)
-	_ = returnsReads(s, block: joined, left: field, right: s.y)
+	_ = s.b.returnsBin(joined, left: field, right: s.y)
 	expectBased("a store on one path", s: s, box: box, field: field, wantBox: false, wantField: true)
 end 'a write of the place of a box on one path to the use of its field ends the read of the box alone'
 
@@ -341,8 +341,7 @@ test 'the bytes that a String holds in its words are not read again once another
 		let inBox = readPlace(s, address: bytes)
 		let field = fieldRead(s, offset: 8)
 		if again then _ = stringBytes(s, of: second)
-		let sum = s.b.bin(s.entry, op: ir.BinOp.binAdd, left: inBox, right: field, fail: ir.noBlock)
-		s.b.b.terminate(s.entry, t: ir.newRet(sum))
+		_ = s.b.returnsBin(s.entry, left: inBox, right: field)
 		let f = settledFor(s, arch: ast.TargetArch.arm64)
 		if f.isReread(ir.regIndex(inBox)) == again then panic("again {again}: the byte of the box is marked {not again}")
 		if not f.isReread(ir.regIndex(field)) then panic("again {again}: the field is not marked")
@@ -408,11 +407,11 @@ test 'the marks that a function came with go, in its bodies too, and wasm32 gets
 	let kept = fieldRead(inner, offset: 8)
 	let gone = fieldRead(inner, offset: 16)
 	fieldWrite(inner, offset: 16, src: inner.y)
-	inner.returnsSum(kept, right: gone)
+	_ = inner.b.returnsBin(inner.entry, left: kept, right: gone)
 	let body = settledFor(inner, arch: ast.TargetArch.x64)
 	for arch in ast.TargetArch.allCases 'arch'
 		var s = TwoWords.start(p)
-		s.returnsSum(s.x, right: s.y)
+		_ = s.b.returnsBin(s.entry, left: s.x, right: s.y)
 		var f = s.b.b.finish()
 		f.bodies.push(body.clone())
 		f.bodies.get(0).rereads = Array.filled(body.regs.count(), value: true)
@@ -429,7 +428,7 @@ test 'the form that is only asked for its registers, whose loops are copied in f
 		var p = ir.irProject()
 		var s = TwoWords.start(p)
 		let read = fieldRead(s, offset: 8)
-		s.returnsSum(read, right: s.y)
+		_ = s.b.returnsBin(s.entry, left: read, right: s.y)
 		var f = settledFor(s, arch: arch)
 		if not f.isReread(ir.regIndex(read)) then panic("{arch.name}: the read has no mark to lose")
 		f.paramCount = 2

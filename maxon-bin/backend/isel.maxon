@@ -56,7 +56,7 @@ function vregOf(r ir.Reg) returns MReg
 end 'vregOf'
 
 function blockOf(b ir.BlockID) returns MBlockID
-	return try b as MBlockID otherwise panic("backend: a branch to no block")
+	return b as MBlockID
 end 'blockOf'
 
 union BoxInput
@@ -441,7 +441,7 @@ export type Selector
 
 	// edgeTo is the edge to an IR block that passes it the arguments args[start] on, count of them.
 	function edgeTo(mutates self, f ir.IrFunction, target ir.BlockID, start Count, count Count) returns Referent
-		let block = try target as Count otherwise panic("backend: an edge to no block")
+		let block = target as Count
 		if count != f.blockAt(block).paramCount 'arity'
 			panic("backend: an edge passes {count} arguments to b{block}, which has {f.blockAt(block).paramCount} parameters")
 		end 'arity'
@@ -1999,8 +1999,8 @@ function emitInPlace(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, entry
 		stringByteAt then emitStringByteAt(sel, fn: fn, start: start, box: box, index: index, slow: slow, done: done, keeps: keeps)
 	end 'entry'
 	sel.mir.writeBlock(slow)
-	if ir.callFailure(fn, x: ins) != ir.noFailure 'failure'
-		emitFailure(sel, fn: fn, at: ir.callFailure(fn, x: ins))
+	if let failure = try ir.callFailure(fn, x: ins) 'failure'
+		emitFailure(sel, fn: fn, at: failure)
 	end 'failure' else if owned.isOwned() 'owned'
 		let own = fn.instrAt(owned.instruction()).clone()
 		var array as MReg
@@ -2079,7 +2079,10 @@ function ownedBefore(fn ir.IrFunction, defs ir.DefAtList, first Count, at Count)
 	let x = fn.instrAt(at)
 	if x.op != ir.Opcode.opCallRuntime then throw Miss.notFound
 	let start = ir.callRuntimeArgsStart(x)
-	if ir.callRuntimeArgsCount(x) == 0 or ir.callFailure(fn, x: x) != ir.noFailure then throw Miss.notFound
+	if ir.callRuntimeArgsCount(x) == 0 then throw Miss.notFound
+	if let failure = try ir.callFailure(fn, x: x) 'failure'
+		throw Miss.notFound
+	end 'failure'
 	let d = try definitionAt(defs, r: fn.argAt(start))
 	if d < first or d >= at or not ir.makesOwned(fn.instrAt(d)) then throw Miss.notFound
 	if not ir.allPassedOver(fn, first: table.successor(d), endAt: at) then throw Miss.notFound
@@ -2627,7 +2630,7 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	for i in 0 upto f.blocks.count() 'blocks'
 		sel.mir.writeBlock(try i as MBlockID otherwise panic("backend: more blocks than a branch names"))
 		// What the block starts with before its first instruction, such as the slots it empties, is no statement's.
-		sel.mir.pos = ir.noSpan
+		sel.mir.pos = table.vacant
 		for k in 0 upto f.blocks.get(i).paramCount 'params'
 			sel.addParamOf(f.blockParam(i, i: k))
 		end 'params'
@@ -2663,7 +2666,7 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	end 'blocks'
 	// The passes after selection emit code no statement wrote (an edge's block, a preheader) at whatever span is current:
 	// the last terminator's, left here, would give that jump the line of the function's last block.
-	sel.mir.pos = ir.noSpan
+	sel.mir.pos = table.vacant
 	sel.takeNotes.reach(sel.mir)
 	sel.mir.endBlock()
 	sel.anchors.anchor(f, fn: sel.mir)
@@ -2740,9 +2743,9 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 end 'selectFunction'
 
 // originSpan is what the span column holds for code of origin in a selection that traces (HotLoops.trace).
-function originSpan(origin ir.BlockOrigin) returns ir.Word
-	let block = try ir.sourceBlockOf(origin) otherwise return ir.noSpan
-	return try block as ir.Word otherwise panic("backend: a block past what a span holds")
+function originSpan(origin ir.BlockOrigin) returns table.IndexWord
+	let block = try ir.sourceBlockOf(origin) otherwise return table.vacant
+	return table.indexWord(block)
 end 'originSpan'
 
 // siteCallees are the link names of the callees of f's inline sites.

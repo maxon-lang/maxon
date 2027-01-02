@@ -27,9 +27,9 @@ type Namesakes
 	var any as bool
 	// By body, the one the call it is a copy for is in (ir.bodiesAround).
 	var around as Array with Count
-	// By body, its first namesake, and by namesake the next one of its body, or ir.noDefinition.
-	var firstOf as Array with Count
-	var nextOf as Array with Count
+	// By body, its first namesake, and by namesake the next one of its body.
+	var firstOf as Array with table.IndexWord
+	var nextOf as Array with table.IndexWord
 	// By binding, what it was last given on the way from the entry (saying), or unsaid; the changes to undo where the walk
 	// leaves a segment.
 	var said as Array with Count
@@ -57,14 +57,14 @@ type Namesakes
 			end 'first'
 			let body = f.debugAt(i).body
 			table.setItemAt(nextOf, at: i, value: table.itemAt(firstOf, at: body))
-			table.setItemAt(firstOf, at: body, value: i)
+			table.setItemAt(firstOf, at: body, value: table.indexWord(i))
 		end 'locals'
 	end 'begin'
 
 	function ready(mutates self, f ir.IrFunction)
 		around = ir.bodiesAround(f)
-		fillCounts(firstOf, n: around.count(), value: ir.noDefinition)
-		fillCounts(nextOf, n: f.debug.count(), value: ir.noDefinition)
+		table.resetIndices(firstOf, n: around.count())
+		table.resetIndices(nextOf, n: f.debug.count())
 		fillCounts(said, n: f.debug.count(), value: unsaid)
 		undoBinding.clear()
 		undoSaid.clear()
@@ -110,16 +110,17 @@ type Namesakes
 
 	// show gives each namesake of the body of span, whose code is next at offset of block b, and of the bodies around it the
 	// value its slot has here, which held is by slot, none where unassigned says so, where that is another than the one it was last given.
-	function show(mutates self, mutates f ir.IrFunction, held Array with SlotContent, unassigned Unassigned, span ir.Word, b Count, offset Count)
-		if span == ir.noSpan then return
+	function show(mutates self, mutates f ir.IrFunction, held Array with SlotContent, unassigned Unassigned, span table.IndexWord, b Count, offset Count)
+		if span == table.vacant then return
 		var body = ir.spanSite(f.origins, s: span)
 		if settled.matches(body) then return
 		settled = SettledBody.current(body)
 		var inside = true
 		while inside 'bodies'
-			var i = table.itemAt(firstOf, at: body)
-			while i != ir.noDefinition 'namesakes'
-				let slot = f.debugAt(i).slot
+			var link = table.itemAt(firstOf, at: body)
+			while true 'namesakes'
+				let i = try table.readIndex(link) otherwise break 'namesakes'
+				let slot = f.debugAt(i).requiredSlot()
 				let value = SlotContent.empty if unassigned.any and unassigned.holdsNone(f, slot: slot) else table.itemAt(held, at: slot).clone()
 				let now = self.saying(slot, value: value)
 				if now != table.itemAt(said, at: i) 'changed'
@@ -131,7 +132,7 @@ type Namesakes
 					end 'content'
 					ir.pushDebug(f, entry: entry)
 				end 'changed'
-				i = table.itemAt(nextOf, at: i)
+				link = table.itemAt(nextOf, at: i)
 			end 'namesakes'
 			inside = body != ir.ownBody
 			body = table.itemAt(around, at: body)
@@ -141,7 +142,7 @@ end 'Namesakes'
 
 // isNamesake is whether entry i of f's debug list names a promoted slot that another names before it.
 function isNamesake(f ir.IrFunction, i Count, names ir.SlotNames, promotable Array with bool) returns bool
-	if f.debugAt(i).kind != ir.DebugKind.debugLocal or f.debugAt(i).slot == ir.noBinding then return false
-	let slot = f.debugAt(i).slot
-	return table.itemAt(names, at: slot) != i and table.itemAt(promotable, at: slot)
+	if f.debugAt(i).kind != ir.DebugKind.debugLocal then return false
+	let slot = try table.readIndex(f.debugAt(i).slot) otherwise return false
+	return table.itemAt(names, at: slot) != table.indexWord(i) and table.itemAt(promotable, at: slot)
 end 'isNamesake'

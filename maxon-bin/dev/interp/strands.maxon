@@ -177,8 +177,8 @@ end 'yieldStrand'
 
 // readyOffClock readies a parked thread, and takes its deadline's timer, where it has one, off the clock.
 function readyOffClock(mutates vm Vm, t Count)
-	if vm.threadAt(t).wakeAt != noTimer 'deadline'
-		vm.threadAt(t).wakeAt = noTimer
+	if vm.threadAt(t).wakeAt.armed() 'deadline'
+		vm.threadAt(t).wakeAt = Deadline.absent
 		_ = takeOut(vm.sleepers, value: t)
 	end 'deadline'
 	readyThread(vm, t: t)
@@ -189,9 +189,9 @@ end 'readyOffClock'
 function wakeDue(mutates vm Vm)
 	while vm.sleepers.count() > 0 'sleepers'
 		let t = sleeperAt(vm, at: 0)
-		if vm.threadAt(t).wakeAt > vm.clockNanos then break 'sleepers'
+		if sleeperTime(vm, t: t) > vm.clockNanos then break 'sleepers'
 		vm.sleepers.remove(0)
-		vm.threadAt(t).wakeAt = noTimer
+		vm.threadAt(t).wakeAt = Deadline.absent
 		if not (socketDeadlinePassed(vm, t: t) or watchDeadlinePassed(vm, t: t)) then vm.threadAt(t).woke = true
 		readyThread(vm, t: t)
 	end 'sleepers'
@@ -203,16 +203,21 @@ function sleeperAt(vm Vm, at Count) returns Count
 	return table.itemAt(vm.sleepers, at: at)
 end 'sleeperAt'
 
+function sleeperTime(vm Vm, t Count) returns Count
+	return try vm.threadAt(t).wakeAt.time() otherwise panic("interp: a sleeper without a timer")
+end 'sleeperTime'
+
 // advanceClock moves the clock to the earliest timer, a sleep's or one that posts a message, or to the stop that ends the process,
 // which is what time does when nothing can run.
 function advanceClock(mutates vm Vm)
-	var earliest = vm.timers.earliest()
+	let posted = vm.timers.earliest()
+	var next = posted.earlier(vm.stopAt)
 	if vm.sleepers.count() > 0 'sleeping'
-		let at = vm.threadAt(sleeperAt(vm, at: 0)).wakeAt
-		if at < earliest then earliest = at
+		let at = sleeperTime(vm, t: sleeperAt(vm, at: 0))
+		if not next.passed(at) then next = Deadline.atTime(at)
 	end 'sleeping'
-	if vm.stopAt < earliest then earliest = vm.stopAt
-	if earliest == noTimer or earliest <= vm.clockNanos then return
+	let earliest = try next.time() otherwise return
+	if earliest <= vm.clockNanos then return
 	vm.idleNanos = try vm.idleNanos + (earliest - vm.clockNanos) otherwise panic("interp: the idle time is past a word")
 	moveClock(vm, toTime: earliest)
 end 'advanceClock'
@@ -435,10 +440,11 @@ function endThreadWaits(mutates vm Vm, row Count, t Count)
 	try vm.promises.cancelled.set(row, value: true) otherwise panic("Promises.cancelled: an index past the end")
 	if socketWaitCancelled(vm, t: t) or watchWaitCancelled(vm, t: t) or sendWaitCancelled(vm, t: t) then return
 	// Cancellation wakes a promise waiter once to forward the request. Its original deadline still bounds the wait.
-	let wake = vm.threadAt(t).wakeAt
-	if wake != noTimer and wake > vm.clockNanos and vm.threadAt(t).parkedOn != ParkKind.awaits 'sleep'
-		armTimer(vm, t: t, wake: vm.clockNanos)
-	end 'sleep'
+	if let wake = try vm.threadAt(t).wakeAt.time() 'armed'
+		if wake > vm.clockNanos and vm.threadAt(t).parkedOn != ParkKind.awaits 'sleep'
+			armTimer(vm, t: t, wake: vm.clockNanos)
+		end 'sleep'
+	end 'armed'
 	if t == vm.quiescer then answerQuiescer(vm)
 	if vm.threadAt(t).awaits then readyThread(vm, t: t)
 end 'endThreadWaits'
@@ -573,7 +579,7 @@ function waitUnlessFinished(mutates vm Vm, row Count, ms Count = 0) returns bool
 		return false
 	end 'timeout'
 	let t = vm.cur
-	if ms != 0 and vm.threadAt(t).wakeAt == noTimer then armTimer(vm, t: t, wake: timerDue(vm, ms: ms))
+	if ms != 0 and not vm.threadAt(t).wakeAt.armed() then armTimer(vm, t: t, wake: timerDue(vm, ms: ms))
 	registerWaiter(vm, row: row)
 	var rows = project.CountList.create(1, zeroed: false)
 	rows.push(row)
@@ -801,11 +807,11 @@ end 'wakeTaken'
 // every deadline of a wait is armed here, and a cancel that ends one arms it anew. sleepers is in the order the runtime's heap
 // fires them, which wakeDue goes by: by when they are due, and at one time in the order of their arms.
 function armTimer(mutates vm Vm, t Count, wake Count)
-	if vm.threadAt(t).wakeAt != noTimer then _ = takeOut(vm.sleepers, value: t)
-	vm.threadAt(t).wakeAt = wake
+	if vm.threadAt(t).wakeAt.armed() then _ = takeOut(vm.sleepers, value: t)
+	vm.threadAt(t).wakeAt = Deadline.atTime(wake)
 	var at = vm.sleepers.count()
 	while at > 0 'back'
-		if vm.threadAt(sleeperAt(vm, at: at - 1)).wakeAt <= wake then break 'back'
+		if sleeperTime(vm, t: sleeperAt(vm, at: at - 1)) <= wake then break 'back'
 		at = at - 1
 	end 'back'
 	vm.sleepers.insert(at, value: t)

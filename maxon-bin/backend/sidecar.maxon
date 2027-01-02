@@ -183,7 +183,7 @@ end 'addFiles'
 // of a String as such, in the inline site whose copy of a callee declares it.
 function writeLocal(mutates w mxdbg.MxdbgWriter, types UnitDebugTypes, ids project.CountList, local DebugLocal)
 	var flags = 0 as mxdbg.MxdbgIndex
-	let piece = mxdbg.MxdbgWholeLocal if local.piece == ir.noPiece else mxdbg.mxdbgWord(local.piece)
+	let piece = mxdbg.MxdbgWholeLocal if local.piece.isWhole() else mxdbg.mxdbgWord(local.piece.requiredOffset())
 	if (piece == mxdbg.MxdbgWholeLocal or local.byRef) and isPlaced(local.kind) and types.entryAt(local.ty).address then flags = flags or mxdbg.MxdbgLocalFlagIndirect
 	if local.byRef then flags = flags or mxdbg.MxdbgLocalFlagByRef
 	if local.byAddress then flags = flags or mxdbg.MxdbgLocalFlagByAddress
@@ -265,8 +265,8 @@ type SourcePlace
 	var line as mxdbg.MxdbgIndex
 	var column as mxdbg.MxdbgIndex
 
-	static function of(p ast.Project, shells ShellSources, span ir.Word, origins ir.SpanOrigins, firstFile project.CountList) returns SourcePlace
-		if span == ir.noSpan then return SourcePlace.none()
+	static function of(p ast.Project, shells ShellSources, span table.IndexWord, origins ir.SpanOrigins, firstFile project.CountList) returns SourcePlace
+		if span == table.vacant then return SourcePlace.none()
 		let m = ast.modIndex(ir.spanModule(origins, s: span))
 		if m >= p.moduleCount() or isCompilerWritten(p, origins: origins, span: span) then return SourcePlace.none()
 		if p.moduleAt(m).files.count() == 0 'shell'
@@ -514,18 +514,18 @@ end 'writePlacedLine'
 type LineEntryRule
 	var lastFile as mxdbg.MxdbgIndex
 	var lastLine as mxdbg.MxdbgIndex
-	var lastSpan as ir.Word
+	var lastSpan as table.IndexWord
 	var entersFunction as bool
 
 	static function new() returns LineEntryRule
-		return LineEntryRule{lastFile: mxdbg.MxdbgNoSourceFile, lastLine: 0, lastSpan: ir.noSpan, entersFunction: false}
+		return LineEntryRule{lastFile: mxdbg.MxdbgNoSourceFile, lastLine: 0, lastSpan: table.vacant, entersFunction: false}
 	end 'new'
 
 	// flagsOf is the flags of a placed row of a span, which becomes the row before the next. A call-entry row is never a
 	// jump-target block repeating the row before, so it is a line entry only where control enters the function or a new line,
 	// a row that continues the statement of the code that enters it is never one, and one that resumes its statement is a
 	// line entry without the statement flag.
-	function flagsOf(mutates self, place SourcePlace, span ir.Word, isCallEntry bool = false, arrival RowArrival = RowArrival.starts) returns mxdbg.MxdbgIndex
+	function flagsOf(mutates self, place SourcePlace, span table.IndexWord, isCallEntry bool = false, arrival RowArrival = RowArrival.starts) returns mxdbg.MxdbgIndex
 		let entered = entersFunction or arrival == RowArrival.enters or place.file != lastFile or place.line != lastLine or (not isCallEntry and span == lastSpan)
 		let starting = mxdbg.MxdbgLineFlagStatement or mxdbg.MxdbgLineFlagLineEntry if entered else mxdbg.MxdbgLineFlagStatement
 		let flags = match arrival 'arrival'
@@ -587,9 +587,9 @@ function statementSpansOf(lines CodeLines) returns ir.SpanList
 	return spans
 end 'statementSpansOf'
 
-// siteSpansOf is a span of each site's code, that of a row in it or of a call it holds, or noSpan.
+// siteSpansOf is a span of each site's code, that of a row in it or of a call it holds, or an absent span.
 function siteSpansOf(lines CodeLines) returns ir.SpanList
-	var spans = ir.SpanList.filled(lines.siteCallees.count(), value: ir.noSpan)
+	var spans = ir.SpanList.filled(lines.siteCallees.count(), value: table.vacant)
 	for r in 0 upto lines.rowSpans.count() 'rows'
 		noteSiteSpan(spans, origins: lines.origins, span: lines.rowSpans.get(r))
 	end 'rows'
@@ -599,10 +599,10 @@ function siteSpansOf(lines CodeLines) returns ir.SpanList
 	return spans
 end 'siteSpansOf'
 
-function noteSiteSpan(mutates spans ir.SpanList, origins ir.SpanOrigins, span ir.Word)
-	if span == ir.noSpan then return
+function noteSiteSpan(mutates spans ir.SpanList, origins ir.SpanOrigins, span table.IndexWord)
+	if span == table.vacant then return
 	let field = ir.spanSite(origins, s: span)
-	if field != ir.ownBody and (try spans.get(table.predecessor(field)) otherwise panic("spans: index out of range")) == ir.noSpan 'first'
+	if field != ir.ownBody and (try spans.get(table.predecessor(field)) otherwise panic("spans: index out of range")) == table.vacant 'first'
 		try spans.set(field - 1, value: span) otherwise panic("spans: index out of range")
 	end 'first'
 end 'noteSiteSpan'
@@ -610,9 +610,9 @@ end 'noteSiteSpan'
 // sidecarOriginOf is the origin of the code that span is of: synthesized where it is none or the compiler wrote its source, a stub's
 // where it stands for no declaration, as that of a function that the compiler makes does (ast.FuncEntry.isStub), and otherwise its
 // module's.
-function sidecarOriginOf(p ast.Project, origins ir.SpanOrigins, span ir.Word) returns mxdbg.MxdbgOrigin
-	if span != ir.noSpan and ir.isUndeclaredSpan(origins, s: span) then return mxdbg.MxdbgOrigin.stub
-	if span == ir.noSpan or isCompilerWritten(p, origins: origins, span: span) then return mxdbg.MxdbgOrigin.synthesized
+function sidecarOriginOf(p ast.Project, origins ir.SpanOrigins, span table.IndexWord) returns mxdbg.MxdbgOrigin
+	if span != table.vacant and ir.isUndeclaredSpan(origins, s: span) then return mxdbg.MxdbgOrigin.stub
+	if span == table.vacant or isCompilerWritten(p, origins: origins, span: span) then return mxdbg.MxdbgOrigin.synthesized
 	return originOf(p, module: ir.spanModule(origins, s: span))
 end 'sidecarOriginOf'
 
@@ -629,7 +629,7 @@ function originOf(p ast.Project, module diag.ModuleID) returns mxdbg.MxdbgOrigin
 end 'originOf'
 
 // isCompilerWritten is ast.Project.compilerWrote of the declaration that a span of a module is in.
-function isCompilerWritten(p ast.Project, origins ir.SpanOrigins, span ir.Word) returns bool
+function isCompilerWritten(p ast.Project, origins ir.SpanOrigins, span table.IndexWord) returns bool
 	let module = ir.spanModule(origins, s: span)
 	if module < 0 or ast.modIndex(module) >= p.moduleCount() then return false
 	return p.compilerWrote(module, anchor: ir.spanAnchor(origins, s: span))
@@ -681,7 +681,7 @@ type CoveredSpans
 	end 'new'
 
 	// noteRow is what the span of the row at offset is to coverage; the first row of a point's span is that point's code.
-	function noteRow(mutates self, p ast.Project, span ir.Word, origins ir.SpanOrigins, offset Count) returns ast.SpanRole
+	function noteRow(mutates self, p ast.Project, span table.IndexWord, origins ir.SpanOrigins, offset Count) returns ast.SpanRole
 		let role = spanRoleOf(p, origins: origins, span: span)
 		if role == ast.SpanRole.plain then return role
 		let key = spanKey(ast.modIndex(ir.spanModule(origins, s: span)), offset: ir.spanPlace(p, origins: origins, s: span) as Count)
@@ -697,8 +697,8 @@ type CoveredSpans
 end 'CoveredSpans'
 
 // spanRoleOf is what span is to coverage.
-function spanRoleOf(p ast.Project, origins ir.SpanOrigins, span ir.Word) returns ast.SpanRole
-	if span == ir.noSpan then return ast.SpanRole.plain
+function spanRoleOf(p ast.Project, origins ir.SpanOrigins, span table.IndexWord) returns ast.SpanRole
+	if span == table.vacant then return ast.SpanRole.plain
 	let m = ast.modIndex(ir.spanModule(origins, s: span))
 	if m >= p.moduleCount() or p.moduleAt(m).points.points.isEmpty() then return ast.SpanRole.plain
 	return p.moduleAt(m).points.roleOf(ir.spanPlace(p, origins: origins, s: span))

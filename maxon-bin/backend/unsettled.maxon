@@ -263,12 +263,12 @@ type UnsettledEvents
 	var covered as project.CountList
 	var highs as RunHighs
 	// A key stands for a local's name and body: names numbers the names, keys the pairs of one and a body, and keyLocal is
-	// the entry of the debug list of the first local of each key. keyDepth is, by key, one past the depth of the deepest of
-	// its locals that an end of scopes can end, or 0. keyOf is, by event that is no end of scopes, its key.
+	// the first local of each key. The held elements share a key with no local. keyDepth is the deepest scope
+	// declaring a local of the key, if any. keyOf is, by event that is no end of scopes, its key.
 	var names as table.StringMap with Count
 	var keys as table.IntMap with Count
-	var keyLocal as project.CountList
-	var keyDepth as project.CountList
+	var keyLocal as IndexList
+	var keyDepth as IndexList
 	var keyOf as project.CountList
 	// The locals that an end of scopes can end, by body and depth and then as the list has them: the pair of the two, the
 	// entry and the key of each. One that no end names, an earlier one of its key being declared no less deep, is left out.
@@ -318,7 +318,7 @@ type UnsettledEvents
 	var notedAt as Count
 
 	static function new() returns UnsettledEvents
-		return UnsettledEvents{built: false, covered: project.CountList.create(0), highs: RunHighs.new(), names: table.StringMap.new(), keys: table.IntMap.new(), keyLocal: project.CountList.create(0), keyDepth: project.CountList.create(0), keyOf: project.CountList.create(0), scopedAt: project.CountList.create(0), scopedLocal: project.CountList.create(0), scopedLocalKey: project.CountList.create(0), place: 0, keyPlace: project.CountList.create(0), bodies: table.IntMap.new(), bodyPlace: project.CountList.create(0), bodyFrom: project.CountList.create(0), ended: project.CountList.create(0), found: project.CountList.create(0), foundBy: project.CountList.create(0), givings: NameGivings.new(), heldAt: table.vacant, taken: project.CountList.create(0), read: 0, deferred: false, namingFirst: project.CountList.create(0), namingStop: project.CountList.create(0), namingAt: project.CountList.create(0), listed: project.CountList.create(0), listedFrom: 0, listedAt: project.CountList.create(0), listedPrior: project.CountList.create(0), runs: NamedRuns.new(), lastAt: 0, lastCount: 0, notedFirst: project.CountList.create(0), notedStop: project.CountList.create(0), notedGivings: NameGivings.new(), notedAt: 0}
+		return UnsettledEvents{built: false, covered: project.CountList.create(0), highs: RunHighs.new(), names: table.StringMap.new(), keys: table.IntMap.new(), keyLocal: IndexList.create(0), keyDepth: IndexList.create(0), keyOf: project.CountList.create(0), scopedAt: project.CountList.create(0), scopedLocal: project.CountList.create(0), scopedLocalKey: project.CountList.create(0), place: 0, keyPlace: project.CountList.create(0), bodies: table.IntMap.new(), bodyPlace: project.CountList.create(0), bodyFrom: project.CountList.create(0), ended: project.CountList.create(0), found: project.CountList.create(0), foundBy: project.CountList.create(0), givings: NameGivings.new(), heldAt: table.vacant, taken: project.CountList.create(0), read: 0, deferred: false, namingFirst: project.CountList.create(0), namingStop: project.CountList.create(0), namingAt: project.CountList.create(0), listed: project.CountList.create(0), listedFrom: 0, listedAt: project.CountList.create(0), listedPrior: project.CountList.create(0), runs: NamedRuns.new(), lastAt: 0, lastCount: 0, notedFirst: project.CountList.create(0), notedStop: project.CountList.create(0), notedGivings: NameGivings.new(), notedAt: 0}
 	end 'new'
 
 	function forget(mutates self)
@@ -333,9 +333,9 @@ type UnsettledEvents
 		keys = table.IntMap.new()
 		bodies = table.IntMap.new()
 		keyLocal.clear()
-		keyLocal.push(ir.noBinding)
+		keyLocal.push(table.vacant)
 		keyDepth.clear()
-		keyDepth.push(0)
+		keyDepth.push(table.vacant)
 		bodyPlace.clear()
 		bodyFrom.clear()
 		self.keyLocals(f)
@@ -361,8 +361,8 @@ type UnsettledEvents
 		let key = keys.getOr(pair, fallback: next)
 		if key == next 'new'
 			keys.insert(pair, value: next)
-			keyLocal.push(local)
-			keyDepth.push(0)
+			keyLocal.push(table.indexWord(local))
+			keyDepth.push(table.vacant)
 		end 'new'
 		return key
 	end 'keyFor'
@@ -373,11 +373,13 @@ type UnsettledEvents
 		var entries = project.CountList.create(0)
 		var ofKeys = project.CountList.create(0)
 		for i in 0 upto f.debug.count() 'locals'
-			if f.debugAt(i).kind != ir.DebugKind.debugLocal or f.debugAt(i).depth == ir.noBinding then continue 'locals'
+			if f.debugAt(i).kind != ir.DebugKind.debugLocal then continue 'locals'
+			let depth = try table.readIndex(f.debugAt(i).depth) otherwise continue 'locals'
 			let key = self.keyFor(f, local: i)
-			let depth = f.debugAt(i).depth
-			if depth < table.itemAt(keyDepth, at: key) then continue 'locals'
-			table.setItemAt(keyDepth, at: key, value: table.successor(depth))
+			if let deepest = try table.readIndex(table.itemAt(keyDepth, at: key)) 'seen'
+				if depth <= deepest then continue 'locals'
+			end 'seen'
+			table.setItemAt(keyDepth, at: key, value: f.debugAt(i).depth)
 			sortKeys.push(table.pairKey(f.debugAt(i).body, value: depth))
 			entries.push(i)
 			ofKeys.push(key)
@@ -410,10 +412,11 @@ type UnsettledEvents
 			let e = flow.eventsOf.entryAt(x)
 			if f.debugAt(e).endsScopes() 'scopes'
 				let body = f.debugAt(e).body
+				let depth = f.debugAt(e).requiredDepth()
 				var after = nextEnd.getOr(body, fallback: table.vacant)
 				while true 'deeper'
 					let at = try table.readIndex(after) otherwise break 'deeper'
-					if f.debugAt(flow.eventsOf.entryAt(at)).depth <= f.debugAt(e).depth then break 'deeper'
+					if f.debugAt(flow.eventsOf.entryAt(at)).requiredDepth() <= depth then break 'deeper'
 					after = table.itemAt(over, at: at)
 				end 'deeper'
 				table.setItemAt(over, at: x, value: after)
@@ -426,7 +429,7 @@ type UnsettledEvents
 				table.setItemAt(keyOf, at: x, value: heldKey)
 				continue 'events'
 			end 'joined'
-			let binding = f.debugAt(e).binding
+			let binding = f.debugAt(e).requiredBinding()
 			let key = heldKey if f.debugAt(binding).kind == ir.DebugKind.debugHeld else self.keyFor(f, local: binding)
 			table.setItemAt(covered, at: x, value: next.getOr(key, fallback: total))
 			next.insert(key, value: x)
@@ -579,7 +582,7 @@ type UnsettledEvents
 			let at = table.itemAt(taken, at: n)
 			let e = flow.eventsOf.entryAt(at)
 			if f.debugAt(e).endsScopes() 'scopes'
-				self.nameScope(f.debugAt(e).body, depth: f.debugAt(e).depth, at: at)
+				self.nameScope(f.debugAt(e).body, depth: f.debugAt(e).requiredDepth(), at: at)
 			end 'scopes' else 'binding'
 				let key = table.itemAt(keyOf, at: at)
 				if table.itemAt(keyPlace, at: key) == place or (deferred and self.isNamedEnded(f, key: key)) 'had'
@@ -636,11 +639,15 @@ type UnsettledEvents
 		return true
 	end 'runsOnAt'
 
+	function localFor(key Count) returns Count
+		return try table.readIndex(table.itemAt(keyLocal, at: key)) otherwise panic("backend: a held element key has no local")
+	end 'localFor'
+
 	// listFrom adds to the list those of the names found that it does not have from at on.
 	function listFrom(mutates self, at Count, mutates u CodeUnit, f ir.IrFunction)
 		for (n, key) in found.enumerated() 'new'
 			if addCounts(at, b: n as Count) < listed.count() then continue 'new'
-			let local = table.itemAt(keyLocal, at: key)
+			let local = self.localFor(key)
 			u.debugUnsettled.add(f.debugAt(local).name, body: u.unitBody(f.debugAt(local).body))
 			listed.push(key)
 			listedPrior.push(table.itemAt(listedAt, at: key))
@@ -683,11 +690,10 @@ type UnsettledEvents
 	// isNamedEnded is whether an end of scopes that a place that names at its end has met gave it the local of key, which it
 	// has marked by the body of the locals alone.
 	function isNamedEnded(f ir.IrFunction, key Count) returns bool
-		let depth = table.itemAt(keyDepth, at: key)
-		if depth == 0 then return false
-		let slot = try bodies.find(f.debugAt(table.itemAt(keyLocal, at: key)).body) otherwise return false
+		let depth = try table.readIndex(table.itemAt(keyDepth, at: key)) otherwise return false
+		let slot = try bodies.find(f.debugAt(self.localFor(key)).body) otherwise return false
 		let body = bodies.valueAt(slot)
-		return table.itemAt(bodyPlace, at: body) == place and depth > table.itemAt(bodyFrom, at: body)
+		return table.itemAt(bodyPlace, at: body) == place and depth >= table.itemAt(bodyFrom, at: body)
 	end 'isNamedEnded'
 
 	// nameEnded adds the locals from first up to stop of those that an end of scopes can end, as the debug list has them, which

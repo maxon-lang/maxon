@@ -259,7 +259,7 @@ type BoxJoins
 		turns.clear()
 		for e in membersByClass.rowStart(c) upto membersByClass.rowEnd(c) 'members'
 			let r = membersByClass.entryAt(e)
-			if table.itemAt(fresh, at: r) then turns.push(table.pairKey(table.predecessor(self.placeOf(r)), value: sum(r, b: f.regs.count())))
+			if table.itemAt(fresh, at: r) then turns.push(table.pairKey(table.predecessor(flow.defs.place(ir.regOf(r))), value: sum(r, b: f.regs.count())))
 			for i in usesByReg.rowStart(r) upto usesByReg.rowEnd(r) 'uses'
 				let key = table.itemAt(useKey, at: usesByReg.entryAt(i))
 				if key == self.endKey(f) then continue 'uses'
@@ -273,7 +273,7 @@ type BoxJoins
 	// findLiveIn walks back from each read of r to its definition, and marks the segments that r is live at the start of.
 	function findLiveIn(mutates self, r Count)
 		let home = flow.defs.segAt(r)
-		let at = self.placeOf(r)
+		let at = flow.defs.place(ir.regOf(r))
 		work.clear()
 		for e in usesByReg.rowStart(r) upto usesByReg.rowEnd(r) 'uses'
 			let u = usesByReg.entryAt(e)
@@ -294,9 +294,12 @@ type BoxJoins
 	function meetsAnother(mutates self, f ir.IrFunction, r Count) returns bool
 		self.findLiveIn(r)
 		let home = flow.defs.segAt(r)
-		let at = flow.defs.instrAt(r)
+		var start = flow.segFirstAt(home)
+		if let at = try flow.defs.instrAt(r) 'defined'
+			start = table.successor(at)
+		end 'defined'
 		work.clear()
-		if self.meetsIn(home, from: flow.segFirstAt(home) if at == ir.noDef else table.successor(at as Count), r: r, f: f) then return true
+		if self.meetsIn(home, from: start, r: r, f: f) then return true
 		while work.count() > 0 'walk'
 			let s = work.pop()
 			if table.itemAt(heldIn, at: s) == table.indexWord(r) then continue 'walk'
@@ -349,13 +352,6 @@ type BoxJoins
 		let at = table.firstPlace(turns, key: taken)
 		return at < turns.count() and table.itemAt(turns, at: at) == taken
 	end 'takesAt'
-
-	// placeOf is where in its segment the register r is defined, as ir.Defs.place counts.
-	function placeOf(r Count) returns Count
-		let at = flow.defs.instrAt(r)
-		if at == ir.noDef then return 0
-		return table.successor(at as Count)
-	end 'placeOf'
 end 'BoxJoins'
 
 // accessesField is whether x reads, writes, moves out or gives the address of a field of the box it names.

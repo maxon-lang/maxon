@@ -3,7 +3,7 @@ function awaitsAt(mutates f ir.IrFunction, binding Count, block Count, offset Co
 	f.debug.push(ir.DebugEntry.awaited(binding, block: block, offset: offset))
 end 'awaitsAt'
 
-function givenAt(mutates f ir.IrFunction, binding Count, block Count, offset Count, edge Count = ir.noAnchor)
+function givenAt(mutates f ir.IrFunction, binding Count, block Count, offset Count, edge table.IndexWord = table.vacant)
 	var given = ir.DebugEntry.definition(binding, reg: ir.DebugRegister.absent, block: block, offset: offset)
 	given.edge = edge
 	ir.pushDebug(f, entry: given)
@@ -12,7 +12,7 @@ end 'givenAt'
 // awaitingNames are the names of the slot of made, in f, whose value both await past what the entry block stores there: code is
 // the block and offset where a copy's code runs.
 function awaitingNames(mutates f ir.IrFunction, made SlotCase, code CodePlaces) returns CopyNames
-	let names = CopyNames.make(f, slot: made.slot, code: code, block: ir.noAnchor, offset: 0)
+	let names = CopyNames.make(f, slot: made.slot, code: code, lost: true, offset: 0)
 	awaitsAt(f, binding: names.variable, block: 0, offset: 2)
 	awaitsAt(f, binding: names.passed, block: 0, offset: 2)
 	return names
@@ -44,7 +44,7 @@ end 'readPast'
 // scopesEndFrom has a scope at depth declare variable and the scopes from ended inwards end before instruction offset of
 // block.
 function scopesEndFrom(mutates f ir.IrFunction, variable Count, depth Count, ended Count, block Count, offset Count)
-	(try f.debug.get(variable) otherwise panic("no variable")).depth = depth
+	(try f.debug.get(variable) otherwise panic("no variable")).depth = table.indexWord(depth)
 	f.debug.push(ir.DebugEntry.scopesEnd(ended, block: block, offset: offset))
 end 'scopesEndFrom'
 
@@ -76,7 +76,7 @@ test 'a value that a slot is given on one edge of a branch is none on the other'
 	var f = finishKept(made.b)
 	let names = awaitingNames(f, made: made, code: CodePlaces.create(0))
 	f.blockAt(2).term = ir.withSpan(f.blockAt(2).term.clone(), span: ir.spanAtOrigin(table.predecessor(f.origins.count()), delta: 0))
-	givenAt(f, binding: names.passed, block: 0, offset: 2, edge: ir.trueSlot)
+	givenAt(f, binding: names.passed, block: 0, offset: 2, edge: table.indexWord(ir.trueSlot))
 	inSsa(made.p, f: f, label: "edges")
 	expectEntries(f, binding: names.passed, block: 2, want: "end@0;", label: "the edge that gives none")
 end 'a value that a slot is given on one edge of a branch is none on the other'
@@ -93,7 +93,7 @@ test 'the slot of a variable whose scope ended has no value where the loop comes
 	_ = made.store(body, value: 2)
 	made.b.b.terminate(body, t: ir.newJump(head))
 	var f = finishReturning(made.b, block: exit, value: made.first)
-	let variable = ir.declaredLocal(f, name: "variable", slot: made.slot)
+	let variable = ir.declaredLocal(f, name: "variable", slot: table.indexWord(made.slot))
 	awaitsAt(f, binding: variable, block: 2, offset: 0)
 	scopesEndFrom(f, variable: variable, depth: 0, ended: 0, block: 2, offset: 3)
 	inSsa(made.p, f: f, label: "loop")

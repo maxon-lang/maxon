@@ -96,9 +96,8 @@ end 'areaCall'
 
 // isWholeArea is whether the address in r is that of a frame area or of the function's own result area, from its first byte.
 function isWholeArea(f IrFunction, defs Defs, r Reg) returns bool
-	let made = defs.instrAt(regIndex(r))
-	if made == noDef then return false
-	let x = f.instrAt(made as Count)
+	let made = try defs.instrAt(regIndex(r)) otherwise return false
+	let x = f.instrAt(made)
 	if x.op == Opcode.opFrameArea then return true
 	let own = try f.resultArea() otherwise return false
 	return x.op == Opcode.opLoadParam and loadParamParam(x) == own
@@ -118,16 +117,15 @@ end 'AreaPart'
 // areaPartAt is where the address in r lies, where that is in an object whose size f says, through any field addresses. The
 // size of the function's own area is that of the result it declares, where that is held in place.
 function areaPartAt(p ast.Project, tt ast.TypeSlot, mutates memo ast.LayoutMemo, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, defs Defs, r Reg) returns AreaPart throws Miss
-	var made = defs.instrAt(regIndex(r))
+	var made = try defs.instrAt(regIndex(r))
 	var offset = 0 as Count
-	while made != noDef and f.instrAt(made as Count).op == Opcode.opFieldAddr 'fields'
-		let x = f.instrAt(made as Count)
+	while f.instrAt(made).op == Opcode.opFieldAddr 'fields'
+		let x = f.instrAt(made)
 		offset = try offset + fieldAddrOffset(x) otherwise panic("ir: a field address past memory")
-		made = defs.instrAt(regIndex(fieldAddrObj(x)))
+		made = try defs.instrAt(regIndex(fieldAddrObj(x)))
 	end 'fields'
-	if made == noDef then throw Miss.notFound
-	let x = f.instrAt(made as Count)
-	let object = try objectMadeBy(f, k: made as Count)
+	let x = f.instrAt(made)
+	let object = try objectMadeBy(f, k: made)
 	if x.op == Opcode.opFrameArea then return AreaPart.make(object, offset: offset, bytes: frameAreaBytes(x))
 	if x.op == Opcode.opAlloc then return AreaPart.make(object, offset: offset, bytes: allocBytes(x))
 	if x.op != Opcode.opLoadParam then throw Miss.notFound
@@ -149,7 +147,7 @@ union Joins
 		return match self 'joins'
 			followed gives true
 			ends gives false
-			followedBelow(segment) gives flow.defs.instrAt(at) != noDef or not flow.graph.dominates(flow.defs.segAt(at), b: segment)
+			followedBelow(segment) gives flow.defs.hasInstruction(at) or not flow.graph.dominates(flow.defs.segAt(at), b: segment)
 		end 'joins'
 	end 'passes'
 end 'Joins'
@@ -205,13 +203,11 @@ type AddressOrigins
 			let at = pending.pop()
 			if table.itemAt(met, at: at) == walks then continue 'walk'
 			table.setItemAt(met, at: at, value: walks)
-			let made = flow.defs.instrAt(at)
-			if made == noDef 'param'
+			let k = try flow.defs.instrAt(at) otherwise 'param'
 				joined.push(at)
 				if joins.passes(flow, at: at) then pushGiven(params, key: at, pending: pending)
 				continue 'walk'
 			end 'param'
-			let k = made as Count
 			if f.instrAt(k).op == Opcode.opLoadSlot 'slot'
 				joined.push(at)
 				if joins.passes(flow, at: at) then pushGiven(slots, key: loadSlotSlot(f.instrAt(k)), pending: pending)

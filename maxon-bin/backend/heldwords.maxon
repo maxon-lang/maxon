@@ -3,7 +3,7 @@
 // each definition or end of it to the next release, along every path, whatever its values say. Over that code, where its
 // buffer's address and its value are comes from the records the locals' harvest makes of them as of any binding (add), and
 // a word none of those says anything of is optimized out, so that the debugger never reads it from memory. An element that a register
-// says the index of (ir.indexPiece) is held at that index.
+// says the index of (ir.DebugPiece.index) is held at that index.
 
 // HeldIndex is which element of a buffer a held word is, where a register, a slot or a number in the record says it.
 export union HeldIndex
@@ -135,14 +135,14 @@ type HeldHarvest
 		let past = events.rowEnd(h)
 		markOwnBlocks(fn, events: events, row: h, mark: mark, stamp: ownStamp, first: ownFirst, past: ownPast)
 		for e in first upto past 'seeds'
-			let b = table.itemAt(fn.anchorBlock, at: events.entryAt(e))
+			let b = fn.anchorBlockAt(events.entryAt(e))
 			if table.itemAt(ownFirst, at: b) == e then self.enterAfter(f, fn: fn, s: s, events: events, exits: exits, b: b)
 		end 'seeds'
 		while work.count() > 0 'walk'
 			self.enterAfter(f, fn: fn, s: s, events: events, exits: exits, b: work.pop())
 		end 'walk'
 		for e in first upto past 'walked'
-			let b = table.itemAt(fn.anchorBlock, at: events.entryAt(e))
+			let b = fn.anchorBlockAt(events.entryAt(e))
 			if table.itemAt(ownFirst, at: b) == e then self.cutBlock(f, fn: fn, events: events, h: h, b: b)
 		end 'walked'
 		for n in 0 upto entered.count() 'through'
@@ -160,7 +160,7 @@ type HeldHarvest
 		for x in s.graph.graph.succ.rowStart(b) upto s.graph.graph.succ.rowEnd(b) 'succs'
 			while e < past 'entries'
 				let i = events.entryAt(e)
-				let at = try fn.blockAt(b).first + table.itemAt(fn.anchorOffset, at: i) otherwise panic("backend: an anchor past memory")
+				let at = fn.anchorPlace(b, i: i)
 				if at > table.itemAt(exits.at, at: x) then break 'entries'
 				held = not f.debugAt(i).released
 				e = table.successor(e)
@@ -235,12 +235,12 @@ type HeldHarvest
 		for h in 0 upto nodes 'elements'
 			if not f.debugAt(h).isHeldElement() then continue 'elements'
 			var own = HeldSpans.merged(stretches, row: h, starts: placedStart, stops: placedStop)
-			let base = f.debugAt(h).binding
+			let base = f.debugAt(h).requiredBinding()
 			var index = table.vacant
 			if let at = try ir.heldIndexOf(f, word: h) 'indexed'
 				index = table.indexWord(at)
 			end 'indexed' else if let register = try table.readIndex(table.itemAt(registers, at: base)) 'chained'
-				let key = try f.debugAt(h).piece * regStride + register otherwise panic("backend: a held element past a count")
+				let key = try f.debugAt(h).piece.requiredOffset() * regStride + register otherwise panic("backend: a held element past a count")
 				if let slot = try lastOfKey.find(key) 'chain'
 					table.setItemAt(earlier, at: h, value: table.indexWord(lastOfKey.valueAt(slot)))
 				end 'chain'
@@ -274,7 +274,7 @@ type HeldHarvest
 	// none says.
 	function cut(mutates records DebugHeldList, f ir.IrFunction, pieces table.Csr, h Count, index table.IndexWord, spans HeldSpans)
 		let element = f.debugAt(h)
-		var base = PieceCursor.of(pieces, row: element.binding)
+		var base = PieceCursor.of(pieces, row: element.requiredBinding())
 		var value = PieceCursor.of(pieces, row: h)
 		var which = PieceCursor.of(pieces, row: try table.readIndex(index) otherwise h)
 		for i in 0 upto spans.starts.count() 'spans'
@@ -285,14 +285,14 @@ type HeldHarvest
 				let address = self.pieceAt(base, pieces: pieces, at: at, next: next)
 				let word = self.pieceAt(value, pieces: pieces, at: at, next: next)
 				if not table.hasIndex(index) 'fixed'
-					pushHeld(records, held: DebugHeld.make(at, stop: next, offset: element.piece, bits: element.bits, base: address, element: word, index: HeldIndex.none, overwritten: element.overwritten))
+					pushHeld(records, held: DebugHeld.make(at, stop: next, offset: element.piece.requiredOffset(), bits: element.bits, base: address, element: word, index: HeldIndex.none, overwritten: element.overwritten))
 					at = next
 					continue 'records'
 				end 'fixed'
 				var place = self.pieceAt(which, pieces: pieces, at: at, next: next)
 				// A constant past the bits of a record's figure is the index of no element.
 				if place.inData then place = nowhere()
-				pushHeld(records, held: DebugHeld.make(at, stop: next, offset: element.piece, bits: element.bits, base: address, element: word, index: HeldIndex.at(place), overwritten: element.overwritten))
+				pushHeld(records, held: DebugHeld.make(at, stop: next, offset: element.piece.requiredOffset(), bits: element.bits, base: address, element: word, index: HeldIndex.at(place), overwritten: element.overwritten))
 				at = next
 			end 'records'
 		end 'spans'
@@ -326,7 +326,7 @@ end 'nowhere'
 // of them and the one past the last.
 function markOwnBlocks(fn MirFunction, events table.Csr, row Count, mark Count, mutates stamp project.CountList, mutates first project.CountList, mutates past project.CountList)
 	for e in events.rowStart(row) upto events.rowEnd(row) 'own'
-		let b = table.itemAt(fn.anchorBlock, at: events.entryAt(e))
+		let b = fn.anchorBlockAt(events.entryAt(e))
 		if table.itemAt(stamp, at: b) != mark 'first'
 			table.setItemAt(stamp, at: b, value: mark)
 			table.setItemAt(first, at: b, value: e)
@@ -447,8 +447,9 @@ function baseRegisters(f ir.IrFunction) returns IndexList
 	for i in 0 upto f.debug.count() 'definitions'
 		let entry = f.debugAt(i)
 		if not entry.holdsRegister() then continue 'definitions'
-		let base = f.debugAt(entry.binding)
-		if base.kind == ir.DebugKind.debugHeld and base.piece == ir.noPiece then table.setItemAt(registers, at: entry.binding, value: table.indexWord(ir.regIndex(entry.reg.required())))
+		let binding = entry.requiredBinding()
+		let base = f.debugAt(binding)
+		if base.kind == ir.DebugKind.debugHeld and base.piece.isWhole() then table.setItemAt(registers, at: binding, value: table.indexWord(ir.regIndex(entry.reg.required())))
 	end 'definitions'
 	return registers
 end 'baseRegisters'

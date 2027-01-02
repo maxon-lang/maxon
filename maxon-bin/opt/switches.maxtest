@@ -125,17 +125,15 @@ function chainWork(count ShapeSize, stride ir.Word, arms WorkArms, entries WorkA
 		let key = b.konst(test, value: value)
 		// The head loads the two parameters before its constant.
 		let offset = (3 if i == 0 else 1) as Count
-		var statement = ir.DebugEntry.statement(ir.noSpan, block: ir.blockIndex(test), offset: offset)
-		if entries == WorkAnchors.trueEdges then statement.edge = ir.trueSlot
+		var statement = ir.DebugEntry.statement(table.vacant, block: ir.blockIndex(test), offset: offset)
+		if entries == WorkAnchors.trueEdges then statement.edge = table.indexWord(ir.trueSlot)
 		ir.pushDebug(b.b.f, entry: statement)
 		if entries == WorkAnchors.blocks then _ = b.holdsNamed("k{i}", r: key, block: test, offset: offset)
 		b.branchOn(test, op: ir.CmpOp.cmpEq, left: input, right: key, ifTrue: arm, ifFalse: next)
 		if arms == WorkArms.constants 'constant'
 			b.returnsConstant(arm, value: value)
 		end 'constant' else 'sum'
-			let own = b.konst(arm, value: value)
-			let sum = b.bin(arm, op: ir.BinOp.binAdd, left: other, right: own, fail: ir.noBlock)
-			b.b.terminate(arm, t: ir.newRet(sum))
+			b.returnsSumWithConstant(arm, left: other, value: value)
 		end 'sum'
 		test = next
 		value = try value + stride otherwise panic("a case past the word")
@@ -143,7 +141,7 @@ function chainWork(count ShapeSize, stride ir.Word, arms WorkArms, entries WorkA
 	b.returnsConstant(test, value: 1)
 	var f = b.b.finish()
 	f.keepsSpans = true
-	ir.spanEach(f, span: ir.noSpan)
+	ir.spanEach(f, span: table.vacant)
 	var switches = Switches.new()
 	switches.lower(f)
 	return (switches.work, f.debug.count())
@@ -183,17 +181,17 @@ function limitKey(i Count) returns ir.Word
 end 'limitKey'
 
 // statementSpan is the span that says which test a statement is of: its number plus 1.
-function statementSpan(i Count) returns ir.Word
-	return try table.successor(i) as ir.Word otherwise panic("switches: a test past a word")
+function statementSpan(i Count) returns table.IndexWord
+	return ir.spanFromPacked(table.successor(i))
 end 'statementSpan'
 
 // statementsOf are the spans of the statements that entry i of f's debug list marks the place of, in their order.
-function statementsOf(f ir.IrFunction, i Count) returns ir.SpanList
-	var spans = ir.SpanList.create(0)
-	if f.debugAt(i).kind == ir.DebugKind.debugStatement then spans.push(f.debugAt(i).call)
+function statementsOf(f ir.IrFunction, i Count) returns Array with Count
+	var spans = Array.create(0) as Array with Count
+	if f.debugAt(i).kind == ir.DebugKind.debugStatement then spans.push(ir.packedSpan(f.debugAt(i).call))
 	if f.debugAt(i).kind != ir.DebugKind.debugChained then return spans
 	for at in f.debugAt(i).chainFirst() upto f.debugAt(i).chainStop() 'chained'
-		spans.push(table.itemAt(f.chained, at: at))
+		spans.push(ir.packedSpan(table.itemAt(f.chained, at: at)))
 	end 'chained'
 	return spans
 end 'statementsOf'
@@ -215,9 +213,7 @@ type LimitChain
 		var targets = ir.BlockIDList.create(0)
 		for a in 0 upto arms as Count 'arms'
 			let arm = b.block()
-			let own = b.konst(arm, value: a as ir.Word)
-			let sum = b.bin(arm, op: ir.BinOp.binAdd, left: other, right: own, fail: ir.noBlock)
-			b.b.terminate(arm, t: ir.newRet(sum))
+			b.returnsSumWithConstant(arm, left: other, value: a as ir.Word)
 			targets.push(arm)
 		end 'arms'
 		for i in 0 upto cases as Count 'tests'
@@ -239,7 +235,7 @@ type LimitChain
 		b.returnsConstant(test, value: missedMarker)
 		var f = b.b.finish()
 		f.keepsSpans = true
-		ir.spanEach(f, span: ir.noSpan)
+		ir.spanEach(f, span: table.vacant)
 		var switches = Switches.new()
 		switches.lower(f)
 		return LimitChain{f: f, cases: cases, arms: arms, repeats: repeats}
@@ -253,7 +249,7 @@ type LimitChain
 		var passed = Array.filled(table.successor(cases as Count), value: false)
 		var at = 0 as Count
 		while true 'blocks'
-			self.passAt(passed, b: at, edge: ir.noAnchor)
+			self.passAt(passed, b: at, edge: table.vacant)
 			let block = f.blockAt(at)
 			var marker = 0 as ir.Word
 			var marked = false
@@ -274,7 +270,7 @@ type LimitChain
 			end 'instrs'
 			let t = block.term.clone()
 			var edge = ir.jumpSlot
-			var next = ir.noBlock
+			var next as ir.BlockID
 			if t.kind == ir.TermKind.termRet 'returned'
 				var seen = PassedTests.create(0)
 				for (statement, was) in passed.enumerated() 'statements'
@@ -290,17 +286,16 @@ type LimitChain
 			end 'branch' else 'other'
 				panic("switches: a lowered chain ends a block in what the test does not run")
 			end 'other'
-			self.passAt(passed, b: at, edge: edge)
+			self.passAt(passed, b: at, edge: table.indexWord(edge))
 			at = ir.blockIndex(next)
 		end 'blocks'
 	end 'pathOf'
 
-	// passAt marks the statements whose places are block b on the edge in slot edge, or on its every path for ir.noAnchor.
-	function passAt(mutates passed Array with bool, b Count, edge Count)
+	// passAt marks the statements whose places are block b on the edge in slot edge, or on every path when the slot is absent.
+	function passAt(mutates passed Array with bool, b Count, edge table.IndexWord)
 		for i in 0 upto f.debug.count() 'entries'
-			if f.debugAt(i).block != b or f.debugAt(i).edge != edge then continue 'entries'
-			for span in statementsOf(f, i: i) 'statements'
-				let statement = try span as Count otherwise panic("switches: a statement of no test")
+			if f.debugAt(i).block != table.indexWord(b) or f.debugAt(i).edge != edge then continue 'entries'
+			for statement in statementsOf(f, i: i) 'statements'
 				table.setItemAt(passed, at: table.predecessor(statement), value: true)
 			end 'statements'
 		end 'entries'
@@ -330,7 +325,7 @@ type LimitChain
 	function expectRepeatApart()
 		var places = 0 as Count
 		for i in 0 upto f.debug.count() 'entries'
-			if f.debugAt(i).kind == ir.DebugKind.debugStatement and f.debugAt(i).call == statementSpan(cases as Count) and f.debugAt(i).block != ir.noAnchor then places = places + 1
+			if f.debugAt(i).kind == ir.DebugKind.debugStatement and f.debugAt(i).call == statementSpan(cases as Count) and f.debugAt(i).block != table.vacant then places = places + 1
 		end 'entries'
 		if places != 1 then panic("switches: the test that repeats a value after {cases} has {places} places for its statement: the chain took it in")
 	end 'expectRepeatApart'
@@ -349,7 +344,7 @@ end 'a chain whose cases or arms are one past what is scanned lowers as one at t
 function addOnEdges(mutates f ir.IrFunction, block ir.BlockID, onTrue Count, onFalse Count)
 	for (number, slot) in [(onTrue, ir.trueSlot), (onFalse, ir.falseSlot)] 'edge'
 		var alone = ir.DebugEntry.statement(statementSpan(number), block: ir.blockIndex(block), offset: 1)
-		alone.edge = slot
+		alone.edge = table.indexWord(slot)
 		ir.pushDebug(f, entry: alone)
 	end 'edge'
 end 'addOnEdges'
@@ -366,9 +361,7 @@ test 'a way out of a chain passes the statements of its tests and what stands be
 	for i in 0 upto 9 'tests'
 		let arm = b.block()
 		let next = b.block()
-		let own = b.konst(arm, value: i as ir.Word)
-		let sum = b.bin(arm, op: ir.BinOp.binAdd, left: other, right: own, fail: ir.noBlock)
-		b.b.terminate(arm, t: ir.newRet(sum))
+		b.returnsSumWithConstant(arm, left: other, value: i as ir.Word)
 		let key = b.konst(test, value: limitKey(i))
 		if i == 4 then _ = b.holdsNamed("between", r: key, block: test, offset: 1)
 		if i == 3 then addOnEdges(b.b.f, block: test, onTrue: 23, onFalse: 24)
@@ -380,16 +373,16 @@ test 'a way out of a chain passes the statements of its tests and what stands be
 	b.returnsConstant(test, value: missedMarker)
 	var f = b.b.finish()
 	f.keepsSpans = true
-	ir.spanEach(f, span: ir.noSpan)
+	ir.spanEach(f, span: table.vacant)
 	var switches = Switches.new()
 	switches.lower(f)
 	// By the constant that the arm the place leads to adds, what the place passes. Two ways lead past every test.
 	var passed = Array.filled(9, value: "") as Array with String
 	for i in 0 upto f.debug.count() 'entries'
 		let entry = f.debugAt(i)
-		if entry.edge == ir.noAnchor or entry.block == ir.noAnchor then continue 'entries'
-		let t = f.blockAt(entry.block).term.clone()
-		let into = f.blockAt(ir.blockIndex(ir.branchIfTrue(t) if entry.edge == ir.trueSlot else ir.branchIfFalse(t)))
+		if entry.edge == table.vacant or entry.block == table.vacant then continue 'entries'
+		let t = f.blockAt(entry.requiredBlock()).term.clone()
+		let into = f.blockAt(ir.blockIndex(ir.branchIfTrue(t) if entry.edge == table.indexWord(ir.trueSlot) else ir.branchIfFalse(t)))
 		let arm = ir.constValue(f.instrAt(into.first)) as Count
 		if arm >= passed.count() then continue 'entries'
 		var said = "end" if entry.kind == ir.DebugKind.debugEnd else "local"

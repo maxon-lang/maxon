@@ -24,11 +24,11 @@ function makeReading(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 		let ty = slotType(l, p: p, ms: ms, slot: slot)
 		giveRead(l, body: body, words: words, v: v, ty: ty, slot: slot)
 	end 'slots'
-	for (index, slot) in body.chunk.paramSlots.clone().enumerated() 'params'
-		if slot == noSlot then continue 'params'
-		let v = paramReg(l, index: index as Count, form: slotForm(body, slot: slotIndex(slot)))
+	for (index, place) in body.chunk.paramSlots.clone().enumerated() 'params'
+		let slot = try table.readIndex(place) otherwise continue 'params'
+		let v = paramReg(l, index: index as Count, form: slotForm(body, slot: slot))
 		let ty = paramType(l, p: p, ms: ms, index: index as Count)
-		giveRead(l, body: body, words: words, v: v, ty: ty, slot: slotIndex(slot))
+		giveRead(l, body: body, words: words, v: v, ty: ty, slot: slot)
 	end 'params'
 	for copy in body.chunk.copies.clone() 'places'
 		var v as Reg
@@ -42,9 +42,9 @@ function makeReading(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	end 'places'
 	takeGiven(l, body: body, words: words)
 	body.b.f.startBody.params = words.params.clone()
-	if body.chunk.areaSlot != noSlot 'area'
-		let area = areaReg(body, kind: slotKind(body, slot: slotIndex(body.chunk.areaSlot)))
-		emit(body, i: newStoreSlot(slotIndex(body.chunk.areaSlot), src: area, borrow: owning(regKind(body, v: area))))
+	if let slot = try table.readIndex(body.chunk.areaSlot) 'area'
+		let area = areaReg(body, kind: slotKind(body, slot: slot))
+		emit(body, i: newStoreSlot(slot, src: area, borrow: owning(regKind(body, v: area))))
 	end 'area'
 	body.b.terminate(body.cur, t: newJump(start))
 end 'makeReading'
@@ -97,9 +97,8 @@ end 'copyOfLocal'
 function slotType(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, slot Count) returns ast.TypeID
 	for id in functionLocals(l, p: p, ms: ms) 'locals'
 		let loc = localEntry(p, module: l.fnModule, id: id)
-		let own = not loc.isParam and slotOf(l, e: loc) == slot
-		let owner = ownerOf(l, id: id, isSelf: loc.isSelf) if loc.isParam else noSlot
-		if own or (owner != noSlot and slotIndex(owner) == slot) then return applyType(l, p: p, ms: ms, t: loc.ty)
+		let held = (try ownerOf(l, id: id, isSelf: loc.isSelf) otherwise continue 'locals') if loc.isParam else slotOf(l, e: loc)
+		if held == slot then return applyType(l, p: p, ms: ms, t: loc.ty)
 	end 'locals'
 	return ast.noType
 end 'slotType'

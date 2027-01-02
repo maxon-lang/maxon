@@ -374,7 +374,7 @@ function dividedWithin(x ir.Instr, a ValueRange, b ValueRange) returns ir.Instr
 	let apart = a.low > least or b.low > -1 or b.high < -1
 	let fits = not unsigned and (apart or (ir.binFits(x) and narrow == ir.binProven(x)))
 	if ir.binHasFail(x) and not unsigned and not narrow and not fits then return x.clone()
-	return ir.newBin(x.requiredResult(), op: ir.binOp(x), left: ir.binLeft(x), right: ir.binRight(x), unsigned: unsigned, fail: ir.noBlock, proven: narrow, fits: fits)
+	return ir.newBin(x.requiredResult(), op: ir.binOp(x), left: ir.binLeft(x), right: ir.binRight(x), unsigned: unsigned, fail: ir.BlockTarget.absent, proven: narrow, fits: fits)
 end 'dividedWithin'
 
 // isHalf is whether every word of r is one of 32 bits read as signed.
@@ -635,7 +635,7 @@ type ValueRanges
 	var here as Count
 	var upTo as Count
 	// By register, where f has facts of clauses: the instruction that gives it, for asks, which has no flow.
-	var defOf as Array with ir.Index
+	var defOf as ir.DefAtList
 	// The walk: the segments on the path, the next child of each and the height of renewed when it was entered; by register
 	// its latest node on the path, and past the registers, by side of a clause's fact (sideSlot) and then by parameter of the function, the
 	// latest register on the path that reads it, or the slot itself, and then what liftedSlot names; and the registers and the slots
@@ -765,7 +765,7 @@ type ValueRanges
 		for block in 0 upto f.blocks.count() 'conditions'
 			if f.blockAt(block).term.kind == ir.TermKind.termBranch then table.setItemAt(conditions, at: ir.regIndex(ir.branchCond(f.blockAt(block).term)), value: true)
 		end 'conditions'
-		if f.clauseFacts.count() > 0 then findDefs(f, defOf: defOf)
+		if f.clauseFacts.count() > 0 then ir.instructionDefinitions(f, defs: defOf)
 		var asked = false
 		for k in 0 upto f.instrs.count() 'questions'
 			let x = f.instrAt(k)
@@ -1251,12 +1251,13 @@ type ValueRanges
 
 	// learnBranch learns, from here on, that cond, which a branch tests, holds, or fails where holds is false.
 	function learnBranch(mutates self, f ir.IrFunction, cond ir.Reg, holds bool, analysis Analysis)
-		let at = analysis.flow.defs.instrAt(ir.regIndex(cond))
 		fact.truthOf(cond)
-		if at != ir.noDef and f.instrAt(at as Count).op == ir.Opcode.opCmp 'compared'
-			let x = f.instrAt(at as Count)
-			fact.compares(ir.cmpOp(x), isUnsigned: ir.cmpUnsigned(x), a: ir.cmpLeft(x), b: ir.cmpRight(x))
-		end 'compared'
+		if let at = try analysis.flow.defs.instrAt(ir.regIndex(cond)) 'defined'
+			let x = f.instrAt(at)
+			if x.op == ir.Opcode.opCmp 'compared'
+				fact.compares(ir.cmpOp(x), isUnsigned: ir.cmpUnsigned(x), a: ir.cmpLeft(x), b: ir.cmpRight(x))
+			end 'compared'
+		end 'defined'
 		self.learn(f, holds: holds, analysis: analysis)
 	end 'learnBranch'
 
@@ -1382,9 +1383,8 @@ type ValueRanges
 	// at least it.
 	function learnBase(mutates self, f ir.IrFunction, sum ir.Reg, op ir.CmpOp, other table.IndexWord, word ir.Word, analysis Analysis)
 		if not fact.unsigned then return
-		let at = analysis.flow.defs.instrAt(ir.regIndex(sum))
-		if at == ir.noDef then return
-		let x = f.instrAt(at as Count)
+		let at = try analysis.flow.defs.instrAt(ir.regIndex(sum)) otherwise return
+		let x = f.instrAt(at)
 		let (base, by) = try offsetOf(f, x: x, op: op, analysis: analysis) otherwise return
 		self.addFact(f, r: base, op: op, other: other, word: word, offset: ir.bitsOfWord(by), wraps: not (ir.binHasFail(x) and ir.binUnsigned(x)))
 	end 'learnBase'
@@ -1570,7 +1570,6 @@ type ValueRanges
 		end 'questions'
 		while work.count() > 0 'reached'
 			let r = work.pop()
-			let at = analysis.flow.defs.instrAt(r)
 			var link = table.itemAt(inputHead, at: r)
 			if self.isJoined(r, head: link, analysis: analysis) 'joined'
 				while true 'inputs'
@@ -1578,13 +1577,15 @@ type ValueRanges
 					self.reads(r, of: table.itemAt(inputNode, at: input), input: link)
 					link = table.itemAt(inputNext, at: input)
 				end 'inputs'
-			end 'joined' else if at == ir.noDef or not analysis.flow.defs.definedAt(r) or not ir.definesResult(f.instrAt(at as Count), r: ir.regOf(r)) 'open'
+			end 'joined' else if let at = try primaryResult(f, defs: analysis.flow.defs, r: r) 'result'
+				if f.instrAt(at).op == ir.Opcode.opBin 'operands'
+					self.reads(r, of: table.itemAt(left, at: at), input: table.vacant)
+					self.reads(r, of: table.itemAt(right, at: at), input: table.vacant)
+				end 'operands'
+			end 'result' else 'open'
 				out.setAll()
 				states.store(r, from: out)
-			end 'open' else if f.instrAt(at as Count).op == ir.Opcode.opBin 'operands'
-				self.reads(r, of: table.itemAt(left, at: at as Count), input: table.vacant)
-				self.reads(r, of: table.itemAt(right, at: at as Count), input: table.vacant)
-			end 'operands'
+			end 'open'
 			for e in factsOf.rowStart(r) upto factsOf.rowEnd(r) 'facts'
 				let i = factsOf.entryAt(e)
 				self.reads(sum(regs, b: i), of: table.itemAt(factBefore, at: i), input: table.vacant)
@@ -1607,7 +1608,7 @@ type ValueRanges
 	// select gives.
 	function isJoined(r Count, head table.IndexWord, analysis Analysis) returns bool
 		if not table.hasIndex(head) or not analysis.flow.defs.definedAt(r) then return false
-		return analysis.flow.defs.instrAt(r) != ir.noDef or analysis.flow.defs.segAt(r) != 0
+		return analysis.flow.defs.hasInstruction(r) or analysis.flow.defs.segAt(r) != 0
 	end 'isJoined'
 
 	// reads makes node reader one that reads the node of, by its input where it has one.
@@ -1728,7 +1729,7 @@ type ValueRanges
 	// A node holds one bound, and a minimum is at most either side: a select takes a register that has a bound of its own,
 	// through which a question goes on.
 	function joinedBy(mutates self, n Count, named ir.Reg, analysis Analysis) returns ir.Reg
-		if analysis.flow.defs.instrAt(n) == ir.noDef or self.isBounded(named, join: n, analysis: analysis) then return named
+		if not analysis.flow.defs.hasInstruction(n) or self.isBounded(named, join: n, analysis: analysis) then return named
 		var link = table.itemAt(inputHead, at: n)
 		while true 'inputs'
 			let input = try table.readIndex(link) otherwise break 'inputs'
@@ -1832,9 +1833,7 @@ type ValueRanges
 			return
 		end 'fact'
 		out.setAll()
-		let at = analysis.flow.defs.instrAt(n)
-		if at == ir.noDef then return
-		let k = at as Count
+		let k = try analysis.flow.defs.instrAt(n) otherwise return
 		if f.instrAt(k).op == ir.Opcode.opBin 'operation'
 			self.computeBin(f.instrAt(k), one: table.itemAt(left, at: k), other: table.itemAt(right, at: k))
 			return
@@ -2065,9 +2064,8 @@ type ValueRanges
 			end 'inputs'
 			throw Miss.notFound
 		end 'joined'
-		let at = analysis.flow.defs.instrAt(n)
-		if at == ir.noDef or f.instrAt(at as Count).op != ir.Opcode.opBin or ir.binOp(f.instrAt(at as Count)) != ir.BinOp.binAdd then throw Miss.notFound
-		let k = at as Count
+		let k = try analysis.flow.defs.instrAt(n) otherwise throw Miss.notFound
+		if f.instrAt(k).op != ir.Opcode.opBin or ir.binOp(f.instrAt(k)) != ir.BinOp.binAdd then throw Miss.notFound
 		var side = table.itemAt(left, at: k)
 		if isConstantDef(f, defOf: analysis.flow.defs.instr, r: ir.regOf(self.regOf(side))) then side = table.itemAt(right, at: k)
 		if let floor = try table.itemAt(floors, at: side).register() 'inherited'
@@ -2099,7 +2097,7 @@ type ValueRanges
 			end 'inputs'
 			return true
 		end 'joined'
-		let k = try analysis.flow.defs.instrAt(n) as Count otherwise panic("opt: a floor of a node that nothing gives")
+		let k = try analysis.flow.defs.instrAt(n) otherwise panic("opt: a floor of a node that nothing gives")
 		let x = f.instrAt(k)
 		if not ir.binUnsigned(x) then return false
 		let one = table.itemAt(left, at: k)
@@ -2113,9 +2111,9 @@ type ValueRanges
 		for i in 0 upto order.count() 'differences'
 			let n = table.itemAt(order, at: i)
 			if n >= regs then continue 'differences'
-			let at = analysis.flow.defs.instrAt(n)
-			if at == ir.noDef or not table.itemAt(wanted, at: n) then continue 'differences'
-			let x = f.instrAt(at as Count)
+			if not table.itemAt(wanted, at: n) then continue 'differences'
+			let at = try analysis.flow.defs.instrAt(n) otherwise continue 'differences'
+			let x = f.instrAt(at)
 			if x.op == ir.Opcode.opBin and ir.binOp(x) == ir.BinOp.binSub and self.floored(x, one: table.itemAt(left, at: at as Count), other: table.itemAt(right, at: at as Count)) then table.setItemAt(queued, at: n, value: true)
 		end 'differences'
 	end 'queueFloored'
@@ -2263,9 +2261,8 @@ type ValueRanges
 	// sumBehind is the register and the constant, 0 or more, that register r is the sum of, and whether the sum is checked as
 	// one of unsigned words.
 	function sumBehind(f ir.IrFunction, r Count, analysis Analysis) returns (ir.Reg, ir.Word, bool) throws Miss
-		let at = analysis.flow.defs.instrAt(r)
-		if at == ir.noDef or not ir.definesResult(f.instrAt(at as Count), r: ir.regOf(r)) then throw Miss.notFound
-		let x = f.instrAt(at as Count)
+		let at = try primaryResult(f, defs: analysis.flow.defs, r: r)
+		let x = f.instrAt(at)
 		let (base, by) = try constantSum(f, defOf: analysis.flow.defs.instr, x: x)
 		if by < 0 then throw Miss.notFound
 		return (base, by, ir.binHasFail(x) and ir.binUnsigned(x))
@@ -2403,11 +2400,19 @@ type ValueRanges
 				behind(at) then return ClaimPlace.behind(at, s: table.itemAt(edgeFrom, at: place - segs))
 			end 'side'
 		end 'fact'
-		let at = analysis.flow.defs.instrAt(n)
-		if at == ir.noDef then return ClaimPlace.parameter(analysis.flow.segBlockAt(analysis.flow.defs.segAt(n)))
-		return ClaimPlace.result(at as Count)
+		return match analysis.flow.defs.site(n) 'definition'
+			absent throws Miss.notFound
+			parameter gives ClaimPlace.parameter(analysis.flow.segBlockAt(analysis.flow.defs.segAt(n)))
+			instruction(k) gives ClaimPlace.result(k)
+		end 'definition'
 	end 'placeOfNode'
 end 'ValueRanges'
+
+function primaryResult(f ir.IrFunction, defs ir.Defs, r Count) returns Count throws Miss
+	let at = try defs.instrAt(r) otherwise throw Miss.notFound
+	if not ir.definesResult(f.instrAt(at), r: ir.regOf(r)) then throw Miss.notFound
+	return at
+end 'primaryResult'
 
 function settleFact(mutates side ComparisonSide, f ir.IrFunction, analysis Analysis)
 	let r = try side.source() otherwise return

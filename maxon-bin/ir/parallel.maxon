@@ -43,18 +43,17 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	emit(chunk, i: newStoreSlot(high, src: past, borrow: false))
 	let failed = chunk.b.newBlock()
 	chunk.chunk.errors = ChunkErrors.make(loopFailure(l))
-	chunk.handlers.push(TryHandler.make(true, target: failed, depth: 0 as Count, mark: 0 as Count, pending: 0 as Count, binding: noSlot))
+	chunk.handlers.push(TryHandler.make(HandlerRoute.toChunk(failed)))
 	let top = chunk.b.newBlock()
 	chunk.cur = top
 	let exit = lowerIterations(chunk, p: p, ms: ms, s: s, walk: walk, index: index, high: high)
 	chunk.cur = failed
 	// The kind of the word of a failure, which the 0 of a chunk that did not fail is returned as too.
 	var wordKind = IrKind.kindScalar
-	if chunk.chunk.errorSlot != noSlot 'fails'
+	if let errorSlot = try table.readIndex(chunk.chunk.errorSlot) 'fails'
 		let at = load(chunk, slot: index)
 		let partAgain = load(chunk, slot: partSlot)
 		emit(chunk, i: newStoreField(partAgain, offset: partFailIndexOffset(chunk.b.f.addressBytes), src: at, borrow: false, place: rawAccess()))
-		let errorSlot = slotIndex(chunk.chunk.errorSlot)
 		var word = load(chunk, slot: errorSlot)
 		wordKind = slotKind(chunk, slot: errorSlot)
 		if owning(wordKind) 'owned'
@@ -78,14 +77,14 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 		held.push(valuePart(p, ms: ms, t: t, form: slotForm(l, slot: slot)))
 	end 'slots'
 	var paramForms = RegFormList.create(0)
-	for (index, slot) in params.enumerated() 'params'
-		if slot == noSlot 'unread'
+	for (index, place) in params.enumerated() 'params'
+		let slot = try table.readIndex(place) otherwise 'unread'
 			paramForms.push(RegForm.number)
 			continue 'params'
 		end 'unread'
-		let form = slotForm(chunk, slot: slotIndex(slot))
+		let form = slotForm(chunk, slot: slot)
 		paramForms.push(form)
-		slots.push(slotIndex(slot))
+		slots.push(slot)
 		let t = paramValueType(l, p: p, ms: ms, index: index as Count)
 		held.push(valuePart(p, ms: ms, t: t, form: form))
 	end 'params'
@@ -96,7 +95,7 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	end 'copies'
 	chunk.b.terminate(chunk.cur, t: newJump(top))
 	let errors = exchange(chunk.chunk.errors, value: ChunkErrors.make(ast.LoopFailure.failureTaken))
-	let fails = chunk.chunk.errorSlot != noSlot
+	let fails = table.hasIndex(chunk.chunk.errorSlot)
 	var body = adoptBody(l, inner: chunk)
 	body.threadStart = GreenStart.running(l.fn)
 	body.received = ast.GivenBox.laid(layout.clone())
@@ -111,7 +110,7 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 		lendCapture(l, area: envReg, body: bodyIndex, lent: lent, held: held, layout: layout, v: v)
 	end 'store'
 	for k in 0 upto params.count() 'storeParams'
-		if params.get(k) != noSlot 'read'
+		if table.hasIndex(params.get(k)) 'read'
 			let v = paramReg(l, index: k, form: try paramForms.get(k) otherwise panic("paramForms: index out of range"))
 			lendCapture(l, area: envReg, body: bodyIndex, lent: lent, held: held, layout: layout, v: v)
 		end 'read'
@@ -224,7 +223,7 @@ function lowerIterations(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		range(first) then startValue(l, first: first, index: index, slot: variable)
 		array(held, box) then startElement(l, p: p, ms: ms, s: s, held: held, box: box, index: index)
 	end 'walk'
-	pushJumps(l, node: s, brk: loop.exit, cont: cont)
+	pushJumps(l, node: s, brk: loop.exit, cont: BlockTarget.to(cont))
 	lowerForBody(l, p: p, ms: ms, s: s, cont: cont, scoped: false)
 	match walk 'walkEnds'
 		range(_) then break
@@ -296,17 +295,19 @@ function declareChunkBindings(outer IrFunction, mutates chunk Lowerer, outerSlot
 	for i in 0 upto outer.debug.count() 'entries'
 		let entry = outer.debug.get(i)
 		if entry.kind != DebugKind.debugLocal then continue 'entries'
-		if entry.param != noBinding and (entry.slot == noBinding or entry.given > 0) 'param'
-			var elsewhere = DebugEntry.local(entry.name.clone(), ty: entry.ty, param: entry.param, slot: noBinding, byRef: entry.byRef, body: entry.body)
+		if entry.param != table.vacant and (entry.slot == table.vacant or entry.given > 0) 'param'
+			var elsewhere = DebugEntry.local(entry.name.clone(), ty: entry.ty, param: entry.param, slot: table.vacant, byRef: entry.byRef, body: entry.body)
 			elsewhere.kind = DebugKind.debugHeldElsewhere
 			// A parameter of the function around the loop is no parameter word of the chunk.
 			elsewhere.ofParam = false
 			pushDebug(chunk.b.f, entry: elsewhere)
-		end 'param' else if entry.slot != noBinding and entry.slot < outerSlots 'slotted'
+		end 'param' else 'slotted'
+			let slot = try table.readIndex(entry.slot) otherwise continue 'entries'
+			if slot >= outerSlots then continue 'entries'
 			// The chunk's scopes count only what it declares, so none of them ends a local of the function around it.
 			var held = entry.clone()
-			held.depth = noBinding
-			held.param = noBinding
+			held.depth = table.vacant
+			held.param = table.vacant
 			held.ofParam = false
 			held.lentForScope = false
 			pushDebug(chunk.b.f, entry: held)
@@ -317,15 +318,14 @@ end 'declareChunkBindings'
 
 // nameChunkParam names, in a chunk, the parameter index of the function around it by the slot that holds it there.
 function nameChunkParam(mutates l Lowerer, index Count, slot Count)
+	let parameter = table.indexWord(index)
 	for i in 0 upto l.b.f.debug.count() 'params'
-		if l.b.f.debugAt(i).kind != DebugKind.debugHeldElsewhere or l.b.f.debugAt(i).param != index then continue 'params'
+		if l.b.f.debugAt(i).kind != DebugKind.debugHeldElsewhere or l.b.f.debugAt(i).param != parameter then continue 'params'
 		l.b.f.debugAt(i).kind = DebugKind.debugLocal
-		l.b.f.debugAt(i).param = noBinding
-		l.b.f.debugAt(i).slot = slot
-		while l.slotBindings.count() <= slot 'grow'
-			l.slotBindings.push(noBinding)
-		end 'grow'
-		table.setItemAt(l.slotBindings, at: slot, value: i)
+		l.b.f.debugAt(i).param = table.vacant
+		l.b.f.debugAt(i).slot = table.indexWord(slot)
+		if slot >= l.slotBindings.count() then l.slotBindings.resize(table.successor(slot))
+		table.setItemAt(l.slotBindings, at: slot, value: table.indexWord(i))
 		return
 	end 'params'
 end 'nameChunkParam'
@@ -334,14 +334,18 @@ end 'nameChunkParam'
 // start copies it into from the environment.
 function chunkParam(mutates l Lowerer, index Count, form RegForm) returns Reg
 	while l.chunk.paramSlots.count() <= index 'grow'
-		l.chunk.paramSlots.push(noSlot)
+		l.chunk.paramSlots.push(table.vacant)
 	end 'grow'
-	if l.chunk.paramSlots.get(index) == noSlot 'first'
-		l.chunk.paramSlots.set(index, value: indexOf(l.b.f.newFormSlot(form)))
-		if l.b.keepsSpans then nameChunkParam(l, index: index, slot: slotIndex(table.itemAt(l.chunk.paramSlots, at: index)))
+	var slot as Count
+	if let read = try table.readIndex(l.chunk.paramSlots.get(index)) 'known'
+		slot = read
+	end 'known' else 'first'
+		slot = l.b.f.newFormSlot(form)
+		l.chunk.paramSlots.set(index, value: table.indexWord(slot))
+		if l.b.keepsSpans then nameChunkParam(l, index: index, slot: slot)
 	end 'first'
 	let d = newFormReg(l, form: form)
-	emit(l, i: newLoadSlot(d, slot: slotIndex(table.itemAt(l.chunk.paramSlots, at: index))))
+	emit(l, i: newLoadSlot(d, slot: slot))
 	return d
 end 'chunkParam'
 
@@ -352,15 +356,18 @@ function loopFailure(l Lowerer) returns ast.LoopFailure
 	let trys = l.handlers.count()
 	if trys == 0 then return ast.loopFailureOf(false, names: false, inTest: false)
 	let innermost = l.handlerAt(table.predecessor(trys))
-	if innermost.propagates and innermost.target != noBlock then return l.chunk.errors.failure
-	return ast.loopFailureOf(not innermost.propagates and not innermost.ofTest, names: innermost.binding != noSlot, inTest: innermost.ofTest)
+	return match innermost.route 'route'
+		toChunk(_) gives l.chunk.errors.failure
+		handled(_) gives ast.loopFailureOf(true, names: table.hasIndex(innermost.binding), inTest: false)
+		inTest gives ast.loopFailureOf(false, names: false, inTest: true)
+		toCaller gives ast.loopFailureOf(false, names: false, inTest: false)
+	end 'route'
 end 'loopFailure'
 
 // leaveChunk ends an iteration that failed: the word that chunkError gave of its error goes in the slot the chunk gives back,
 // made at the first.
 function leaveChunk(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, word Reg, target BlockID)
-	if l.chunk.errorSlot == noSlot then l.chunk.errorSlot = indexOf(l.b.f.newFormSlot(regForm(l, v: word)))
-	emit(l, i: newStoreSlot(slotIndex(l.chunk.errorSlot), src: word, borrow: false))
+	storeExitValue(l, v: word, kind: ExitValue.chunkFailure)
 	leaveThrough(l, p: p, ms: ms, dest: ExitDest.jump(target, depth: 0 as Count))
 end 'leaveChunk'
 
@@ -384,7 +391,7 @@ let firstReportWord = 1 as Word
 
 // takenError is the error of a failure whose loop's error is taken, itself.
 function takenError(mutates l Lowerer, error Reg, errDrop ast.TypeID, bias Word, raised Raised) returns Reg
-	if l.chunk.errorSlot == noSlot 'first'
+	if not table.hasIndex(l.chunk.errorSlot) 'first'
 		l.chunk.errors.errorDrop = errDrop
 		l.chunk.errors.errorBias = bias
 		l.chunk.errors.raised = TakenRaise.taken(raised.clone())
@@ -442,7 +449,13 @@ function reportFailed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let report = binConst(l, op: BinOp.binSub, a: word, value: firstReportWord, unsigned: true)
 	if l.chunk.active 'nested'
 		let kept = addReports(l, reports: errors.reports, report: report)
-		leaveChunk(l, p: p, ms: ms, word: kept, target: l.handlerAt(table.predecessor(l.handlers.count())).target)
+		let target = match l.handlerAt(table.predecessor(l.handlers.count())).route 'handler'
+			toChunk(block) gives block
+			inTest or
+			toCaller or
+			handled panic("lower: a parallel loop propagates a failure to a missing chunk")
+		end 'handler'
+		leaveChunk(l, p: p, ms: ms, word: kept, target: target)
 	end 'nested' else 'ofTest'
 		failTest(l, p: p, ms: ms, reports: errors.reports, report: report)
 	end 'ofTest'
@@ -495,8 +508,10 @@ end 'capturedSlots'
 // it has no place in f to show.
 function holdElsewhere(mutates f IrFunction, elsewhere Array with bool)
 	for mutates entry in f.debug 'entries'
-		if entry.kind != DebugKind.debugLocal or entry.slot == noBinding or entry.slot >= elsewhere.count() then continue 'entries'
-		if not elsewhere.get(entry.slot) then continue 'entries'
+		if entry.kind != DebugKind.debugLocal then continue 'entries'
+		let slot = try table.readIndex(entry.slot) otherwise continue 'entries'
+		if slot >= elsewhere.count() then continue 'entries'
+		if not elsewhere.get(slot) then continue 'entries'
 		entry.kind = DebugKind.debugHeldElsewhere
 	end 'entries'
 end 'holdElsewhere'

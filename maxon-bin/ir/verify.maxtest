@@ -111,7 +111,7 @@ test 'a definition of debug that names a register not every path to it defines i
 	made.b.b.terminate(made.right, t: newJump(join))
 	made.b.b.terminate(join, t: newRet(made.yes))
 	var f = made.b.b.finish()
-	let x = declaredLocal(f, name: "x", slot: noBinding)
+	let x = declaredLocal(f, name: "x", slot: table.vacant)
 	holdIn(f, binding: x, r: only, block: blockIndex(join), offset: 0)
 	bpRefused("stray", p: p, f: f, fragment: "debug entry 1 names %{only} in b3, which not every path to it defines")
 end 'a definition of debug that names a register not every path to it defines is refused'
@@ -122,10 +122,9 @@ test 'a definition of debug before the instruction that makes its register is re
 		var b = BpFn.new(p)
 		let entry = b.block()
 		let given = b.loadedParam(entry, param: 0)
-		let made = b.bin(entry, op: BinOp.binXor, left: given, right: given, fail: noBlock)
-		b.b.terminate(entry, t: newRet(made))
+		let made = b.returnsBin(entry, left: given, right: given, op: BinOp.binXor)
 		var f = b.b.finish()
-		let x = declaredLocal(f, name: "x", slot: noBinding)
+		let x = declaredLocal(f, name: "x", slot: table.vacant)
 		holdIn(f, binding: x, r: given, block: 0, offset: 0)
 		holdIn(f, binding: x, r: made, block: 0, offset: offset)
 		if refused 'refused'
@@ -141,7 +140,7 @@ test 'a use before its definition is refused'
 	var b = BpFn.new(p)
 	let entry = b.block()
 	let early = b.b.f.newReg(IrKind.kindScalar)
-	let sum = b.bin(entry, op: BinOp.binAdd, left: early, right: early, fail: noBlock)
+	let sum = b.bin(entry, op: BinOp.binAdd, left: early, right: early, fail: BlockTarget.absent)
 	b.b.emit(entry, i: newConst(early, value: 1))
 	b.b.terminate(entry, t: newRet(sum))
 	bpRefused("early", p: p, f: b.b.finish(), fragment: "%0 is used in b0 before its definition")
@@ -165,8 +164,7 @@ test 'a failed result is not defined in the failure block'
 	let entry = b.block()
 	let failed = b.block()
 	let one = b.konst(entry, value: 1)
-	let sum = b.bin(entry, op: BinOp.binAdd, left: one, right: one, fail: failed)
-	b.b.terminate(entry, t: newRet(sum))
+	let sum = b.returnsBin(entry, left: one, right: one, fail: BlockTarget.to(failed))
 	b.b.terminate(failed, t: newRet(sum))
 	bpRefused("failed", p: p, f: b.b.finish(), fragment: "%1 is used in b1, which its definition in b0 does not dominate")
 end 'a failed result is not defined in the failure block'
@@ -208,8 +206,8 @@ test 'a shared failure block is refused'
 	let decl = interpFunction(p, name: "main", convs: convs0())
 	var b = FnBuilder.new(decl, name: "", paramCount: 0)
 	let one = b.constant(1)
-	let two = b.bin(BinOp.binAdd, left: one, right: one, unsigned: false, fail: block(1))
-	let four = b.bin(BinOp.binAdd, left: two, right: two, unsigned: false, fail: block(1))
+	let two = b.bin(BinOp.binAdd, left: one, right: one, unsigned: false, fail: BlockTarget.to(block(1)))
+	let four = b.bin(BinOp.binAdd, left: two, right: two, unsigned: false, fail: BlockTarget.to(block(1)))
 	b.finish(newRet(four))
 	let zero = b.constant(0)
 	b.finish(newRet(zero))
@@ -233,7 +231,7 @@ end 'a block whose one edge in is another block s jump is refused in optimized I
 
 function pushOnEdge(mutates f IrFunction, reg Reg, block Count, offset Count, edge Count)
 	var entry = DebugEntry.value(0, reg: reg, block: block, offset: offset)
-	entry.edge = edge
+	entry.edge = table.indexWord(edge)
 	pushDebug(f, entry: entry)
 end 'pushOnEdge'
 
@@ -267,18 +265,18 @@ test 'a constant for the address of a parameter by reference is refused'
 	var f = made.returning(zero)
 	_ = passedAddress(f, name: "place", r: zero, offset: 2)
 	bpRefused("a constant address", p: made.p, f: f, fragment: "debug value 1 has the constant %1 for the address of its place")
-	f.debug.get(1).block = noAnchor
+	f.debug.get(1).dropAnchor()
 	holdIn(f, binding: 0, r: made.given, block: 0, offset: 2)
 	expectVerified("a removed definition beside a live address", p: made.p, f: f, optimized: true)
 	let (buffer, _) = heldEntries(f, offset: 0, bits: wholeSlot)
 	let definition = f.debug.count()
 	holdIn(f, binding: buffer, r: zero, block: 0, offset: 2)
 	bpRefused("a constant buffer", p: made.p, f: f, fragment: "debug value {definition} has the constant %1 for a held buffer's address")
-	f.debug.get(definition).block = noAnchor
+	f.debug.get(definition).dropAnchor()
 	expectVerified("a removed buffer address", p: made.p, f: f, optimized: true)
 	f.debug.clear()
 	_ = passedAddress(f, name: "place", r: made.given, offset: 2)
-	let value = declaredLocal(f, name: "value", slot: noBinding)
+	let value = declaredLocal(f, name: "value", slot: table.vacant)
 	holdIn(f, binding: value, r: zero, block: 0, offset: 2)
 	expectVerified("a value that is a constant, and an address", p: made.p, f: f, optimized: true)
 end 'a constant for the address of a parameter by reference is refused'
@@ -291,7 +289,7 @@ test 'a returned address of a slot of the frame is refused'
 	let slot = b.b.f.newAddress()
 	b.b.emit(entry, i: newSlotAddr(slot, slot: 0))
 	let past = b.konst(entry, value: 1)
-	let byte = b.bin(entry, op: BinOp.binAdd, left: slot, right: past, fail: noBlock)
+	let byte = b.bin(entry, op: BinOp.binAdd, left: slot, right: past, fail: BlockTarget.absent)
 	let exit = b.block()
 	b.jumpTo(entry, target: exit, args: regs1(byte))
 	_ = b.returnsParam(exit)
@@ -576,7 +574,7 @@ function provenCall(mutates p ast.Project, symbol Rt) returns IrFunction
 	let collection = fb.alloc(wordBytes)
 	let index = fb.constant(0)
 	let start = fb.pushArgs(regs2(collection, b: index))
-	fb.emit(newCallRuntime(CallDestination.discarded, symbol: symbol, argsStart: start, argsCount: 2 as Reg, routine: noRoutine, proven: true, ownedResult: false))
+	fb.emit(newCallRuntime(CallDestination.discarded, symbol: symbol, argsStart: start, argsCount: 2 as Reg, routine: table.vacant, proven: true, ownedResult: false))
 	fb.finish(newRet(index))
 	return fb.f
 end 'provenCall'
@@ -612,10 +610,10 @@ function binWith(mutates p ast.Project, op BinOp, proofs ProofsOfBin) returns Ir
 	let left = b.konst(entry, value: 1)
 	let right = b.konst(entry, value: 2)
 	let result = b.b.f.newReg(IrKind.kindScalar)
-	var failed = noBlock
+	var failed = BlockTarget.absent
 	if proofs.fails 'fails'
-		failed = b.block()
-		b.returnsConstant(failed, value: 0)
+		failed = BlockTarget.to(b.block())
+		b.returnsConstant(failed.required(), value: 0)
 	end 'fails'
 	b.b.emit(entry, i: newBin(result, op: op, left: left, right: right, unsigned: proofs.unsigned, fail: failed, proven: proofs.proven, fits: proofs.fits))
 	b.b.terminate(entry, t: newRet(result))
@@ -684,26 +682,26 @@ test 'a datum returned from a function that lends nothing is refused'
 	bpRefused("returned", p: p, f: fb.f, fragment: "b0 returns %0, a datum, from a function that lends nothing")
 end 'a datum returned from a function that lends nothing is refused'
 
-function pieceDebugFn(mutates p ast.Project, value Word, param Count, byRef bool, piece Count) returns IrFunction
+function pieceDebugFn(mutates p ast.Project, value Word, param table.IndexWord, byRef bool, piece Count) returns IrFunction
 	var b = BpFn.new(p)
 	let entry = b.block()
 	b.returnsConstant(entry, value: value)
 	var f = b.b.finish()
-	var local = DebugEntry.local("x", ty: ast.noType, param: param, slot: noBinding, byRef: byRef, body: ownBody)
-	local.piece = piece
+	var local = DebugEntry.local("x", ty: ast.noType, param: param, slot: table.vacant, byRef: byRef, body: ownBody)
+	local.piece = DebugPiece.at(piece)
 	f.debug.push(local)
 	return f
 end 'pieceDebugFn'
 
 // piecePlacedAt is a function with a piece at the offset piece whose slot is read as bits says.
 function piecePlacedAt(mutates p ast.Project, piece Count, bits AccessCode) returns IrFunction
-	var f = pieceDebugFn(p, value: 0, param: noBinding, byRef: false, piece: piece)
+	var f = pieceDebugFn(p, value: 0, param: table.vacant, byRef: false, piece: piece)
 	let slot = f.newSlot(IrKind.kindScalar, bits: bits)
-	f.debugAt(0).slot = slot
+	f.debugAt(0).slot = table.indexWord(slot)
 	return f
 end 'piecePlacedAt'
 
-function expectPieceRefused(mutates p ast.Project, label String, param Count, byRef bool, piece Count, fragment String)
+function expectPieceRefused(mutates p ast.Project, label String, param table.IndexWord, byRef bool, piece Count, fragment String)
 	let f = pieceDebugFn(p, value: 0, param: param, byRef: byRef, piece: piece)
 	bpRefused(label, p: p, f: f, fragment: fragment)
 end 'expectPieceRefused'
@@ -715,14 +713,14 @@ test 'piece debugLocal and transient debugValue slot rules are verified'
 	let half = piecePlacedAt(p, piece: 4, bits: slotBitsOf(scalarAccess(4, signed: false), wholeBytes: wordBytes))
 	let halved = bpProblems(p, f: half)
 	if halved.count() > 0 then panic("a piece of four bytes at offset 4 is refused: {halved.get(0)}")
-	expectPieceRefused(p, label: "piece param", param: 0, byRef: false, piece: wordBytes, fragment: "is a piece and a parameter")
-	expectPieceRefused(p, label: "piece byRef", param: noBinding, byRef: true, piece: wordBytes, fragment: "is a piece and byRef")
-	var badSlot = pieceDebugFn(p, value: 0, param: noBinding, byRef: false, piece: wordBytes)
+	expectPieceRefused(p, label: "piece param", param: table.indexWord(0), byRef: false, piece: wordBytes, fragment: "is a piece and a parameter")
+	expectPieceRefused(p, label: "piece byRef", param: table.vacant, byRef: true, piece: wordBytes, fragment: "is a piece and byRef")
+	var badSlot = pieceDebugFn(p, value: 0, param: table.vacant, byRef: false, piece: wordBytes)
 	var badVal = DebugEntry.definition(0, reg: DebugRegister.absent, block: 0, offset: 0)
-	badVal.slot = 0
+	badVal.slot = table.indexWord(0)
 	badSlot.debug.push(badVal)
 	bpRefused("transient slot", p: p, f: badSlot, fragment: "still names slot 0")
-	var ok = pieceDebugFn(p, value: 7, param: noBinding, byRef: false, piece: wordBytes)
+	var ok = pieceDebugFn(p, value: 7, param: table.vacant, byRef: false, piece: wordBytes)
 	ok.debug.push(DebugEntry.value(0, reg: 0 as Reg, block: 0, offset: 1))
 	let problems = bpProblems(p, f: ok)
 	if problems.count() > 0 then panic("valid piece refused: {problems.get(0)}")
@@ -757,8 +755,8 @@ test 'a tagged word read as a number or an address is refused'
 	var p = irProject()
 	let tagged = 0 as Reg
 	let result = 1 as Reg
-	taggedReadRefused(p, label: "bin", x: newBin(result, op: BinOp.binAdd, left: tagged, right: tagged, unsigned: false, fail: noBlock))
-	taggedReadRefused(p, label: "neg", x: newNeg(result, src: tagged, fail: noBlock))
+	taggedReadRefused(p, label: "bin", x: newBin(result, op: BinOp.binAdd, left: tagged, right: tagged, unsigned: false, fail: BlockTarget.absent))
+	taggedReadRefused(p, label: "neg", x: newNeg(result, src: tagged, fail: BlockTarget.absent))
 	taggedReadRefused(p, label: "field", x: newLoadField(result, obj: tagged, offset: 0, place: rawAccess()))
 	taggedReadRefused(p, label: "load", x: newLoadAt(result, addr: tagged, filled: false, place: rawAccess()))
 	var tested = BpFn.new(p)
@@ -1102,3 +1100,10 @@ test 'returns of one kind, a throw beside a return and a function that never ret
 	never.b.terminate(only, t: newTrap())
 	expectVerified("no return", p: p, f: never.b.finish(), optimized: false)
 end 'returns of one kind, a throw beside a return and a function that never returns are accepted'
+
+test 'a held element index on a local is a verifier problem'
+	var p = irProject()
+	var f = pieceDebugFn(p, value: 0, param: table.vacant, byRef: false, piece: wordBytes)
+	f.debugAt(0).piece = DebugPiece.index
+	bpRefused("index on a local", p: p, f: f, fragment: "debug local 0 is a held element index")
+end 'a held element index on a local is a verifier problem'

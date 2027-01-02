@@ -183,7 +183,7 @@ function maxonRead(o Op, x Operand) returns String
 		symbol gives "rtOf({toCount(fld, what: what)})"
 		enum gives "{output.lowerFirst(x.required(OperandCell.enumName))}Of({fld})"
 		flag gives "({fld} and {maxonFlag(x.required(OperandCell.flag))}) != 0"
-		fail gives "{fld} as BlockID"
+		fail gives "try {fld} as BlockID otherwise panic(\"ir: a failure block before the first\")"
 		text gives "f.stringAt({fld})"
 		type gives "f.typeAt({fld})"
 		callee or
@@ -206,7 +206,6 @@ end 'maxonRead'
 // maxonPresent is the condition under which an optional operand is there.
 function maxonPresent(o Op, x Operand) returns String
 	let v = maxonVar(o)
-	if x.kind == Kind.routine then return "{v}.{x.required(OperandCell.field)} != noRoutine"
 	if x.kind == Kind.int then return "{v}.{fieldRead(x.required(OperandCell.field))} != 0"
 	return "({v}.flags and {maxonFlag(x.required(OperandCell.flag))}) != 0"
 end 'maxonPresent'
@@ -253,13 +252,11 @@ end 'emitMaxon'
 
 function emitMaxonTypes(mutates w String, t Table, helpers output.Helpers)
 	w = "{w}// Reg is a virtual register, an index into the registers of its function.\ntypealias Reg = int(0 to 2147483647)\n\n"
-	w = "{w}// BlockID is a basic block, an index into the blocks of its function, or noBlock.\ntypealias BlockID = int(-1 to 2147483647)\n\n"
+	w = "{w}// BlockID is a basic block, an index into the blocks of its function.\ntypealias BlockID = int(0 to 2147483647)\n\n"
 	w = "{w}// Index is a small field of a record: an index into a pool or a count of one.\ntypealias Index = int(-1 to 2147483647)\n\n"
 	w = "{w}// Word is a 64-bit number an instruction holds.\ntypealias Word = int(i64.min to i64.max)\n\n"
 	w = "{w}// FlagBits is the flags of an instruction or a terminator, a bit for each.\ntypealias FlagBits = bits(32)\n\n"
 	w = "{w}typealias ResultBits = bits(32)\n\n"
-	w = "{w}// noBlock is the failure block of an operation that cannot fail.\nlet noBlock = -1 as BlockID\n\n"
-	w = "{w}// noRoutine is the routine of a runtime call that stores none.\nlet noRoutine = -1 as Index\n\n"
 	w = "{w}// Opcode says what an Instr does, which is also what each of its fields means.\nenum Opcode\n\topNone\n"
 	for o in t.ops 'instrs'
 		if not o.term then w = "{w}\t{maxonCase(o)}\n"
@@ -364,8 +361,8 @@ function emitMaxonRecords(mutates w String)
 			inits = "{inits}, {f}: 0 as {fieldType(f)}"
 		end 'fields'
 		if term 'span'
-			w = "{w}\tvar span as Word\n\tvar passed as TestsPassed\n"
-			inits = "{inits}, span: noSpan, passed: 0"
+			w = "{w}\tvar span as table.IndexWord\n\tvar passed as TestsPassed\n"
+			inits = "{inits}, span: table.vacant, passed: 0"
 		end 'span'
 		w = "{w}\n\tstatic function make({sel} {typ}) returns {rec}\n\t\treturn {rec}\{{inits}\}\n\tend 'make'\n"
 		if not term 'instruction'
@@ -436,10 +433,11 @@ function maxonParams(x Operand) returns StringArray
 		moreEdgeArgs gives ["{n}Count Index"]
 		edgeArgs gives ["{n}Start Index", "{n}Count Index"]
 		cases gives ["{n}First Index", "{n}Count Index"]
+		routine gives ["{n} table.IndexWord"]
+		fail gives ["{n} BlockTarget" if optional(x) else "{n} BlockID"]
 		text or
 		type or
 		callee or
-		routine or
 		table gives ["{n} Index"]
 		// The builder puts it in the function's pool, which no record holds.
 		floats or
@@ -453,7 +451,6 @@ function maxonParams(x Operand) returns StringArray
 		symbol or
 		enum or
 		block or
-		fail or
 		body or
 		datum or
 		room or
@@ -475,7 +472,6 @@ function maxonSets(o Op, x Operand) returns String
 		text or
 		type or
 		callee or
-		routine or
 		table gives "\tr.{x.required(OperandCell.field)} = {n}\n"
 		regs or
 		edgeArgs gives "\tr.{x.required(OperandCell.field)} = {n}Start\n\tr.{x.required(OperandCell.count)} = {n}Count\n"
@@ -491,7 +487,8 @@ function maxonSets(o Op, x Operand) returns String
 		symbol gives "\tr.{x.required(OperandCell.field)} = {toWord("rtCode({n})", what: what)}\n"
 		enum gives fieldSet(x.required(OperandCell.field), value: "{output.lowerFirst(x.required(OperandCell.enumName))}Code({n})")
 		flag gives "\tif {n} '{n}'\n\t{setFlagLine(x)}\tend '{n}'\n"
-		fail gives "\tr.{x.required(OperandCell.field)} = {n} as Index\n{failFlagLines(x, n: n)}"
+		fail gives targetLines(x, n: n)
+		routine gives "\tif let callee = try table.readIndex({n}) '{n}'\n\t{setFlagLine(x)}\t\tr.{x.required(OperandCell.field)} = indexOf(callee)\n\tend '{n}'\n"
 		errorReg gives "\tif {n}.canThrow() '{n}'\n\t{setFlagLine(x)}\t\tr.{x.required(OperandCell.field)} = {n}.required() as Word\n\tend '{n}'\n"
 		place gives "\tr.setPlaced({n})\n"
 		storage gives "\tr.setPlace({n})\n"
@@ -506,11 +503,11 @@ function setFlagLine(x Operand) returns String
 	return "\tr.flags = r.flags or {maxonFlag(x.required(OperandCell.flag))}\n"
 end 'setFlagLine'
 
-// failFlagLines set the flag that says the failure block n of a constructor is there, for a block that has one.
-function failFlagLines(x Operand, n String) returns String
-	if not x.flag.isWritten() then return ""
-	return "\tif {n} != noBlock '{n}'\n\t{setFlagLine(x)}\tend '{n}'\n"
-end 'failFlagLines'
+function targetLines(x Operand, n String) returns String
+	let field = x.required(OperandCell.field)
+	if not optional(x) then return "\tr.{field} = {n} as Index\n"
+	return "\tif let target = try {n}.read() '{n}'\n\t{setFlagLine(x)}\t\tr.{field} = target as Index\n\tend '{n}'\n"
+end 'targetLines'
 
 function hasEdgeArgs(o Op) returns bool
 	for x in o.operands 'operands'
@@ -858,7 +855,7 @@ function printOperand(mutates w String, mutates pr Printing, o Op, name String) 
 		printArgSet(w, pr: pr, o: o, x: x, reader: ownershipReader)
 	end 'ownership' else if x.kind == Kind.failure 'failure'
 		flush(w, pr: pr)
-		w = "{w}\t\tif {failureReader}(f, {v}: {v}) != noFailure '{n}'\n\t\t\ttext = \"\{text\}{x.required(OperandCell.text)}\{failureText(f, at: {failureReader}(f, {v}: {v}))\}\"\n\t\tend '{n}'\n"
+		w = "{w}\t\tif let failure = try {failureReader}(f, {v}: {v}) '{n}'\n\t\t\ttext = \"\{text\}{x.required(OperandCell.text)}\{failureText(f, at: failure)\}\"\n\t\tend '{n}'\n"
 	end 'failure' else if x.kind == Kind.flag 'flag'
 		flush(w, pr: pr)
 		w = "{w}\t\tif {maxonGetter(o, x: x)}({v}) '{n}'\n\t\t\ttext = \"\{text\}{x.required(OperandCell.text)}\"\n\t\tend '{n}'\n"
@@ -1008,7 +1005,7 @@ function relocated(o Op, x Operand, v String) returns String
 		datum gives "\t\t{fld} = remappedIndex(at.datums, i: {fld})\n"
 		table gives "\t\t{fld} = remappedIndex(at.tables, i: {fld})\n"
 		block gives "\t\t{fld} = relocatedBlock(at.blocks, b: {fld})\n"
-		fail gives present(o, x: x, body: "\t\t{fld} = relocatedBlock(at.blocks, b: {fld} as BlockID) as Index\n")
+		fail gives present(o, x: x, body: "\t\t{fld} = relocatedBlock(at.blocks, b: {maxonRead(o, x: x)}) as Index\n")
 		errorReg gives present(o, x: x, body: "\t\t{fld} = renamedReg(at.names, r: {maxonRead(o, x: x)}) as Word\n")
 		place or
 		storage gives "\t\t{v}.setPlace(shiftedPlaceNumber({v}.place(), by: at.places))\n"

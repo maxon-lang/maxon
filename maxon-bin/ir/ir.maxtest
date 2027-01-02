@@ -45,6 +45,18 @@ function loweringOf(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID) re
 	return l
 end 'loweringOf'
 
+test 'a chunk can read slot zero while a lower numbered parameter is unread'
+	var p = irProject()
+	let fn = irFunction(p, name: "chunk", params: 2)
+	var ms = ast.lendProject(p)
+	var l = loweringOf(p, ms: ms, fn: fn)
+	_ = chunkParam(l, index: 1, form: RegForm.number)
+	_ = chunkParam(l, index: 1, form: RegForm.number)
+	if table.hasIndex(table.itemAt(l.chunk.paramSlots, at: 0)) then panic("unread parameter claimed a slot")
+	let slot = try table.readIndex(table.itemAt(l.chunk.paramSlots, at: 1)) otherwise panic("missing parameter slot")
+	if slot != 0 or l.b.f.slots.count() != 1 then panic("the two reads must share the first slot")
+end 'a chunk can read slot zero while a lower numbered parameter is unread'
+
 // finishReturning returns value, closes the openScopes scopes that are open, and ends the function with the return of 0 that
 // the dead block after a return leaves.
 function finishReturning(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, openScopes Count) returns IrFunction
@@ -71,13 +83,13 @@ test 'sum'
 	let result = l.b.f.newSlot(IrKind.kindScalar)
 	let other = l.b.newBlock()
 	let join = l.b.newBlock()
-	_ = enterTry(l, target: other, binding: noSlot)
+	_ = enterTry(l, target: other, binding: table.vacant)
 	pushScope(l, block: false)
 	let a = paramReg(l, index: 0 as Count, form: RegForm.number)
 	let b = paramReg(l, index: 1 as Count, form: RegForm.number)
 	let d = newReg(l, kind: IrKind.kindScalar)
 	let stub = failure(l, p: p, ms: ms, source: FailureSource.literal(ast.errorOverflow), errDrop: ast.noType, raised: Raised.errorOf(p.builtins.arithmeticErrorTy, at: 0 as ast.NodeID))
-	emit(l, i: newBin(d, op: BinOp.binAdd, left: a, right: b, unsigned: true, fail: stub))
+	emit(l, i: newBin(d, op: BinOp.binAdd, left: a, right: b, unsigned: true, fail: BlockTarget.to(stub)))
 	emit(l, i: newStoreSlot(result, src: d, borrow: false))
 	popScope(l, p: p, ms: ms)
 	leaveTry(l)

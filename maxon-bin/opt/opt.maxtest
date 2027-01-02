@@ -23,12 +23,12 @@ function emitTo(mutates f ir.IrFunction, consumes x ir.Instr) returns Count
 	return at
 end 'emitTo'
 
-function emitBin(mutates f ir.IrFunction, op ir.BinOp, left ir.Reg, right ir.Reg, unsigned bool, fail ir.BlockID) returns Count
+function emitBin(mutates f ir.IrFunction, op ir.BinOp, left ir.Reg, right ir.Reg, unsigned bool, fail ir.BlockTarget) returns Count
 	let dst = f.newReg(ir.IrKind.kindScalar)
 	return emitTo(f, x: ir.newBin(dst, op: op, left: left, right: right, unsigned: unsigned, fail: fail))
 end 'emitBin'
 
-function emitNeg(mutates f ir.IrFunction, src ir.Reg, fail ir.BlockID) returns Count
+function emitNeg(mutates f ir.IrFunction, src ir.Reg, fail ir.BlockTarget) returns Count
 	let dst = f.newReg(ir.IrKind.kindScalar)
 	return emitTo(f, x: ir.newNeg(dst, src: src, fail: fail))
 end 'emitNeg'
@@ -93,17 +93,17 @@ test 'rewrite'
 	let y = operandSecond
 	let zero = operandLow
 	let eight = operandHigh
-	let fail = 0 as ir.BlockID
+	let fail = ir.BlockTarget.to(0)
 	let addZero = emitBin(f, op: ir.BinOp.binAdd, left: x, right: zero, unsigned: false, fail: fail)
-	let zeroAdd = emitBin(f, op: ir.BinOp.binAdd, left: zero, right: y, unsigned: true, fail: ir.noBlock)
-	let andSelf = emitBin(f, op: ir.BinOp.binAnd, left: y, right: y, unsigned: false, fail: ir.noBlock)
+	let zeroAdd = emitBin(f, op: ir.BinOp.binAdd, left: zero, right: y, unsigned: true, fail: ir.BlockTarget.absent)
+	let andSelf = emitBin(f, op: ir.BinOp.binAnd, left: y, right: y, unsigned: false, fail: ir.BlockTarget.absent)
 	let mulZero = emitBin(f, op: ir.BinOp.binMul, left: zero, right: x, unsigned: false, fail: fail)
-	let mulEight = emitBin(f, op: ir.BinOp.binMul, left: eight, right: x, unsigned: false, fail: ir.noBlock)
+	let mulEight = emitBin(f, op: ir.BinOp.binMul, left: eight, right: x, unsigned: false, fail: ir.BlockTarget.absent)
 	let checkedMulEight = emitBin(f, op: ir.BinOp.binMul, left: x, right: eight, unsigned: false, fail: fail)
-	let xorSelf = emitBin(f, op: ir.BinOp.binXor, left: x, right: x, unsigned: false, fail: ir.noBlock)
+	let xorSelf = emitBin(f, op: ir.BinOp.binXor, left: x, right: x, unsigned: false, fail: ir.BlockTarget.absent)
 	let subXY = emitBin(f, op: ir.BinOp.binSub, left: x, right: y, unsigned: false, fail: fail)
 	let negX = f.newReg(ir.IrKind.kindScalar)
-	_ = emitTo(f, x: ir.newNeg(negX, src: x, fail: ir.noBlock))
+	_ = emitTo(f, x: ir.newNeg(negX, src: x, fail: ir.BlockTarget.absent))
 	let negNegX = emitNeg(f, src: negX, fail: fail)
 	let flow = oneBlockFlow(f, ret: x)
 	expectRewrittenToReg(f, defs: flow.defs, at: addZero, want: x, label: "x + 0")
@@ -178,11 +178,11 @@ test 'a test of a comparison is the comparison or its opposite'
 	let same = comparedReg(f, op: ir.CmpOp.cmpEq, x: x, y: y, floats: false)
 	let floatLess = comparedReg(f, op: ir.CmpOp.cmpLt, x: x, y: y, floats: true)
 	let floatSame = comparedReg(f, op: ir.CmpOp.cmpEq, x: x, y: y, floats: true)
-	let notLess = emitBin(f, op: ir.BinOp.binXor, left: less, right: one, unsigned: false, fail: ir.noBlock)
-	let oneXorSame = emitBin(f, op: ir.BinOp.binXor, left: one, right: same, unsigned: false, fail: ir.noBlock)
-	let notFloatLess = emitBin(f, op: ir.BinOp.binXor, left: floatLess, right: one, unsigned: false, fail: ir.noBlock)
-	let notFloatSame = emitBin(f, op: ir.BinOp.binXor, left: floatSame, right: one, unsigned: false, fail: ir.noBlock)
-	let notX = emitBin(f, op: ir.BinOp.binXor, left: x, right: one, unsigned: false, fail: ir.noBlock)
+	let notLess = emitBin(f, op: ir.BinOp.binXor, left: less, right: one, unsigned: false, fail: ir.BlockTarget.absent)
+	let oneXorSame = emitBin(f, op: ir.BinOp.binXor, left: one, right: same, unsigned: false, fail: ir.BlockTarget.absent)
+	let notFloatLess = emitBin(f, op: ir.BinOp.binXor, left: floatLess, right: one, unsigned: false, fail: ir.BlockTarget.absent)
+	let notFloatSame = emitBin(f, op: ir.BinOp.binXor, left: floatSame, right: one, unsigned: false, fail: ir.BlockTarget.absent)
+	let notX = emitBin(f, op: ir.BinOp.binXor, left: x, right: one, unsigned: false, fail: ir.BlockTarget.absent)
 	let lessIsZero = emitCompare(f, op: ir.CmpOp.cmpEq, x: less, y: zero, floats: false)
 	let oneIsNotLess = emitCompare(f, op: ir.CmpOp.cmpNe, x: one, y: less, floats: false)
 	let lessIsNotZero = emitCompare(f, op: ir.CmpOp.cmpNe, x: less, y: zero, floats: false)
@@ -193,7 +193,7 @@ test 'a test of a comparison is the comparison or its opposite'
 	let notOfX = emitNot(f, src: x)
 	let negatedX = f.instrAt(notOfX).requiredResult()
 	let negatedXIsNotZero = emitCompare(f, op: ir.CmpOp.cmpNe, x: negatedX, y: zero, floats: false)
-	let negatedXXorOne = emitBin(f, op: ir.BinOp.binXor, left: negatedX, right: one, unsigned: false, fail: ir.noBlock)
+	let negatedXXorOne = emitBin(f, op: ir.BinOp.binXor, left: negatedX, right: one, unsigned: false, fail: ir.BlockTarget.absent)
 	let flow = oneBlockFlow(f, ret: x)
 	expectOpposite(f, defs: flow.defs, at: notLess, op: ir.CmpOp.cmpGe, x: x, y: y, floats: false, label: "not (x < y)")
 	expectOpposite(f, defs: flow.defs, at: oneXorSame, op: ir.CmpOp.cmpNe, x: x, y: y, floats: false, label: "1 xor (x == y)")
@@ -279,20 +279,20 @@ test 'an element access at an index that is a register and a constant takes the 
 	let i = operandSecond
 	let three = operandLow
 	let past = operandHigh
-	let fail = 0 as ir.BlockID
-	let plus = emitBin(f, op: ir.BinOp.binAdd, left: i, right: three, unsigned: true, fail: ir.noBlock)
-	let minus = emitBin(f, op: ir.BinOp.binSub, left: i, right: three, unsigned: true, fail: ir.noBlock)
+	let fail = ir.BlockTarget.to(0)
+	let plus = emitBin(f, op: ir.BinOp.binAdd, left: i, right: three, unsigned: true, fail: ir.BlockTarget.absent)
+	let minus = emitBin(f, op: ir.BinOp.binSub, left: i, right: three, unsigned: true, fail: ir.BlockTarget.absent)
 	let checkedSum = emitBin(f, op: ir.BinOp.binAdd, left: i, right: three, unsigned: false, fail: fail)
-	let far = emitBin(f, op: ir.BinOp.binAdd, left: i, right: past, unsigned: true, fail: ir.noBlock)
+	let far = emitBin(f, op: ir.BinOp.binAdd, left: i, right: past, unsigned: true, fail: ir.BlockTarget.absent)
 	let plusReg = f.instrAt(plus).requiredResult()
 	let minusReg = f.instrAt(minus).requiredResult()
 	let checkedReg = f.instrAt(checkedSum).requiredResult()
 	let farReg = f.instrAt(far).requiredResult()
-	let twice = emitBin(f, op: ir.BinOp.binAdd, left: plusReg, right: three, unsigned: true, fail: ir.noBlock)
+	let twice = emitBin(f, op: ir.BinOp.binAdd, left: plusReg, right: three, unsigned: true, fail: ir.BlockTarget.absent)
 	let twiceReg = f.instrAt(twice).requiredResult()
 	// A counter added to itself, which is a sum of a sum.
 	let counter = f.newReg(ir.IrKind.kindScalar)
-	_ = emitTo(f, x: ir.newBin(counter, op: ir.BinOp.binAdd, left: counter, right: three, unsigned: true, fail: ir.noBlock))
+	_ = emitTo(f, x: ir.newBin(counter, op: ir.BinOp.binAdd, left: counter, right: three, unsigned: true, fail: ir.BlockTarget.absent))
 	let readTwice = f.newReg(ir.IrKind.kindScalar)
 	let readCounter = f.newReg(ir.IrKind.kindScalar)
 	let read = f.newReg(ir.IrKind.kindScalar)
@@ -409,7 +409,7 @@ function slotLocalFunction(name String, paramCount Count) returns (ir.IrFunction
 	var f = ir.IrFunction.new(0 as ast.FuncID, name: name.clone(), paramCount: paramCount)
 	f.keepsSpans = true
 	let slot = f.newSlot(ir.IrKind.kindScalar)
-	_ = ir.declaredLocal(f, name: "x", slot: slot)
+	_ = ir.declaredLocal(f, name: "x", slot: table.indexWord(slot))
 	return (f, slot)
 end 'slotLocalFunction'
 
@@ -468,12 +468,6 @@ test 'a scalar slot written from or read into a register of another kind stays i
 	expectOps(f, op: ir.Opcode.opLoadSlot, count: 1, label: "the slots after construction")
 end 'a scalar slot written from or read into a register of another kind stays in the frame'
 
-function returnBin(mutates b ir.BpFn, block ir.BlockID, op ir.BinOp, left ir.Reg, right ir.Reg) returns ir.Reg
-	let result = b.bin(block, op: op, left: left, right: right, fail: ir.noBlock)
-	b.b.terminate(block, t: ir.newRet(result))
-	return result
-end 'returnBin'
-
 // The program had a variable that a call mutates in memory across the call, so register allocation may reload any
 // value of it in a hot loop with no room before E5001 is decided.
 test 'every value of a slot that takes a word a call gives back is lengthened, and no other'
@@ -495,7 +489,7 @@ test 'every value of a slot that takes a word a call gives back is lengthened, a
 	b.b.terminate(body, t: ir.newJump(head))
 	let lentLast = emitLoadedSlot(b, blk: done, slot: lent)
 	let keptLast = emitLoadedSlot(b, blk: done, slot: kept)
-	_ = returnBin(b, block: done, op: ir.BinOp.binXor, left: lentLast, right: keptLast)
+	_ = b.returnsBin(done, left: lentLast, right: keptLast, op: ir.BinOp.binXor)
 	var f = b.b.clone().finish()
 	var ssa = Ssa.new()
 	ssa.construct(f)
@@ -523,7 +517,7 @@ test 'a slot that stays is defined at its store where no slot is promoted'
 	if ssa.promoted != 0 then panic("{ssa.promoted} slots promoted, not 0")
 	for i in 0 upto f.debug.count() 'entries'
 		let entry = f.debugAt(i)
-		if entry.kind == ir.DebugKind.debugValue and entry.binding == 0 and not entry.holdsRegister() and entry.block == 0 and entry.offset == store then return
+		if entry.kind == ir.DebugKind.debugValue and entry.binding == table.indexWord(0) and not entry.holdsRegister() and entry.block == table.indexWord(0) and entry.offset == store then return
 	end 'entries'
 	panic("the slot x stays in has no definition at its store")
 end 'a slot that stays is defined at its store where no slot is promoted'
@@ -538,7 +532,7 @@ test 'a promoted slot declared with no value has none from its declaration'
 	ssa.construct(f)
 	if ssa.promoted != 1 then panic("{ssa.promoted} slots promoted, not 1")
 	let declared = f.debugAt(1)
-	if declared.kind != ir.DebugKind.debugEnd or declared.binding != 0 then panic("x is given a value at its declaration")
+	if declared.kind != ir.DebugKind.debugEnd or declared.binding != table.indexWord(0) then panic("x is given a value at its declaration")
 end 'a promoted slot declared with no value has none from its declaration'
 
 // The definition of a binding at a parameter SSA construction gives a block only names it (DebugEntry.joined), since the
@@ -558,7 +552,7 @@ test 'a definition at a block parameter of a promoted slot joins, and one at a s
 	let read = emitLoadedSlot(b, blk: join, slot: s)
 	b.b.terminate(join, t: ir.newRet(read))
 	var f = finishKept(b)
-	let x = ir.declaredLocal(f, name: "x", slot: s)
+	let x = ir.declaredLocal(f, name: "x", slot: table.indexWord(s))
 	var ssa = Ssa.new()
 	ssa.construct(f)
 	let param = expectSoleJoinParam(f, block: ir.blockIndex(join))
@@ -575,7 +569,7 @@ test 'a tagged word a pass removes stays the constant its local is'
 	_ = emitTo(f, x: ir.newTagWord(word, payload: zero, key: 5))
 	let result = f.newReg(ir.IrKind.kindScalar)
 	_ = emitTo(f, x: ir.newConst(result, value: 1))
-	let binding = ir.declaredLocal(f, name: "x", slot: ir.noBinding)
+	let binding = ir.declaredLocal(f, name: "x", slot: table.vacant)
 	ir.holdIn(f, binding: binding, r: word, block: 0, offset: 2)
 	endInOneBlock(f, ret: result)
 	foldFor(f, arch: ast.TargetArch.x64)
@@ -622,10 +616,9 @@ test 'a chain of three blocks that each only jump on is one block'
 	let last = b.block()
 	let x = b.loadedParam(entry, param: 0)
 	b.b.terminate(entry, t: ir.newJump(middle))
-	let sum = b.bin(middle, op: ir.BinOp.binAdd, left: x, right: x, fail: ir.noBlock)
+	let sum = b.bin(middle, op: ir.BinOp.binAdd, left: x, right: x, fail: ir.BlockTarget.absent)
 	b.b.terminate(middle, t: ir.newJump(last))
-	let product = b.bin(last, op: ir.BinOp.binMul, left: sum, right: x, fail: ir.noBlock)
-	b.b.terminate(last, t: ir.newRet(product))
+	_ = b.returnsBin(last, left: sum, right: x, op: ir.BinOp.binMul)
 	let f = foldedBlocks(p, f: b.b.finish(), count: 1, label: "chain")
 	expectOps(f, op: ir.Opcode.opBin, count: 2, label: "chain")
 end 'a chain of three blocks that each only jump on is one block'
@@ -639,8 +632,7 @@ test 'a block whose one edge in is a jump with an argument is absorbed and reads
 	let x = b.loadedParam(entry, param: 0)
 	b.jumpTo(entry, target: next, args: ir.regs1(x))
 	let got = b.param(next)
-	let sum = b.bin(next, op: ir.BinOp.binAdd, left: got, right: got, fail: ir.noBlock)
-	b.b.terminate(next, t: ir.newRet(sum))
+	_ = b.returnsBin(next, left: got, right: got)
 	let f = foldedBlocks(p, f: b.b.finish(), count: 1, label: "argument")
 	if f.blockParams.count() != 0 then panic("argument: {f.blockParams.count()} block parameters are left")
 	if ir.binLeft(f.instrAt(1)) != x then panic("argument: the addition reads %{ir.binLeft(f.instrAt(1))}, not %{x}")
@@ -654,7 +646,7 @@ test 'a block that a jump and a failure enter is kept'
 	let entry = b.block()
 	let failed = b.block()
 	let x = b.loadedParam(entry, param: 0)
-	_ = b.bin(entry, op: ir.BinOp.binAdd, left: x, right: x, fail: failed)
+	_ = b.bin(entry, op: ir.BinOp.binAdd, left: x, right: x, fail: ir.BlockTarget.to(failed))
 	b.b.terminate(entry, t: ir.newJump(failed))
 	b.b.terminate(failed, t: ir.newRet(x))
 	_ = foldedBlocks(p, f: b.b.finish(), count: 3, label: "failure")
@@ -703,7 +695,7 @@ test 'a block numbered before the block that jumps to it is absorbed in that blo
 	let x = b.loadedParam(entry, param: 0)
 	branchOnNonzero(b, block: entry, x: x, ifTrue: early, ifFalse: other)
 	b.b.terminate(early, t: ir.newJump(late))
-	let sum = returnBin(b, block: late, op: ir.BinOp.binAdd, left: x, right: x)
+	let sum = b.returnsBin(late, left: x, right: x)
 	b.b.terminate(other, t: ir.newRet(x))
 	let f = foldedBlocks(p, f: b.b.finish(), count: 3, label: "order")
 	if f.blockAt(1).term.kind != ir.TermKind.termRet or ir.retValue(f.blockAt(1).term) != sum then panic("order: b1 does not return the sum")
@@ -815,7 +807,7 @@ end 'a switch whose edges all run nothing on the way to one block is a jump'
 
 // jumpWith ends block with a jump to target that passes op of x and x, worked out in block.
 function jumpWith(mutates b ir.BpFn, block ir.BlockID, op ir.BinOp, x ir.Reg, target ir.BlockID)
-	let passed = b.bin(block, op: op, left: x, right: x, fail: ir.noBlock)
+	let passed = b.bin(block, op: op, left: x, right: x, fail: ir.BlockTarget.absent)
 	b.jumpTo(block, target: target, args: ir.regs1(passed))
 end 'jumpWith'
 
@@ -995,7 +987,7 @@ type ThreadedJoin
 		var f = j.b.b.clone().finish()
 		if anchored 'x'
 			f.keepsSpans = true
-			let x = ir.declaredLocal(f, name: "x", slot: ir.noBinding)
+			let x = ir.declaredLocal(f, name: "x", slot: table.vacant)
 			ir.holdIn(f, binding: x, r: j.param, block: ir.blockIndex(j.join), offset: 0)
 		end 'x'
 		let held = f.debug.count()
@@ -1020,7 +1012,7 @@ type SideJoin
 		j.passes(j.onFalse, passed: PassedWord.parameter)
 		let yes = j.b.block()
 		let no = j.b.block()
-		let twice = j.b.bin(j.join, op: ir.BinOp.binAdd, left: j.param, right: j.param, fail: ir.noBlock)
+		let twice = j.b.bin(j.join, op: ir.BinOp.binAdd, left: j.param, right: j.param, fail: ir.BlockTarget.absent)
 		let full = j.b.cmp(j.join, op: ir.CmpOp.cmpNe, left: j.param, right: j.zero)
 		j.b.branchWith(j.join, cond: full, ifTrue: yes, trueArgs: ir.regs1(twice), ifFalse: no, falseArgs: ir.RegList.create(0))
 		_ = j.b.returnsParam(yes)
@@ -1105,13 +1097,13 @@ test 'an edge threaded past a block takes the definitions anchored in it'
 	if f.debug.count() != held + 2 then panic("anchors: the threaded edges took {f.debug.count() - held} entries, not 2")
 	let side = ir.blockIndex(j.onTrue)
 	let defined = f.debugAt(held).clone()
-	if defined.kind != ir.DebugKind.debugValue or defined.binding != 0 then panic("anchors: the edge past the join took no definition of x")
+	if defined.kind != ir.DebugKind.debugValue or defined.binding != table.indexWord(0) then panic("anchors: the edge past the join took no definition of x")
 	if not defined.holdsRegister() or defined.reg.required() == j.param then panic("anchors: x is not what the edge passed for the join's parameter")
-	if defined.block != side or defined.offset != f.blockAt(side).endAt - f.blockAt(side).first then panic("anchors: the definition is not at the end of the true side")
+	if defined.block != table.indexWord(side) or defined.offset != f.blockAt(side).endAt - f.blockAt(side).first then panic("anchors: the definition is not at the end of the true side")
 	let carried = f.debugAt(held + 1).clone()
 	let entry = ir.blockIndex(j.entry)
-	if carried.kind != ir.DebugKind.debugValue or carried.binding != 0 or carried.reg.required() != defined.reg.required() then panic("anchors: the entry's edge past the true side does not define x as the true side did")
-	if carried.block != entry or carried.edge != 0 then panic("anchors: x's definition is not on the entry's true edge alone")
+	if carried.kind != ir.DebugKind.debugValue or carried.binding != table.indexWord(0) or carried.reg.required() != defined.reg.required() then panic("anchors: the entry's edge past the true side does not define x as the true side did")
+	if carried.block != table.indexWord(entry) or carried.edge != table.indexWord(0) then panic("anchors: x's definition is not on the entry's true edge alone")
 end 'an edge threaded past a block takes the definitions anchored in it'
 
 // RowOfTests is a row of tests of one register, each of which a branch of its own enters, leaves the function where the register
@@ -1161,7 +1153,7 @@ function mostOnOneEdge(f ir.IrFunction) returns Count
 		for slot in [ir.trueSlot, ir.falseSlot] 'slots'
 			var held = 0 as Count
 			for entry in f.debug 'entries'
-				if entry.kind == ir.DebugKind.debugStatement and entry.block == block and entry.edge == slot then held = table.successor(held)
+				if entry.kind == ir.DebugKind.debugStatement and entry.block == table.indexWord(block) and entry.edge == table.indexWord(slot) then held = table.successor(held)
 			end 'entries'
 			most = max(most, held)
 		end 'slots'
@@ -1242,7 +1234,7 @@ function saidAt(f ir.IrFunction, block Count, param ir.Reg) returns String
 	var text = ""
 	for i in 0 upto f.debug.count() 'entries'
 		let e = f.debugAt(i)
-		if not e.anchored() or e.block != block or e.offset != 0 then continue 'entries'
+		if not e.anchored() or e.block != table.indexWord(block) or e.offset != 0 then continue 'entries'
 		if e.kind != ir.DebugKind.debugValue 'ended'
 			text = "end"
 			continue 'entries'
@@ -1264,12 +1256,12 @@ function expectStraySides(onTrue PassedWord, onFalse PassedWord, tested ir.Word,
 	var p = ir.irProject()
 	var j = Join.make(p, op: ir.CmpOp.cmpNe, againstZero: true)
 	var given = j.param
-	if computes then given = j.b.bin(j.join, op: ir.BinOp.binAdd, left: j.param, right: j.param, fail: ir.noBlock)
+	if computes then given = j.b.bin(j.join, op: ir.BinOp.binAdd, left: j.param, right: j.param, fail: ir.BlockTarget.absent)
 	let holds = testsPassed(j, onTrue: onTrue, onFalse: onFalse, tested: tested)
 	var f = j.b.b.finish()
 	let fails = ir.branchIfFalse(f.blockAt(ir.blockIndex(j.join)).term)
 	f.keepsSpans = true
-	let x = ir.declaredLocal(f, name: "x", slot: ir.noBinding)
+	let x = ir.declaredLocal(f, name: "x", slot: table.vacant)
 	ir.holdIn(f, binding: x, r: given, block: ir.blockIndex(holds), offset: 0)
 	ir.holdIn(f, binding: x, r: j.param, block: ir.blockIndex(fails), offset: 0)
 	if not threaded(f) then panic("stray: nothing was threaded")
@@ -1312,7 +1304,7 @@ function anchorEnd(mutates f ir.IrFunction, binding Count, block ir.BlockID, slo
 	let b = ir.blockIndex(block)
 	let offset = try f.blockAt(b).endAt - f.blockAt(b).first otherwise panic("a block that ends before it starts")
 	var ended = ir.DebugEntry.valueEnd(binding, block: b, offset: offset)
-	ended.edge = slot
+	ended.edge = table.indexWord(slot)
 	ir.pushDebug(f, entry: ended)
 end 'anchorEnd'
 
@@ -1324,15 +1316,15 @@ test 'an edge threaded past a branch takes nothing anchored on the branch s othe
 	_ = testsPassed(j, onTrue: PassedWord.constant(5), onFalse: PassedWord.parameter, tested: 5)
 	var f = j.b.b.finish()
 	f.keepsSpans = true
-	let taken = ir.declaredLocal(f, name: "taken", slot: ir.noBinding)
-	let other = ir.declaredLocal(f, name: "other", slot: ir.noBinding)
+	let taken = ir.declaredLocal(f, name: "taken", slot: table.vacant)
+	let other = ir.declaredLocal(f, name: "other", slot: table.vacant)
 	anchorEnd(f, binding: other, block: j.join, slot: ir.falseSlot)
 	anchorEnd(f, binding: taken, block: j.join, slot: ir.trueSlot)
 	let held = f.debug.count()
 	if not threaded(f) then panic("taken: nothing was threaded")
 	if f.debug.count() == held then panic("taken: the threaded edge took nothing of the edge it leaves the join by")
 	for i in held upto f.debug.count() 'carried'
-		if f.debugAt(i).binding != taken then panic("taken: the threaded edge took what happens on the edge it never ran")
+		if f.debugAt(i).binding != table.indexWord(taken) then panic("taken: the threaded edge took what happens on the edge it never ran")
 	end 'carried'
 end 'an edge threaded past a branch takes nothing anchored on the branch s other edge'
 
@@ -1353,13 +1345,13 @@ test 'a branch copied into a block that jumps to it keeps on its edges what happ
 	b.returnsConstant(no, value: 2)
 	var f = b.b.finish()
 	f.keepsSpans = true
-	let ended = ir.declaredLocal(f, name: "ended", slot: ir.noBinding)
+	let ended = ir.declaredLocal(f, name: "ended", slot: table.vacant)
 	anchorEnd(f, binding: ended, block: tested, slot: ir.falseSlot)
 	let held = f.debug.count()
 	_ = threaded(f)
 	if f.debug.count() == held then panic("hoist: the branch's copy took nothing")
 	for i in held upto f.debug.count() 'carried'
-		if f.debugAt(i).edge != ir.falseSlot then panic("hoist: what happens on the false edge happens on every path of the block that takes the branch")
+		if f.debugAt(i).edge != table.indexWord(ir.falseSlot) then panic("hoist: what happens on the false edge happens on every path of the block that takes the branch")
 	end 'carried'
 end 'a branch copied into a block that jumps to it keeps on its edges what happens on them'
 
@@ -1389,8 +1381,8 @@ test 'a definition in a chain the switch pass lowers is on each lowered edge tha
 	b.returnsConstant(fallback, value: 0)
 	var f = b.b.finish()
 	f.keepsSpans = true
-	ir.spanEach(f, span: ir.noSpan)
-	_ = ir.declaredLocal(f, name: "v", slot: ir.noBinding)
+	ir.spanEach(f, span: table.vacant)
+	_ = ir.declaredLocal(f, name: "v", slot: table.vacant)
 	ir.holdIn(f, binding: 0, r: w, block: ir.blockIndex(second), offset: 0)
 	var switches = Switches.new()
 	switches.lower(f)
@@ -1399,11 +1391,11 @@ test 'a definition in a chain the switch pass lowers is on each lowered edge tha
 	var other = 0 as Count
 	for i in 0 upto f.debug.count() 'entries'
 		let entry = f.debugAt(i).clone()
-		if not entry.anchored() or entry.block == ir.noAnchor then continue 'entries'
-		if entry.edge == ir.noAnchor then panic("chain: v's entry {i} is on every path through b{entry.block}")
+		if not entry.anchored() or entry.block == table.vacant then continue 'entries'
+		if entry.edge == table.vacant then panic("chain: v's entry {i} is on every path through b{entry.requiredBlock()}")
 		var edges = ir.SuccessorVisitor.new()
-		ir.visitBlock(edges, f: f, b: entry.block)
-		let into = f.blockAt(ir.blockIndex(edges.outAt(entry.edge))).term.clone()
+		ir.visitBlock(edges, f: f, b: entry.requiredBlock())
+		let into = f.blockAt(ir.blockIndex(edges.outAt(entry.requiredEdge()))).term.clone()
 		if into.kind != ir.TermKind.termRet then panic("chain: v's entry {i} is on an edge into no arm")
 		let given = ir.retValue(into)
 		if given == x 'low'
@@ -1443,8 +1435,7 @@ test 'a parameter that each edge passes a register or a constant its chain says 
 	let yes = j.b.block()
 	let no = j.b.block()
 	j.b.branchOn(j.join, op: ir.CmpOp.cmpNe, left: j.param, right: j.zero, ifTrue: yes, ifFalse: no)
-	let twice = j.b.bin(yes, op: ir.BinOp.binAdd, left: j.param, right: j.param, fail: ir.noBlock)
-	j.b.b.terminate(yes, t: ir.newRet(twice))
+	_ = j.b.returnsBin(yes, left: j.param, right: j.param)
 	j.b.returnsConstant(no, value: 2)
 	var f = j.b.b.finish()
 	if not threaded(f) then panic("merged: nothing was threaded")
@@ -1462,25 +1453,25 @@ test 'sums with constants take one shape'
 	let y = operandSecond
 	let three = operandLow
 	let five = operandHigh
-	let fail = 0 as ir.BlockID
+	let fail = ir.BlockTarget.to(0)
 	let most = f.newReg(ir.IrKind.kindScalar)
 	_ = emitTo(f, x: ir.newConst(most, value: 0x7FFFFFFFFFFFFFFF))
 	let counter = f.newReg(ir.IrKind.kindScalar)
-	let selfSum = emitTo(f, x: ir.newBin(counter, op: ir.BinOp.binAdd, left: counter, right: three, unsigned: true, fail: ir.noBlock))
-	let inner = binReg(f, op: ir.BinOp.binAdd, left: x, right: three, unsigned: true, fail: ir.noBlock)
+	let selfSum = emitTo(f, x: ir.newBin(counter, op: ir.BinOp.binAdd, left: counter, right: three, unsigned: true, fail: ir.BlockTarget.absent))
+	let inner = binReg(f, op: ir.BinOp.binAdd, left: x, right: three, unsigned: true, fail: ir.BlockTarget.absent)
 	let checkedInner = binReg(f, op: ir.BinOp.binAdd, left: x, right: three, unsigned: true, fail: fail)
-	let nearTop = binReg(f, op: ir.BinOp.binAdd, left: x, right: most, unsigned: false, fail: ir.noBlock)
-	let sumXY = binReg(f, op: ir.BinOp.binAdd, left: x, right: y, unsigned: false, fail: ir.noBlock)
+	let nearTop = binReg(f, op: ir.BinOp.binAdd, left: x, right: most, unsigned: false, fail: ir.BlockTarget.absent)
+	let sumXY = binReg(f, op: ir.BinOp.binAdd, left: x, right: y, unsigned: false, fail: ir.BlockTarget.absent)
 	let sumYX = binReg(f, op: ir.BinOp.binAdd, left: y, right: x, unsigned: true, fail: fail)
 	let unsignedSum = binReg(f, op: ir.BinOp.binAdd, left: x, right: y, unsigned: true, fail: fail)
 	let signedSum = binReg(f, op: ir.BinOp.binAdd, left: x, right: y, unsigned: false, fail: fail)
-	let gathered = emitBin(f, op: ir.BinOp.binAdd, left: five, right: inner, unsigned: false, fail: ir.noBlock)
+	let gathered = emitBin(f, op: ir.BinOp.binAdd, left: five, right: inner, unsigned: false, fail: ir.BlockTarget.absent)
 	let checkedOuter = emitBin(f, op: ir.BinOp.binAdd, left: inner, right: five, unsigned: true, fail: fail)
-	let overChecked = emitBin(f, op: ir.BinOp.binAdd, left: checkedInner, right: five, unsigned: true, fail: ir.noBlock)
-	let wraps = emitBin(f, op: ir.BinOp.binAdd, left: nearTop, right: five, unsigned: false, fail: ir.noBlock)
-	let overCounter = emitBin(f, op: ir.BinOp.binAdd, left: counter, right: five, unsigned: true, fail: ir.noBlock)
-	let lessX = emitBin(f, op: ir.BinOp.binSub, left: sumXY, right: x, unsigned: true, fail: ir.noBlock)
-	let swappedLessX = emitBin(f, op: ir.BinOp.binSub, left: sumYX, right: x, unsigned: false, fail: ir.noBlock)
+	let overChecked = emitBin(f, op: ir.BinOp.binAdd, left: checkedInner, right: five, unsigned: true, fail: ir.BlockTarget.absent)
+	let wraps = emitBin(f, op: ir.BinOp.binAdd, left: nearTop, right: five, unsigned: false, fail: ir.BlockTarget.absent)
+	let overCounter = emitBin(f, op: ir.BinOp.binAdd, left: counter, right: five, unsigned: true, fail: ir.BlockTarget.absent)
+	let lessX = emitBin(f, op: ir.BinOp.binSub, left: sumXY, right: x, unsigned: true, fail: ir.BlockTarget.absent)
+	let swappedLessX = emitBin(f, op: ir.BinOp.binSub, left: sumYX, right: x, unsigned: false, fail: ir.BlockTarget.absent)
 	let checkedLessY = emitBin(f, op: ir.BinOp.binSub, left: unsignedSum, right: y, unsigned: true, fail: fail)
 	let signedLessX = emitBin(f, op: ir.BinOp.binSub, left: signedSum, right: x, unsigned: false, fail: fail)
 	let checkedOfUnchecked = emitBin(f, op: ir.BinOp.binSub, left: sumXY, right: x, unsigned: false, fail: fail)
@@ -1501,7 +1492,7 @@ test 'sums with constants take one shape'
 end 'sums with constants take one shape'
 
 // binReg appends the operation op of left and right to f and gives the register it defines.
-function binReg(mutates f ir.IrFunction, op ir.BinOp, left ir.Reg, right ir.Reg, unsigned bool, fail ir.BlockID) returns ir.Reg
+function binReg(mutates f ir.IrFunction, op ir.BinOp, left ir.Reg, right ir.Reg, unsigned bool, fail ir.BlockTarget) returns ir.Reg
 	let at = emitBin(f, op: op, left: left, right: right, unsigned: unsigned, fail: fail)
 	return f.instrAt(at).requiredResult()
 end 'binReg'
@@ -1536,7 +1527,7 @@ function foldedLiteralReads(mutates p ast.Project, at ir.Word, unread bool, labe
 		let start = ir.regOf(b.b.f.args.count())
 		b.b.f.args.push(text)
 		b.b.f.args.push(one)
-		b.b.emit(entry, i: ir.newCallRuntime(ir.CallDestination.discarded, symbol: ir.Rt.rtStrByteAt, argsStart: start, argsCount: ir.regOf(2), routine: ir.noRoutine, proven: false, ownedResult: false))
+		b.b.emit(entry, i: ir.newCallRuntime(ir.CallDestination.discarded, symbol: ir.Rt.rtStrByteAt, argsStart: start, argsCount: ir.regOf(2), routine: table.vacant, proven: false, ownedResult: false))
 		result = b.konst(entry, value: 0)
 	end 'unread' else 'reads'
 		let index = b.konst(entry, value: at)
@@ -1545,7 +1536,7 @@ function foldedLiteralReads(mutates p ast.Project, at ir.Word, unread bool, labe
 		let data = b.stringBytes(entry, src: text)
 		let last = b.b.f.newReg(ir.IrKind.kindScalar)
 		b.b.emit(entry, i: ir.newByteAt(last, data: data, index: index, disp: 1))
-		result = b.bin(entry, op: ir.BinOp.binXor, left: first, right: last, fail: ir.noBlock)
+		result = b.bin(entry, op: ir.BinOp.binXor, left: first, right: last, fail: ir.BlockTarget.absent)
 	end 'reads'
 	b.b.terminate(entry, t: ir.newRet(result))
 	var f = b.b.finish()
@@ -1652,7 +1643,7 @@ type TwiceLoop
 
 	// unrolled counts the trips at the end of the body, returns returned past the loop and unrolls it.
 	function unrolled(mutates self) returns ir.IrFunction
-		let next = self.bp.bin(body, op: ir.BinOp.binAdd, left: i, right: one, fail: ir.noBlock)
+		let next = self.bp.bin(body, op: ir.BinOp.binAdd, left: i, right: one, fail: ir.BlockTarget.absent)
 		let more = self.bp.cmp(body, op: ir.CmpOp.cmpLt, left: next, right: trips)
 		self.bp.branchWith(body, cond: more, ifTrue: body, trueArgs: ir.regs1(next), ifFalse: exit, falseArgs: ir.RegList.create(0))
 		self.bp.b.terminate(last, t: ir.newRet(returned))
@@ -1683,10 +1674,10 @@ test 'each copy of an unrolled body takes the definitions anchored in the body, 
 	var defined = 0 as Count
 	for d in 0 upto f.debug.count() 'entries'
 		let entry = f.debugAt(d)
-		if entry.kind != ir.DebugKind.debugValue or entry.binding != 0 or entry.block == ir.noAnchor then continue 'entries'
+		if entry.kind != ir.DebugKind.debugValue or entry.binding != table.indexWord(0) or entry.block == table.vacant then continue 'entries'
 		if entry.reg.required() != x then panic("unroll: v is defined to register {entry.reg.required()}, not to x")
-		let at = f.blockAt(entry.block).first + entry.offset
-		if at >= f.blockAt(entry.block).endAt or f.instrAt(at).op != ir.Opcode.opBin then panic("unroll: v's definition in block {entry.block} is not before the copy of the add it comes before in the body")
+		let at = f.blockAt(entry.requiredBlock()).first + entry.offset
+		if at >= f.blockAt(entry.requiredBlock()).endAt or f.instrAt(at).op != ir.Opcode.opBin then panic("unroll: v's definition in block {entry.requiredBlock()} is not before the copy of the add it comes before in the body")
 		defined = defined + 1
 	end 'entries'
 	if defined != copies then panic("unroll: v is defined in {defined} of the {copies} copies of the body")

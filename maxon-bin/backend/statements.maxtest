@@ -12,12 +12,12 @@ end 'DeadLocals'
 function deadStatements(mutates p ast.Project, count Count, locals DeadLocals) returns Selector
 	p.moduleToChange(ast.modIndex(p.rootModule)).anchors = freeze(ast.AnchorTable.of(ast.ParsedModule.new(p.rootModule, files: ast.FileSpanList.create(0))))
 	(var b, let span, let v) = paramFunction(p, name: "dead")
-	let shared = ir.declaredLocal(b.f, name: "dead", slot: ir.noBinding)
+	let shared = ir.declaredLocal(b.f, name: "dead", slot: table.vacant)
 	for i in 0 upto count 'statements'
 		let delta = try (i + 1) as diag.U32 otherwise panic("a statement past a span")
 		b.f.debug.push(ir.DebugEntry.statement(ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: delta), block: 0, offset: 1))
 		if locals != DeadLocals.shared 'own'
-			let binding = ir.declaredLocal(b.f, name: "dead{i}", slot: ir.noBinding)
+			let binding = ir.declaredLocal(b.f, name: "dead{i}", slot: table.vacant)
 			ir.holdIn(b.f, binding: binding, r: v, block: 0, offset: 1)
 		end 'own'
 		if locals != DeadLocals.own then ir.holdIn(b.f, binding: shared, r: v, block: 0, offset: 1)
@@ -65,7 +65,7 @@ end 'the places over many locals and one that each statement stores take a few s
 // addingChain is the function name of count blocks, each of which adds its parameter to the sum of the one before and jumps
 // to the next, the last returning the sum, with that code on the line codeLine. It gives the parameter too, and the span of
 // the function's own line.
-function addingChain(mutates p ast.Project, name String, count Count, codeLine diag.U32) returns (ir.IrFunction, ir.Reg, ir.Word)
+function addingChain(mutates p ast.Project, name String, count Count, codeLine diag.U32) returns (ir.IrFunction, ir.Reg, table.IndexWord)
 	p.moduleToChange(ast.modIndex(p.rootModule)).anchors = freeze(ast.AnchorTable.of(ast.ParsedModule.new(p.rootModule, files: ast.FileSpanList.create(0))))
 	(var b, _, let span) = blocksBuilder(p, name: name, params: 1)
 	var blocks = ir.BlockIDList.create(0)
@@ -79,7 +79,7 @@ function addingChain(mutates p ast.Project, name String, count Count, codeLine d
 	for i in 0 upto count 'chain'
 		let block = table.itemAt(blocks, at: i)
 		let sum = b.f.newReg(ir.IrKind.kindScalar)
-		b.emit(block, i: ir.newBin(sum, op: ir.BinOp.binAdd, left: total, right: param, unsigned: false, fail: ir.noBlock))
+		b.emit(block, i: ir.newBin(sum, op: ir.BinOp.binAdd, left: total, right: param, unsigned: false, fail: ir.BlockTarget.absent))
 		total = sum
 		if table.successor(i) < count then b.terminate(block, t: ir.newJump(table.itemAt(blocks, at: table.successor(i))))
 	end 'chain'
@@ -97,7 +97,7 @@ function scopedSteps(count Count) returns Count
 	var p = ir.irProject()
 	let codeLine = 1 as diag.U32
 	(var f, let param, _) = addingChain(p, name: "scoped", count: count, codeLine: codeLine)
-	let kept = ir.declaredLocal(f, name: "kept", slot: ir.noBinding)
+	let kept = ir.declaredLocal(f, name: "kept", slot: table.vacant)
 	var ended = project.CountList.create(0)
 	for i in 0 upto count 'locals'
 		ended.push(scopedLocal(f, name: "scoped{i}"))
@@ -154,7 +154,7 @@ end 'the places of a statement copied to many blocks take near-linear work'
 function passedChain(mutates p ast.Project, count Count, each bool, mixed bool) returns Selector
 	let codeLine = 1 as diag.U32
 	(var f, let param, _) = addingChain(p, name: "passed", count: count, codeLine: codeLine)
-	let kept = ir.declaredLocal(f, name: "kept", slot: ir.noBinding)
+	let kept = ir.declaredLocal(f, name: "kept", slot: table.vacant)
 	f.debug.push(ir.DebugEntry.statement(ir.ownSpan(f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: codeLine), block: 0, offset: 0))
 	for i in 0 upto count 'statements'
 		let delta = try (i + 2) as diag.U32 otherwise panic("a statement past a span")
@@ -205,6 +205,36 @@ end 'a statement of a window whose code comes before the window has no place at 
 // sharedLineBytes is the length of each line of the text of sharedLine, its newline with it.
 let sharedLineBytes = 10
 
+test 'an omitted anchor stays absent while dropped instructions move to the next start or the block end'
+	var fn = MirFunction.new("anchors", canThrow: false, arch: ast.TargetArch.x64)
+	fn.keepsSpans = true
+	_ = fn.startBlock()
+	omitAnchor(fn)
+	for i in 0 upto 3 'instructions'
+		fn.anchorBlock.push(table.indexWord(0))
+		fn.anchorOffset.push(i)
+		fn.anchorEdge.push(table.vacant)
+		fn.anchorRank.push(firstPlaceRank + i)
+		_ = mirConst(fn, value: 1)
+	end 'instructions'
+	fn.endBlock()
+	var moves = MirMoves.new()
+	moves.begin(fn)
+	moves.reach(1, to: 0)
+	let kept = fn.instrAt(1).clone()
+	fn.instrs.clear()
+	fn.instrs.push(kept)
+	fn.endBlock()
+	var spans = ir.SpanList.filled(1, value: table.vacant)
+	moves.apply(fn, spans: spans)
+	if table.hasIndex(table.itemAt(fn.anchorBlock, at: 0)) then panic("an omitted anchor moved to block zero")
+	for i in 1 upto 4 'anchors'
+		if fn.anchorBlockAt(i) != 0 then panic("anchor {i} moved out of block zero")
+		let expected = fn.blockEnd(0) if i == 3 else 0
+		if fn.anchorPlace(0, i: i) != expected then panic("anchor {i} missed its next instruction")
+	end 'anchors'
+end 'an omitted anchor stays absent while dropped instructions move to the next start or the block end'
+
 typealias SharedLine = int(1 to 4)
 
 typealias SharedLines = Array with SharedLine
@@ -233,7 +263,7 @@ function bypassSteps(count Count) returns Count
 		mirBranch(fn, cond: MCond.equal, target: blockIdOf(arm), args: MRegList.create(0))
 	end 'dispatch'
 	mirJump(fn, target: blockIdOf(count), args: MRegList.create(0))
-	fn.pos = ir.noSpan
+	fn.pos = table.vacant
 	for arm in 1 upto tail 'arms'
 		_ = fn.startBlock()
 		mirJump(fn, target: blockIdOf(tail), args: MRegList.create(0))
@@ -242,7 +272,7 @@ function bypassSteps(count Count) returns Count
 		var entry = ir.DebugEntry.statement(dispatch if block == 0 else span, block: block, offset: 0)
 		entry.bypassed = block != 0
 		b.f.debug.push(entry)
-		fn.anchorBlock.push(block)
+		fn.anchorBlock.push(table.indexWord(block))
 		fn.anchorOffset.push(0)
 		fn.anchorRank.push(0)
 	end 'anchors'
@@ -396,7 +426,7 @@ function expectAnchorAnswers(count Count)
 	var fn = MirFunction.new("anchors", canThrow: false, arch: ast.TargetArch.x64)
 	var places = StatementPlaces.new()
 	for on in 0 upto 2 'lines'
-		places.lines.push(StatementLine.new(ir.noSpan, offset: 0, source: SourcePlace.make(0, line: 0, column: 0), call: table.vacant, resumable: true))
+		places.lines.push(StatementLine.new(table.vacant, offset: 0, source: SourcePlace.make(0, line: 0, column: 0), call: table.vacant, resumable: true))
 	end 'lines'
 	var own = project.CountList.create(0)
 	for i in 0 upto count 'anchors'
@@ -405,7 +435,7 @@ function expectAnchorAnswers(count Count)
 			if on == 1 and i mod 4 != 0 then continue 'lines'
 			if on == 0 then own.push(places.anchorAt.count())
 			places.noteAnchor(fn.anchorBlock.count(), on: on)
-			fn.anchorBlock.push(spot.b)
+			fn.anchorBlock.push(table.indexWord(spot.b))
 			fn.anchorOffset.push(spot.point)
 			fn.anchorRank.push(spot.rank)
 		end 'lines'
@@ -417,7 +447,7 @@ function expectAnchorAnswers(count Count)
 				for n in own 'own'
 					let i = table.itemAt(places.anchorAt, at: n)
 					let point = table.itemAt(fn.anchorOffset, at: i)
-					if table.itemAt(fn.anchorBlock, at: i) == b and point >= from and point < upTo then within = true
+					if fn.anchorBlockAt(i) == b and point >= from and point < upTo then within = true
 				end 'own'
 				if places.anchorWithin(fn, b: b, from: from, to: upTo, n: table.itemAt(own, at: 0)) != within then panic("{count} anchors: one within block {b} from {from} to {upTo} is {within}")
 			end 'ends'
@@ -426,7 +456,7 @@ function expectAnchorAnswers(count Count)
 					var stands = false
 					for other in own 'own'
 						let i = table.itemAt(places.anchorAt, at: other)
-						let here = table.itemAt(fn.anchorBlock, at: i) == b and table.itemAt(fn.anchorOffset, at: i) == from
+						let here = fn.anchorBlockAt(i) == b and table.itemAt(fn.anchorOffset, at: i) == from
 						if here and (again or (other != n and happensBefore(fn, i: i, other: table.itemAt(places.anchorAt, at: n)))) then stands = true
 					end 'own'
 					if places.anchorStands(fn, b: b, point: from, n: n, again: again) != stands then panic("{count} anchors: one stands at block {b} point {from} for anchor {n}, again {again}, is {stands}")

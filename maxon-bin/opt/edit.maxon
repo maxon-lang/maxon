@@ -108,7 +108,7 @@ export type Editor
 	var reached as Array with bool
 	var work as Array with Count
 	var layout as Array with Count
-	var newID as ir.BlockIDList
+	var newID as ir.BlockMap
 	// The order write lays the instructions out in, by their place in f (the added ones after the function's own), and
 	// the place each one is at and the one each place holds while it moves them.
 	var order as Array with Count
@@ -118,7 +118,7 @@ export type Editor
 	var blocks as ir.BlockList
 
 	export static function new() returns Editor
-		return Editor{removed: Array.create(0), insteadHead: Array.create(0), insteadTail: Array.create(0), extras: ir.InstrList.create(0), extraNext: Array.create(0), extraSpans: ir.SpanList.create(0), laidSpans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), extraHead: Array.create(0), extraTail: Array.create(0), addedHead: Array.create(0), addedNext: Array.create(0), original: 0, edges: ir.SuccessorVisitor.new(), isParamDropped: Array.create(0), dropsParams: false, changed: false, keepsShape: true, lostEdge: false, reached: Array.create(0), work: Array.create(0), layout: Array.create(0), newID: ir.BlockIDList.create(0), order: Array.create(0), placeOf: Array.create(0), held: Array.create(0), blockParams: ir.RegList.create(0), blocks: ir.BlockList.create(0)}
+		return Editor{removed: Array.create(0), insteadHead: Array.create(0), insteadTail: Array.create(0), extras: ir.InstrList.create(0), extraNext: Array.create(0), extraSpans: ir.SpanList.create(0), laidSpans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), extraHead: Array.create(0), extraTail: Array.create(0), addedHead: Array.create(0), addedNext: Array.create(0), original: 0, edges: ir.SuccessorVisitor.new(), isParamDropped: Array.create(0), dropsParams: false, changed: false, keepsShape: true, lostEdge: false, reached: Array.create(0), work: Array.create(0), layout: Array.create(0), newID: ir.BlockMap.create(0), order: Array.create(0), placeOf: Array.create(0), held: Array.create(0), blockParams: ir.RegList.create(0), blocks: ir.BlockList.create(0)}
 	end 'new'
 
 	// begin starts the edits of f.
@@ -160,12 +160,12 @@ export type Editor
 	// uncheck makes the checked arithmetic k, which cannot fail where it is, one with no check, in place.
 	export function uncheck(mutates self, mutates f ir.IrFunction, k Count)
 		let x = f.instrAt(k)
-		self.restate(f, k: k, x: ir.newNeg(x.requiredResult(), src: ir.negSrc(x), fail: ir.noBlock) if x.op == ir.Opcode.opNeg else ir.uncheckedBin(x))
+		self.restate(f, k: k, x: ir.newNeg(x.requiredResult(), src: ir.negSrc(x), fail: ir.BlockTarget.absent) if x.op == ir.Opcode.opNeg else ir.uncheckedBin(x))
 	end 'uncheck'
 
 	// restate puts x in place of instruction k, which gives the same where it runs: x may have no check where k has one.
 	function restate(mutates self, mutates f ir.IrFunction, k Count, consumes x ir.Instr)
-		if ir.failTarget(f.instrAt(k)) != ir.failTarget(x) then lostEdge = true
+		if not ir.failTarget(f.instrAt(k)).same(ir.failTarget(x)) then lostEdge = true
 		ir.putInstr(f, k: k, x: x)
 		changed = true
 	end 'restate'
@@ -194,7 +194,7 @@ export type Editor
 	// append puts x at the end of block b, before its way out (ir.firstGiven) and after what was appended to it before. span is
 	// the span of the instruction x is a copy of or moves (ir.spanAt), whose origin x has; an x with none is code of the
 	// block's terminator.
-	export function append(mutates self, b Count, consumes x ir.Instr, span ir.Word)
+	export function append(mutates self, b Count, consumes x ir.Instr, span table.IndexWord)
 		let link = self.extra(x)
 		extraSpans.push(span)
 		chainAppend(extraHead, tail: extraTail, next: extraNext, at: b, link: link)
@@ -203,7 +203,7 @@ export type Editor
 	// appendDef appends x, which defines a register that nothing defines yet, and gives the register.
 	function appendDef(mutates self, b Count, consumes x ir.Instr) returns ir.Reg
 		let r = x.requiredResult()
-		self.append(b, x: x, span: ir.noSpan)
+		self.append(b, x: x, span: table.vacant)
 		return r
 	end 'appendDef'
 
@@ -224,7 +224,7 @@ export type Editor
 	// appendBin appends an operation made for what ends block b, whose statement's code it is, as a comparison is (appendCompare).
 	export function appendBin(mutates self, mutates f ir.IrFunction, b Count, op ir.BinOp, left ir.Reg, right ir.Reg, unsigned bool) returns ir.Reg
 		let r = f.newReg(ir.IrKind.kindScalar)
-		self.append(b, x: ir.newBin(r, op: op, left: left, right: right, unsigned: unsigned, fail: ir.noBlock), span: ir.termSpanAt(f, b: b))
+		self.append(b, x: ir.newBin(r, op: op, left: left, right: right, unsigned: unsigned, fail: ir.BlockTarget.absent), span: ir.termSpanAt(f, b: b))
 		return r
 	end 'appendBin'
 
@@ -310,7 +310,7 @@ export type Editor
 	export function replace(mutates self, k Count, consumes x ir.Instr)
 		try removed.set(k, value: true) otherwise panic("removed: index out of range")
 		let link = self.extra(x)
-		extraSpans.push(ir.noSpan)
+		extraSpans.push(table.vacant)
 		chainAppend(insteadHead, tail: insteadTail, next: extraNext, at: k, link: link)
 	end 'replace'
 
@@ -372,7 +372,7 @@ export type Editor
 		var i = 0 as Count
 		var pieces = 0 as Count
 		for b in 0 upto n 'numbered'
-			newID.push(ir.blockOf(pieces))
+			newID.push(table.indexWord(pieces))
 			pieces = table.successor(pieces)
 			let stop = f.blockAt(b).endAt
 			while i < cuts.count() and table.itemAt(cuts, at: i) <= stop 'cuts'
@@ -396,7 +396,7 @@ export type Editor
 				let cut = table.itemAt(cuts, at: i)
 				let piece = blocks.count()
 				if anchored then self.reachPiece(f, b: b, from: first, past: cut, piece: piece)
-				let span = f.spanAt(table.predecessor(cut)) if anchored else ir.noSpan
+				let span = f.spanAt(table.predecessor(cut)) if anchored else table.vacant
 				let branch = ir.newBranch(table.itemAt(conds, at: i), ifTrue: ir.blockOf(sum(pieces, b: i)), ifFalse: ir.blockOf(table.successor(piece)))
 				blocks.push(ir.Block.make(first, endAt: cut, params: params, paramCount: paramCount, term: ir.withSpan(branch, span: span), origin: f.blockAt(b).origin))
 				cutBy.push(piece)
@@ -437,7 +437,7 @@ export type Editor
 		for i in 0 upto cuts.count() 'cuts'
 			let first = f.instrs.count()
 			let check = table.predecessor(table.itemAt(cuts, at: i))
-			let span = f.spanAt(check) if f.keepsSpans else ir.noSpan
+			let span = f.spanAt(check) if f.keepsSpans else table.vacant
 			let origin = f.instrAt(check).origin()
 			let past = table.itemAt(coldEnds, at: i)
 			for k in from upto past 'instrs'
@@ -641,10 +641,9 @@ export type Editor
 		let n = f.blocks.count()
 		ir.resetFlags(reached, n: n)
 		layout.clear()
-		newID.clear()
+		table.resetIndices(newID, n: n)
 		for b in 0 upto n 'all'
 			try reached.set(b, value: true) otherwise panic("reached: index out of range")
-			newID.push(ir.noBlock)
 		end 'all'
 		for b in 0 upto n 'numbered'
 			self.place(b)
@@ -708,7 +707,11 @@ export type Editor
 			let b = work.pop()
 			if b < original 'own'
 				for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
-					if not (try removed.get(k) otherwise panic("removed: index out of range")) then self.reachTo(ir.failTarget(f.instrAt(k)))
+					if not table.itemAt(removed, at: k) 'kept'
+						if let target = try ir.failTarget(f.instrAt(k)).read() 'failure'
+							self.reachTo(target)
+						end 'failure'
+					end 'kept'
 					let instead = try insteadHead.get(k) otherwise panic("insteadHead: index out of range")
 					self.reachChain(instead)
 				end 'instrs'
@@ -728,13 +731,14 @@ export type Editor
 		while true 'extras'
 			let extra = try instructionAt(link) otherwise break 'extras'
 			let e = extra as Count
-			self.reachTo(ir.failTarget(try extras.get(e) otherwise panic("extras: index out of range")))
+			if let target = try ir.failTarget(table.itemAt(extras, at: e)).read() 'failure'
+				self.reachTo(target)
+			end 'failure'
 			link = try extraNext.get(e) otherwise panic("extraNext: index out of range")
 		end 'extras'
 	end 'reachChain'
 
 	function reachTo(mutates self, target ir.BlockID)
-		if target == ir.noBlock then return
 		let t = ir.blockIndex(target)
 		if not (try reached.get(t) otherwise panic("reached: index out of range")) 'new'
 			try reached.set(t, value: true) otherwise panic("reached: index out of range")
@@ -746,10 +750,7 @@ export type Editor
 	// numbers them in that order.
 	function lay(mutates self, f ir.IrFunction)
 		layout.clear()
-		newID.clear()
-		for b in 0 upto f.blocks.count() 'none'
-			newID.push(ir.noBlock)
-		end 'none'
+		table.resetIndices(newID, n: f.blocks.count())
 		for b in 0 upto original 'blocks'
 			var link = try addedHead.get(b) otherwise panic("addedHead: index out of range")
 			while true 'added'
@@ -764,7 +765,7 @@ export type Editor
 
 	function place(mutates self, b Count)
 		if (try reached.get(b) otherwise panic("reached: index out of range")) 'reached'
-			try newID.set(b, value: ir.blockOf(layout.count())) otherwise panic("newID: index out of range")
+			try newID.set(b, value: table.indexWord(layout.count())) otherwise panic("newID: index out of range")
 			layout.push(b)
 		end 'reached'
 	end 'place'
@@ -904,8 +905,8 @@ export type Editor
 	end 'permute'
 
 	function renumberFail(mutates self, mutates x ir.Instr)
-		let fail = ir.failTarget(x)
-		if fail != ir.noBlock then ir.setFail(x, fail: try newID.get(ir.blockIndex(fail)) otherwise panic("newID: index out of range"))
+		let fail = try ir.failTarget(x).read() otherwise return
+		ir.setFail(x, fail: ir.mappedBlock(newID, b: fail))
 	end 'renumberFail'
 
 	// renumberTerm is t with the blocks it names numbered again; a switch's cases are numbered again in their pool.
@@ -913,16 +914,16 @@ export type Editor
 		var out = t
 		let kind = out.kind
 		if kind == ir.TermKind.termJump 'jump'
-			out.target = try newID.get(ir.blockIndex(out.target)) otherwise panic("newID: index out of range")
+			out.target = ir.mappedBlock(newID, b: out.target)
 		end 'jump' else if kind == ir.TermKind.termBranch 'branch'
-			out.target = try newID.get(ir.blockIndex(out.target)) otherwise panic("newID: index out of range")
-			out.other = try newID.get(ir.blockIndex(out.other)) otherwise panic("newID: index out of range")
+			out.target = ir.mappedBlock(newID, b: out.target)
+			out.other = ir.mappedBlock(newID, b: out.other)
 		end 'branch' else if kind == ir.TermKind.termSwitch 'switch'
-			out.target = try newID.get(ir.blockIndex(out.target)) otherwise panic("newID: index out of range")
+			out.target = ir.mappedBlock(newID, b: out.target)
 			let first = ir.switchCasesStart(out)
 			for i in 0 upto ir.switchCasesCount(out) 'cases'
 				let at = sum(first, b: i)
-				f.caseAt(at).target = try newID.get(ir.blockIndex(f.caseAt(at).target)) otherwise panic("newID: index out of range")
+				f.caseAt(at).target = ir.mappedBlock(newID, b: f.caseAt(at).target)
 			end 'cases'
 		end 'switch' else if kind == ir.TermKind.termNone 'none'
 			panic("opt: a block of {ir.panicName(f)} has no terminator")

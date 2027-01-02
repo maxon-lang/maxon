@@ -146,9 +146,9 @@ export type BodyTrim
 	end 'findSites'
 
 	// keepSitesUp keeps the site that span is in and those its call is in. The sites around one that stays stay already.
-	function keepSitesUp(mutates self, f IrFunction, span Word)
+	function keepSitesUp(mutates self, f IrFunction, span table.IndexWord)
 		var at = span
-		while at != noSpan 'up'
+		while at != table.vacant 'up'
 			let site = spanSite(f.origins, s: at)
 			if site == ownBody then return
 			let s = table.predecessor(site)
@@ -180,7 +180,7 @@ export type BodyTrim
 			if f.debugAt(i).endsScopes() 'scopes'
 				self.keepEntryOf(i, body: f.debugAt(i).body)
 			end 'scopes' else 'binding'
-				if debug.holds(f.debugAt(i).binding) then self.keepEntry(i)
+				if debug.holds(f.debugAt(i).requiredBinding()) then self.keepEntry(i)
 			end 'binding'
 		end 'anchored'
 	end 'findEntries'
@@ -194,7 +194,7 @@ export type BodyTrim
 	// keepStatement keeps the statement i that control still reaches, of a body that stays. A statement keeps no body: those
 	// of the copies that fold away would double at every link of a chain of functions that each call the one before twice.
 	function keepStatement(mutates self, f IrFunction, i Count)
-		if f.debugAt(i).block != noAnchor then self.keepEntryOf(i, body: spanSite(f.origins, s: f.debugAt(i).call))
+		if f.debugAt(i).block != table.vacant then self.keepEntryOf(i, body: spanSite(f.origins, s: f.debugAt(i).call))
 	end 'keepStatement'
 
 	function keepEntry(mutates self, i Count)
@@ -208,12 +208,12 @@ export type BodyTrim
 	// keepHeld keeps the held word that the anchored entry i defines or releases in a block that stays, and the buffer that the
 	// word is an element of, or the element that it is the index of, with its buffer.
 	function keepHeld(mutates self, f IrFunction, i Count)
-		if f.debugAt(i).endsScopes() or f.debugAt(i).block == noAnchor then return
-		var word = f.debugAt(i).binding
+		if f.debugAt(i).endsScopes() or f.debugAt(i).block == table.vacant then return
+		var word = f.debugAt(i).requiredBinding()
 		if f.debugAt(word).kind != DebugKind.debugHeld then return
-		while word != noBinding 'of'
+		while true 'of'
 			self.keepEntry(word)
-			word = f.debugAt(word).binding
+			word = try table.readIndex(f.debugAt(word).binding) otherwise break 'of'
 		end 'of'
 	end 'keepHeld'
 
@@ -271,13 +271,13 @@ export type BodyTrim
 			f.debug.get(i).body = self.placedBody(f.debug.get(i).body)
 			f.debug.get(i).call = self.placedSpan(f.debug.get(i).call)
 			// The code alone decides which slots stay: a local in one that no code uses is nowhere.
-			let slot = f.debug.get(i).slot
-			if f.debug.get(i).isBinding() and slot != noBinding then f.debug.get(i).slot = places.slots.place(slot, count: 1) if places.slots.holds(slot) else noBinding
+			if let slot = try f.debug.get(i).frameSlot() 'slotted'
+				f.debug.get(i).slot = table.indexWord(places.slots.place(slot, count: 1)) if places.slots.holds(slot) else table.vacant
+			end 'slotted'
 			if f.debug.get(i).kind == DebugKind.debugLocal and f.debug.get(i).offset != 0 then f.debug.get(i).shareDeclaration(debug.place(table.predecessor(f.debug.get(i).offset), count: 1))
-			let binding = f.debug.get(i).binding
-			if binding == noBinding then continue 'entries'
+			let binding = try table.readIndex(f.debug.get(i).binding) otherwise continue 'entries'
 			if not debug.holds(binding) then panic("ir: entry {i} of the debug list of {panicName(f)} names one that goes")
-			f.debug.get(i).binding = debug.place(binding, count: 1)
+			f.debug.get(i).binding = table.indexWord(debug.place(binding, count: 1))
 		end 'entries'
 		for o in 0 upto f.origins.count() 'origins'
 			if origins.holds(o) then f.origins.get(o).site = self.placedBody(f.origins.get(o).site)
@@ -285,8 +285,8 @@ export type BodyTrim
 	end 'place'
 
 	// placedSpan is where the source of span is, by the place of its origin.
-	function placedSpan(mutates self, span Word) returns Word
-		if span == noSpan then return noSpan
+	function placedSpan(mutates self, span table.IndexWord) returns table.IndexWord
+		if span == table.vacant then return table.vacant
 		return atOriginOf(span, origin: origins.place(spanOrigin(span), count: 1))
 	end 'placedSpan'
 

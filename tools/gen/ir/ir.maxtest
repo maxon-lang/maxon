@@ -54,6 +54,9 @@ test 'a small table generates the records, the accessors, the printer and the ev
 	if code.contains("effectReads") or code.contains("termEffects") then panic("a helper no row asks for is written")
 	Expect.contains(code, needle: "function binLeft(x Instr) returns Reg\n\tif x.op != Opcode.opBin then wrongInstr(\"binLeft\", found: x.op)\n\treturn x.a\nend 'binLeft'\n")
 	Expect.contains(code, needle: "function binFail(x Instr) returns BlockID throws Miss\n")
+	Expect.contains(code, needle: "typealias BlockID = int(0 to 2147483647)")
+	Expect.contains(code, needle: "fail BlockTarget) returns Instr")
+	Expect.contains(code, needle: "if let target = try fail.read() 'fail'")
 	Expect.contains(code, needle: "// Jump goes to Target. Its edges pass no arguments; newJumpWith takes them.\nfunction newJump(target BlockID) returns Term\n")
 	Expect.contains(code, needle: "function newJumpWith(target BlockID, argsStart Index, argsCount Index) returns Term\n")
 	Expect.contains(code, needle: "\t\tif binUnsigned(x) then text = \"\{text\}.u\"\n")
@@ -98,6 +101,18 @@ test 'a frame box counted by a list spans the box of the closure that captures t
 	let code = fixture.outputCode(outs, path: maxonFile)
 	Expect.contains(code, needle: "\tif x.op == Opcode.opZc then return (zcBox(x), closureBoxBytes(f, body: zcBody(f, x: x)))\n")
 end 'a frame box counted by a list spans the box of the closure that captures the list'
+
+test 'a runtime call carries a routine at index zero independently of its failure text'
+	let op = "instr\tCallRuntime\toptional\tCalls\tstays\tnone\tdrops leaves Args\truntime(\{Args\})\{Routine\}\{Failure\}\tCallRuntime calls an entry.\noperand\tCallRuntime\tArgs\tregs\ta\tb\t-\t-\t-\noperand\tCallRuntime\tRoutine\troutine\tc\t-\t-\tRoutine\t\" routine \"\noperand\tCallRuntime\tFailure\tfailure\ta\t-\t-\t-\t\" fails \"\n"
+	let table = "{smallTable()}flag\tRoutine\tRoutine stores a callee.\n{op}"
+	let outs = try generate(table, helpers: fixture.helpers(smallHelperRows)) otherwise panic("a good table was refused: {tableProblem(table)}")
+	let code = fixture.outputCode(outs, path: maxonFile)
+	Expect.contains(code, needle: "routine table.IndexWord) returns Instr")
+	Expect.contains(code, needle: "if let callee = try table.readIndex(routine) 'routine'")
+	Expect.contains(code, needle: "r.flags = r.flags or flagRoutine")
+	Expect.contains(code, needle: "return (x.flags and flagRoutine) != 0")
+	Expect.contains(code, needle: "if let failure = try callFailure(f, x: x)")
+end 'a runtime call carries a routine at index zero independently of its failure text'
 
 test 'a dispatch of many operations is split by their ordinal'
 	var table = smallTable()

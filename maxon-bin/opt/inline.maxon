@@ -267,6 +267,28 @@ enum InlineKind
 	neither
 end 'InlineKind'
 
+union CopyRegion
+	straight
+	flattened
+	repeated
+
+	function isStraight() returns bool
+		return match self 'region'
+			straight gives true
+			flattened or
+			repeated gives false
+		end 'region'
+	end 'isStraight'
+
+	function isFlattened() returns bool
+		return match self 'region'
+			flattened gives true
+			straight or
+			repeated gives false
+		end 'region'
+	end 'isFlattened'
+end 'CopyRegion'
+
 // InlineVerdict is why classify made a function a leaf, a body or neither, which --explain-inline prints: a leaf, with its
 // sizes and their budgets; over a budget, a leaf's or a body's; calling code of the program on its hot path, a function or
 // through an operation that calls; a function that lends a buffer of its frame; or one no copy may be
@@ -791,7 +813,7 @@ export type Inliner
 	// splice puts a copy of callee in place of call, which calls it: it ends the block being written with a jump to the copy
 	// and starts the block the copy returns to as the block being written, which the fold of the round merges where the jump
 	// is the only way in. span is the call's, whose site the copy is.
-	function splice(mutates self, mutates f ir.IrFunction, call ir.Instr, callee ir.IrFunction, span ir.Word)
+	function splice(mutates self, mutates f ir.IrFunction, call ir.Instr, callee ir.IrFunction, span table.IndexWord)
 		self.noteIgnored(f, call: call, callee: callee)
 		splicer.open(f, call: call, callee: callee, span: span)
 		let (entry, names) = splicer.enterCopy(f, call: call, callee: callee, pieces: callee.blocks.count(), span: span)
@@ -854,7 +876,7 @@ type InlinePlan
 	// looks are those of the module being inlined, over all its functions.
 	var looks as Looks
 	var copies as Marks
-	var loopOf as Array with ir.Index
+	var loopOf as Array with table.IndexWord
 	var flattens as Marks
 	var loopOps as Array with Count
 	// quietLoops is the loops that findQuietLoops has found nothing against.
@@ -910,12 +932,12 @@ type InlinePlan
 	var reaches as Marks
 	var loopWalkSteps as Count
 	// loopBodies are the bodies whose copied trees are loop nests that the copies planned bring into a region, each beside
-	// its region in loopRegions, a loop of f that the copies of this round flatten or noLoop for f's straight code, and in
+	// its region in loopRegions, a loop of f that the copies of this round flatten or vacant for straight code, and in
 	// loopCopied whether the round copies its call into that straight code (keepCopied). What a round records in a loop, and
 	// what it records below the calls it copies, are the round's own; a body whose call a round copies into the straight
 	// code is recorded there over every round of f.
 	var loopBodies as ast.FuncIDList
-	var loopRegions as Array with ir.Index
+	var loopRegions as Array with table.IndexWord
 	var loopCopied as Marks
 	// The scratch of treeCost: the blocks of a body as a graph and its loops (pushBlockDepths), and how many loops that add a
 	// level to the nest hold each block of each body on the walk's path down the tree, the body the walk is in last; for each
@@ -926,7 +948,7 @@ type InlinePlan
 	var blockDepths as Array with Count
 	var loopLevels as Array with Count
 	var inLoop as Marks
-	var defOf as Array with ir.Index
+	var defOf as ir.DefAtList
 	var counter as TripCounter
 	// treeKnown is what the copies on the walk's path down the tree know of their registers (seedKnown), a level for each
 	// function on it: its first level, from findPlanFacts on, is f's own constants.
@@ -962,9 +984,14 @@ type InlinePlan
 		return table.itemAt(walked.known, at: at)
 	end 'knownAt'
 
-	function loopOfAt(at Count) returns borrowed ir.Index
+	function loopOfAt(at Count) returns borrowed table.IndexWord
 		return table.itemAt(loopOf, at: at)
 	end 'loopOfAt'
+
+	function regionOf(b Count) returns CopyRegion
+		let loop = try table.readIndex(self.loopOfAt(b)) otherwise return CopyRegion.straight
+		return CopyRegion.flattened if self.flattenAt(loop) else CopyRegion.repeated
+	end 'regionOf'
 
 	function loopOpAt(at Count) returns borrowed Count
 		return table.itemAt(loopOps, at: at)
@@ -1005,7 +1032,7 @@ type InlinePlan
 		for i in 0 upto loopBodies.count() 'planned'
 			if not table.itemAt(loopCopied, at: i) then continue 'planned'
 			table.setItemAt(loopBodies, at: kept, value: table.itemAt(loopBodies, at: i))
-			table.setItemAt(loopRegions, at: kept, value: ir.noLoop)
+			table.setItemAt(loopRegions, at: kept, value: table.vacant)
 			table.setItemAt(loopCopied, at: kept, value: true)
 			kept = table.successor(kept)
 		end 'planned'
@@ -1053,18 +1080,16 @@ function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns i
 	findPlanFacts(o, f: f, own: own, ownFns: ownFns, named: named, depth: depth, first: round == 0)
 	for b in 0 upto f.blocks.count() 'bodies'
 		if isColdBlock(f, b: b) then continue 'bodies'
-		let l = o.plan.loopOfAt(b)
-		let looped = l != ir.noLoop
-		let flattened = l != ir.noLoop and o.plan.flattenAt(l as Count)
+		let region = o.plan.regionOf(b)
 		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
 			let (kind, list, place) = try findInlinee(f.instrAt(k), f: f, own: own, named: named, looks: o.plan.looks) otherwise continue 'instrs'
 			if kind == InlineKind.body 'body'
 				let callee = inlineeOf(o.plan, ownFns: ownFns, named: named, list: list, place: place, callee: ir.callCallee(f, x: f.instrAt(k)))
-				if not looped and chooseStraight(o, f: f, k: k, callee: callee, copied: copied, own: own, ownFns: ownFns, named: named, depth: depth) 'straight'
+				if region.isStraight() and chooseStraight(o, f: f, k: k, callee: callee, copied: copied, own: own, ownFns: ownFns, named: named, depth: depth) 'straight'
 					any = true
 					continue 'instrs'
 				end 'straight'
-				any = chooseBody(o, f: f, k: k, callee: callee, looped: looped, flattened: flattened, copied: copied, own: own, ownFns: ownFns, named: named) or any
+				any = chooseBody(o, f: f, k: k, callee: callee, region: region, copied: copied, own: own, ownFns: ownFns, named: named) or any
 				if o.plan.forwardable then any = chooseForwarded(o, f: f, k: k, callee: callee, copied: copied, own: own, ownFns: ownFns, named: named) or any
 			end 'body'
 		end 'instrs'
@@ -1081,15 +1106,16 @@ end 'planInlining'
 // (isThin), at any call. A thin body's copy keeps its calls, which the next round copies only where a loop holds the call or it
 // passes a constant, since a round of every function that copied a wrapper costs more than the copies save. The bodies are
 // found before their own calls are copied, which may grow one past a body's size.
-function chooseBody(mutates o Optimizer, f ir.IrFunction, k Count, callee ir.IrFunction, looped bool, flattened bool, mutates copied Count, own Leaves, ownFns ir.IrFunctionList, named NamedModules) returns bool
+function chooseBody(mutates o Optimizer, f ir.IrFunction, k Count, callee ir.IrFunction, region CopyRegion, mutates copied Count, own Leaves, ownFns ir.IrFunctionList, named NamedModules) returns bool
 	o.plan.forwardable = false
 	let (full, cold, calls, fits) = measure(callee)
 	if not fits then return false
 	// The loop's proof includes the hot cost of every descendant, even those exposed only in later rounds.
-	if flattened 'flattened'
+	if region.isFlattened() 'flattened'
 		markCopy(o.plan, k: k, calls: calls)
 		return true
 	end 'flattened'
+	let looped = not region.isStraight()
 	if unboxesResult(o.plan, joins: o.joins, f: f, k: k, callee: callee, own: own, ownFns: ownFns, named: named) 'unboxes'
 		let cost = prunedCost(o.plan, f: f, call: f.instrAt(k), callee: callee)
 		if cost > siteOps then return false
@@ -1193,7 +1219,7 @@ end 'loopsInside'
 // into its region once, since a nest does a nest's work per call and a second copy only doubles the region's code. A tree
 // one loop deep comes in at every call: its call, and the spills of the region's values around it, are paid on every run
 // of that loop, and the copies leave a nest that calls nothing.
-function bringsLoopOnce(mutates plan InlinePlan, g ir.IrFunction, region ir.Index, loopDepth Count) returns bool
+function bringsLoopOnce(mutates plan InlinePlan, g ir.IrFunction, region table.IndexWord, loopDepth Count) returns bool
 	if loopDepth <= oneLoopDeep then return true
 	for i in 0 upto plan.loopBodies.count() 'planned'
 		if table.itemAt(plan.loopBodies, at: i) == g.decl and table.itemAt(plan.loopRegions, at: i) == region then return false
@@ -1220,7 +1246,7 @@ function chooseStraight(mutates o Optimizer, f ir.IrFunction, k Count, callee ir
 	if not isCalledFromLoop(o, f: f, ownFns: ownFns) then return false
 	// Later rounds decide which descendants still belong to straight code, so only the root is charged here.
 	let planned = o.plan.loopBodies.count()
-	if let _ = try copiedCost(o.plan, x: call, f: f, callerBase: 0, current: f.decl, own: own, ownFns: ownFns, named: named, depth: depth, region: ir.noLoop) 'tree'
+	if let _ = try copiedCost(o.plan, x: call, f: f, callerBase: 0, current: f.decl, own: own, ownFns: ownFns, named: named, depth: depth, region: table.vacant) 'tree'
 		if takeWhole(o, k: k, callee: callee, limit: maxStraightOps, copied: copied) 'planned'
 			o.plan.keepCopied(planned, g: callee.decl)
 			return true
@@ -1441,8 +1467,9 @@ function prunedWalk(mutates plan InlinePlan, callee ir.IrFunction) returns Count
 			let shape = shapeOf(callee.instrAt(k))
 			if not inCold and shape == InstrShape.callsProgram then plan.prunedCalls = true
 			ops = sum(ops, b: instrOps(shape, inCold: inCold))
-			let fail = ir.failTarget(callee.instrAt(k))
-			if fail != ir.noBlock then reachBlock(plan, b: ir.blockIndex(fail))
+			if let fail = try ir.failTarget(callee.instrAt(k)).read() 'failure'
+				reachBlock(plan, b: ir.blockIndex(fail))
+			end 'failure'
 		end 'instrs'
 		if not inCold then cost = sum(cost, b: ops)
 		reachTargets(plan, callee: callee, t: callee.blockAt(b).term)
@@ -1525,7 +1552,7 @@ function findPlanFacts(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns 
 		if loops 'inLoop'
 			o.plan.loopOf.push(loopOfBlock(o, b: b))
 		end 'inLoop' else 'straight'
-			o.plan.loopOf.push(ir.noLoop)
+			o.plan.loopOf.push(table.vacant)
 		end 'straight'
 	end 'blocks'
 	if first then o.plan.straight = not loops or o.facts.loops.loopCount() == 0
@@ -1535,8 +1562,8 @@ function findPlanFacts(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns 
 	end 'loops'
 	for b in 0 upto f.blocks.count() 'flatten'
 		let l = o.plan.loopOfAt(b)
-		if l == ir.noLoop or isColdBlock(f, b: b) then continue 'flatten'
-		let at = l as Count
+		let at = try table.readIndex(l) otherwise continue 'flatten'
+		if isColdBlock(f, b: b) then continue 'flatten'
 		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
 			if not o.plan.flattenAt(at) then continue 'flatten'
 			if callsNoCode(f.instrAt(k)) 'noCall'
@@ -1572,8 +1599,8 @@ function findQuietLoops(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns
 	o.plan.quiet = true
 	for b in 0 upto f.blocks.count() 'blocks'
 		let l = o.plan.loopOfAt(b)
-		if l == ir.noLoop or isColdBlock(f, b: b) then continue 'blocks'
-		let at = l as Count
+		let at = try table.readIndex(l) otherwise continue 'blocks'
+		if isColdBlock(f, b: b) then continue 'blocks'
 		if not table.itemAt(o.plan.quietLoops, at: at) then continue 'blocks'
 		let ops = try quietOps(o.plan, f: f, b: b, region: l, own: own, ownFns: ownFns, named: named, depth: depth) otherwise maxLoopOps
 		let total = sum(o.plan.loopOpAt(at), b: ops)
@@ -1589,7 +1616,7 @@ end 'findQuietLoops'
 // quietOps is how many operations block b of f, in the loop region, holds with the copies of its calls, at most maxQuietOps, where
 // they leave it no call but those of the runtime that only compute. Such a call that the loop makes itself is no cost of the copies, so
 // it counts as one operation, where one in a copy is charged (keptCallOps).
-function quietOps(mutates plan InlinePlan, f ir.IrFunction, b Count, region ir.Index, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count) returns Count throws Miss
+function quietOps(mutates plan InlinePlan, f ir.IrFunction, b Count, region table.IndexWord, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count) returns Count throws Miss
 	var ops = 1 as Count
 	for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 		let x = f.instrAt(k)
@@ -1610,8 +1637,7 @@ function staysQuiet(x ir.Instr) returns bool
 	return not callsOut(x) and (not callsRuntime(x) or ir.onlyComputes(x))
 end 'staysQuiet'
 
-// loopOfBlock is the innermost loop that holds block b of the function o.facts was last found for, or ir.noLoop.
-function loopOfBlock(o Optimizer, b Count) returns ir.Index
+function loopOfBlock(o Optimizer, b Count) returns table.IndexWord
 	return o.facts.loops.loopOfAt(o.analysis.blockSeg(b))
 end 'loopOfBlock'
 
@@ -1619,7 +1645,7 @@ end 'loopOfBlock'
 // the copy nest (treeCost), where it is a call of a leaf or of a body whose calls are in turn copied within depth rounds of
 // copies and maxLoopOps (maxQuietOps where plan.quiet), each body whose copied tree is a loop nest brought into region once (bringsLoopOnce). What the copy
 // of f knows of its registers is plan.treeKnown's from callerBase on.
-function copiedCost(mutates plan InlinePlan, x ir.Instr, f ir.IrFunction, callerBase Count, current ast.FuncID, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count, region ir.Index) returns (Count, Count) throws Miss
+function copiedCost(mutates plan InlinePlan, x ir.Instr, f ir.IrFunction, callerBase Count, current ast.FuncID, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count, region table.IndexWord) returns (Count, Count) throws Miss
 	let (kind, list, place) = try findInlinee(x, f: f, own: own, named: named, looks: plan.looks)
 	if depth == 0 or ir.callCallee(f, x: x) == current then throw Miss.notFound
 	let g = inlineeOf(plan, ownFns: ownFns, named: named, list: list, place: place, callee: ir.callCallee(f, x: x))
@@ -1633,7 +1659,7 @@ end 'copiedCost'
 // depth of the call's tree, where g's calls are all copied in turn (copiedCost) within depth rounds of copies, the round
 // that copies g among them. What the copy of caller knows of its registers is plan.treeKnown's from callerBase on, and the
 // copy of g knows its constants and what call passes it of that (seedKnown).
-function treeCost(mutates plan InlinePlan, g ir.IrFunction, call ir.Instr, caller ir.IrFunction, callerBase Count, current ast.FuncID, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count, region ir.Index) returns (Count, Count) throws Miss
+function treeCost(mutates plan InlinePlan, g ir.IrFunction, call ir.Instr, caller ir.IrFunction, callerBase Count, current ast.FuncID, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count, region table.IndexWord) returns (Count, Count) throws Miss
 	let (hot, _, _, fits) = measure(g)
 	if not fits then throw Miss.notFound
 	var cost = hot
@@ -1663,8 +1689,9 @@ function pushBlockDepths(mutates plan InlinePlan, g ir.IrFunction, knownBase Cou
 	for b in 0 upto g.blocks.count() 'blocks'
 		var blockDepth = 0 as Count
 		if looped 'inLoop'
-			let l = plan.blockLoops.loopOfAt(b)
-			if l != ir.noLoop then blockDepth = table.itemAt(plan.loopLevels, at: l as Count)
+			if let loop = try table.readIndex(plan.blockLoops.loopOfAt(b)) 'held'
+				blockDepth = table.itemAt(plan.loopLevels, at: loop)
+			end 'held'
 		end 'inLoop'
 		plan.blockDepths.push(blockDepth)
 		if blockDepth > most then most = blockDepth
@@ -1695,7 +1722,7 @@ end 'callsNothing'
 function hasShortLoop(mutates plan InlinePlan, f ir.IrFunction) returns bool
 	if not mayLoop(f) then return false
 	findLoops(plan, g: f)
-	findDefs(f, defOf: plan.defOf)
+	ir.instructionDefinitions(f, defs: plan.defOf)
 	plan.args.truncate(0)
 	let knownBase = plan.treeKnown.open(f.regs.count())
 	seedKnown(f, args: plan.args, into: plan.treeKnown, base: knownBase)
@@ -1715,11 +1742,12 @@ end 'hasShortLoop'
 // maxUnrolledTrips (pushBlockDepths). An outer loop comes before the loops it holds.
 function findLoopLevels(mutates plan InlinePlan, g ir.IrFunction, knownBase Count)
 	plan.loopLevels.clear()
-	findDefs(g, defOf: plan.defOf)
+	ir.instructionDefinitions(g, defs: plan.defOf)
 	for l in 0 upto plan.blockLoops.loopCount() 'loops'
-		let parent = plan.blockLoops.parentAt(l)
 		var level = 0 as Count
-		if parent != ir.noLoop then level = table.itemAt(plan.loopLevels, at: parent as Count)
+		if let parent = try table.readIndex(plan.blockLoops.parentAt(l)) 'nested'
+			level = table.itemAt(plan.loopLevels, at: parent)
+		end 'nested'
 		if not runsShort(plan, g: g, l: l, knownBase: knownBase) then level = table.successor(level)
 		plan.loopLevels.push(level)
 	end 'loops'
@@ -1757,7 +1785,7 @@ end 'runsShort'
 // copiesEveryCall is the walk of treeCost over the calls of g, whose blocks' loop depths plan.blockDepths holds from base
 // on and what its copy knows of its registers plan.treeKnown from knownBase on: it adds what copying each call's tree adds
 // to cost and raises loopDepth to each tree's depth plus its block's loops.
-function copiesEveryCall(mutates plan InlinePlan, g ir.IrFunction, knownBase Count, current ast.FuncID, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count, region ir.Index, base Count, mutates cost Count, mutates loopDepth Count) returns bool
+function copiesEveryCall(mutates plan InlinePlan, g ir.IrFunction, knownBase Count, current ast.FuncID, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count, region table.IndexWord, base Count, mutates cost Count, mutates loopDepth Count) returns bool
 	for b in 0 upto g.blocks.count() 'blocks'
 		if isColdBlock(g, b: b) then continue 'blocks'
 		for k in g.blocks.get(b).first upto g.blocks.get(b).endAt 'instrs'
@@ -1901,8 +1929,9 @@ end 'inCycle'
 function pushSuccessors(mutates plan InlinePlan, f ir.IrFunction, b Count)
 	let block = f.blockAt(b)
 	for k in block.first upto block.endAt 'instrs'
-		let fail = ir.failTarget(f.instrAt(k))
-		if fail != ir.noBlock then pushSuccessor(plan, to: ir.blockIndex(fail))
+		if let fail = try ir.failTarget(f.instrAt(k)).read() 'failure'
+			pushSuccessor(plan, to: ir.blockIndex(fail))
+		end 'failure'
 	end 'instrs'
 	ir.visitBlock(plan.successors, f: f, b: b)
 	for i in 0 upto plan.successors.out.count() 'successors'
@@ -2402,7 +2431,7 @@ function findCalleesInLoops(mutates o Optimizer, g ir.IrFunction)
 	o.analysis.dominators(g)
 	o.facts.find(g, flow: o.analysis.flow)
 	for b in 0 upto g.blocks.count() 'blocks'
-		if loopOfBlock(o, b: b) == ir.noLoop then continue 'blocks'
+		if not table.hasIndex(loopOfBlock(o, b: b)) then continue 'blocks'
 		let block = g.blockAt(b)
 		for k in block.first upto block.endAt 'instrs'
 			if opAt(g, k: k) != ir.Opcode.opCall then continue 'instrs'
@@ -2447,8 +2476,9 @@ function mayLoop(f ir.IrFunction) returns bool
 	end 'bodies'
 	for b in 0 upto f.blocks.count() 'blocks'
 		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
-			let fail = ir.failTarget(f.instrAt(k))
-			if fail != ir.noBlock and ir.blockIndex(fail) <= b then return true
+			if let fail = try ir.failTarget(f.instrAt(k)).read() 'failure'
+				if ir.blockIndex(fail) <= b then return true
+			end 'failure'
 		end 'instrs'
 		if termGoesBack(f, t: f.blocks.get(b).term, b: b) then return true
 	end 'blocks'

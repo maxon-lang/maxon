@@ -47,8 +47,7 @@ export type LoopFacts
 	// reach is which reads the drops of the functions' registers end.
 	let reach as DropReach
 	export var loops as ir.GraphLoops
-	// headerOf is the loop each segment heads, or ir.noLoop.
-	export var headerOf as Array with ir.Index
+	var headerOf as Array with table.IndexWord
 	// clobbers is whether each loop holds an instruction that may write memory.
 	export var clobbers as Array with bool
 	// lastClobber is, by segment, the index of its last instruction that may write memory.
@@ -84,12 +83,9 @@ export type LoopFacts
 	export function find(mutates self, f ir.IrFunction, flow ir.Flow)
 		loops.find(flow.graph)
 		let segs = flow.segCount()
-		headerOf.clear()
-		for _ in 0 upto segs 'none'
-			headerOf.push(ir.noLoop)
-		end 'none'
+		table.resetIndices(headerOf, n: segs)
 		for l in 0 upto loops.loopCount() 'heads'
-			try headerOf.set(loops.headerAt(l), value: ir.indexOf(l)) otherwise panic("headerOf: index out of range")
+			try headerOf.set(loops.headerAt(l), value: table.indexWord(l)) otherwise panic("headerOf: index out of range")
 		end 'heads'
 		table.resetIndices(lastClobber, n: segs)
 		ir.resetFlags(clobbers, n: loops.loopCount())
@@ -141,8 +137,8 @@ export type LoopFacts
 	// noteWrite adds the clobber k, which segment s holds, to what each loop that holds s writes.
 	function noteWrite(mutates self, k Count, plain bool, s Count)
 		var l = loops.loopOfAt(s)
-		while l != ir.noLoop 'up'
-			let at = l as Count
+		while true 'up'
+			let at = try loops.takeLoop(l) otherwise break 'up'
 			// The loops around an untold one are untold too.
 			if table.itemAt(untold, at: at) then return
 			let held = table.itemAt(storeCount, at: at)
@@ -155,7 +151,6 @@ export type LoopFacts
 			end 'told' else 'untold'
 				table.setItemAt(untold, at: at, value: true)
 			end 'untold'
-			l = loops.parentAt(at)
 		end 'up'
 	end 'noteWrite'
 
@@ -165,11 +160,10 @@ export type LoopFacts
 		for i in 0 upto flow.graph.order.count() 'order'
 			let s = flow.graph.orderAt(i)
 			var l = loops.loopOfAt(s)
-			while l != ir.noLoop 'up'
-				let at = l as Count
+			while true 'up'
+				let at = try loops.takeLoop(l) otherwise break 'up'
 				pairFrom.push(at)
 				pairTo.push(s)
-				l = loops.parentAt(at)
 			end 'up'
 		end 'order'
 		members.build(pairFrom, targets: pairTo, nodes: loops.loopCount())
@@ -177,12 +171,11 @@ export type LoopFacts
 
 	function markPlaces(mutates self, f ir.IrFunction, defs ir.Defs, s Count, state BoxWrites)
 		var l = loops.loopOfAt(s)
-		while l != ir.noLoop 'up'
-			let at = l as Count
+		while true 'up'
+			let at = try loops.takeLoop(l) otherwise break 'up'
 			// The enclosing loops already include every write represented by this state.
 			let wider = try table.itemAt(boxWrites, at: at).widened(f, defs: defs, more: state) otherwise return
 			table.setItemAt(boxWrites, at: at, value: wider)
-			l = loops.parentAt(at)
 		end 'up'
 	end 'markPlaces'
 
@@ -208,7 +201,7 @@ export type LoopFacts
 	export function isInnermost(l Count) returns bool
 		for m in members.rowStart(l) upto members.rowEnd(l) 'members'
 			let inner = self.headerOfAt(members.entryAt(m))
-			if inner != ir.noLoop and loopIndex(inner) != l then return false
+			if table.hasIndex(inner) and inner != table.indexWord(l) then return false
 		end 'members'
 		return true
 	end 'isInnermost'
@@ -258,7 +251,7 @@ export type LoopFacts
 		return place
 	end 'ownedPlaceOf'
 
-	function headerOfAt(at Count) returns borrowed ir.Index
+	function headerOfAt(at Count) returns borrowed table.IndexWord
 		return table.itemAt(headerOf, at: at)
 	end 'headerOfAt'
 end 'LoopFacts'
@@ -267,11 +260,10 @@ end 'LoopFacts'
 // walk up stops at the first loop marked already.
 function markLoops(loops ir.GraphLoops, s Count, mutates marks Array with bool)
 	var l = loops.loopOfAt(s)
-	while l != ir.noLoop 'up'
-		let at = l as Count
+	while true 'up'
+		let at = try loops.takeLoop(l) otherwise break 'up'
 		if (try marks.get(at) otherwise panic("marks: index out of range")) then return
 		try marks.set(at, value: true) otherwise panic("marks: index out of range")
-		l = loops.parentAt(at)
 	end 'up'
 end 'markLoops'
 
@@ -304,6 +296,6 @@ end 'mustRunSeg'
 
 // goesRound is whether an edge from segment s to segment to goes back to the header of a loop that holds s.
 function goesRound(s Count, to Count, facts LoopFacts) returns bool
-	let header = facts.headerOfAt(to)
-	return header != ir.noLoop and facts.loops.holds(loopIndex(header), node: s)
+	let loop = try table.readIndex(facts.headerOfAt(to)) otherwise return false
+	return facts.loops.holds(loop, node: s)
 end 'goesRound'
