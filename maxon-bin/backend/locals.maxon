@@ -859,6 +859,7 @@ type LocalHarvest
 		self.countLocals(f)
 		placedKey.clear()
 		placedStart.clear()
+		let calls = SuspendedCalls.find(fn, lay: lay, needed: not remakes.values.isEmpty())
 		remakes.takeRecords(words, areaCode: areaCode)
 		for g in 0 upto shareOf.count() 'groups'
 			let binding = table.itemAt(groupBinding, at: g)
@@ -875,7 +876,7 @@ type LocalHarvest
 				end 'records'
 			end 'own'
 			self.pendConstants(u, f: f, constants: constants, placed: placed, binding: binding, word: table.itemAt(groupWord, at: g))
-			if table.itemAt(groupWord, at: g) == firstWord then self.pendRemade(u, f: f, constants: constants, placed: placed, key: wordKeyOf(nameOf, binding: binding, word: firstWord))
+			if table.itemAt(groupWord, at: g) == firstWord then self.pendRemade(u, f: f, constants: constants, placed: placed, key: wordKeyOf(nameOf, binding: binding, word: firstWord), calls: calls)
 			self.settle(u, f: f, constants: constants, word: table.itemAt(groupWord, at: g))
 		end 'groups'
 		self.addParamGaps(u, f: f, placed: placed, firstRecord: firstRecord, start: lay.codeStart, stop: functionEnd)
@@ -928,8 +929,7 @@ type LocalHarvest
 				self.returnWord(u, f: f, fn: fn, lay: lay, convs: convs, system: system, entry: f.debugAt(i).clone(), b: b, call: k, stored: at, firstRecord: firstRecord)
 				continue 'lent'
 			end 'returned'
-			let start = table.successor(lay.codeAtAt(k))
-			let stop = codeFrom(fn, lay: lay, b: b, k: table.successor(k))
+			let (start, stop) = suspendedRange(fn, lay: lay, b: b, k: k)
 			let binding = f.debugAt(i).binding
 			let word = figureOf(f.debugAt(i).param)
 			let slot = f.debugAt(i).slot
@@ -1082,21 +1082,29 @@ type LocalHarvest
 
 	// pendRemade makes pending how the address that a local of the name whose first word has the key holds is made again, over the
 	// code of its definitions' reach that none of the pending records, which are all of the name, holds it over.
-	function pendRemade(mutates self, mutates u CodeUnit, f ir.IrFunction, mutates constants LocalConstants, mutates placed BoolList, key Count)
+	function pendRemade(mutates self, mutates u CodeUnit, f ir.IrFunction, mutates constants LocalConstants, mutates placed BoolList, key Count, calls SuspendedCalls)
 		remakes.clearFilled()
 		var located = HeldSpans.none()
+		var direct = HeldSpans.none()
+		var changed = HeldSpans.none()
 		var any = false
 		for m in table.itemAt(keyFirst, at: key) upto table.itemAt(keyFirst, at: table.successor(key)) 'words'
 			let binding = self.memberAt(m).binding
 			let value = self.memberAt(m).value
 			if not f.debugAt(binding).lentForScope or not remakes.isRemade(value) then continue 'words'
-			if not any then located = self.locatedPending(u, f: f, constants: constants)
+			if not any 'first'
+				located = self.locatedPending(u, f: f, constants: constants, calls: calls, changed: direct)
+				for i in 0 upto direct.starts.count() 'registers'
+					calls.spans.addGaps(changed, start: direct.starts.get(i), stop: table.itemAt(direct.stops, at: i))
+				end 'registers'
+			end 'first'
 			any = true
 			for e in reach.placedStops.rowStart(binding) upto reach.placedStops.rowEnd(binding) 'reach'
 				if table.itemAt(reach.placedDef, at: e) != value then continue 'reach'
-				let gaps = self.gapsIn(f.debugAt(binding).body, located: located, start: table.itemAt(reach.placedStart, at: e), stop: reach.placedStops.entryAt(e))
+				var gaps = self.gapsIn(f.debugAt(binding).body, located: located, start: table.itemAt(reach.placedStart, at: e), stop: reach.placedStops.entryAt(e))
+				if not changed.starts.isEmpty() then gaps.subtract(changed)
 				for g in 0 upto gaps.starts.count() 'gaps'
-					remakes.fill(u, binding: binding, value: value, start: gaps.starts.get(g), stop: table.itemAt(gaps.stops, at: g))
+					remakes.fill(u, binding: binding, value: value, start: gaps.starts.get(g), stop: table.itemAt(gaps.stops, at: g), calls: calls, direct: direct)
 				end 'gaps'
 			end 'reach'
 		end 'words'
@@ -1118,7 +1126,7 @@ type LocalHarvest
 			self.notePending(u, f: f, placed: placed, binding: table.itemAt(remakes.filledBinding, at: i), pending: pending)
 		end 'filled'
 		for p in 0 upto nowhere 'nowhere'
-			if self.isNowherePending(u, f: f, constants: constants, p: p) then self.takePending(p, taken: filled)
+			if self.isNowherePending(u, f: f, constants: constants, p: p) or self.lostInCall(calls, p: p) then self.takePending(p, taken: filled)
 		end 'nowhere'
 	end 'pendRemade'
 
@@ -1128,14 +1136,26 @@ type LocalHarvest
 		return not constants.hasFold(u, f: f, v: table.itemAt(pendingDef, at: p), word: firstWord)
 	end 'isNowherePending'
 
-	// locatedPending is the code over which a pending record says where its word is.
-	function locatedPending(mutates self, mutates u CodeUnit, f ir.IrFunction, mutates constants LocalConstants) returns HeldSpans
+	function lostInCall(calls SuspendedCalls, p Count) returns bool
+		let kind = try pendingKind.get(p) otherwise panic("pendingKind: index out of range")
+		let value = try pendingValue.get(p) otherwise panic("pendingValue: index out of range")
+		return calls.loses(kind, value: value)
+	end 'lostInCall'
+
+	// Join each set before cutting calls out of changed: overlapping records must reach HeldSpans.join in start order.
+	function locatedPending(mutates self, mutates u CodeUnit, f ir.IrFunction, mutates constants LocalConstants, calls SuspendedCalls, mutates changed HeldSpans) returns HeldSpans
 		var located = HeldSpans.none()
 		orderByCount(order, counts: pendingStart, moved: scratch, tally: tally)
 		for i in 0 upto order.count() 'pending'
 			let p = table.itemAt(order, at: i)
 			if self.isNowherePending(u, f: f, constants: constants, p: p) then continue 'pending'
-			located.join(table.itemAt(pendingStart, at: p), stop: table.itemAt(pendingStop, at: p))
+			let start = table.itemAt(pendingStart, at: p)
+			let stop = table.itemAt(pendingStop, at: p)
+			if self.lostInCall(calls, p: p) 'register'
+				changed.join(start, stop: stop)
+			end 'register' else 'kept'
+				located.join(start, stop: stop)
+			end 'kept'
 		end 'pending'
 		return located
 	end 'locatedPending'
@@ -1163,7 +1183,9 @@ type LocalHarvest
 		table.setItemAt(pendingStart, at: p, value: stop if gaps.starts.isEmpty() else gaps.starts.get(0))
 		table.setItemAt(pendingStop, at: p, value: stop if gaps.starts.isEmpty() else table.itemAt(gaps.stops, at: 0))
 		for g in 1 upto gaps.starts.count() 'rest'
-			self.pendWhole(table.itemAt(pendingBinding, at: p), def: table.itemAt(pendingDef, at: p), kind: mxdbg.MxdbgLocKind.optimizedOut, value: 0, start: gaps.starts.get(g), stop: table.itemAt(gaps.stops, at: g))
+			let kind = (try pendingKind.get(p) otherwise panic("pendingKind: index out of range")).clone()
+			let value = try pendingValue.get(p) otherwise panic("pendingValue: index out of range")
+			self.pendWhole(table.itemAt(pendingBinding, at: p), def: table.itemAt(pendingDef, at: p), kind: kind, value: value, start: gaps.starts.get(g), stop: table.itemAt(gaps.stops, at: g))
 			pendingType.push(table.itemAt(pendingType, at: p))
 		end 'rest'
 	end 'takePending'
@@ -1350,6 +1372,11 @@ type LocalHarvest
 		end 'locals'
 	end 'countLocals'
 end 'LocalHarvest'
+
+// A caller is read inside the call instruction. Its first byte still belongs to the thread about to make the call.
+function suspendedRange(fn MirFunction, lay BlockLayout, b Count, k Count) returns (Count, Count)
+	return (table.successor(lay.codeAtAt(k)), codeFrom(fn, lay: lay, b: b, k: table.successor(k)))
+end 'suspendedRange'
 
 function callBefore(fn MirFunction, b Count, at Count) returns Count throws Miss
 	var k = at

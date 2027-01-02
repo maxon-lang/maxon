@@ -6056,7 +6056,10 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     its instructions say so far. On arm64 a register that the code loads no more on its straight way out is read in the register: the word in the frame may be written over
     by then, as the slow path of an area zeroes what it kept. A door to the worker's stack is read in its frame on the stack that it was called on. What a walk's functions
     save is read once (`KnownSaves`), and the nearest frame that uses a register has saved it, so that a read of a frame costs a walk of the stack however deep
-    it is. The register is `in-register` where that ends with nothing: one that the call may change, which is never read, and one below
+    it is. When a call can overwrite the register holding a lent address, the caller's record uses the surviving base
+    and index to make the address again where it can. This lets the lender see the current value of a field in a box
+    or an element of a `for mutates` loop while the callee changes it. At the call's first byte the register still holds
+    the address. The register is `in-register` where the lookup ends with nothing: one that the call may change, which is never read, and one below
     `rt.stackSwitch` in the middle of it, or below code of the system's that may keep it where it likes. An array's element that a held record of the stopped code covers is read from where the record says, never from
     the buffer's memory, which the loop has not written yet, and what lies past the bytes that the record gives it is read from memory: a record that says optimized out makes the element
     `optimized-out`, and one at an index that cannot be told makes its whole array so, and, since another name may reach the element, hides every value that memory holds. Where the record cannot tell the buffer's address, so is every element over those bytes of any array,

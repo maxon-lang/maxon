@@ -1,0 +1,106 @@
+let ExitSource = "tests/check/debug-info-exits.maxon"
+
+let ExitHandler = "_ = try Self.fallible(n) otherwise 'failed'"
+
+enum ExitBlock
+	expression
+	handler
+	conditional
+	arm
+
+	function opening() returns String
+		return match self 'kind'
+			expression gives ExitHandler
+			handler gives "try 'work'\n\t_ = Self.fallible(n)\nend 'work' otherwise 'failed'"
+			conditional gives "if let value = try Self.fallible(n) 'ok'\n\tprint(\"\{value\}\")\nend 'ok' else 'failed'"
+			arm gives "match (try Self.fallible(n) otherwise 0) 'failed'\n\t2 then print(\"two\")"
+		end 'kind'
+	end 'opening'
+end 'ExitBlock'
+
+test 'an exit stops once on the path that takes it in a separate function'
+	if not (try harness.sessionsRun()) then return
+	try expectExits("cli-debug-exit-calls", copied: false)
+end 'an exit stops once on the path that takes it in a separate function'
+
+test 'an exit stops once on the path that takes it in an inlined copy'
+	if not (try harness.sessionsRun()) then return
+	try expectExits("cli-debug-exit-copies", copied: true)
+end 'an exit stops once on the path that takes it in an inlined copy'
+
+function exitProgram(copied bool) returns String
+	let fixture = harness.checkoutDocumentText(ExitSource).split("type Exits")
+	let actions = (try fixture.get(1) otherwise panic("no Exits type")).split("function main")
+	let template = "type Exits{try actions.get(0) otherwise panic("missing type body")}"
+	var source = (try fixture.get(0) otherwise panic("missing declarations")).clone()
+	var calls = ""
+	for block in ExitBlock.allCases 'blocks'
+		var body = ""
+		var arm = false
+		for row in template.split("\n") 'lines'
+			if row.trim() == ExitHandler 'opening'
+				let indent = row.replace(ExitHandler, with: "")
+				body = "{body}{indent}{block.opening().replace("\n", with: "\n{indent}")}\n"
+				arm = block == ExitBlock.arm
+			end 'opening' else if arm 'action'
+				let indent = row.replace(row.trim(), with: "")
+				body = "{body}{indent}default then {row.trim()}\n"
+				arm = false
+			end 'action' else 'rest'
+				body = "{body}{row}\n"
+			end 'rest'
+		end 'lines'
+		// A call to a recursive fallible keeps its callers out of exercise.
+		if not copied then body = body.replace("if n == 1", with: "if n == 0 then return try Self.fallible(1)\n\t\tif n == 1")
+		let name = "Exits{block.name}"
+		source = "{source}{body.replace("Exits", with: name)}"
+		calls = "{calls}\t{name}.run()\n"
+	end 'blocks'
+	return "{source}function main() returns ExitCode\n{calls}\treturn 0\nend 'main'\n"
+end 'exitProgram'
+
+function expectExits(caseName String, copied bool) throws TestFailure
+	let source = exitProgram(copied)
+	let executable = harness.debuggeeIn(caseName, source: source, extraArguments: ["--verify-ir"])
+	let caseDir = harness.testScratchDir().join(caseName)
+	var commands = ""
+	var expected = ""
+	var resumes = ""
+	var line = 0 as Count
+	for row in source.split("\n") 'exits'
+		if row.trim() == "end 'failed'" 'closed'
+			commands = "{commands}break main.maxon:{line};"
+			expected = "{expected}{line},"
+			resumes = "{resumes};continue"
+		end 'closed'
+		line = try line + 1 otherwise panic("line exceeds a count")
+	end 'exits'
+	if expected == "" then panic("no exits in the program")
+	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands={commands}run{resumes}", executable.path.clone()], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	if not session.succeeded() then panic("the debugger {session.status.description()}: {session.stderr}")
+	var placed = ""
+	var stopped = ""
+	for event in session.stdout.split("\n") 'events'
+		if event == "" then continue
+		let doc = try Json.parse(event) otherwise panic("invalid debugger event: {event}")
+		let kind = try doc.getString(doc.root, key: "event") otherwise panic("no event name: {event}")
+		if kind == "exit" then break
+		if kind == "error" then panic("debug command failed: {event}")
+		if kind != "breakpoint" and kind != "stop" then continue
+		let at = try doc.getInt(doc.root, key: "line") otherwise panic("missing line: {event}")
+		if kind == "breakpoint" 'set'
+			try Expect.equal(try doc.getString(doc.root, key: "action") otherwise panic("missing action: {event}"), expected: "set", message: event)
+			placed = "{placed}{at},"
+			continue
+		end 'set'
+		let trace = try doc.getChild(doc.root, key: "backtrace") otherwise panic("missing backtrace: {event}")
+		let frame = try doc.arrayAt(trace, index: 0) otherwise panic("missing first frame: {event}")
+		let inlined = try doc.getBool(frame, key: "inlined") otherwise false
+		try Expect.equal(inlined, expected: copied, message: "the frame of {caseName} at line {at}")
+		stopped = "{stopped}{at},"
+	end 'events'
+	try Expect.equal(placed, expected: expected, message: "breakpoints set in {caseName}")
+	try Expect.equal(stopped, expected: expected, message: "breakpoints reached in {caseName}")
+	try Expect.equal(eventLines(session.stdout, start: "\{\"event\":\"exit\"").count(), expected: 1, message: "the program ran to its end")
+end 'expectExits'

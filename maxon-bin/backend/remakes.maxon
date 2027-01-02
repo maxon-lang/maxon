@@ -40,6 +40,32 @@ end 'Remake'
 
 typealias RemakeList = Array with Remake
 
+type SuspendedCalls
+	var spans as HeldSpans
+	var changed as RegMask
+
+	static function find(fn MirFunction, lay BlockLayout, needed bool) returns SuspendedCalls
+		var spans = HeldSpans.none()
+		if needed 'calls'
+			for pos in 0 upto lay.order.count() 'blocks'
+				let b = lay.orderAt(pos) as Count
+				if lay.codeEndAt(b) == notPlaced then continue 'blocks'
+				for k in fn.blockFirst(b) upto fn.blockEnd(b) 'instructions'
+					if not isCallInstr(fn.instrAt(k)) then continue 'instructions'
+					let (start, stop) = suspendedRange(fn, lay: lay, b: b, k: k)
+					if start < stop then spans.join(start, stop: stop)
+				end 'instructions'
+			end 'blocks'
+		end 'calls'
+		return SuspendedCalls{spans: spans, changed: internalCallerSaved(fn.arch)}
+	end 'find'
+
+	function loses(kind mxdbg.MxdbgLocKind, value FullRangeInt) returns bool
+		if kind != mxdbg.MxdbgLocKind.register or spans.starts.isEmpty() then return false
+		return maskHas(changed, number: try value as target.RegNum otherwise panic("backend: a register past the register file"))
+	end 'loses'
+end 'SuspendedCalls'
+
 // Remakes are the ways to make the addresses that f's definitions give to the bindings whose place stays theirs
 // (ir.DebugEntry.lentForScope), and where their operands are.
 type Remakes
@@ -233,14 +259,25 @@ type Remakes
 
 	// fill says of binding, which has value over the code from start up to stop where nothing holds it, how the value is made there,
 	// by the first of its ways whose operands are all held.
-	function fill(mutates self, mutates u CodeUnit, binding Count, value Count, start Count, stop Count)
+	function fill(mutates self, mutates u CodeUnit, binding Count, value Count, start Count, stop Count, calls SuspendedCalls, direct HeldSpans)
 		var left = HeldSpans.none()
 		left.join(start, stop: stop)
+		let first = firstAtLeast(calls.spans.stops, from: 0, to: calls.spans.stops.count(), value: table.successor(start))
+		if first < calls.spans.starts.count() and table.itemAt(calls.spans.starts, at: first) < stop 'suspended'
+			self.tryWays(u, binding: binding, value: value, left: left, calls: calls, preserved: true)
+			if left.starts.isEmpty() then return
+			// Keep a volatile recipe only where the alternative is to lose the binding altogether.
+			if not direct.starts.isEmpty() then left.subtract(direct)
+		end 'suspended'
+		self.tryWays(u, binding: binding, value: value, left: left, calls: calls, preserved: false)
+	end 'fill'
+
+	function tryWays(mutates self, mutates u CodeUnit, binding Count, value Count, mutates left HeldSpans, calls SuspendedCalls, preserved bool)
 		for w in table.itemAt(wayFirst, at: value) upto table.itemAt(wayPast, at: value) 'ways'
 			if left.starts.isEmpty() then return
 			let filled = filledStart.count()
 			for i in 0 upto left.starts.count() 'left'
-				self.fillBy(w, u: u, binding: binding, value: value, start: table.itemAt(left.starts, at: i), stop: table.itemAt(left.stops, at: i))
+				self.fillBy(w, u: u, binding: binding, value: value, start: table.itemAt(left.starts, at: i), stop: table.itemAt(left.stops, at: i), calls: calls, preserved: preserved)
 			end 'left'
 			var held = HeldSpans.none()
 			for i in filled upto filledStart.count() 'filled'
@@ -248,27 +285,44 @@ type Remakes
 			end 'filled'
 			left.subtract(held)
 		end 'ways'
-	end 'fill'
+	end 'tryWays'
 
 	// fillBy is fill by the way w alone, over the code where each of its operands has a record.
-	function fillBy(mutates self, w Count, mutates u CodeUnit, binding Count, value Count, start Count, stop Count)
+	function fillBy(mutates self, w Count, mutates u CodeUnit, binding Count, value Count, start Count, stop Count, calls SuspendedCalls, preserved bool)
 		let way = (try ways.get(w) otherwise panic("ways: index out of range")).clone()
 		var b = self.firstRecordPast(way.base, at: start)
 		while b < table.itemAt(recordPast, at: way.base) and table.itemAt(recordStart, at: b) < stop 'bases'
 			let from = max(start, table.itemAt(recordStart, at: b))
 			let to = min(stop, table.itemAt(recordStop, at: b))
 			if way.index == noValue 'direct'
-				self.add(u, way: way, base: b, index: noValue, binding: binding, value: value, start: from, stop: to)
+				self.offer(u, way: way, base: b, index: noValue, binding: binding, value: value, start: from, stop: to, calls: calls, preserved: preserved)
 			end 'direct' else 'indexed'
 				var i = self.firstRecordPast(way.index, at: from)
 				while i < table.itemAt(recordPast, at: way.index) and table.itemAt(recordStart, at: i) < to 'indexes'
-					self.add(u, way: way, base: b, index: i, binding: binding, value: value, start: max(from, table.itemAt(recordStart, at: i)), stop: min(to, table.itemAt(recordStop, at: i)))
+					self.offer(u, way: way, base: b, index: i, binding: binding, value: value, start: max(from, table.itemAt(recordStart, at: i)), stop: min(to, table.itemAt(recordStop, at: i)), calls: calls, preserved: preserved)
 					i = table.successor(i)
 				end 'indexes'
 			end 'indexed'
 			b = table.successor(b)
 		end 'bases'
 	end 'fillBy'
+
+	function lostOperand(calls SuspendedCalls, record Count) returns bool
+		let place = try recordPlace.get(record) otherwise panic("recordPlace: index out of range")
+		return calls.loses(place.kind, value: place.figure as FullRangeInt)
+	end 'lostOperand'
+
+	function offer(mutates self, mutates u CodeUnit, way Remake, base Count, index Count, binding Count, value Count, start Count, stop Count, calls SuspendedCalls, preserved bool)
+		if preserved and (self.lostOperand(calls, record: base) or (index != noValue and self.lostOperand(calls, record: index))) 'changed'
+			var available = HeldSpans.none()
+			calls.spans.addGaps(available, start: start, stop: stop)
+			for g in 0 upto available.starts.count() 'gaps'
+				self.add(u, way: way, base: base, index: index, binding: binding, value: value, start: available.starts.get(g), stop: table.itemAt(available.stops, at: g))
+			end 'gaps'
+			return
+		end 'changed'
+		self.add(u, way: way, base: base, index: index, binding: binding, value: value, start: start, stop: stop)
+	end 'offer'
 
 	// firstRecordPast is the first record of the operand that holds code past at: they are in the order of the code.
 	function firstRecordPast(operand Count, at Count) returns Count

@@ -671,6 +671,41 @@ test 'the address of a place lent for a scope is made again where nothing holds 
 	if recordsOf(sel, name: "borrowed", kind: mxdbg.MxdbgLocKind.remade).count() > 0 then panic("the address of an element lent up to its last reader is made again")
 end 'the address of a place lent for a scope is made again where nothing holds it, and no other is'
 
+test 'a suspended call keeps the first address recipe unless a preserved operand can replace it'
+	let fn = MirFunction.new("suspended", canThrow: false, arch: ast.TargetArch.x64)
+	var calls = SuspendedCalls.find(fn, lay: BlockLayout.new(ast.TargetSystem.linux), needed: false)
+	calls.spans.join(1, stop: 5)
+	var remakes = Remakes.new()
+	var words = WordSweep.new()
+	fillNone(remakes.operandOf, n: 2)
+	for (i, register) in [target.X64Register.rcx, target.X64Register.rbx].enumerated() 'operands'
+		var way = Remake.place()
+		way.base = remakes.operand(try i as ir.Reg otherwise panic("operand past the register file"))
+		remakes.ways.push(way)
+		let start = 0 as Count if i == 0 else 3 as Count
+		words.record(i as Count, kind: mxdbg.MxdbgLocKind.register, value: register.rawValue as FullRangeInt, start: start, stop: 5, def: i as Count)
+		remakes.noteSwept(i as Count, past: table.successor(i as Count))
+	end 'operands'
+	remakes.wayFirst.push(0)
+	remakes.wayPast.push(remakes.ways.count())
+	remakes.takeRecords(words, areaCode: AreaStretches.new())
+	var u = CodeUnit.new()
+	remakes.fill(u, binding: 0, value: 0, start: 0, stop: 5, calls: calls, direct: HeldSpans.none())
+	for pc in 0 upto 5 'bytes'
+		let expected = target.X64Register.rcx if pc < 3 else target.X64Register.rbx
+		var found = false
+		for i in 0 upto remakes.filledStart.count() 'recipes'
+			if pc < remakes.filledStart.get(i) or pc >= table.itemAt(remakes.filledStop, at: i) then continue 'recipes'
+			let at = table.itemAt(remakes.filledFigure, at: i)
+			let base = mxdbg.MxdbgWordPlace.make(mxdbg.MxdbgLocKind.register, figure: expected.rawValue as mxdbg.MxdbgRecordFigure)
+			let recipe = mxdbg.MxdbgRemade.make(base, from: mxdbg.MxdbgRemadeFrom.word, index: mxdbg.MxdbgRemadeIndex.none, displacement: 0, to: mxdbg.MxdbgRemadeTo.place)
+			if found or target.readLittle(u.debugData.bytes, at: at, width: wordBytes) != table.itemAt(recipe.words(), at: 0) then panic("wrong address recipe at {pc}")
+			found = true
+		end 'recipes'
+		if not found then panic("lost the address recipe at {pc}")
+	end 'bytes'
+end 'a suspended call keeps the first address recipe unless a preserved operand can replace it'
+
 // heldOver is where the local name is from start up to stop, all of which one of its records holds.
 function heldOver(sel Selector, name String, start Count, stop Count) returns mxdbg.MxdbgWordPlace
 	for record in sel.u.debugLocals 'records'
