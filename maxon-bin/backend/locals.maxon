@@ -382,6 +382,8 @@ type LocalHarvest
 	var groupValue as project.CountList
 	var shareOf as project.CountList
 	var describer as project.CountList
+	// By described value, the first operand of a remade address that holds it (describeOperands), or noValue.
+	var operandByRoot as project.CountList
 	// By named word, whether a later one of its group says the same (markRepeats), and the words of a group as sorting finds that.
 	var repeated as BoolList
 	var alike as project.CountList
@@ -434,7 +436,7 @@ type LocalHarvest
 	var reportsReach as bool
 
 	static function new(reportsReach bool) returns LocalHarvest
-		return LocalHarvest{named: MNamedList.create(0), pool: SharedSets.new(), spots: CodeSpots.new(), places: ValuePlaces.new(), reach: ReachFlow.new(), words: WordSweep.new(), paramOfReg: project.CountList.create(0), nowhereKey: project.CountList.create(0), reads: project.CountList.create(0), readRegs: ir.RegList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0), spareConstants: LocalConstants.new(), groupFirst: project.CountList.create(0), groupPast: project.CountList.create(0), groupBinding: project.CountList.create(0), groupWord: project.CountList.create(0), groupValue: project.CountList.create(0), shareOf: project.CountList.create(0), describer: project.CountList.create(0), pastRead: false, repeated: BoolList.create(0), alike: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, baseOf: project.CountList.create(0), baseCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingBinding: project.CountList.create(0), pendingDef: project.CountList.create(0), pendingKind: Array.create(0), pendingValue: Array.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyStarts: table.Csr.new(), bodyStops: table.Csr.new(), within: ir.ownBody, heldHarvest: HeldHarvest.new(), exits: BlockExits.new(), areaCode: AreaStretches.new(), remakes: Remakes.new(), reportsReach: reportsReach}
+		return LocalHarvest{named: MNamedList.create(0), pool: SharedSets.new(), spots: CodeSpots.new(), places: ValuePlaces.new(), reach: ReachFlow.new(), words: WordSweep.new(), paramOfReg: project.CountList.create(0), nowhereKey: project.CountList.create(0), reads: project.CountList.create(0), readRegs: ir.RegList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0), spareConstants: LocalConstants.new(), groupFirst: project.CountList.create(0), groupPast: project.CountList.create(0), groupBinding: project.CountList.create(0), groupWord: project.CountList.create(0), groupValue: project.CountList.create(0), shareOf: project.CountList.create(0), describer: project.CountList.create(0), operandByRoot: project.CountList.create(0), pastRead: false, repeated: BoolList.create(0), alike: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, baseOf: project.CountList.create(0), baseCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingBinding: project.CountList.create(0), pendingDef: project.CountList.create(0), pendingKind: Array.create(0), pendingValue: Array.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyStarts: table.Csr.new(), bodyStops: table.Csr.new(), within: ir.ownBody, heldHarvest: HeldHarvest.new(), exits: BlockExits.new(), areaCode: AreaStretches.new(), remakes: Remakes.new(), reportsReach: reportsReach}
 	end 'new'
 
 	// harvest finds where each named word of fn is, which s spilled, c coloured and rewrote and the encoder has just written
@@ -473,10 +475,12 @@ type LocalHarvest
 	end 'harvest'
 
 	// describeOperands finds the records of each operand of a remade address over the whole function, which are those of the group that
-	// described its value where one did.
+	// described its value where one did. Many operands may hold one value, whose records are all over the function, so they are
+	// found once for each value.
 	function describeOperands(mutates self, fn MirFunction, s Spiller, c Colourer, lay BlockLayout, functionEnd Count, forCall bool)
 		within = ir.ownBody
 		pastRead = true
+		fillNone(operandByRoot, n: places.roots.count())
 		for o in 0 upto remakes.operands.count() 'operands'
 			let word = (try remakes.operands.get(o) otherwise panic("operands: index out of range")).clone()
 			words.begin(forCall: forCall)
@@ -487,6 +491,14 @@ type LocalHarvest
 				continue 'operands'
 			end 'framed'
 			let root = places.describedAs(s, r: word.reg)
+			if root != noValue 'value'
+				let earlier = table.itemAt(operandByRoot, at: root)
+				if earlier != noValue 'again'
+					remakes.noteSame(earlier)
+					continue 'operands'
+				end 'again'
+				table.setItemAt(operandByRoot, at: root, value: o)
+			end 'value'
 			let group = noValue if root == noValue else table.itemAt(describer, at: root)
 			if group != noValue and (not words.preferHeld or places.heldOf.rowStart(root) == places.heldOf.rowEnd(root)) 'described'
 				remakes.noteSwept(table.itemAt(groupFirst, at: group), past: table.itemAt(groupPast, at: group))

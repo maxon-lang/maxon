@@ -138,3 +138,28 @@ test 'the copy used to pass an operand cannot hide an intact spill from the susp
 		if (fixed == noValue) != suspended then panic("wrong source for the operand with suspended = {suspended}")
 	end 'uses'
 end 'the copy used to pass an operand cannot hide an intact spill from the suspended caller'
+
+// passedTimes is how many ways out the ladder of one value passed again has.
+let passedTimes = 100 as SharedNames
+
+// passedSteps is what the harvest read and kept of a function with n ways out, each of which loads its parameter anew and
+// passes it to a call: each load is a register of its own, and so an operand of its own, of the one value.
+function passedSteps(n SharedNames) returns Count
+	var p = ir.irProject()
+	(var b, let span, let v) = paramFunction(p, name: "repeats")
+	let callee = addFunction(p, name: "observe", errTy: ast.noType)
+	for i in 0 upto n as Count 'ways'
+		diamondBranch(b, v: v, bound: i as ir.Word, index: i as SharedNames, span: span)
+		let argument = b.loadedParam(0, form: ir.RegForm.address)
+		let given = b.call(callee, args: ir.regs1(argument), errReg: ir.noReg)
+		b.finish(ir.withSpan(ir.newRet(given), span: span))
+	end 'ways'
+	spannedReturn(b, r: v, span: span)
+	let sel = harvested(p, f: b.f, symbol: "repeats")
+	if sel.u.entries.count() != n as Count then panic("{n} calls say where {sel.u.entries.count()} arguments come from")
+	return addCounts(sel.harvest.words.steps, b: sel.harvest.remakes.recordStart.count())
+end 'passedSteps'
+
+test 'the value that many arguments pass is described once'
+	table.expectLinear("the operands of one value", small: passedSteps(passedTimes), large: passedSteps(passedTimes * 2))
+end 'the value that many arguments pass is described once'
