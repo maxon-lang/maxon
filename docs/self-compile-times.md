@@ -2609,6 +2609,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-02 04:49:14 | 6eb6fc85 | Walk again only the green threads whose memory changed at a hit | 527658 | 9973 | 10266 | 7847 | 22934016 | 1521.1 | 1541.0 | eric-pc x64-windows | C2 +14.6%, Cached +6.5% since 0a53bf7c, Lint +11.6%, Instructions +2.07% since 0a53bf7c | 4719 | 128858 | 2.9 | 4.6 | 2.1 | 29650 | — | 251935791760 (index 89.271684, e9dc14e9) |
 | 2027-01-02 04:53:27 | 0602a0b6 | A self compile time under MAXON_MAX_PROCS is compared with its like alone | 527658 | 8946 | 8844 | 7239 | 22934016 | 1515.3 | 1534.9 | eric-pc x64-windows | Lint +5.1% since 6eb6fc85, Instructions +2.65% since 0a53bf7c | 4557 | 128858 | 9.1 | 0.6 | 0.2 | 27915 | — | 251881573516 (index 89.781120, e9dc14e9) |
 | 2027-01-02 05:35:20 | bf9ab605 | Read forwarded addresses from direct callers in the debugger | 528359 | 9257 | 9166 | 7443 | 22974400 | 1539.5 | 1559.7 | eric-pc x64-windows | busy machine | 4613 | 128876 | 8.6 | 4.5 | 0.5 | 28420 | — | 253387081872 (index 88.933404, e9dc14e9) |
+| 2027-01-02 06:03:31 | fc4d2067 | The library reference lists JournalRead, JournalReads and ReadJournalError | 528359 | 9217 | 9192 | 6830 | 22974400 | 1524.2 | 1541.7 | eric-pc x64-windows | unsettled, Lint +6.3% since 6eb6fc85, Instructions +2.27% since 0a53bf7c | 4605 | 128876 | 3.0 | 2.0 | 2.9 | 28272 | — | 252381118939 (index 89.450976, e9dc14e9) |
 
 ## Accepted rises
 
@@ -4420,6 +4421,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-02 04:49:14 | 6eb6fc85 | eric-pc x64-windows | 6 | 52035989 | 10983.9 | 19812 | 1296.5 | 1.997 | 1.99 | 1.83 | — | 36090295 | 1.999 |
 | 2027-01-02 04:53:27 | 0602a0b6 | eric-pc x64-windows | 6 | 52035989 | 10983.9 | 18890 | 1298.4 | 1.997 | 2.06 | 1.82 | — | 36090295 | 1.999 |
 | 2027-01-02 05:35:20 | bf9ab605 | eric-pc x64-windows | 6 | 52059917 | 10969.3 | 19359 | 1291.9 | 1.997 | 2.14 | 1.84 | — | 36090295 | 1.999 |
+| 2027-01-02 06:03:31 | fc4d2067 | eric-pc x64-windows | 6 | 52059917 | 10969.3 | 19343 | 1294.8 | 1.997 | 2.23 | 1.86 | — | 36090295 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
