@@ -1175,31 +1175,6 @@ function joinBrands(c Checker, p ast.Project, mutates ms ast.ModuleState, a ast.
 	return b.clone() if joined.equals(second) else joined
 end 'joinBrands'
 
-// agreedBrand is what the clauses that give one thing the brands claims say of it together: their join (joinBrands) where no two
-// conflict, and else the brand of its parts alone, each what they say of it together. A part at which two conflict stays open, so
-// neither an order nor a name decides which of them is believed.
-function agreedBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, claims ast.BrandColumn, mutates joins JoinedBrands) returns ast.Branding
-	var joined = ast.Branding.unbranded
-	var agree = true
-	for claim in claims 'claims'
-		agree = agree and not brandsConflict(c, p: p, ms: ms, expected: joined, got: claim)
-		if agree then joined = joinBrands(c, p: p, ms: ms, a: joined, b: claim, joins: joins)
-	end 'claims'
-	if agree then return joined
-	let first = try joined.brand() otherwise panic("check: a brand conflicts with none")
-	var parts = ast.BrandColumn.create(0)
-	for i in 0 upto partCount(p, ms: ms, b: first) 'parts'
-		var said = ast.BrandColumn.create(0)
-		for claim in claims 'claims'
-			let brand = try claim.brand() otherwise continue 'claims'
-			if not hasParts(p, ms: ms, b: brand) or partCount(p, ms: ms, b: brand) != partCount(p, ms: ms, b: first) then return ast.Branding.unbranded
-			said.push(keptPartAt(c, p: p, ms: ms, b: brand, index: i))
-		end 'claims'
-		parts.push(agreedBrand(c, p: p, ms: ms, claims: said, joins: joins))
-	end 'parts'
-	return argumentsBrand(ms, parts: parts)
-end 'agreedBrand'
-
 // joinKept is joinBrands of two brands that are kept (keptBrand), and is kept.
 function joinKept(c Checker, p ast.Project, mutates ms ast.ModuleState, a ast.Branding, b ast.Branding, mutates joins JoinedBrands) returns ast.Branding
 	let first = try a.brand() otherwise return b.clone()
@@ -2097,23 +2072,26 @@ type SeenThrough
 	end 'known'
 
 	function note(mutates self, root ast.TypeID, through Through)
-		asked.insert(root as Count, value: throughs.count())
-		throughs.push(through.clone())
+		let at = table.placeFor(asked, key: root as Count, fresh: throughs.count())
+		if at == throughs.count() 'first'
+			throughs.push(through.clone())
+			return
+		end 'first'
+		table.setItemAt(throughs, at: at, value: through.clone())
 	end 'note'
 end 'SeenThrough'
 
 // agreedThrough is what ways, each of which says what one thing is seen through as a value of one interface, say of it together
-// (agreedBrand). It misses where there is none.
+// (joinedClaim). It misses where there is none.
 function agreedThrough(c Checker, p ast.Project, mutates ms ast.ModuleState, ways Throughs) returns Through throws ast.Miss
-	var seen = (try ways.get(0) otherwise throw ast.Miss.notFound).clone()
-	if ways.count() == 1 then return seen
-	var claims = ast.BrandColumn.create(0)
-	for way in ways 'ways'
-		claims.push(way.brand.clone())
-	end 'ways'
+	let first = (try ways.get(0) otherwise throw ast.Miss.notFound).clone()
+	if ways.count() == 1 then return first
+	var brand = first.brand.clone()
 	var joins = JoinedBrands.new()
-	seen.brand = agreedBrand(c, p: p, ms: ms, claims: claims, joins: joins)
-	return seen
+	for at in 1 upto ways.count() 'ways'
+		brand = joinedClaim(c, p: p, ms: ms, held: brand, adds: table.itemAt(ways, at: at).brand, joins: joins)
+	end 'ways'
+	return Through.make(brand, ty: try first.ty.known())
 end 'agreedThrough'
 
 // extendedThrough is what a value of the interface of at is seen through as a value of the interface declaration want, which
@@ -2123,16 +2101,13 @@ function extendedThrough(c Checker, p ast.Project, mutates ms ast.ModuleState, c
 	var seen = at
 	var origin = ast.originOf(ms.types, reads: p.types, t: try seen.ty.known())
 	while origin != want 'up'
-		var places = table.Places.create(0)
-		for (i, parent) in ast.typeEntry(ms.types, reads: p.types, t: origin).conforms.enumerated() 'parents'
-			if ast.reachesInterface(ms.types, reads: p.types, have: parent, want: want) then places.push(i as Count)
-		end 'parents'
-		if places.count() > 1 'several'
+		let parents = ast.typeEntry(ms.types, reads: p.types, t: origin).conforms.count()
+		if parents > 1 'several'
 			var above = AncestorWays.above(p, ms: ms, base: origin, seen: seen)
 			return try ancestorThrough(c, p: p, ms: ms, above: above, origin: want)
 		end 'several'
-		let place = try places.get(0) otherwise throw ast.Miss.notFound
-		seen = parentThrough(p, ms: ms, origin: origin, place: place, seen: seen)
+		if parents == 0 then throw ast.Miss.notFound
+		seen = parentThrough(p, ms: ms, origin: origin, place: 0, seen: seen)
 		origin = ast.originOf(ms.types, reads: p.types, t: try seen.ty.known())
 	end 'up'
 	return seen
@@ -2143,6 +2118,7 @@ end 'extendedThrough'
 function parentThrough(p ast.Project, mutates ms ast.ModuleState, origin ast.TypeID, place Count, seen Through) returns Through
 	let parent = ast.typeEntry(ms.types, reads: p.types, t: origin).conformAt(place)
 	let carried = composedSeenBrand(p, ms: ms, t: parent, declared: ast.headBrandAt(p, ms: ms, origin: origin, place: place), through: seen)
+	ms.funcs.noteCompared(1)
 	return Through.make(argumentsAlone(p, ms: ms, b: carried), ty: parent)
 end 'parentThrough'
 
@@ -2165,7 +2141,7 @@ type AncestorWays
 	var leading as ast.PlacesByOrigin
 	var seen as SeenThrough
 
-	static function above(p ast.Project, ms ast.ModuleState, base ast.TypeID, seen Through) returns Self
+	static function above(p ast.Project, mutates ms ast.ModuleState, base ast.TypeID, seen Through) returns Self
 		var ways = AncestorWayList.create(0)
 		var leading = ast.PlacesByOrigin.new()
 		for origin in ast.interfaceOrigins(ms.types, reads: p.types, iface: base) 'origins'
@@ -2174,6 +2150,7 @@ type AncestorWays
 				ways.push(AncestorWay.make(origin, place: i as Count))
 			end 'parents'
 		end 'origins'
+		ms.funcs.noteCompared(ways.count())
 		var above = Self{ways: ways, leading: leading, seen: SeenThrough.none()}
 		above.seen.note(base, through: seen)
 		return above
@@ -2230,11 +2207,20 @@ function implementedThrough(c Checker, p ast.Project, mutates ms ast.ModuleState
 		if not ast.reachesInterface(ms.types, reads: p.types, have: t, want: root) then throw ast.Miss.notFound
 		return try extendedThrough(c, p: p, ms: ms, at: Through.make(own, ty: t), want: root)
 	end 'interfaceValue'
+	// What a type parameter of t is bound by is the code's that asks, and code that the compiler wrote sees fewer extensions.
+	let isKept = not ms.compilerWritten and not ast.mentionsTypeParam(ms.types, reads: p.types, t: t)
+	if isKept 'kept'
+		if let known = try ms.implementedBrands.of(t, own: own, want: want) 'known'
+			return Through.make(known.brand, ty: known.ty)
+		end 'known'
+	end 'kept'
 	var ways = Throughs.create(0)
 	for head in ast.headsSeen(p, ms: ms, from: c.modID, t: t, iface: want, boundedFn: c.boundedFn) 'heads'
 		ways.push(try headThrough(c, p: p, ms: ms, t: t, own: own, written: head.iface, declared: head.brand, root: root))
 	end 'heads'
-	return try agreedThrough(c, p: p, ms: ms, ways: ways)
+	let agreed = try agreedThrough(c, p: p, ms: ms, ways: ways)
+	if isKept then ms.implementedBrands.note(t, own: own, want: want, seen: ast.DeclaredBrand.make(try agreed.ty.known(), brand: agreed.brand))
+	return agreed
 end 'implementedThrough'
 
 // headThrough is implementedThrough of a type t whose declaration, or an extension of it, writes the interface written, with
@@ -2383,6 +2369,17 @@ type Brought
 		table.pushPlace(byPlace, key: place, place: self.each.count())
 		self.each.push(Bringing.make(place, brand: brand, value: value, argument: argument, byBound: byBound))
 	end 'add'
+
+	// decides is whether one is of those that say what its parameter is bound to, whatever its bounds bring it: the values, or the
+	// functions that the call writes where no value brings it a brand.
+	function decides(one Bringing) returns bool
+		if one.value != 0 then return true
+		if one.argument == 0 then return false
+		for i in self.ofPlace(one.place) 'place'
+			if table.itemAt(self.each, at: i).value != 0 then return false
+		end 'place'
+		return true
+	end 'decides'
 
 	// settled is the brand that the parameter at place has where it is bound to joined (boundBrand): that, and where what was
 	// brought does not agree on one, the first brought.
@@ -2557,7 +2554,8 @@ end 'bringBounds'
 
 // boundBrand is the brand that the type parameter at place is bound to: what the values that brought it a brand join to, with
 // what the bounds bring the parts that those leave open. Where no value did, it is what the functions given and the bounds
-// brought, if they agree. A bound that conflicts with a value is one that the verify refuses.
+// brought. One that conflicts with those before it adds nothing: a function's is refused at the call (refusesTwoBrands), and a
+// bound's by the verify.
 function boundBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, brought Brought, place Count, mutates joins JoinedBrands) returns ast.Branding
 	var joined = ast.Branding.unbranded
 	var fromValue = false
@@ -2572,23 +2570,20 @@ function boundBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, brough
 		let each = table.itemAt(brought.each, at: i)
 		if each.value != 0 or (fromValue and not each.byBound) then continue 'others'
 		let b = ast.Branding.branded(each.brand)
-		if brandsConflict(c, p: p, ms: ms, expected: joined, got: b) 'clash'
-			if fromValue then continue 'others'
-			return ast.Branding.unbranded
-		end 'clash'
+		if brandsConflict(c, p: p, ms: ms, expected: joined, got: b) then continue 'others'
 		joined = joinBrands(c, p: p, ms: ms, a: joined, b: b, joins: joins)
 	end 'others'
 	return keptBrand(c, p: p, ms: ms, b: joined)
 end 'boundBrand'
 
-// refusesTwoBrands refuses the call of callee where two values bring one type parameter from firstOpen on brands that
-// conflict, at the first value written that conflicts with what those before it join to, and is whether it did.
+// refusesTwoBrands refuses the call of callee where two values, or two functions where no value does, bring one type parameter from
+// firstOpen on brands that conflict, at the first written that conflicts with what those before it join to, and is whether it did.
 function refusesTwoBrands(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, params ast.TypeIDList, specs ast.ParamSpecList, ordered ast.NodeIDList, args ast.TypeIDList, brought Brought, firstOpen Count, mutates errs diag.ErrorList) returns bool
 	var joined = ast.BrandColumn.create(0)
 	joined.growFilled(params.count(), value: ast.Branding.unbranded)
 	var joins = JoinedBrands.new()
 	for (i, later) in brought.each.enumerated() 'later'
-		if later.value == 0 or later.place < firstOpen then continue 'later'
+		if later.place < firstOpen or not brought.decides(later) then continue 'later'
 		let given = ast.Branding.branded(later.brand)
 		let held = table.itemAt(joined, at: later.place).clone()
 		if not brandsConflict(c, p: p, ms: ms, expected: held, got: given) 'agrees'
@@ -2602,19 +2597,19 @@ function refusesTwoBrands(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		let text = diag.twoBrandsForOneTypeParameter(callee.clone(), param: param, other: argumentNamed(ms, call: call, node: earlier.argument), first: names.first, second: names.second)
 		var fix = diag.Fix.none()
 		// A cast re-brands the value that carries the brand itself, and no place that the callee changes.
-		var isWhole = brandAtPlace(c, p: p, ms: ms, e: later.value, place: bound).equals(given)
+		let at = later.value if later.value != 0 else later.argument
+		var isWhole = later.value != 0 and brandAtPlace(c, p: p, ms: ms, e: later.value, place: bound).equals(given)
 		for k in 0 upto specs.count() 'changed'
 			if k < ordered.count() and table.itemAt(ordered, at: k) == later.value and ast.isByAddress(specs.get(k).conv) then isWhole = false
 		end 'changed'
 		if isWhole then fix = rebrandFix(c, p: p, ms: ms, e: later.value, expected: earlier.brand, place: bound, names: names)
 		let mark = errs.count()
-		checkFailFixed(c.modID, off: exprOffset(c, p: p, ms: ms, node: later.value), code: diag.errTypeMismatch, msg: text, fix: fix, errs: errs)
+		checkFailFixed(c.modID, off: exprOffset(c, p: p, ms: ms, node: at), code: diag.errTypeMismatch, msg: text, fix: fix, errs: errs)
 		for (k, value) in ordered.enumerated() 'lent'
-			if value != later.value and value != earlier.value then continue 'lent'
-			let at = k as Count
-			if at >= specs.count() then continue 'lent'
+			if later.value == 0 or (value != later.value and value != earlier.value) then continue 'lent'
+			if k >= specs.count() then continue 'lent'
 			let other = ast.Branding.branded(earlier.brand if value == later.value else later.brand)
-			if notesLentGiver(c, p: p, ms: ms, call: call, value: value, lent: other, spec: specs.get(at), mark: mark, errs: errs) then break 'lent'
+			if notesLentGiver(c, p: p, ms: ms, call: call, value: value, lent: other, spec: specs.get(k), mark: mark, errs: errs) then break 'lent'
 		end 'lent'
 		return true
 	end 'later'
@@ -2627,7 +2622,7 @@ function conflictingBefore(c Checker, p ast.Project, ms ast.ModuleState, brought
 	let later = table.itemAt(brought.each, at: at).clone()
 	for i in 0 upto at 'earlier'
 		let earlier = table.itemAt(brought.each, at: i)
-		if earlier.value == 0 or earlier.place != later.place then continue 'earlier'
+		if earlier.place != later.place or not brought.decides(earlier) then continue 'earlier'
 		if brandsConflict(c, p: p, ms: ms, expected: ast.Branding.branded(earlier.brand), got: ast.Branding.branded(later.brand)) then return earlier.clone()
 	end 'earlier'
 	panic("check: a value conflicts with the join of values that it conflicts with none of")

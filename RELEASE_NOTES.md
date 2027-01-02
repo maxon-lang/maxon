@@ -160,13 +160,25 @@ release's version as its heading when the release is cut.
 - The `where` of an interface counts typealiases. With `interface Links uses E, M where M implements Source with E` and a
   `YSrc` that implements `Source with Ys`, a type or an extension that `implements Links with (Xs, YSrc)` is `E3005`, and
   under `where L implements Links with (Xs, M)` a value of `M` gives an `Xs`: where a `Ys` is wanted it is `E3005`, and so
-  is a call whose `M` is a `YSrc`. Two bounds of one type parameter, or two interfaces that an interface extends, that
-  reach one interface with two typealiases for one part are `E3005` at the later, and where one alone writes a typealias it
-  counts for both. By type too, a bound and an `extends` are now held to the `where` of the interface that they name:
+  is a call whose `M` is a `YSrc`. All the bounds of one type parameter count together, in any order, whether its type, an
+  extension, a method or the `where` of an interface gives them, and so do the interfaces that an interface extends: where one
+  alone writes a typealias for a part, it counts for all that reach that interface. By type too, a bound and an `extends` are now held to the `where` of the interface that they name:
   under `interface Need uses K where K implements Comparable`, `where T implements Need with Rough` is `E3017` where
   `Rough` is not `Comparable`. 0.8.0 accepted each of these.
   Fix: write one typealias in the head, the bounds and the parents, or re-brand the value with `as`; give the type the
   conformance that the `where` asks, or drop the bound, which no type can meet.
+- Two `implements` of a type, its extensions' among them, two bounds of a type parameter or two interfaces that an interface
+  extends, that reach one interface and name one part of it by two typealiases are `E3995` at the later, also where the
+  conditions of two extensions never both hold: with `interface Near uses E extends Source with E` and `interface Far uses E
+  extends Source with E`, `extension Box implements Near with Xs where T implements First` and `extension Box implements Far with
+  Ys where T implements Second` are refused together. So is an interface whose `where` bounds a parameter by the interface
+  itself at its parameters in another order, which reaches it at two bindings. 0.8.0 accepted each of these.
+  Fix: name the part by one typealias in both, or by none in one of them, and re-brand with `as` where the other is wanted.
+- Where one extension gives a type an interface, its `where` counts typealiases: after `extension Box implements Source with Ys
+  where T implements Source with Ys`, a `Box with XSrc`, whose `XSrc` implements `Source with Xs`, is `E3005` where a `Source` is
+  asked for. Two functions given to one call that give one type parameter values of two typealiases are `E3005` at the later.
+  0.8.0 accepted both.
+  Fix: give the type argument, or the function, of the typealias that is asked for, or re-brand what it gives with `as`.
 - A merge of two values that each carry a part's brand that the other does not, as a conditional of `(xs, [1])` and
   `([1], ys)` or the errors of one type that a `try` block catches, carries both, in either order and within a merge that
   holds it, also where one is of a typealias that brands only some arguments of an instance, or none: the merge keeps that

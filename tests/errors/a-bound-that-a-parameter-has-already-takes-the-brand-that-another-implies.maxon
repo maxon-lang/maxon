@@ -1,0 +1,173 @@
+// What the 'where' of an interface implies of a type parameter brings its brand wherever the parameter has the bound already: by a
+// clause of its own, of its type, of an interface that one extends, or of the very one that implies it.
+typealias Count = int(0 to u64.max)
+
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+interface Source uses Item
+	function give() returns Item
+end 'Source'
+
+interface YsSource extends Source with Ys
+end 'YsSource'
+
+interface ItemSource uses T extends Source with T
+end 'ItemSource'
+
+interface Links uses M where M implements YsSource
+end 'Links'
+
+interface LinksOf uses M, T where M implements ItemSource with T
+end 'LinksOf'
+
+interface Pins uses M, T where M implements Source with T
+end 'Pins'
+
+interface Node uses E, Next where Next implements Source with E
+	function next() returns Next
+end 'Node'
+
+interface Trio uses A, B, C
+	function second() returns B
+end 'Trio'
+
+interface Turn uses A, B, C, Next extends Trio with (A, B, C) where Next implements Trio with (B, C, A)
+end 'Turn'
+
+interface LeftPins uses M extends Pins with (M, Array with Count)
+end 'LeftPins'
+
+interface RightPins uses M extends Pins with (M, Ys)
+end 'RightPins'
+
+interface BothPins uses M extends LeftPins with M, RightPins with M
+end 'BothPins'
+
+interface Chain uses E, Next extends Source with E where Next implements Source with E
+end 'Chain'
+
+function takesXs(xs Xs) returns Count
+	return xs.count()
+end 'takesXs'
+
+function takesYs(ys Ys) returns Count
+	return ys.count()
+end 'takesYs'
+
+// The parameter is the very one that the bound is of.
+function own(v V) uses V returns Count where V implements Node with (Ys, V), V implements Source with Array with Count
+	return takesXs(v.give())
+end 'own'
+
+// Nothing else gives it the interface.
+function alone(v V) uses V returns Count where V implements Node with (Ys, V)
+	return takesXs(v.give())
+end 'alone'
+
+// A bound that implies itself turns its parts until each is filled.
+function turned(v V) uses V returns Count where V implements Turn with (Ys, Array with Count, Array with Count, V)
+	return takesXs(v.second())
+end 'turned'
+
+// A bound reached by two ways, one of which leaves it open.
+function twoWays(l L, v V) uses L, V returns Count where L implements BothPins with V
+	return takesXs(v.give())
+end 'twoWays'
+
+// A bound of a type's own clause.
+type Held uses L, V where L implements Links with V, V implements Source with Array with Count
+	export var v as V
+
+	function read() returns Count
+		return takesXs(self.v.give())
+	end 'read'
+end 'Held'
+
+type Chest uses L, K, V where V implements Source with Array with Count
+	export var v as V
+
+	// The one implied extends the one that the parameter has.
+	function byMethod() returns Count where L implements Links with V
+		return takesXs(self.v.give())
+	end 'byMethod'
+
+	// The brand comes from a part that another bound fills.
+	function filled() returns Count where L implements LinksOf with (V, Array with Count), K implements Pins with (V, Ys)
+		return takesXs(self.v.give())
+	end 'filled'
+
+	// Two that imply the same bound, the first with an open part.
+	function twice() returns Count where L implements Pins with (V, Array with Count), K implements Pins with (V, Ys)
+		return takesXs(self.v.give())
+	end 'twice'
+end 'Chest'
+
+extension Chest where L implements Links with V
+	function byExtension() returns Count
+		return takesXs(self.v.give())
+	end 'byExtension'
+end 'Chest'
+
+// The parameter has one that extends the one implied.
+type Deep uses L, V where V implements ItemSource with Array with Count
+	export var v as V
+
+	function read() returns Count where L implements Pins with (V, Ys)
+		return takesXs(self.v.give())
+	end 'read'
+end 'Deep'
+
+// Another bound of the same parameter says the open part.
+function sibling(a A, b B) uses A, B returns Count where A implements Chain with (Array with Count, B), A implements Source with Ys
+	return takesXs(b.give())
+end 'sibling'
+
+// The other way round.
+function siblingOf(a A, b B) uses A, B returns Count where A implements Chain with (Array with Count, B), B implements Source with Ys
+	return takesXs(a.give())
+end 'siblingOf'
+
+// A type's own head.
+type Linked implements Chain with (Array with Count, Ending), Source with Ys
+	export var n as Count
+
+	function give() returns Ys
+		return [self.n]
+	end 'give'
+end 'Linked'
+
+type Ending implements Source with Array with Count
+	export var n as Count
+
+	function give() returns Ys
+		return [self.n]
+	end 'give'
+end 'Ending'
+
+type Wide uses A, B, E where A implements Chain with (E, B)
+	export var last as E
+end 'Wide'
+
+function byHead(w Wide with (Linked, Ending, Array with Count)) returns Count
+	return takesXs(w.last)
+end 'byHead'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3005 at 61:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 66:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 71:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 76:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 84:10 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 93:10 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 98:10 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 103:10 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 109:10 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 118:10 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 124:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 129:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 154:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'

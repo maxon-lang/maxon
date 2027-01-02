@@ -1365,9 +1365,21 @@ no cost, and `return` re-brands implicitly.
   (Xs, YSrc)` is **E3005**, as are an extension, an `extends`, a bound and a typealias that write it (and **E3017** each
   where the type does not implement the interface at all). Under `where L
   implements Links with (Xs, M)` a value of `M` gives an `Xs`, and a call whose `M` is a `YSrc` is **E3005**.
-- Two bounds of one type parameter, or two interfaces that an interface extends, that reach one interface count together:
-  what either writes of a part is what both have. Two that write two typealiases for one part are **E3005** at the later,
-  because no type meets both: write one typealias in both, or drop one of them.
+- All the bounds of one type parameter count together, in any order, wherever each stands: on its type, on an extension, on a
+  method, or in the `where` of an interface that another bound names. What one of them says of a part of an interface that two
+  of them reach is what both have, and the `where` of an interface says its bounds at that. With `interface Chain uses E, N
+  extends Source with E where N implements Source with E`, under `where A implements Chain with (Array with Integer, B), A
+  implements Source with Xs` a value of `B` gives an `Xs`. The interfaces that an interface extends count together likewise. A
+  part that an interface writes without a typealias in its own `extends` or `where`, and that nothing there names, has none for
+  any type that implements it.
+- Two heads of a type, its extensions' among them, two bounds of a type parameter or two interfaces that an interface extends,
+  that reach one interface and name one part of it by two typealiases, are **E3995** at the later, as two that bind it to two
+  types are, also where the conditions of two extensions never both hold: a typealias never chooses which implementation runs.
+  Write one typealias in both, or drop one of them.
+- Where one extension gives a type an interface, its `where` is held to the typealiases: under `extension Box implements Source
+  with Ys where T implements Source with Ys`, a `Box with XSrc` is **E3005** where a `Source` is asked for.
+- Two functions given to one call that give one type parameter values of two typealiases are **E3005** at the later, as two
+  values are.
 - A head, an `extends` and a bound count by the brands of their arguments alone, however they are written: with
   `typealias SA = Source with Xs` and `typealias SB = Source with Xs`, a type that `implements SA` meets `SB` as a place
   and as a bound, since it is no value of either and none can be re-branded to the other. A value whose own type is the
@@ -2701,7 +2713,9 @@ extension Array implements Hashable, Equatable where Element implements Hashable
 end 'Array'
 ```
 
-Two conditional conformances of one type to one interface are **E3941**, even where their conditions only overlap.
+Two conditional conformances of one type to one interface are **E3941**, even where their conditions only overlap. Two that reach
+it through two interfaces that extend it are legal where they agree on its associated types, and **E3995** at the later where they
+name one by two types, or by two typealiases of one type.
 
 The constraint is checked wherever an instantiation is created: an explicit typealias
 (`typealias IntArr = Array with Integer`), a bracketed literal (`[1, 2]`, `["a": 1]`), or a static factory

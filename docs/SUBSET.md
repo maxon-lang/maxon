@@ -1423,9 +1423,16 @@ the bound's. The `where` of an interface says its bounds at the brands of what n
 bound or a typealias that writes `Links with (Xs, YSrc)`, where `interface Links uses E, M where M implements Source with E`
 and `YSrc` implements `Source with Ys`, is `E3005`, and a type parameter that a bound names there, the `M` of `L implements
 Links with (Xs, M)`, is bound by `Source with Xs` (`check.impliedBounds`), also through an interface that the named one
-extends. Two bounds of one parameter, written or so implied, and two parents of one interface that reach one interface are
-joined at it part by part, in no order (`check.agreedThrough`), and two that write two typealiases for one part are `E3005`
-at the later (`check.refuseClaims`), since no type meets both. A typealias of the interface's instance that a head, an `extends` or a bound names counts by the brands of its
+extends. All the bounds of one parameter count together, written or so implied, wherever each stands: on its type, on an
+extension or on a method. Those that reach one interface are joined at it part by part, in no order (`check.agreedThrough`), a
+bound that names its own parameter among them, and the `where` of an interface says its bounds at what the joined bounds say,
+until no part gains a brand (`check.fillPlaces`), so under `where A implements Chain with (Array with Count, B), A implements
+Source with Xs`, where `interface Chain uses E, N extends Source with E where N implements Source with E`, `B` gives an `Xs`. Two
+parents of one interface are joined likewise. A part that an interface writes bare in its own `extends` or `where`, and that
+nothing there names, is bare for every type that implements it. Two heads of a type, its extensions' among them, two bounds of a
+parameter or two parents that write two typealiases for one part of one interface are `E3995` at the later
+(`check.refuseHeads`, `check.refuseSeenHeads`, `check.refuseClaims`), whatever the conditions of the extensions, as two that bind
+it to two types are. A typealias of the interface's instance that a head, an `extends` or a bound names counts by the brands of its
 arguments alone
 (`check.argumentsAlone`), so what meets it is no other to a second typealias of that instance. A member that an
 extension of the interface adds is seen through the same brand, a written `Self` excepted, which stays the receiver's
@@ -1434,7 +1441,7 @@ extension of the interface adds is seen through the same brand, a written `Self`
 carries the brand wherever the declaration writes the parameter, also of a case or a static of a generic type named
 bare: the values given to it are joined at once, in no order, two brands of one type are `E3005` at the later written
 value, and a function's parameters and result count only where no value brings one (`check.inferredBrands`, which
-records them at the call). A spawn through a service's bare name is of the brand that the factory's call infers (`check.spawnedBrand`), and a `FixedArray.create` named bare takes a place's length and no brand of it. Its bounds are held at that brand and at each that its arguments bring it, also through their
+records them at the call), where two functions that give two brands are `E3005` at the later. A spawn through a service's bare name is of the brand that the factory's call infers (`check.spawnedBrand`), and a `FixedArray.create` named bare takes a place's length and no brand of it. Its bounds are held at that brand and at each that its arguments bring it, also through their
 parts, a literal's entries and a function's parameters and result. A conformer brings a parameter that is bound to an
 interface the brand of its head, and a parameter that only a bound names takes that of the argument's conformance. A
 merge of values of one type is the join of their brands (`check.joinBrands`), each merge within it recording its own. A brand
@@ -1764,7 +1771,8 @@ end 'wrap'
   interface's associated types (`check.declareParentInterfaces`). A bound or a conformance of `Derived` meets one of
   `Base` at the types it binds there, and a call infers through it. An interface, a type's conformances and a type
   parameter's bounds reach each interface at one binding: two reaches that can differ (`extends Base with W, Right with V`, or
-  `implements Left with String, Right with Integer`) are `E3995` at the second, and a type implements an interface once. Reaches
+  `implements Left with String, Right with Integer`) are `E3995` at the second, as are two that name one typealias of a type and
+  another (see "Brands of generic instances"), and a type implements an interface once. Reaches
   that cannot differ (`Base with A` and `Right with A`, or `Integer` twice) are one reach, and an associated type of the interface
   that reaches it is that type alone, so `W` and `V` differ, and so do `W` and `Integer`.
 - **`clone()` as a requirement.** `function clone() returns Self`, maxon's `Cloneable`, is met by the built-in `clone()`:
@@ -2991,10 +2999,12 @@ none (`E3016`). A conformance to an interface that extends `Copyable` (`Cloneabl
 parameter `Copyable`, as `extension Array implements Cloneable where Element implements Cloneable` does. A type has one conformance to an
 interface wherever it is used, so a second conditional conformance of it to the interface, whatever its condition, is `E3941`
 as a second unconditional one is (with a method of the same name, `E3006` first). Two that reach one interface through two
-that extend it are legal. An instance that meets the conditions of both has at that interface the brands that their heads
-agree on: a part that they write with two typealiases is open, as one that none writes, so it fits either, and no bound
-fills another with it (`ast.headsSeen`, `check.agreedBrand`). Every stage gives this answer, whatever the order of the
-extensions. The orphan rule above holds for them alike: a program may declare a conformance of a built-in type to an
+that extend it are legal where their heads agree part by part: a part that one names by a typealias and the other leaves without
+one is of that typealias (`ast.headsSeen`, `check.agreedThrough`). Two heads that name one part by two typealiases are `E3995` at
+the later, their conditions not looked at, since a typealias never chooses which code runs; where two modules that do not see
+each other write them, each use in a module that sees both is `E3941`. Every stage gives this answer, whatever the order of the
+extensions. Where one extension alone applies to an instance by its type, its `where` is held to the brands: `E3005` where the
+interface is asked for. The orphan rule above holds for them alike: a program may declare a conformance of a built-in type to an
 interface of the library, conditional or not, which holds in the module that writes it (`extension Array implements
 Stringable where Element implements Stringable`), and one that the library declares already, `Array`'s to `Hashable`, is
 `E3941`. maxon's parser and checker accept the same declarations and honour the library's conditions on `Array` (`E3017`,

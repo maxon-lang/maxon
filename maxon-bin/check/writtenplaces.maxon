@@ -15,6 +15,18 @@ union WrittenPlace
 	// given is the bound at at of the 'where' of the function fn, written at node: a method's of a type parameter of its type, or an
 	// extension's, which its guard holds.
 	given(fn ast.FuncID, at Count, node ast.NodeID)
+
+	// isSeenThrough is whether what a type that names no type parameter implements may be seen through the place (implementedThrough).
+	function isSeenThrough() returns bool
+		return match self 'place'
+			head or
+			parent or
+			named or
+			part gives true
+			bound or
+			given gives false
+		end 'place'
+	end 'isSeenThrough'
 end 'WrittenPlace'
 
 // PlacedBrand is the brand that a WrittenPlace holds of the type ty, which the declaration at node writes.
@@ -49,19 +61,133 @@ function headAt(p ast.Project, mutates ms ast.ModuleState, at Count) returns Pla
 end 'headAt'
 
 // impliedAt are the bounds that the one at place, or the parent of an interface there, implies (impliedBounds).
-function impliedAt(c Checker, p ast.Project, mutates ms ast.ModuleState, place WrittenPlace) returns BoundArrivals
-	var owner = ast.noType
+function impliedAt(p ast.Project, mutates ms ast.ModuleState, place WrittenPlace) returns BoundArrivals
 	match place 'place'
-		parent(_, _, child, _) then owner = child
-		bound(param, _, _) then owner = param
-		given(fn, at, _) then owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).boundAt(at).paramTy
-		named(_, _) then return BoundArrivals.create(0)
-		part(_, _, _) then return BoundArrivals.create(0)
-		head(_) then return BoundArrivals.create(0)
+		parent or
+		bound or
+		given then break
+		named or
+		part or
+		head then return BoundArrivals.create(0)
 	end 'place'
 	let written = writtenAt(p, ms: ms, place: place)
-	return impliedBounds(c, p: p, ms: ms, owner: owner, iface: written.ty, brand: written.brand, off: 0 as diag.U32)
+	return impliedBounds(p, ms: ms, iface: written.ty, brand: written.brand, off: 0 as diag.U32)
 end 'impliedAt'
+
+// clauseSubject is the thing of which the place says an interface. It misses for a typealias.
+function clauseSubject(p ast.Project, mutates ms ast.ModuleState, place WrittenPlace) returns ast.TypeID throws ast.Miss
+	return match place 'place'
+		parent(_, _, child, _) gives child
+		bound(param, _, _) gives param
+		given(fn, at, _) gives ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).boundAt(at).paramTy
+		head(at) gives ast.selfType(ms.types, reads: p.types, declTy: table.itemAt(ms.tables.openHeads(), at: at).owner)
+		named(_, _) throws ast.Miss.notFound
+		part(_, _, _) throws ast.Miss.notFound
+	end 'place'
+end 'clauseSubject'
+
+// isClause is whether the place has a clauseSubject.
+function isClause(place WrittenPlace) returns bool
+	return match place 'place'
+		parent(_, _, _, _) gives true
+		bound(_, _, _) gives true
+		given(_, _, _) gives true
+		head(_) gives true
+		named(_, _) gives false
+		part(_, _, _) gives false
+	end 'place'
+end 'isClause'
+
+// joinsClauses is whether the place, which holds written, is a clause that leaves a part of an interface open, which another clause
+// of its subject may say (clausesBrand).
+function joinsClauses(p ast.Project, mutates ms ast.ModuleState, place WrittenPlace, written PlacedBrand) returns bool
+	return isClause(place) and leavesClauseOpen(p, ms: ms, written: written)
+end 'joinsClauses'
+
+// tellsAll is whether a bound that is iface, which implies arrival, implies too all that held does, the bound of the same parameter to
+// the same interface. It does unless held says more than arrival, or may gain it, or iface is still being completed from what it
+// implies.
+function tellsAll(c Checker, p ast.Project, mutates ms ast.ModuleState, iface ast.TypeID, arrival BoundArrival, held PlacedBrand) returns bool
+	if c.turningInterfaces.has(ast.originOf(ms.types, reads: p.types, t: iface) as Count) or not held.brand.equals(arrival.bound.brand) then return false
+	return not leavesClauseOpen(p, ms: ms, written: held)
+end 'tellsAll'
+
+// leavesClauseOpen is whether the interface that a clause writes names no typealias for a part that one could be named for.
+function leavesClauseOpen(p ast.Project, mutates ms ast.ModuleState, written PlacedBrand) returns bool
+	let alone = argumentsAlone(p, ms: ms, b: written.brand)
+	return leavesPartOpen(p, ms: ms, t: written.ty, b: alone)
+end 'leavesClauseOpen'
+
+// SubjectClauses are the clauses that say interfaces of one thing in the code that the bounds of context are in force in: how many say
+// each interface declaration, and what those that were asked for are said as together.
+type SubjectClauses
+	var context as Count
+	var saying as table.IntMap with Count
+	var joined as SeenThrough
+
+	static function of(p ast.Project, mutates ms ast.ModuleState, context Count, ifaces ast.TypeIDList) returns Self
+		var saying = table.IntMap.new() as table.IntMap with Count
+		for iface in ifaces 'clauses'
+			let origins = ast.interfaceOrigins(ms.types, reads: p.types, iface: iface)
+			ms.funcs.noteCompared(origins.count())
+			for origin in origins 'origins'
+				let count = saying.getOr(origin as Count, fallback: 0)
+				saying.insert(origin as Count, value: table.successor(count))
+			end 'origins'
+		end 'clauses'
+		return Self{context: context, saying: saying, joined: SeenThrough.none()}
+	end 'of'
+end 'SubjectClauses'
+
+typealias SubjectClausesList = Array with SubjectClauses
+
+// clausesOf are the interfaces that the clauses of subject say of it in the code of c.boundedFn.
+function clausesOf(c Checker, p ast.Project, mutates ms ast.ModuleState, subject ast.TypeID) returns ast.TypeIDList
+	var ifaces = ast.TypeIDList.create(0)
+	if typeHasKind(p, ms: ms, t: subject, kind: ast.TypeKind.typeParam) 'bounds'
+		for bound in writtenBoundsOf(p, ms: ms, boundedFn: c.boundedFn, t: subject) 'written'
+			ifaces.push(bound.ifaceTy)
+		end 'written'
+		return ifaces
+	end 'bounds'
+	let origin = ast.originOf(ms.types, reads: p.types, t: subject)
+	if typeHasKind(p, ms: ms, t: origin, kind: ast.TypeKind.interfaceTy) then return ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: origin).conforms)
+	return ast.interfacesSaid(p, ms: ms, t: subject)
+end 'clausesOf'
+
+// clausesBrand is the brand that the interface iface, which a clause says of subject, has by what all of its clauses say of iface and
+// of the interfaces that iface extends: 'S implements Chain with (T, N)' and 'S implements Source with Xs' tell that T is an Xs where
+// Chain extends 'Source with E'. An interface that no other clause says tells nothing, nor does one that they all say who say
+// one that extends it.
+function clausesBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates graph FillGraph, subject ast.TypeID, iface ast.TypeID) returns ast.Branding
+	let clauses = graph.clausesAt(c, p: p, ms: ms, subject: subject)
+	let params = instanceParams(p, ms: ms, t: iface)
+	let args = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs)
+	let over = ast.instantiateType(ms.types, reads: p.types, origin: ast.originOf(ms.types, reads: p.types, t: iface), args: params)
+	var told = BoolIntMap.new()
+	var brought = Brought.new()
+	brought.readsBounds()
+	for link in linksOf(p, ms: ms, iface: over) 'links'
+		ms.funcs.noteCompared(1)
+		let count = table.itemAt(graph.clauses, at: clauses).saying.getOr(link.origin as Count, fallback: 0)
+		if count < 2 then continue 'links'
+		for parent in ast.typeEntry(ms.types, reads: p.types, t: link.origin).conforms 'parents'
+			let above = ast.originOf(ms.types, reads: p.types, t: parent) as Count
+			if table.itemAt(graph.clauses, at: clauses).saying.getOr(above, fallback: 0) == count then told.insert(above, value: true)
+		end 'parents'
+		if told.has(link.origin as Count) or link.bindings.isEmpty() then continue 'links'
+		let said = ast.instantiateType(ms.types, reads: p.types, origin: link.origin, args: link.bindings)
+		let want = ast.substituteType(ms.types, reads: p.types, t: said, params: params, args: args)
+		let seen = try graph.joinedAs(c, p: p, ms: ms, at: clauses, subject: subject, want: want) otherwise continue 'links'
+		bringBrand(c, p: p, ms: ms, params: params, t: said, b: seen.brand, brought: brought)
+	end 'links'
+	var joins = JoinedBrands.new()
+	var parts = ast.BrandColumn.create(0)
+	for i in 0 upto params.count() 'params'
+		parts.push(boundBrand(c, p: p, ms: ms, brought: brought, place: i, joins: joins))
+	end 'params'
+	return argumentsBrand(ms, parts: parts)
+end 'clausesBrand'
 
 // An ImpliedClaim is the bound at at of those that the place of the cell cell implies.
 type ImpliedClaim
@@ -143,10 +269,58 @@ type FillGraph
 	var edges as table.NodeEdges
 	var typeViews as table.IntMap with Count
 	var aliasViews as table.IntMap with Count
+	// clauses are the clauses of the things that were asked of, which subjects finds.
+	var clauses as SubjectClausesList
+	var subjects as ast.PlacesByOrigin
 
 	static function empty() returns Self
-		return Self{cells: FillCells.create(0), nodes: FillNodes.create(0), edges: table.NodeEdges.create(0), typeViews: table.IntMap.new(), aliasViews: table.IntMap.new()}
+		return Self{clauses: SubjectClausesList.create(0), subjects: ast.PlacesByOrigin.new(), cells: FillCells.create(0), nodes: FillNodes.create(0), edges: table.NodeEdges.create(0), typeViews: table.IntMap.new(), aliasViews: table.IntMap.new()}
 	end 'empty'
+
+	// clausesAt is the place in clauses of those of subject in the code of c.boundedFn.
+	function clausesAt(mutates self, c Checker, p ast.Project, mutates ms ast.ModuleState, subject ast.TypeID) returns Count
+		let context = c.boundedFn.key()
+		if let slot = try subjects.find(subject as Count) 'asked'
+			for at in subjects.valueAt(slot) 'places'
+				if table.itemAt(clauses, at: at).context == context then return at
+			end 'places'
+		end 'asked'
+		let at = clauses.count()
+		let ifaces = clausesOf(c, p: p, ms: ms, subject: subject)
+		table.pushPlace(subjects, key: subject as Count, place: at)
+		clauses.push(SubjectClauses.of(p, ms: ms, context: context, ifaces: ifaces))
+		return at
+	end 'clausesAt'
+
+	// joinedAs is what the clauses at clauses say together of subject as a value of want. It is kept but for a type, whose heads are
+	// kept where they are read (implementedThrough).
+	function joinedAs(mutates self, mutates c Checker, p ast.Project, mutates ms ast.ModuleState, at Count, subject ast.TypeID, want ast.TypeID) returns Through throws ast.Miss
+		let root = ast.originOf(ms.types, reads: p.types, t: want)
+		if let known = try table.itemAt(clauses, at: at).joined.known(root) 'known'
+			if not ast.sameType(ms.types, reads: p.types, a: try known.ty.known(), b: want) then throw ast.Miss.notFound
+			return known
+		end 'known'
+		let seen = try broughtThrough(c, p: p, ms: ms, t: subject, own: ast.Branding.unbranded, want: want)
+		if not typeHasKind(p, ms: ms, t: subject, kind: ast.TypeKind.typeParam) and not typeHasKind(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: subject), kind: ast.TypeKind.interfaceTy) then return seen
+		(try clauses.get(at) otherwise panic("check: no clauses {at} of a fill")).joined.note(root, through: Through.make(seen.brand, ty: want))
+		return seen
+	end 'joinedAs'
+
+	// gained joins what the clause that says iface of subject with the brand b tells, now that it gained, to what is kept of subject.
+	function gained(mutates self, c Checker, p ast.Project, mutates ms ast.ModuleState, subject ast.TypeID, iface ast.TypeID, b ast.Branding)
+		let slot = try subjects.find(subject as Count) otherwise return
+		for at in subjects.valueAt(slot).clone() 'contexts'
+			for origin in ast.interfaceOrigins(ms.types, reads: p.types, iface: iface) 'origins'
+				ms.funcs.noteCompared(1)
+				let known = try table.itemAt(clauses, at: at).joined.known(origin) otherwise continue 'origins'
+				let said = try boundThrough(c, p: p, ms: ms, iface: iface, brand: b, root: origin) otherwise panic("check: an interface does not reach what it extends")
+				var joins = JoinedBrands.new()
+				let joined = joinedClaim(c, p: p, ms: ms, held: known.brand, adds: said.brand, joins: joins)
+				if joined.equals(known.brand) then continue 'origins'
+				(try clauses.get(at) otherwise panic("check: no clauses {at} of a fill")).joined.note(origin, through: Through.make(joined, ty: try known.ty.known() otherwise panic("check: what is kept has no type")))
+			end 'origins'
+		end 'contexts'
+	end 'gained'
 
 	function addNode(mutates self, consumes node FillNode) returns Count
 		nodes.push(node)
@@ -192,26 +366,28 @@ type FillGraph
 		end 'given'
 	end 'addGiven'
 
-	// linkImplied notes of each bound among the cells from first on, those of one declaration, which of these imply it.
+	// linkImplied notes of each bound among the cells from first on, those of one declaration, which of these imply it, but none that
+	// a bound told of by another implies (tellsAll).
 	function linkImplied(mutates self, c Checker, p ast.Project, mutates ms ast.ModuleState, first Count)
-		var implying = false
-		for at in first upto cells.count() 'implied'
-			let implied = impliedAt(c, p: p, ms: ms, place: table.itemAt(cells, at: at).place)
-			if implied.isEmpty() then continue 'implied'
-			implying = true
-			cells.get(at).implies = implied
-		end 'implied'
-		if not implying then return
 		var places = BoundPlaces.empty()
 		for at in first upto cells.count() 'bounds'
 			let bound = try boundPlaced(p, ms: ms, place: table.itemAt(cells, at: at).place) otherwise continue 'bounds'
 			_ = places.placeFor(bound.paramTy, origin: ast.originOf(ms.types, reads: p.types, t: bound.ifaceTy), fresh: at)
 		end 'bounds'
+		var told = BoolIntMap.new()
 		for giver in first upto cells.count() 'claims'
-			for (at, arrival) in table.itemAt(cells, at: giver).implies.clone().enumerated() 'arrivals'
+			if told.has(giver) then continue 'claims'
+			let place = table.itemAt(cells, at: giver).place.clone()
+			let implied = impliedAt(p, ms: ms, place: place)
+			if implied.isEmpty() then continue 'claims'
+			let iface = writtenAt(p, ms: ms, place: place).ty
+			for (at, arrival) in implied.enumerated() 'arrivals'
 				let target = try places.find(arrival.bound.paramTy, origin: ast.originOf(ms.types, reads: p.types, t: arrival.bound.ifaceTy)) otherwise continue 'arrivals'
 				(try cells.get(target) otherwise panic("check: no cell {target} of a fill")).claims.push(ImpliedClaim.make(giver, at: at as Count))
+				let held = writtenAt(p, ms: ms, place: table.itemAt(cells, at: target).place)
+				if target != giver and tellsAll(c, p: p, ms: ms, iface: iface, arrival: arrival, held: held) then told.insert(target, value: true)
 			end 'arrivals'
+			cells.get(giver).implies = implied
 		end 'claims'
 	end 'linkImplied'
 
@@ -256,7 +432,8 @@ type FillGraph
 		var filled = PlaceByDeclaration.new()
 		for at in 0 upto cells.count() 'judge'
 			let written = writtenAt(p, ms: ms, place: table.itemAt(cells, at: at).place)
-			if not table.itemAt(cells, at: at).joinsImplied() and not hasFillableParts(c, p: p, ms: ms, t: written.ty) then continue 'judge'
+			let fills = table.itemAt(cells, at: at).joinsImplied() or hasFillableParts(c, p: p, ms: ms, t: written.ty) or joinsClauses(p, ms: ms, place: table.itemAt(cells, at: at).place, written: written)
+			if not fills then continue 'judge'
 			filled.insert(at, value: self.addNode(FillNode.cell(try at as PlaceOfCell otherwise panic("check: too many places to fill"))))
 		end 'judge'
 		if filled.count() == 0 then return false
@@ -271,6 +448,9 @@ type FillGraph
 				for claim in table.itemAt(cells, at: at).claims.clone() 'claims'
 					self.lead(node, to: filled.expect(claim.cell, what: "check: a bound implied by a place with no node"))
 				end 'claims'
+				if let subject = try clauseSubject(p, ms: ms, place: table.itemAt(cells, at: at).place) 'clause'
+					self.lead(node, to: self.viewOfType(p, ms: ms, t: subject))
+				end 'clause'
 				readers.push(node)
 			end 'filled'
 			for reader in readers 'readers'
@@ -369,10 +549,13 @@ end 'addTypeBounds'
 // (refuseFunctionBrands).
 function settleFunctionBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, params ast.TypeIDList, node ast.NodeID, mutates errs diag.ErrorList)
 	var graph = FillGraph.empty()
-	graph.addBounds(p, ms: ms, params: params, node: node, scope: c.extensionScope, shownBy: table.Places.create(0))
-	graph.addGiven(p, ms: ms, fn: fn, node: node, scope: c.extensionScope)
+	graph.addBounds(p, ms: ms, params: params, node: node, scope: ScopeGuard.unguarded, shownBy: table.Places.create(0))
+	graph.addGiven(p, ms: ms, fn: fn, node: node, scope: ScopeGuard.unguarded)
 	graph.linkImplied(c, p: p, ms: ms, first: 0)
+	let bounded = c.boundedFn.clone()
+	c.boundedFn = ast.BoundsInForce.ofFunction(fn)
 	fillPlaces(c, p: p, ms: ms, graph: graph)
+	c.boundedFn = bounded.clone()
 	refuseFunctionBrands(c, p: p, ms: ms, fn: fn, params: params, errs: errs)
 end 'settleFunctionBounds'
 
@@ -381,13 +564,8 @@ end 'settleFunctionBounds'
 function fillPlaces(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates graph FillGraph)
 	if not graph.connect(c, p: p, ms: ms) then return
 	let component = table.componentsOf(graph.edges)
-	var members = table.NodeEdges.create(0)
-	members.growFilled(graph.nodes.count(), value: table.Places.create(0))
-	for (node, number) in component.enumerated() 'nodes'
-		(try members.get(number) otherwise panic("check: no component {number} of a fill")).push(node as Count)
-	end 'nodes'
 	var readers = table.NodeEdges.create(0)
-	for cycle in members 'components'
+	for cycle in table.membersOf(component) 'components'
 		if cycle.count() <= 1 'alone'
 			for node in cycle 'node'
 				_ = fillsNode(c, p: p, ms: ms, graph: graph, node: node)
@@ -477,9 +655,9 @@ function fillsImplied(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	for claim in table.itemAt(graph.cells, at: at).claims 'claims'
 		given.push(table.itemAt(table.itemAt(graph.cells, at: claim.cell).implies, at: claim.at).bound.brand.clone())
 	end 'claims'
-	let gained = fillsCell(c, p: p, ms: ms, cell: table.itemAt(graph.cells, at: at), given: given)
+	let gained = fillsCell(c, p: p, ms: ms, graph: graph, at: at, given: given)
 	if table.itemAt(graph.cells, at: at).implies.isEmpty() then return gained
-	let implied = impliedAt(c, p: p, ms: ms, place: table.itemAt(graph.cells, at: at).place)
+	let implied = impliedAt(p, ms: ms, place: table.itemAt(graph.cells, at: at).place)
 	var passed = false
 	for (i, before) in table.itemAt(graph.cells, at: at).implies.enumerated() 'implied'
 		if not table.itemAt(implied, at: i as Count).bound.brand.equals(before.bound.brand) then passed = true
@@ -488,19 +666,33 @@ function fillsImplied(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	return gained or passed
 end 'fillsImplied'
 
-// fillsCell fills the open parts of the place of cell, which others imply at the brands given, and is whether it gained one.
-function fillsCell(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cell FillCell, given ast.BrandColumn) returns bool
-	ms.funcs.noteCompared(1)
+// fillsCell fills the open parts of the place of the cell at at, which others imply at the brands given, and is whether it gained one.
+function fillsCell(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates graph FillGraph, at Count, given ast.BrandColumn) returns bool
+	let cell = table.itemAt(graph.cells, at: at).clone()
+	ms.funcs.noteCompared(table.successor(given.count()))
 	let scope = c.extensionScope.clone()
 	c.extensionScope = cell.scope.clone()
+	let bounded = c.boundedFn.clone()
+	c.boundedFn = try givenWhere(p, ms: ms, scope: cell.scope, withinFn: bounded) otherwise bounded.clone()
 	let written = writtenAt(p, ms: ms, place: cell.place)
 	var said = written.brand.clone()
+	var joins = JoinedBrands.new()
 	for claim in given 'given'
-		said = joinedBound(c, p: p, ms: ms, held: said, implied: claim)
+		said = joinedClaim(c, p: p, ms: ms, held: said, adds: claim, joins: joins)
 	end 'given'
+	if joinsClauses(p, ms: ms, place: cell.place, written: written) 'clauses'
+		let subject = try clauseSubject(p, ms: ms, place: cell.place) otherwise panic("check: a clause of nothing")
+		let clauses = clausesBrand(c, p: p, ms: ms, graph: graph, subject: subject, iface: written.ty)
+		said = joinedClaim(c, p: p, ms: ms, held: said, adds: clauses, joins: joins)
+	end 'clauses'
+	c.boundedFn = bounded.clone()
 	let filled = filledBrand(c, p: p, ms: ms, t: written.ty, b: said, at: written.node)
 	c.extensionScope = scope.clone()
 	if filled.equals(written.brand) then return false
+	if let subject = try clauseSubject(p, ms: ms, place: cell.place) 'clause'
+		graph.gained(c, p: p, ms: ms, subject: subject, iface: written.ty, b: filled)
+	end 'clause'
+	if cell.place.isSeenThrough() then ms.implementedBrands = ast.ImplementedBrands.none()
 	match cell.place 'place'
 		named(alias, t) then recordFilledAlias(p, ms: ms, node: alias, t: t, written: written.brand, filled: filled)
 		part(writer, index, _) then notePartBrand(ms, node: writer, index: index, branding: filled)

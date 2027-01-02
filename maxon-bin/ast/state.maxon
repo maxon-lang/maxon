@@ -24,6 +24,44 @@ export type DeclaredBrand
 	end 'make'
 end 'DeclaredBrand'
 
+// ImplementedBrand is how a value of a type, of the brand own, is seen as one of the interface want.
+type ImplementedBrand
+	var own as Branding
+	var want as TypeID
+	var seen as DeclaredBrand
+
+	static function make(own Branding, want TypeID, consumes seen DeclaredBrand) returns Self
+		return Self{own: own.clone(), want: want, seen: seen}
+	end 'make'
+end 'ImplementedBrand'
+
+typealias ImplementedBrandList = Array with ImplementedBrand
+
+// ImplementedBrands are the answers of check.implementedThrough for types whose heads say them and that name no type parameter, which
+// are the same wherever the module's code asks.
+export type ImplementedBrands
+	var ofType as table.IntMap with table.Places
+	var each as ImplementedBrandList
+
+	export static function none() returns Self
+		return Self{ofType: table.IntMap.new(), each: ImplementedBrandList.create(0)}
+	end 'none'
+
+	export function of(t TypeID, own Branding, want TypeID) returns DeclaredBrand throws Miss
+		let slot = try ofType.find(t as Count) otherwise throw Miss.notFound
+		for at in ofType.valueAt(slot) 'asked'
+			let known = table.itemAt(each, at: at)
+			if known.want == want and known.own.equals(own) then return known.seen.clone()
+		end 'asked'
+		throw Miss.notFound
+	end 'of'
+
+	export function note(mutates self, t TypeID, own Branding, want TypeID, consumes seen DeclaredBrand)
+		table.pushPlace(ofType, key: t as Count, place: each.count())
+		each.push(ImplementedBrand.make(own, want: want, seen: seen))
+	end 'note'
+end 'ImplementedBrands'
+
 // ModuleState is what a task of one module's stage writes: its module's slot of the type and of the function table, the
 // only slots it can make or fill an entry in (sharedSlot for a task of the project); the module's tables of what its
 // stages decide about its declarations; its resolution; and what else of the module its stage writes (lent). A stage takes
@@ -86,6 +124,8 @@ export type ModuleState
 	export var failedBefore as bool
 	// Per-task memo caches for brandOfDeclaredType, holdsMessages, isOpenForm and holdsBareNumbers.
 	export var declaredBrands as table.IntMap with DeclaredBrand
+	// implementedBrands hold until a brand that one is seen through is filled.
+	export var implementedBrands as ImplementedBrands
 	export var holdsMessagesCache as table.IntMap with bool
 	// keptBrands are the composed brands that hold no brand of a literal or a call at any depth, and inertBrands says of some
 	// of those whether they meet every brand. A composed brand never changes, so neither does what is found of it.
@@ -96,7 +136,7 @@ export type ModuleState
 
 	// idle is the state of a module between its tasks, which holds none of its parts.
 	export static function idle(module diag.ModuleID) returns ModuleState
-		return ModuleState{module: module, lent: Lent.none, types: TypeSlot.none(), funcs: FuncSlot.none(), tables: ModuleTables.lentOut(), resolution: Resolution.new(module), ownTree: Tree.new(module, text: "", lineTable: LineTable.empty()), sharedTree: freeze(Tree.new(module, text: "", lineTable: LineTable.empty())), sharesTree: false, source: Module.new(module, path: "", files: FileSpanList.create(0)), parsed: ParsedModule.new(module, files: FileSpanList.create(0)), seen: freeze(ExtensionsSeen.unbuilt()), heads: HeadIndex.new(), targetReads: TargetReads.none(), testsMet: TestsMet.nothing, testsCollisions: TestsCollisions.create(0), unknownEnds: FuncIDList.create(0), bodiesErred: false, bodyChecks: 0 as Count, checkWork: 0 as Count, compilerWritten: false, placesNamed: PlacesNamed.none(), entered: EnteredBodies.none(), dropsSettling: table.IntMap.new(), defaultsLeaving: table.StringMap.new(), failedBefore: false, declaredBrands: table.IntMap.new(), holdsMessagesCache: table.IntMap.new(), keptBrands: table.IntMap.new(), inertBrands: table.IntMap.new(), isOpenFormCache: table.IntMap.new(), holdsBareNumbersCache: table.IntMap.new()}
+		return ModuleState{module: module, lent: Lent.none, types: TypeSlot.none(), funcs: FuncSlot.none(), tables: ModuleTables.lentOut(), resolution: Resolution.new(module), ownTree: Tree.new(module, text: "", lineTable: LineTable.empty()), sharedTree: freeze(Tree.new(module, text: "", lineTable: LineTable.empty())), sharesTree: false, source: Module.new(module, path: "", files: FileSpanList.create(0)), parsed: ParsedModule.new(module, files: FileSpanList.create(0)), seen: freeze(ExtensionsSeen.unbuilt()), heads: HeadIndex.new(), targetReads: TargetReads.none(), testsMet: TestsMet.nothing, testsCollisions: TestsCollisions.create(0), unknownEnds: FuncIDList.create(0), bodiesErred: false, bodyChecks: 0 as Count, checkWork: 0 as Count, compilerWritten: false, placesNamed: PlacesNamed.none(), entered: EnteredBodies.none(), dropsSettling: table.IntMap.new(), defaultsLeaving: table.StringMap.new(), failedBefore: false, declaredBrands: table.IntMap.new(), implementedBrands: ImplementedBrands.none(), holdsMessagesCache: table.IntMap.new(), keptBrands: table.IntMap.new(), inertBrands: table.IntMap.new(), isOpenFormCache: table.IntMap.new(), holdsBareNumbersCache: table.IntMap.new()}
 	end 'idle'
 
 	// tree is the module's tree as the task's stage reads it. A task lent no tree reads it in the project, as its stage's

@@ -11361,15 +11361,16 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   parameter from the value: through the result, a part of it or a part of the argument, through a method, a static and a case, and beside a
   value of the brand wanted given to the same parameter; and a part that a written instance leaves open and a bound gives the brand wanted,
   of a typealias, a result and a parameter, from a head written out, by a typealias or by two extensions; and a conformer whose brand only
-  the `where` of an interface says, or one of two bounds, and one in a head whose interface asks for a conformer of the brand wanted;
-  and, over arrays, a value whose typealias names it and brands no part, merged with one that brands a part. Some doors of a case over arrays wrap the value in a form of type
+  the `where` of an interface says, or one of two bounds, one in a head whose interface asks for a conformer of the brand wanted, and two
+  heads, bounds or parents that reach one interface; and, over arrays, a value whose typealias names it and brands no part, merged with
+  one that brands a part. Some doors of a case over arrays wrap the value in a form of type
   (`maxon-bin/dev/fuzz/brandforms.maxon`): a frozen value, read in one of the ways of what it wraps or lent where that is wanted, a
   function value of a function typealias, called for its result or on the value, a view copied back to an array, an array that states its
   count, a case that `fromName` finds, a `static let` of `Self`, a member of the handle that a message gives as `Self`, and a deferred
   `Reply`. A frozen value and a function value go through a written place first: a parameter and result, a field, an element or a
   function's result. A case breaks the rule exactly
   where one of its doors is written for the brand that its value has not, but for an `as` and a `return`, which re-brand. The check must
-  refuse each such case with `E3005` (`E2028` where the branches of a conditional differ) and no other case, and must accept the program
+  refuse each such case with `E3005` (`E2028` where the branches of a conditional differ, `E3995` where two heads, bounds or parents do) and no other case, and must accept the program
   whole with an `as` before each such door. On half of the seeds the declarations are a module of their own. A brand is nothing at run time,
   so no program is run. A program is checked twice on the library checked once, so 100 seeds take about 5 s. The gate runs 200.
 - **`fuzz --joins`** holds the places where values meet to one rule in every order (`maxon-bin/dev/fuzz/joins.maxon`, over the library

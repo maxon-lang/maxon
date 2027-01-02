@@ -1,6 +1,6 @@
 // The brands generator writes programs over the brand that a value takes from a typealias of a generic instance, or from a typealias
 // that a generic type declares for each instance: such a value goes where its own brand is wanted, and where another is only through
-// `as` (E3005). A program is the generic declarations of brands.txt, what that file declares for each brand, and cases, each a
+// `as` (E3005), and two heads, bounds or parents that reach one interface name one brand for each part (E3995). A program is the generic declarations of brands.txt, what that file declares for each brand, and cases, each a
 // function whose value starts with a brand and goes through one to four doors, a door being a way a value is passed, held and taken out
 // again. A door wants the brand it is written for, so the generator knows whether a case breaks the rule: exactly where one of its doors
 // is written for another brand than its value has. A brand that the compiler lost on the way accepts such a case, and one that it mistook
@@ -266,6 +266,9 @@ enum BrandDoor
 	// heldHead declares a type with a head, a function with a bound or an interface with a parent, each of an interface whose 'where'
 	// asks for a conformer of the brand wanted.
 	heldHead
+	// twoReaches declares a type with two heads, one with two extensions of which both never hold, a function with two bounds of one
+	// parameter or an interface with two parents, which reach one interface, one at the brand had and one at the brand wanted.
+	twoReaches
 	// Each of the filled doors passes the value through an instance that leaves its part open, where a bound gives it the brand
 	// wanted: of a typealias, and written out as a result and as a parameter.
 	filledTypealias
@@ -393,7 +396,7 @@ export type BrandCase implements TruthUnit
 	end 'seen'
 
 	export function expects(code String) returns bool
-		return broken and (code == diag.errTypeMismatch or code == diag.errMatchTypeMismatch)
+		return broken and (code == diag.errTypeMismatch or code == diag.errMatchTypeMismatch or code == diag.errInterfaceAtTwoBindings)
 	end 'expects'
 
 	export function text() returns String
@@ -603,6 +606,7 @@ type CaseWriter
 			impliedBound gives self.implied(wanted, given: given)
 			joinedBounds gives self.joined(wanted, given: given)
 			heldHead gives self.headed(wanted, given: given)
+			twoReaches gives self.reached(wanted, given: given)
 			filledTypealias gives self.bind("{self.bind("{self.kind(wanted, word: "Filled")}.create({self.giver(wanted, made: made)}, last: {owned})")}.last.clone()")
 			filledResult gives self.refilled("filled", wanted: wanted, made: made, owned: owned)
 			filledParameter gives self.bind("{self.named("given", brand: wanted)}({home}Filled.create({self.giver(wanted, made: made)}, last: {owned}))")
@@ -834,6 +838,26 @@ type CaseWriter
 		declared = "{declared}{held}\n\n"
 		return self.bind("{given.own} {kwAs} {self.typeOf(wanted)}")
 	end 'headed'
+
+	function reached(mutates self, wanted Brand, given BrandGiven) returns String
+		let name = "Reached{number}{self.local()}"
+		let first = "{home}FirstGives {kwWith} ({self.typeOf(self.conforming(wanted, given: given))})"
+		let second = "{home}SecondGives {kwWith} ({self.typeOf(wanted)})"
+		let ahead = rng.chance(50)
+		let x = first.clone() if ahead else second.clone()
+		let y = second.clone() if ahead else first.clone()
+		let give = "\t{kwFunction} give() {kwReturns} {self.here(wanted.open)}\n\t\tpanic(\"no program of the lane runs\")\n\t{kwEnd} 'give'\n"
+		// A method of the one type that a head writes meets no head of the other brand, so a type is drawn where it can be written open.
+		let types = wanted.open != wanted.written
+		let held = match rng.atLeast(0 if types else 2, extra: 4 if types else 2) 'writer'
+			0 gives "{kwType} {name} {kwImplements} {x}, {y}\n{give}{kwEnd} '{name}'"
+			1 gives "{kwType} {name} {kwUses} T\n{give}{kwEnd} '{name}'\n\n{kwExtension} {name} {kwImplements} {x} {kwWhere} T {kwImplements} {home}FirstMark\n{kwEnd} '{name}'\n\n{kwExtension} {name} {kwImplements} {y} {kwWhere} T {kwImplements} {home}SecondMark\n{kwEnd} '{name}'"
+			2 gives "{kwFunction} by{name}(x T) {kwUses} T {kwWhere} T {kwImplements} {x}, T {kwImplements} {y}\n\t_ = x.give()\n{kwEnd} 'by{name}'"
+			default gives "{kwInterface} {name} {kwExtends} {x}, {y}\n{kwEnd} '{name}'"
+		end 'writer'
+		declared = "{declared}{held}\n\n"
+		return self.bind("{given.own} {kwAs} {self.typeOf(wanted)}")
+	end 'reached'
 
 	function changedBox(mutates self, brand Brand, made String, before String, owned String, after String) returns String
 		let box = self.box(brand, owned: made)

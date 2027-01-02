@@ -1835,7 +1835,7 @@ An `extension` adds what the compiler reads from a type's own declaration alone:
 
 ### E3995 — `interfaceAtTwoBindings`
 
-An interface's `extends`, the conformances of a type that a module sees, or the bounds of a type parameter reach one interface at two bindings of its associated types: a type implements an interface once, at one binding. Bind the interface alike on every path that reaches it, or reach it by one path: extend or implement only one of the interfaces, or drop one of the bounds.
+An interface's `extends`, the conformances of a type that a module sees, or the bounds of a type parameter reach one interface at two bindings of its associated types: at two types, or at two typealiases of one type, whatever the conditions of the extensions that say so. A type implements an interface once, at one binding. Bind the interface alike on every path that reaches it, by one typealias or by none on all paths but one, or reach it by one path: extend or implement only one of the interfaces, or drop one of the bounds.
 
 ### E3996 — `cursorTaken`
 

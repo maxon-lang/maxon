@@ -204,12 +204,16 @@ end 'openBoundsProgram'
 
 typealias ChainProgram = function(Count, ChainOrder) returns String
 
-// expectFilledInStep requires what the check of a chain's program looks at, in every order of its places, to grow with their count.
-function expectFilledInStep(named String, program ChainProgram)
+// squaredGrowthBound is linearGrowthBound for what is a square of the count by its nature, where one more factor of it gives 8.
+let squaredGrowthBound = 4.05 as FullRangeFloat
+
+// expectFilledInStep requires what the check of a chain's program looks at, in every order of its places, to grow with their count, or
+// as growth says.
+function expectFilledInStep(named String, program ChainProgram, growth FullRangeFloat = linearGrowthBound)
 	for order in ChainOrder.allCases 'orders'
 		let looked = function(count Count) returns FullRangeFloat gives acceptedProgram(program(count, order), named: "{named} of {count} places, {order.name}").funcs.boundsCompared() as FullRangeFloat
 		let g = growthRatio(looked(40), second: looked(80), third: looked(160), figure: "places filled")
-		if g > linearGrowthBound then panic("boundlists: the places filled of {named}, {order.name}, grow {g:.3} times as fast from 80 to 160 places as from 40 to 80, past {linearGrowthBound}")
+		if g > growth then panic("boundlists: the places filled of {named}, {order.name}, grow {g:.3} times as fast from 80 to 160 places as from 40 to 80, past {growth}")
 	end 'orders'
 end 'expectFilledInStep'
 
@@ -249,3 +253,55 @@ test 'a place is filled again as what fills it gains a brand alone, in whatever 
 	expectFilledInStep("typealiases", program: openTypealiasesProgram)
 	expectFilledInStep("bounds", program: openBoundsProgram)
 end 'a place is filled again as what fills it gains a brand alone, in whatever order the places stand'
+
+// deepProgram is a program of count interfaces Deep{i}, each written by place, and of a function that the last bounds, whose type
+// parameters params follow what the interface gives.
+function deepProgram(count Count, order ChainOrder, params StringArray, place PlaceOfChain) returns String
+	let bound = "L implements Deep{table.predecessor(count)} with (Tags, {params.joined(separator: ", ")})"
+	var taken = "l L"
+	for param in params 'params'
+		taken = "{taken}, {param.toLower()} {param}"
+	end 'params'
+	return "{writtenHead}{inChainOrder(count, order: order, place: place)}\nfunction bounded({taken}) uses L, {params.joined(separator: ", ")} returns Tags where {bound}\n\treturn l.held()\nend 'bounded'\n{noMain}"
+end 'deepProgram'
+
+// extendedProgram is a deepProgram whose interfaces each repeat the 'where' of the one before, which they extend.
+function extendedProgram(count Count, order ChainOrder) returns String
+	return deepProgram(count, order: order, params: ["M"], place: function(i Count) gives "\ninterface Deep{i} uses E, M extends {"Deep{table.predecessor(i)} with (E, M)" if i > 0 else "Holds with E"} where M implements Holds with E\nend 'Deep{i}'\n")
+end 'extendedProgram'
+
+// doublyExtendedProgram is an extendedProgram whose interfaces each extend the two before.
+function doublyExtendedProgram(count Count, order ChainOrder) returns String
+	return deepProgram(count, order: order, params: ["M"], place: function(i Count) gives "\ninterface Deep{i} uses E, M extends {"Deep{table.predecessor(i)} with (E, M), " if i > 0 else ""}{"Deep{i - 2} with (E, M)" if i > 1 else "Holds with E"} where M implements Holds with E\nend 'Deep{i}'\n")
+end 'doublyExtendedProgram'
+
+// turnedProgram is an extendedProgram whose interfaces each pass the two parameters that they bound to the one before, turned.
+function turnedProgram(count Count, order ChainOrder) returns String
+	return deepProgram(count, order: order, params: ["M", "N"], place: function(i Count) gives "\ninterface Deep{i} uses E, M, N extends {"Deep{table.predecessor(i)} with (E, N, M)" if i > 0 else "Holds with E"} where M implements Holds with E, N implements Holds with E\nend 'Deep{i}'\n")
+end 'turnedProgram'
+
+// impliedProgram is a deepProgram whose interfaces each bound a parameter by the one before, which implies all the bounds that the ones
+// before that state: count of them, for each interface.
+function impliedProgram(count Count, order ChainOrder) returns String
+	return deepProgram(count, order: order, params: ["M", "N"], place: function(i Count) gives "\ninterface Deep{i} uses E, M, N extends Holds with E where M implements {"Deep{table.predecessor(i)} with (E, N, M)" if i > 0 else "Holds with E"}\nend 'Deep{i}'\n")
+end 'impliedProgram'
+
+test 'an interface takes from those that it extends or that bound its parameters what they state, and asks it once'
+	expectFilledInStep("extended interfaces", program: extendedProgram)
+	expectFilledInStep("extended interfaces that turn their parameters", program: turnedProgram)
+	// Each is judged over all that both of its parents reach, and each has the bounds of all before it.
+	expectFilledInStep("doubly extended interfaces", program: doublyExtendedProgram, growth: squaredGrowthBound)
+	expectFilledInStep("interfaces that bound by one another", program: impliedProgram, growth: squaredGrowthBound)
+end 'an interface takes from those that it extends or that bound its parameters what they state, and asks it once'
+
+// extendedTypeProgram is a program of a type that count extensions each give an interface which extends one, and of count functions that
+// each read a part which the heads of all of them fill.
+function extendedTypeProgram(count Count, order ChainOrder) returns String
+	let extensions = inChainOrder(count, order: order, place: function(i Count) gives "\ninterface Near{i} uses E extends Holds with E\nend 'Near{i}'\n\nextension Boxed implements Near{i} with Tags where T implements Copyable\nend 'Boxed'\n")
+	let readers = inChainOrder(count, order: order, place: function(i Count) gives "\nfunction read{i}(w Wide with (Boxed with Tag, Array with Tag)) returns Tags\n\treturn w.last.clone()\nend 'read{i}'\n")
+	return "{writtenHead}\ntype Boxed uses T\n\tvar v as T\n\n\tfunction held() returns Tags\n\t\treturn [1]\n\tend 'held'\nend 'Boxed'\n{extensions}\ntype Wide uses S, E where S implements Holds with E\n\tvar last as E\nend 'Wide'\n{readers}{noMain}"
+end 'extendedTypeProgram'
+
+test 'what the heads of a type say of an interface is found once, however many functions read it'
+	expectFilledInStep("extensions of one type", program: extendedTypeProgram)
+end 'what the heads of a type say of an interface is found once, however many functions read it'

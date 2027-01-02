@@ -393,24 +393,69 @@ function checkExtensionConformances(mutates c Checker, p ast.Project, mutates ms
 		entries.append(ms.tables.extConformsAt(k).clone())
 	end 'parts'
 	var earlier = ast.ExtConformList.create(0)
-	for at in 0 upto entries.count() 'each'
-		checkExtensionConformance(c, p: p, ms: ms, entry: entries.get(at), earlier: earlier, errs: errs)
-		earlier.push(entries.get(at).clone())
+	var owners = ast.TypeIDList.create(0)
+	var judged = BoolIntMap.new()
+	for entry in entries 'each'
+		if refusesOverlap(c, p: p, ms: ms, entry: entry, earlier: earlier, errs: errs) 'overlaps'
+			judged.insert(entry.owner as Count, value: true)
+		end 'overlaps' else 'alone'
+			checkExtensionConformance(c, p: p, ms: ms, entry: entry, errs: errs)
+			owners.push(entry.owner)
+		end 'alone'
+		earlier.push(entry.clone())
 	end 'each'
+	for owner in owners 'owners'
+		if judged.has(owner as Count) then continue 'owners'
+		judged.insert(owner as Count, value: true)
+		refuseSeenHeads(c, p: p, ms: ms, t: owner, errs: errs)
+	end 'owners'
 end 'checkExtensionConformances'
 
-// checkExtensionConformance checks the conformance entry that an extension of the module declares, after the ones earlier
-// declares.
-function checkExtensionConformance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, entry ast.ExtConform, earlier ast.ExtConformList, mutates errs diag.ErrorList)
-	let mark = errs.count()
+// refuseSeenHeads refuses a head that an extension of the module writes of the type t where it overlaps with another that the module
+// sees at two typealiases, whether or not an instance meets the conditions of both: a typealias never chooses which code runs.
+function refuseSeenHeads(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, mutates errs diag.ErrorList)
+	let origin = ast.originOf(ms.types, reads: p.types, t: t)
+	var heads = BrandClaims.create(0)
+	for (i, iface) in ast.declaredInterfaces(p, ms: ms, t: t).enumerated() 'declared'
+		heads.push(BrandClaim.make(ast.ParamBound.make(t, ifaceTy: iface, brand: ast.headBrandAt(p, ms: ms, origin: origin, place: i as Count)), source: ClaimSource.declared))
+	end 'declared'
+	// What another module declares is judged there, so each of this one's is held to all of those.
+	var own = BrandClaims.create(0)
+	for seen in ast.conformsSeen(p, ms: ms, from: c.modID, t: t, orphans: false) 'extensions'
+		let bound = ast.ParamBound.make(t, ifaceTy: seen.conform.iface, brand: seen.conform.brand)
+		if seen.module == c.modID 'here'
+			own.push(BrandClaim.make(bound, source: ClaimSource.written(offsetOf(c, p: p, ms: ms, node: seen.conform.site))))
+		end 'here' else 'elsewhere'
+			heads.push(BrandClaim.make(bound, source: ClaimSource.declared))
+		end 'elsewhere'
+	end 'extensions'
+	heads.append(own)
+	refuseHeads(c, p: p, ms: ms, heads: heads, errs: errs)
+end 'refuseSeenHeads'
+
+// refusesOverlap refuses the conformance entry that an extension of the module declares where another declaration, one of earlier, those
+// that the module's extensions declare before it, among them, says the same or binds an interface that both reach to other types.
+function refusesOverlap(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, entry ast.ExtConform, earlier ast.ExtConformList, mutates errs diag.ErrorList) returns bool
+	var source as ast.Conformance
 	match consumes ast.conformanceSource(p, ms: ms, from: c.modID, t: entry.owner, iface: entry.iface) 'source'
-		ambiguous(first, second) then failAmbiguousConformance(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: entry.site), subject: nameOfExtended(p, ms: ms, t: entry.owner), ifaceName: spelled(c, p: p, ms: ms, iface: entry.iface), first: first, second: second, what: "the extension", fix: "give the type one conformance to the interface", errs: errs)
-		found(_) then break
+		ambiguous(first, second) then return failSaidTwice(c, p: p, ms: ms, entry: entry, first: first, second: second, errs: errs)
+		found(one) then source = one
 		absent then panic("the conformance of an extension of {ast.typeName(ms.types, reads: p.types, t: entry.owner)} is not seen from its own module")
 	end 'source'
-	if failedSince(errs, mark: mark) then return
-	if not requireOnceInModule(c, p: p, ms: ms, entry: entry, earlier: earlier, errs: errs) then return
-	if refusesOtherBinding(c, p: p, ms: ms, entry: entry, errs: errs) then return
+	// The type's own declaration is its source wherever it says the interface.
+	if source.inBody then return failSaidTwice(c, p: p, ms: ms, entry: entry, first: source, second: ast.Conformance.make(c.modID, inBody: false, conditions: entry.conditions.clone(), reached: source.reached), errs: errs)
+	if not requireOnceInModule(c, p: p, ms: ms, entry: entry, earlier: earlier, errs: errs) then return true
+	return refusesOtherBinding(c, p: p, ms: ms, entry: entry, errs: errs)
+end 'refusesOverlap'
+
+// failSaidTwice reports that first and second both say the conformance entry; it is always true, as the refusal it makes.
+function failSaidTwice(c Checker, p ast.Project, mutates ms ast.ModuleState, entry ast.ExtConform, first ast.Conformance, second ast.Conformance, mutates errs diag.ErrorList) returns bool
+	failAmbiguousConformance(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: entry.site), subject: nameOfExtended(p, ms: ms, t: entry.owner), ifaceName: spelled(c, p: p, ms: ms, iface: entry.iface), first: first, second: second, what: "the extension", fix: "give the type one conformance to the interface", errs: errs)
+	return true
+end 'failSaidTwice'
+
+// checkExtensionConformance checks the conformance entry that an extension of the module declares.
+function checkExtensionConformance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, entry ast.ExtConform, mutates errs diag.ErrorList)
 	var lacks = Shortfall.new()
 	// What the clause writes of the type's parameters meets the interface's 'where' by the extension's own.
 	if entry.conditions.count() > 0 then c.extensionScope = ScopeGuard.guarded(ExtensionScope.make(entry.site, member: ScopeWriter.clauses))

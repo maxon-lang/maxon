@@ -78,10 +78,57 @@ type ParamClauses
 	end 'givenByOfEntry'
 end 'ParamClauses'
 
+// BoundReaches are bounds in the order in which they arrived at their type parameters.
+export type BoundReaches
+	var arrivals as BoundArrivals
+	var byParam as ast.PlacesByOrigin
+	var exact as ReachPlaces
+
+	static function none() returns Self
+		return Self{arrivals: BoundArrivals.create(0), byParam: ast.PlacesByOrigin.new(), exact: ReachPlaces.new()}
+	end 'none'
+
+	// add adds arrival, a bound that is the interface declaration origin.
+	function add(mutates self, arrival BoundArrival, origin ast.TypeID)
+		let param = arrival.bound.paramTy as Count
+		table.pushPlace(byParam, key: param, place: arrivals.count())
+		var origins = try exact.remove(param) otherwise ast.PlacesByOrigin.new()
+		table.pushPlace(origins, key: origin as Count, place: arrivals.count())
+		exact.insert(param, value: origins)
+		arrivals.push(arrival.clone())
+	end 'add'
+
+	function all() returns BoundArrivals
+		return arrivals.clone()
+	end 'all'
+
+	function of(param ast.TypeID) returns BoundArrivals
+		let slot = try byParam.find(param as Count) otherwise return BoundArrivals.create(0)
+		return self.at(byParam.valueAt(slot))
+	end 'of'
+
+	// reaching are those of param that are the interface declaration origin.
+	function reaching(param ast.TypeID, origin ast.TypeID) returns BoundArrivals
+		let slot = try exact.find(param as Count) otherwise return BoundArrivals.create(0)
+		let place = try exact.valueAt(slot).find(origin as Count) otherwise return BoundArrivals.create(0)
+		return self.at(exact.valueAt(slot).valueAt(place))
+	end 'reaching'
+
+	function at(places table.Places) returns BoundArrivals
+		var found = BoundArrivals.create(0)
+		for place in places 'places'
+			found.push(table.itemAt(arrivals, at: place).clone())
+		end 'places'
+		return found
+	end 'at'
+end 'BoundReaches'
+
+typealias ReachPlaces = table.IntMap with ast.PlacesByOrigin
+
 // declaredGivenBy is where the bound iface that the type parameter param has been declared comes from.
 function declaredGivenBy(c Checker, param ast.TypeID, iface ast.TypeID) returns BoundOrigin
-	for reach in c.boundReaches 'reaches'
-		if reach.bound.paramTy == param and reach.bound.ifaceTy == iface then return reach.givenBy.clone()
+	for reach in c.boundReaches.of(param) 'reaches'
+		if reach.bound.ifaceTy == iface then return reach.givenBy.clone()
 	end 'reaches'
 	return BoundOrigin.written
 end 'declaredGivenBy'

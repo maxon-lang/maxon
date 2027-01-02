@@ -1,25 +1,27 @@
-// Two clauses that say one interface of one thing, each with the brands that it writes: two bounds of a type parameter, one of which
-// the 'where' of an interface may imply, or two parents of an interface. What they say is joined where it is read (agreedBrand),
-// and refused here (E3005) where their brands conflict, since the two name one part by two typealiases.
+// Two clauses that say one interface of one thing, each with the brands that it writes: two heads of a type, its extensions' among
+// them, two bounds of a type parameter, one of which the 'where' of an interface may imply, or two parents of an interface. What
+// they say is joined where it is read (joinedClaim), and refused here (E3995) where their brands conflict, since the two name one
+// part by two typealiases, as two that bind an associated type to two types are where they are read (refusesTwoBindings).
 
-// joinedBound is held, the brand of a bound, with what the brand implied of the same bound adds. It is held where the two conflict.
-function joinedBound(c Checker, p ast.Project, mutates ms ast.ModuleState, held ast.Branding, implied ast.Branding) returns ast.Branding
+// joinedClaim is held, what clauses say of one interface, with what another, which says adds, tells beside it. It is held where the
+// two conflict: that is refused where the later is written (refuseClaims), or for the heads of two modules at each use (E3941).
+function joinedClaim(c Checker, p ast.Project, mutates ms ast.ModuleState, held ast.Branding, adds ast.Branding, mutates joins JoinedBrands) returns ast.Branding
 	let first = argumentsAlone(p, ms: ms, b: held)
-	let second = argumentsAlone(p, ms: ms, b: implied)
+	let second = argumentsAlone(p, ms: ms, b: adds)
 	if brandsConflict(c, p: p, ms: ms, expected: first, got: second) then return held.clone()
-	var joins = JoinedBrands.new()
 	let joined = joinBrands(c, p: p, ms: ms, a: first, b: second, joins: joins)
 	return held.clone() if joined.equals(first) else joined
-end 'joinedBound'
+end 'joinedClaim'
 
 // ClaimSource is where a BrandClaim comes from.
 union ClaimSource
-	// declared is a bound that the type of a parameter gives it, which the type was judged for.
+	// declared is one that another declaration writes, which that was judged for: a bound that the type of a parameter gives it, or
+	// a head that is none of the clauses judged.
 	declared
 	// stated is a bound of the 'where' that is judged.
 	stated
-	// parent is what the 'extends' of an interface writes at off, of the interface itself.
-	parent(off diag.U32)
+	// written is what an 'extends' writes at off of its interface, or an 'implements' of a type.
+	written(off diag.U32)
 	// implied is what the claim at by implies through the 'where' of iface.
 	implied(by Count, iface ast.TypeID)
 end 'ClaimSource'
@@ -36,7 +38,7 @@ type BrandClaim
 		return match source 'source'
 			declared gives true
 			stated or
-			parent or
+			written or
 			implied gives false
 		end 'source'
 	end 'isDeclared'
@@ -70,7 +72,7 @@ function refuseDeclaredBrands(mutates c Checker, p ast.Project, mutates ms ast.M
 			for (at, parent) in ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: origin).conforms).enumerated() 'parents'
 				let off = offsetOf(c, p: p, ms: ms, node: ms.tree().listAt(refs, index: at as Count) as ast.NodeID)
 				let brand = ast.headBrandAt(p, ms: ms, origin: origin, place: at as Count)
-				claims.push(BrandClaim.make(ast.ParamBound.make(origin, ifaceTy: parent, brand: brand), source: ClaimSource.parent(off)))
+				claims.push(BrandClaim.make(ast.ParamBound.make(origin, ifaceTy: parent, brand: brand), source: ClaimSource.written(off)))
 			end 'parents'
 		end 'interface'
 		refuseClaims(c, p: p, ms: ms, claims: claims, judged: judged, errs: errs)
@@ -84,7 +86,12 @@ function refuseFunctionBrands(mutates c Checker, p ast.Project, mutates ms ast.M
 	for param in params 'params'
 		stateBounds(claims, bounds: ast.typeEntry(ms.types, reads: p.types, t: param).bounds)
 	end 'params'
-	stateBounds(claims, bounds: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).bounds)
+	// One that arrived from no 'where' is a part of what another implies (giveBoundsHere), which is judged with that.
+	var arrived = ast.ParamBoundList.create(0)
+	for bound in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).bounds 'bounds'
+		if not arrivalsOf(c, p: p, ms: ms, bound: bound).isEmpty() then arrived.push(bound.clone())
+	end 'bounds'
+	stateBounds(claims, bounds: arrived)
 	refuseClaims(c, p: p, ms: ms, claims: claims, judged: params, errs: errs)
 end 'refuseFunctionBrands'
 
@@ -113,11 +120,20 @@ typealias ClaimedInterfaces = Array with ClaimedInterface
 // refuseClaims refuses claims, with what they imply, where two say one interface of one thing at brands that conflict, each thing
 // once. judged are the things of which claims are all that is said; to what they say of another its type's own bounds are added.
 function refuseClaims(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates claims BrandClaims, judged ast.TypeIDList, mutates errs diag.ErrorList)
+	var places = BoundPlaces.empty()
+	for (at, claim) in claims.enumerated() 'places'
+		_ = places.placeFor(claim.bound.paramTy, origin: ast.originOf(ms.types, reads: p.types, t: claim.bound.ifaceTy), fresh: at as Count)
+	end 'places'
+	var told = BoolIntMap.new()
 	for at in 0 upto claims.count() 'implying'
+		if told.has(at) then continue 'implying'
 		let bound = table.itemAt(claims, at: at).bound.clone()
-		for arrival in impliedBounds(c, p: p, ms: ms, owner: bound.paramTy, iface: bound.ifaceTy, brand: bound.brand, off: 0 as diag.U32) 'implied'
+		for arrival in impliedBounds(p, ms: ms, iface: bound.ifaceTy, brand: bound.brand, off: 0 as diag.U32) 'implied'
 			let giver = try arrival.givenBy.implier() otherwise panic("check: an implied bound that no interface implies")
 			claims.push(BrandClaim.make(arrival.bound, source: ClaimSource.implied(at, iface: giver)))
+			let target = try places.find(arrival.bound.paramTy, origin: ast.originOf(ms.types, reads: p.types, t: arrival.bound.ifaceTy)) otherwise continue 'implied'
+			let held = PlacedBrand.ofBound(table.itemAt(claims, at: target).bound, node: 0 as ast.NodeID)
+			if target != at and tellsAll(c, p: p, ms: ms, iface: bound.ifaceTy, arrival: arrival, held: held) then told.insert(target, value: true)
 		end 'implied'
 	end 'implying'
 	if claims.isEmpty() or (claims.count() == 1 and not judged.isEmpty()) then return
@@ -139,21 +155,60 @@ function refuseClaims(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	for at in 0 upto stated 'stated'
 		order.push(at)
 	end 'stated'
-	var refused = BoolIntMap.new()
-	for said in claimedInterfaces(p, ms: ms, claims: claims, order: order) 'interfaces'
-		if said.claims.count() < 2 or refused.has(said.subject as Count) then continue 'interfaces'
-		if refusesClaimed(c, p: p, ms: ms, claims: claims, said: said, errs: errs) then refused.insert(said.subject as Count, value: true)
-	end 'interfaces'
+	refuseOrdered(c, p: p, ms: ms, claims: claims, order: order, errs: errs)
 end 'refuseClaims'
 
-// claimedInterfaces are the interfaces that claims say of each thing, with each that these extend, taken in the order order.
+// refuseHeads is refuseClaims of the heads of a type, in the order in which it is judged of them.
+function refuseHeads(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, heads BrandClaims, mutates errs diag.ErrorList)
+	if heads.count() < 2 then return
+	var order = table.Places.create(0)
+	for at in 0 upto heads.count() 'heads'
+		order.push(at)
+	end 'heads'
+	refuseOrdered(c, p: p, ms: ms, claims: heads, order: order, errs: errs)
+end 'refuseHeads'
+
+function refuseOrdered(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, claims BrandClaims, order table.Places, mutates errs diag.ErrorList)
+	var refused = BoolIntMap.new()
+	let interfaces = claimedInterfaces(p, ms: ms, claims: claims, order: order)
+	let judgedBelow = claimedBelow(p, ms: ms, interfaces: interfaces)
+	for (at, said) in interfaces.enumerated() 'interfaces'
+		if said.claims.count() < 2 or judgedBelow.has(at as Count) or refused.has(said.subject as Count) then continue 'interfaces'
+		if refusesClaimed(c, p: p, ms: ms, claims: claims, said: said, errs: errs) then refused.insert(said.subject as Count, value: true)
+	end 'interfaces'
+end 'refuseOrdered'
+
+// claimedBelow are the places of those of interfaces that the same claims say as one that extends them directly: what conflicts
+// there conflicts in that one.
+function claimedBelow(p ast.Project, ms ast.ModuleState, interfaces ClaimedInterfaces) returns BoolIntMap
+	var places = BoundPlaces.empty()
+	for (at, said) in interfaces.enumerated() 'places'
+		_ = places.placeFor(said.subject, origin: said.link.origin, fresh: at as Count)
+	end 'places'
+	var below = BoolIntMap.new()
+	for said in interfaces 'interfaces'
+		for parent in ast.typeEntry(ms.types, reads: p.types, t: said.link.origin).conforms 'parents'
+			let above = try places.find(said.subject, origin: ast.originOf(ms.types, reads: p.types, t: parent)) otherwise continue 'parents'
+			if table.itemAt(interfaces, at: above).claims.count() == said.claims.count() then below.insert(above, value: true)
+		end 'parents'
+	end 'interfaces'
+	return below
+end 'claimedBelow'
+
+// claimedInterfaces are the interfaces that claims say of each thing of which there is more than one, with each that these extend,
+// taken in the order order.
 function claimedInterfaces(p ast.Project, ms ast.ModuleState, claims BrandClaims, order table.Places) returns ClaimedInterfaces
 	var places = BoundPlaces.empty()
 	var said = ClaimedInterfaces.create(0)
+	var bySubject = ast.PlacesByOrigin.new()
+	for at in order 'subjects'
+		table.pushPlace(bySubject, key: table.itemAt(claims, at: at).bound.paramTy as Count, place: at)
+	end 'subjects'
 	for at in order 'claims'
 		let bound = table.itemAt(claims, at: at).bound.clone()
+		if bySubject.expect(bound.paramTy as Count, what: "check: a claim of nothing").count() < 2 then continue 'claims'
 		if ast.typeKind(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: bound.ifaceTy)) != ast.TypeKind.interfaceTy then continue 'claims'
-		for link in ast.interfaceLinks(ms.types, reads: p.types, iface: bound.ifaceTy, bindings: ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: bound.ifaceTy).typeArgs)) 'links'
+		for link in linksOf(p, ms: ms, iface: bound.ifaceTy) 'links'
 			let of = places.placeFor(bound.paramTy, origin: link.origin, fresh: said.count())
 			if of == said.count() then said.push(ClaimedInterface.make(bound.paramTy, link: link))
 			if table.itemAt(said, at: of).bindsAlike(ms.types, reads: p.types, other: link) then (try said.get(of) otherwise panic("check: no claimed interface {of}")).claims.push(at)
@@ -162,27 +217,29 @@ function claimedInterfaces(p ast.Project, ms ast.ModuleState, claims BrandClaims
 	return said
 end 'claimedInterfaces'
 
-// refusesClaimed refuses the first of the claims of said whose brand conflicts with what those before it say, and is whether one
-// does. Two that the type declares are its own to refuse.
+// refusesClaimed refuses the first of the claims of said, none that is declared, whose brand conflicts with that of one before it, and
+// is whether one does.
 function refusesClaimed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, claims BrandClaims, said ClaimedInterface, mutates errs diag.ErrorList) returns bool
 	var joins = JoinedBrands.new()
 	var joined = ast.Branding.unbranded
 	var brands = ast.BrandColumn.create(0)
+	// Once two that are declared conflict, what those before one join to is not all that they say.
+	var apart = false
 	for at in said.claims 'claims'
 		let claim = table.itemAt(claims, at: at).clone()
 		let brand = (try boundThrough(c, p: p, ms: ms, iface: claim.bound.ifaceTy, brand: claim.bound.brand, root: said.link.origin) otherwise panic("check: a claim does not reach what it extends")).brand.clone()
-		if not brandsConflict(c, p: p, ms: ms, expected: joined, got: brand) 'agrees'
-			joined = joinBrands(c, p: p, ms: ms, a: joined, b: brand, joins: joins)
-			brands.push(brand)
-			continue 'claims'
-		end 'agrees'
-		if claim.isDeclared() then return false
-		for (i, earlier) in brands.enumerated() 'earlier'
-			if not brandsConflict(c, p: p, ms: ms, expected: earlier, got: brand) then continue 'earlier'
-			failClaims(c, p: p, ms: ms, claims: claims, said: said, first: ClaimedBrand.make(table.itemAt(said.claims, at: i as Count), brand: earlier), second: ClaimedBrand.make(at, brand: brand), errs: errs)
-			return true
-		end 'earlier'
-		panic("check: a brand conflicts with what no claim says")
+		let conflicts = brandsConflict(c, p: p, ms: ms, expected: joined, got: brand)
+		if not conflicts then joined = joinBrands(c, p: p, ms: ms, a: joined, b: brand, joins: joins)
+		if not claim.isDeclared() and (conflicts or apart) 'judged'
+			for (i, earlier) in brands.enumerated() 'earlier'
+				if not brandsConflict(c, p: p, ms: ms, expected: earlier, got: brand) then continue 'earlier'
+				failClaims(c, p: p, ms: ms, claims: claims, said: said, first: ClaimedBrand.make(table.itemAt(said.claims, at: i as Count), brand: earlier), second: ClaimedBrand.make(at, brand: brand), errs: errs)
+				return true
+			end 'earlier'
+			if conflicts then panic("check: a brand conflicts with what no claim says")
+		end 'judged'
+		apart = apart or conflicts
+		brands.push(brand)
 	end 'claims'
 	return false
 end 'refusesClaimed'
@@ -210,12 +267,50 @@ function failClaims(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	let names = clashNames(c, p: p, ms: ms, a: t, b: t, aBrand: first.brand, bBrand: second.brand)
 	let via1 = claimVia(c, p: p, ms: ms, claims: claims, at: first.at, origin: origin)
 	let via2 = claimVia(c, p: p, ms: ms, claims: claims, at: second.at, origin: origin)
-	let twice = "twice, as '{names.first}' {via1} and as '{names.second}' {via2}, which name one part by two typealiases"
-	let interfaceName = qualifiedName(c, p: p, ms: ms, t: origin)
-	let subject = nameOfType(p, ms: ms, t: said.subject)
-	let text = "'{subject}' is bound by '{interfaceName}' {twice}: write one typealias in both, or drop one of the bounds" if typeHasKind(p, ms: ms, t: said.subject, kind: ast.TypeKind.typeParam) else "'{subject}' reaches '{interfaceName}' {twice}: write one typealias on both paths, or extend only one of them"
-	checkFail(c.modID, off: secondOff, code: diag.errTypeMismatch, msg: text, errs: errs)
+	let twice = "as '{names.first}' {via1} and as '{names.second}' {via2}, {twoTypealiases(c, p: p, ms: ms, iface: t, first: first.brand, second: second.brand)}"
+	failTwice(c, p: p, ms: ms, clause: clauseOf(p, ms: ms, subject: said.subject), subject: nameOfExtended(p, ms: ms, t: said.subject), origin: origin, twice: twice, off: secondOff, errs: errs)
 end 'failClaims'
+
+// clauseOf is the clause that says an interface of subject.
+function clauseOf(p ast.Project, ms ast.ModuleState, subject ast.TypeID) returns ReachClause
+	if typeHasKind(p, ms: ms, t: subject, kind: ast.TypeKind.typeParam) then return ReachClause.parameterBounds
+	return ReachClause.interfaceExtends if typeHasKind(p, ms: ms, t: subject, kind: ast.TypeKind.interfaceTy) else ReachClause.typeImplements
+end 'clauseOf'
+
+// twoTypealiases names the first part at which the brands first and second of the interface iface conflict, and what each
+// names it by.
+function twoTypealiases(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, iface ast.TypeID, first ast.Branding, second ast.Branding) returns String
+	var one = first.clone()
+	var other = second.clone()
+	let origin = ast.originOf(ms.types, reads: p.types, t: iface)
+	var t = iface
+	var bound = ""
+	var isPart = false
+	while true 'in'
+		let a = try one.brand() otherwise panic("check: a side of a conflict has no brand")
+		let b = try other.brand() otherwise panic("check: a side of a conflict has no brand")
+		if brandMeeting(p, ms: ms, expected: a, got: b) != BrandMeeting.byParts then break 'in'
+		let at = try conflictingPart(c, p: p, ms: ms, first: one, second: other) otherwise panic("check: two brands conflict at none of their parts")
+		if bound.isEmpty() 'outermost'
+			bound = ast.typeEntry(ms.types, reads: p.types, t: table.itemAt(ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams, at: at)).name.clone()
+		end 'outermost' else 'within'
+			isPart = true
+		end 'within'
+		t = partType(p, ms: ms, t: t, index: at)
+		one = partBrandAt(c, p: p, ms: ms, b: one, index: at)
+		other = partBrandAt(c, p: p, ms: ms, b: other, index: at)
+	end 'in'
+	let names = clashNames(c, p: p, ms: ms, a: t, b: t, aBrand: one, bBrand: other)
+	return "which name {"a part of " if isPart else ""}its '{bound}' by two typealiases, '{names.first}' and '{names.second}'"
+end 'twoTypealiases'
+
+// conflictingPart is the first part at which two brands of parts conflict.
+function conflictingPart(c Checker, p ast.Project, ms ast.ModuleState, first ast.Branding, second ast.Branding) returns Count throws ast.Miss
+	for i in 0 upto partCount(p, ms: ms, b: try first.brand()) 'parts'
+		if brandsConflict(c, p: p, ms: ms, expected: partBrandAt(c, p: p, ms: ms, b: first, index: i), got: partBrandAt(c, p: p, ms: ms, b: second, index: i)) then return i
+	end 'parts'
+	throw ast.Miss.notFound
+end 'conflictingPart'
 
 function claimVia(c Checker, p ast.Project, mutates ms ast.ModuleState, claims BrandClaims, at Count, origin ast.TypeID) returns String
 	let bound = table.itemAt(claims, at: at).bound.clone()
@@ -227,7 +322,7 @@ function claimOffset(c Checker, p ast.Project, ms ast.ModuleState, claims BrandC
 	return match table.itemAt(claims, at: at).source 'source'
 		declared gives 0 as diag.U32
 		stated gives statedArrival(c, p: p, ms: ms, bound: table.itemAt(claims, at: at).bound).off
-		parent(off) gives off
+		written(off) gives off
 		implied(by, _) gives claimOffset(c, p: p, ms: ms, claims: claims, at: by)
 	end 'source'
 end 'claimOffset'
@@ -237,20 +332,27 @@ function claimGivenBy(c Checker, p ast.Project, ms ast.ModuleState, claims Brand
 	return match table.itemAt(claims, at: at).source 'source'
 		declared gives declaredGivenBy(c, param: bound.paramTy, iface: bound.ifaceTy)
 		stated gives statedArrival(c, p: p, ms: ms, bound: bound).givenBy.clone()
-		parent(_) gives BoundOrigin.written
+		written(_) gives BoundOrigin.written
 		implied(_, iface) gives BoundOrigin.impliedBy(iface)
 	end 'source'
 end 'claimGivenBy'
 
 // statedArrival is how bound arrived from the 'where' that is judged: of two written of one interface, the one of its brand.
 function statedArrival(c Checker, p ast.Project, ms ast.ModuleState, bound ast.ParamBound) returns BoundArrival
-	var arrivals = c.whereReaches.clone()
-	arrivals.append(c.boundReaches.clone())
-	var found = BoundArrivals.create(0)
-	for arrival in arrivals 'arrivals'
-		if arrival.bound.paramTy != bound.paramTy or not ast.sameType(ms.types, reads: p.types, a: arrival.bound.ifaceTy, b: bound.ifaceTy) then continue 'arrivals'
+	let found = arrivalsOf(c, p: p, ms: ms, bound: bound)
+	for arrival in found 'arrivals'
 		if arrival.bound.brand.equals(bound.brand) then return arrival.clone()
-		found.push(arrival.clone())
 	end 'arrivals'
 	return (try found.get(0) otherwise panic("check: a bound of a 'where' that did not arrive from it")).clone()
 end 'statedArrival'
+
+// arrivalsOf are the arrivals of the interface of bound, at any brand, at its type parameter.
+function arrivalsOf(c Checker, p ast.Project, ms ast.ModuleState, bound ast.ParamBound) returns BoundArrivals
+	var arrivals = c.whereReaches.clone()
+	arrivals.append(c.boundReaches.of(bound.paramTy))
+	var found = BoundArrivals.create(0)
+	for arrival in arrivals 'arrivals'
+		if arrival.bound.paramTy == bound.paramTy and ast.sameType(ms.types, reads: p.types, a: arrival.bound.ifaceTy, b: bound.ifaceTy) then found.push(arrival.clone())
+	end 'arrivals'
+	return found
+end 'arrivalsOf'

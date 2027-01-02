@@ -1040,7 +1040,9 @@ extension Array implements Hashable, Equatable where Element implements Hashable
 end 'Array'
 ```
 
-Two conditional conformances of one type to one interface are **E3941**, even where their conditions only overlap.
+Two conditional conformances of one type to one interface are **E3941**, even where their conditions only overlap. Two that reach
+it through two interfaces that extend it are legal where they agree on its associated types, and **E3995** at the later where they
+name one by two types, or by two typealiases of one type.
 
 The constraint is checked wherever an instantiation is created: an explicit typealias
 (`typealias IntArr = Array with Integer`), a bracketed literal (`[1, 2]`, `["a": 1]`), or a static factory

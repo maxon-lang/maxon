@@ -374,7 +374,7 @@ export function seenInterfacesBefore(p Project, ms ModuleState, from diag.Module
 end 'seenInterfacesBefore'
 
 // declaredInterfaces are the interfaces that the declaration of t says it implements, none for an interface or a type parameter.
-function declaredInterfaces(p Project, ms ModuleState, t TypeID) returns TypeIDList
+export function declaredInterfaces(p Project, ms ModuleState, t TypeID) returns TypeIDList
 	var out = TypeIDList.create(0)
 	if typeKind(ms.types, reads: p.types, t: t) == TypeKind.interfaceTy or typeKind(ms.types, reads: p.types, t: t) == TypeKind.typeParam 'abstract'
 		return out
@@ -1128,11 +1128,13 @@ export function conformanceSource(p Project, mutates ms ModuleState, from diag.M
 	return conformanceSourceAsking(p, ms: ms, from: from, t: t, iface: iface, asked: asked)
 end 'conformanceSource'
 
-// conformanceSourceAsking is conformanceSource as one of the questions of asked, which are all of the module from. The extensions of
-// one module give a type one conformance to an interface, however many of them say so: the one that is chosen (isChosenOver).
+// conformanceSourceAsking is conformanceSource as one of the questions of asked, which are all of the module from. What the declaration
+// of the type says is its conformance, though an extension says it by another interface too. The extensions of one module give a type
+// one conformance to an interface, however many of them say so: the one that is chosen (isChosenOver).
 export function conformanceSourceAsking(p Project, mutates ms ModuleState, from diag.ModuleID, t TypeID, iface TypeID, mutates asked BoundsAsked) returns ConformanceLookup
 	var chosen = ConformanceList.create(0)
 	for each in conformancesSeen(p, ms: ms, from: from, t: t, iface: iface, asked: asked) 'seen'
+		if each.inBody then return ConformanceLookup.found(each.clone())
 		if not lastGivenBy(chosen, module: each.module) 'another'
 			chosen.push(each.clone())
 			continue 'seen'
@@ -1203,6 +1205,7 @@ export function headsSeen(p Project, mutates ms ModuleState, from diag.ModuleID,
 		end 'better'
 		heads.push(SeenHead.make(try each.head.iface() otherwise panic("ast: a conformance that no clause says"), brand: each.headBrand))
 	end 'seen'
+	ms.funcs.noteCompared(seen.count())
 	return heads
 end 'headsSeen'
 
@@ -1320,6 +1323,17 @@ function headPlacesOf(p Project, mutates ms ModuleState, owner TypeID) returns H
 	end 'places'
 	return found
 end 'headPlacesOf'
+
+// interfacesSaid are the interfaces that the clauses of the type t, and those of its extensions that the module of ms sees, whatever
+// their conditions, say it implements.
+export function interfacesSaid(p Project, mutates ms ModuleState, t TypeID) returns TypeIDList
+	var ifaces = declaredInterfaces(p, ms: ms, t: t) if declaringModuleIn(ms.types, reads: p.types, t: t) == diag.stdlibID else TypeIDList.create(0)
+	let owner = try extensionKey(p, ms: ms, t: t) otherwise return ifaces
+	for place in headPlacesOf(p, ms: ms, owner: owner) 'heads'
+		ifaces.push(place.held(p, ms: ms).head)
+	end 'heads'
+	return ifaces
+end 'interfacesSaid'
 
 function indexHeads(p Project, mutates ms ModuleState, module diag.ModuleID)
 	if ms.heads.modules.has(modIndex(module)) then return

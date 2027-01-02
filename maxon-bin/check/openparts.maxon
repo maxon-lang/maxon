@@ -51,7 +51,7 @@ end 'filledBrand'
 
 // filledPartBrand is filledBrand of a part. known holds the parts that the walk has filled.
 function filledPartBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, b ast.Branding, at ast.NodeID, mutates known SeenParts) returns ast.Branding
-	if not isOpenable(p, ms: ms, b: b) or not hasFillableParts(c, p: p, ms: ms, t: t) then return b.clone()
+	if not isOpenable(p, ms: ms, b: b) or not hasFillableParts(c, p: p, ms: ms, t: t) or not leavesPartOpen(p, ms: ms, t: t, b: b) then return b.clone()
 	if let held = try known.placeOf(t, b: b) 'known'
 		return try known.found.get(held).clone() otherwise panic("found: index out of range")
 	end 'known'
@@ -74,6 +74,20 @@ function isOpenable(p ast.Project, ms ast.ModuleState, b ast.Branding) returns b
 	let brand = try b.brand() otherwise return true
 	return ast.isPartsBrand(brand) and not nameBranding(p, ms: ms, b: brand).isBranded()
 end 'isOpenable'
+
+// mayGainBrand is whether a part of the type t with the brand b names no typealias for the whole or for a part of it, at any depth, where
+// one could: a type parameter is the same type whatever its value is given as.
+function mayGainBrand(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, b ast.Branding) returns bool
+	if t == ast.failedType or typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.typeParam) or not isOpenable(p, ms: ms, b: b) then return false
+	return not b.isBranded() or leavesPartOpen(p, ms: ms, t: t, b: b)
+end 'mayGainBrand'
+
+function leavesPartOpen(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, b ast.Branding) returns bool
+	for i in 0 upto partTypeCount(p, ms: ms, t: t) 'parts'
+		if mayGainBrand(p, ms: ms, t: partType(p, ms: ms, t: t, index: i), b: declaredPartBrand(p, ms: ms, b: b, index: i)) then return true
+	end 'parts'
+	return false
+end 'leavesPartOpen'
 
 // hasFillableParts is whether the type t is an instance that a bound may fill a part of, or has a part that is.
 function hasFillableParts(mutates c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
