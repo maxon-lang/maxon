@@ -244,6 +244,7 @@ type StatementPlaces
 	// point each, and each would otherwise walk all that is ahead of it. pending are
 	// the blocks that a walk has still to look at, and seen those that one from an anchor has been through, which seenBlocks lists.
 	var askedStops as project.CountList
+	var stopWays as project.CountList
 	var marks as table.IntMap with Count
 	var knownWays as table.IntMap with Count
 	var stretch as project.CountList
@@ -265,7 +266,7 @@ type StatementPlaces
 	var steps as Count
 
 	static function new() returns StatementPlaces
-		return StatementPlaces{lines: StatementLines.create(0), lineOf: table.IntMap.new(), lineAt: table.IntMap.new(), bodies: table.IntMap.new(), stopAt: project.CountList.create(0), priorStop: project.CountList.create(0), stopKept: Array.create(0), stopBlock: project.CountList.create(0), stopOffset: project.CountList.create(0), callEntries: CallEntries.new(), anchorAt: project.CountList.create(0), anchorMember: project.CountList.create(0), chains: ChainAnchors.new(), near: project.CountList.create(0), heldWindows: project.CountList.create(0), heldMembers: project.CountList.create(0), anchorLines: project.CountList.create(0), priorAnchor: project.CountList.create(0), anchorPlaced: BoolList.create(0), anchorJudged: BoolList.create(0), anchorBegan: BoolList.create(0), ordered: project.CountList.create(0), saying: table.IntMap.new(), passing: project.CountList.create(0), walked: table.IntMap.new(), placing: noItem, placingMember: noItem, placingWindow: noItem, blocksApart: 0, placedBy: project.CountList.create(0), placedMember: project.CountList.create(0), placedApart: project.CountList.create(0), entries: table.Csr.new(), entryBlock: project.CountList.create(0), entryAt: project.CountList.create(0), entryTarget: project.CountList.create(0), exits: table.Csr.new(), found: false, entryBack: BoolList.create(0), foundBack: false, foundStops: false, flow: ir.Graph.new(), betweenFrom: project.CountList.create(0), betweenTo: project.CountList.create(0), unsettled: UnsettledEvents.new(), passed: BoolList.create(0), passedBlocks: project.CountList.create(0), askedStops: project.CountList.create(0), marks: table.IntMap.new(), knownWays: table.IntMap.new(), stretch: project.CountList.create(0), pending: project.CountList.create(0), seen: BoolList.create(0), seenBlocks: project.CountList.create(0), region: project.CountList.create(0), inRegion: BoolList.create(0), waysTo: project.CountList.create(0), entryWays: project.CountList.create(0), openedAt: project.CountList.create(0), openedSpans: ir.SpanList.create(0), steps: 0}
+		return StatementPlaces{lines: StatementLines.create(0), lineOf: table.IntMap.new(), lineAt: table.IntMap.new(), bodies: table.IntMap.new(), stopAt: project.CountList.create(0), priorStop: project.CountList.create(0), stopKept: Array.create(0), stopBlock: project.CountList.create(0), stopOffset: project.CountList.create(0), callEntries: CallEntries.new(), anchorAt: project.CountList.create(0), anchorMember: project.CountList.create(0), chains: ChainAnchors.new(), near: project.CountList.create(0), heldWindows: project.CountList.create(0), heldMembers: project.CountList.create(0), anchorLines: project.CountList.create(0), priorAnchor: project.CountList.create(0), anchorPlaced: BoolList.create(0), anchorJudged: BoolList.create(0), anchorBegan: BoolList.create(0), ordered: project.CountList.create(0), saying: table.IntMap.new(), passing: project.CountList.create(0), walked: table.IntMap.new(), placing: noItem, placingMember: noItem, placingWindow: noItem, blocksApart: 0, placedBy: project.CountList.create(0), placedMember: project.CountList.create(0), placedApart: project.CountList.create(0), entries: table.Csr.new(), entryBlock: project.CountList.create(0), entryAt: project.CountList.create(0), entryTarget: project.CountList.create(0), exits: table.Csr.new(), found: false, entryBack: BoolList.create(0), foundBack: false, foundStops: false, flow: ir.Graph.new(), betweenFrom: project.CountList.create(0), betweenTo: project.CountList.create(0), unsettled: UnsettledEvents.new(), passed: BoolList.create(0), passedBlocks: project.CountList.create(0), askedStops: project.CountList.create(0), stopWays: project.CountList.create(0), marks: table.IntMap.new(), knownWays: table.IntMap.new(), stretch: project.CountList.create(0), pending: project.CountList.create(0), seen: BoolList.create(0), seenBlocks: project.CountList.create(0), region: project.CountList.create(0), inRegion: BoolList.create(0), waysTo: project.CountList.create(0), entryWays: project.CountList.create(0), openedAt: project.CountList.create(0), openedSpans: ir.SpanList.create(0), steps: 0}
 	end 'new'
 
 	// takeSteps is the steps of the walks since the last call.
@@ -569,12 +570,12 @@ type StatementPlaces
 		var comes = met
 		var at = point
 		while at > 0 'back'
-			let said = self.saidBefore(u, p: p, fn: fn, lay: lay, b: b, point: at)
+			let (said, span) = self.saidBefore(u, p: p, fn: fn, lay: lay, b: b, point: at)
 			// Only an anchor says anything of the points that are no line's.
 			if self.anchorWithin(fn, b: b, from: said, to: at, n: n) then return false
 			if said == 0 then break 'back'
 			at = table.predecessor(said)
-			let whose = self.rowClass(u, p: p, fn: fn, lay: lay, b: b, k: addCounts(fn.blockFirst(b), b: at), on: table.itemAt(anchorLines, at: n))
+			let whose = self.spanClass(u, at: span, on: table.itemAt(anchorLines, at: n))
 			if whose == CodeClass.other or whose == CodeClass.around then return comes
 			if whose != CodeClass.neutral then comes = true
 			if self.anchorStands(fn, b: b, point: at, n: n, again: true) then return false
@@ -599,36 +600,36 @@ type StatementPlaces
 		return true
 	end 'codeComesFirst'
 
-	// saidBefore is one more than the last instruction of block b before a point whose row is a line's, or 0.
-	function saidBefore(mutates self, u CodeUnit, p ast.Project, fn MirFunction, lay BlockLayout, b Count, point Count) returns Count
+	// The row of two instructions written as one is the second's. Cache the point only: markAt can split a row
+	// and move its index, though it preserves the span at every address.
+	function saidBefore(mutates self, u CodeUnit, p ast.Project, fn MirFunction, lay BlockLayout, b Count, point Count) returns (Count, ir.Word)
 		passing.clear()
 		var at = point
-		var said = 0 as Count
+		var span = ir.noSpan
 		while at > 0 'back'
 			let key = table.pairKey(b, value: at)
-			if saying.has(key) 'known'
-				said = saying.getOr(key, fallback: 0)
-				break 'back'
-			end 'known'
-			passing.push(key)
-			steps = table.successor(steps)
-			if self.saysLine(u, p: p, fn: fn, lay: lay, b: b, k: addCounts(fn.blockFirst(b), b: table.predecessor(at))) 'says'
-				said = at
-				break 'back'
-			end 'says'
+			if let slot = try saying.find(key) 'known'
+				at = saying.valueAt(slot)
+				if at == 0 then break 'back'
+			end 'known' else 'new'
+				passing.push(key)
+				steps = table.successor(steps)
+			end 'new'
+			let k = addCounts(fn.blockFirst(b), b: table.predecessor(at))
+			if hasCode(fn, lay: lay, b: b, k: k) and startsStatement(fn.spanAt(k)) 'code'
+				let r = rowHolding(u, at: lay.codeAtAt(k))
+				if self.namesLine(u, p: p, r: r) 'says'
+					span = u.lineSpanAt(r)
+					break 'back'
+				end 'says'
+			end 'code'
 			at = table.predecessor(at)
 		end 'back'
 		for key in passing 'passed'
-			saying.insert(key, value: said)
+			saying.insert(key, value: at)
 		end 'passed'
-		return said
+		return (at, span)
 	end 'saidBefore'
-
-	// saysLine is whether the row that holds the instruction k of block b is a line's.
-	function saysLine(mutates self, u CodeUnit, p ast.Project, fn MirFunction, lay BlockLayout, b Count, k Count) returns bool
-		if not hasCode(fn, lay: lay, b: b, k: k) or not startsStatement(fn.spanAt(k)) then return false
-		return self.namesLine(u, p: p, r: rowHolding(u, at: lay.codeAtAt(k)))
-	end 'saysLine'
 
 	// anchorWithin is whether an anchor of the line of the anchor n is at a point of block b from from up to to.
 	function anchorWithin(mutates self, fn MirFunction, b Count, from Count, to Count, n Count) returns bool
@@ -699,13 +700,6 @@ type StatementPlaces
 		if x == y then return Ordering.equalTo
 		return Ordering.lessThan if self.anchorBefore(fn, a: x, b: y) else Ordering.greaterThan
 	end 'pointOrder'
-
-	// rowClass is whose code the instruction k of block b is to the line on by the row that holds it, which for two written as
-	// one is the second's. What allocation wrote says nothing: its row is that of the code before it, whichever run it is for.
-	function rowClass(mutates self, u CodeUnit, p ast.Project, fn MirFunction, lay BlockLayout, b Count, k Count, on Count) returns CodeClass
-		if not self.saysLine(u, p: p, fn: fn, lay: lay, b: b, k: k) then return CodeClass.neutral
-		return self.spanClass(u, at: u.lineSpanAt(rowHolding(u, at: lay.codeAtAt(k))), on: on)
-	end 'rowClass'
 
 	// placeAnchor gives each heading statement anchor a place unless its forward walk lands on a stop of its line or its run has
 	// begun ahead of it, and gives a non-heading anchor one only where its line has no stop and no place yet.
@@ -1051,14 +1045,14 @@ type StatementPlaces
 			let i = table.itemAt(anchorAt, at: a)
 			a = table.itemAt(priorAnchor, at: a)
 			if not f.debugAt(i).bypassed then continue 'anchors'
-			pending.clear()
+			// Only an anchor's own suffix can ignore its first mark. Whole blocks give the same rows for every anchor of the line.
 			self.openRowFrom(u, fn: fn, lay: lay, b: table.itemAt(fn.anchorBlock, at: i), k: anchorPlace(fn, i: i), ofAnchor: true, on: on)
 			while pending.count() > 0 'runs'
 				let t = pending.pop()
 				if table.markOnce(seen, listed: seenBlocks, at: t) then self.openRowFrom(u, fn: fn, lay: lay, b: t, k: fn.blockFirst(t), ofAnchor: false, on: on)
 			end 'runs'
-			clearFlags(seen, set: seenBlocks)
 		end 'anchors'
+		clearFlags(seen, set: seenBlocks)
 	end 'openRowsPast'
 
 	// openRowFrom follows a way through block b from the instruction k on, to a stop or an anchor of the line on, to another's
@@ -1090,9 +1084,14 @@ type StatementPlaces
 	// since a second stop is better than none.
 	function resumeStops(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, reach ReachFlow, on Count)
 		region.clear()
+		stopWays.clear()
 		for s in 0 upto askedStops.count() 'stops'
 			let n = table.itemAt(askedStops, at: s)
-			if self.waysBefore(u, fn: fn, lay: lay, n: n, on: on) == noWay then _ = table.markOnce(inRegion, listed: region, at: table.itemAt(stopBlock, at: n))
+			let b = table.itemAt(stopBlock, at: n)
+			// Another stop at the same point is the same arrival.
+			let says = self.waysFrom(u, fn: fn, lay: lay, b: b, point: table.itemAt(stopOffset, at: n), marked: atPlaced or atAnchor, on: on)
+			stopWays.push(says)
+			if says == noWay then _ = table.markOnce(inRegion, listed: region, at: b)
 		end 'stops'
 		var reached = 0 as Count
 		while reached < region.count() 'back'
@@ -1107,20 +1106,24 @@ type StatementPlaces
 				known = known or says
 			end 'entries'
 			table.setItemAt(waysTo, at: b, value: known)
+			if known != noWay then pending.push(b)
 		end 'back'
 		self.passWaysOn()
 		for r in 0 upto region.count() 'joins'
 			let b = table.itemAt(region, at: r)
 			if table.itemAt(waysTo, at: b) != bothWays then continue 'joins'
 			let before = u.debugPlaces.count()
-			if not self.placeFreshWays(u, f: f, fn: fn, lay: lay, reach: reach, b: b, on: on) then table.setItemAt(waysTo, at: b, value: bothWays or unplacedWay)
+			if not self.placeFreshWays(u, f: f, fn: fn, lay: lay, reach: reach, b: b, on: on) 'unplaced'
+				table.setItemAt(waysTo, at: b, value: bothWays or unplacedWay)
+				pending.push(b)
+			end 'unplaced'
 			while u.debugPlaces.count() > before 'tried'
 				_ = u.debugPlaces.pop()
 			end 'tried'
 		end 'joins'
 		self.passWaysOn()
-		for n in askedStops.clone() 'stops'
-			var done = self.waysBefore(u, fn: fn, lay: lay, n: n, on: on)
+		for (s, n) in askedStops.enumerated() 'stops'
+			var done = table.itemAt(stopWays, at: s as Count)
 			if done == noWay then done = table.itemAt(waysTo, at: table.itemAt(stopBlock, at: n))
 			if done != stoppedWay and done != bothWays then continue 'stops'
 			match table.itemAt(stopKept, at: n) 'kept'
@@ -1140,7 +1143,6 @@ type StatementPlaces
 
 	// passWaysOn carries what the ways to each block of the region have done along the entries that pass it on.
 	function passWaysOn(mutates self)
-		pending.append(region.clone())
 		while pending.count() > 0 'blocks'
 			let b = pending.pop()
 			for at in exits.rowStart(b) upto exits.rowEnd(b) 'exits'
@@ -1171,12 +1173,6 @@ type StatementPlaces
 		end 'entries'
 		return all
 	end 'placeFreshWays'
-
-	// waysBefore is what the block of the stop n says of the ways to it, or noWay where it says nothing. Another stop at the
-	// same point is the same arrival.
-	function waysBefore(mutates self, u CodeUnit, fn MirFunction, lay BlockLayout, n Count, on Count) returns Count
-		return self.waysFrom(u, fn: fn, lay: lay, b: table.itemAt(stopBlock, at: n), point: table.itemAt(stopOffset, at: n), marked: atPlaced or atAnchor, on: on)
-	end 'waysBefore'
 
 	// waysAlong is what the block that the entry e leaves says of the ways along it, or noWay where it says nothing.
 	function waysAlong(mutates self, u CodeUnit, fn MirFunction, lay BlockLayout, e Count, on Count) returns Count
@@ -1210,8 +1206,8 @@ type StatementPlaces
 				break 'back'
 			end 'other'
 			let key = table.pairKey(b, value: p)
-			if knownWays.has(key) 'known'
-				says = knownWays.getOr(key, fallback: noWay)
+			if let slot = try knownWays.find(key) 'known'
+				says = knownWays.valueAt(slot)
 				break 'back'
 			end 'known'
 			stretch.push(key)

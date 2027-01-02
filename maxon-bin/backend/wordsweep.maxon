@@ -118,6 +118,12 @@ type WordSweep
 	// slot, and of equals the one of the highest rank; a register piece of a value a bracket has out of its register holds
 	// nothing there.
 	function sweep(mutates self, places ValuePlaces, spots CodeSpots, fn MirFunction, c Colourer, lay BlockLayout)
+		if pieceBlock.count() == 1 and runFrom.count() == 0 'alone'
+			let b = table.itemAt(pieceBlock, at: 0)
+			if table.itemAt(spots.spotOf, at: b) >= spots.count() then return
+			self.sweepOne(places, fn: fn, c: c, lay: lay, b: b, piece: 0)
+			return
+		end 'alone'
 		self.orderPieces(spots)
 		orderByCount(byStart, counts: runFrom, moved: scratch, tally: tally)
 		orderByCount(byRank, counts: runRank, moved: scratch, tally: tally)
@@ -148,8 +154,13 @@ type WordSweep
 				while nextPiece < spotsOf.count() and table.itemAt(spotsOf, at: nextPiece) == p 'here'
 					nextPiece = table.successor(nextPiece)
 				end 'here'
-				self.gather(from, past: nextPiece, b: table.itemAt(spots.blocks, at: p), c: c)
-				self.sweepBlock(places, fn: fn, c: c, lay: lay, b: table.itemAt(spots.blocks, at: p))
+				let b = table.itemAt(spots.blocks, at: p)
+				if nextPiece == table.successor(from) and runsOver.isEmpty() 'alone'
+					self.sweepOne(places, fn: fn, c: c, lay: lay, b: b, piece: table.itemAt(byPlace, at: from))
+				end 'alone' else 'contested'
+					self.gather(from, past: nextPiece, b: b, c: c)
+					self.sweepBlock(places, fn: fn, c: c, lay: lay, b: b)
+				end 'contested'
 				p = table.successor(p)
 				continue 'spots'
 			end 'block'
@@ -241,48 +252,65 @@ type WordSweep
 			steps = table.successor(steps)
 			let place = self.bestOver()
 			let best = table.itemAt(here, at: place)
-			var stop = table.itemAt(pieceHi, at: best)
+			let stop = table.itemAt(pieceHi, at: best)
 			if stop <= k 'past'
 				over.pop()
 				continue 'places'
 			end 'past'
-			let m = table.itemAt(pieceMember, at: best)
-			let fixed = table.itemAt(pieceFixed, at: best)
-			var number = fixed
-			if fixed == noValue and m != noValue 'register'
-				let bracket = places.bracketStops.firstAtLeast(m, value: table.successor(k))
-				if bracket < places.bracketStops.rowEnd(m) 'bracket'
-					let from = table.itemAt(places.bracketFrom, at: places.bracketsByValue.entryAt(bracket))
-					if from <= k 'out'
-						over.pop()
-						returning.push(places.bracketStops.entryAt(bracket), minor: place)
-						continue 'places'
-					end 'out'
-					stop = min(stop, from)
-				end 'bracket'
-				let (held, changes) = c.registerOf(m, k: k)
-				number = held
-				stop = min(stop, changes)
-			end 'register'
-			stop = min(stop, self.nextComing(next))
-			let binding = table.itemAt(pieceBinding, at: best)
-			let def = table.itemAt(pieceValue, at: best)
-			// The pieces are in the numbering of the function before colouring, and the records in the coloured one's: an
-			// instruction that disappeared is where the next one is, and a block's end its end.
-			let lo = newIndex(c, k: k)
-			let hi = fn.blockAt(b).endAt if stop == c.origBlockAt(b).endAt else newIndex(c, k: stop)
-			if number == noValue 'slot'
-				self.recordIn(fn, places: places, lay: lay, b: b, lo: lo, hi: hi, binding: binding, kind: placeKind(table.itemAt(pieceDisp, at: best)), value: placeFigure(table.itemAt(pieceDisp, at: best)), def: def)
-			end 'slot' else 'held'
-				moves.follow(fn, c: c, lo: lo, hi: hi, r: number, fixed: fixed != noValue)
-				let released = m if fixed != noValue else noValue
-				for i in 0 upto moves.runLo.count() 'runs'
-					self.recordIn(fn, places: places, lay: lay, b: b, lo: table.itemAt(moves.runLo, at: i), hi: table.itemAt(moves.runHi, at: i), binding: binding, kind: mxdbg.MxdbgLocKind.register, value: try table.itemAt(moves.runReg, at: i) as FullRangeInt otherwise panic("backend: a register past a figure"), def: def, released: released)
-				end 'runs'
-			end 'held'
-			k = stop
+			let (until, out) = self.emitPiece(places, fn: fn, c: c, lay: lay, b: b, best: best, k: k, limit: min(stop, self.nextComing(next)))
+			if out 'bracket'
+				over.pop()
+				returning.push(until, minor: place)
+				continue 'places'
+			end 'bracket'
+			k = until
 		end 'places'
 	end 'sweepBlock'
+
+	function sweepOne(mutates self, places ValuePlaces, fn MirFunction, c Colourer, lay BlockLayout, b Count, piece Count)
+		var k = table.itemAt(pieceLo, at: piece)
+		let stop = table.itemAt(pieceHi, at: piece)
+		while k < stop 'places'
+			steps = table.successor(steps)
+			let (until, _) = self.emitPiece(places, fn: fn, c: c, lay: lay, b: b, best: piece, k: k, limit: stop)
+			k = until
+		end 'places'
+	end 'sweepOne'
+
+	// Inside a bracket only this piece can advance to its return. Other pieces may hold the word in the gap.
+	function emitPiece(mutates self, places ValuePlaces, fn MirFunction, c Colourer, lay BlockLayout, b Count, best Count, k Count, limit Count) returns (Count, bool)
+		var stop = limit
+		let m = table.itemAt(pieceMember, at: best)
+		let fixed = table.itemAt(pieceFixed, at: best)
+		var number = fixed
+		if fixed == noValue and m != noValue 'register'
+			let bracket = places.bracketStops.firstAtLeast(m, value: table.successor(k))
+			if bracket < places.bracketStops.rowEnd(m) 'bracket'
+				let from = table.itemAt(places.bracketFrom, at: places.bracketsByValue.entryAt(bracket))
+				if from <= k then return (places.bracketStops.entryAt(bracket), true)
+				stop = min(stop, from)
+			end 'bracket'
+			let (held, changes) = c.registerOf(m, k: k)
+			number = held
+			stop = min(stop, changes)
+		end 'register'
+		let binding = table.itemAt(pieceBinding, at: best)
+		let def = table.itemAt(pieceValue, at: best)
+		// The pieces are in the numbering of the function before colouring, and the records in the coloured one's: an
+		// instruction that disappeared is where the next one is, and a block's end its end.
+		let lo = newIndex(c, k: k)
+		let hi = fn.blockAt(b).endAt if stop == c.origBlockAt(b).endAt else newIndex(c, k: stop)
+		if number == noValue 'slot'
+			self.recordIn(fn, places: places, lay: lay, b: b, lo: lo, hi: hi, binding: binding, kind: placeKind(table.itemAt(pieceDisp, at: best)), value: placeFigure(table.itemAt(pieceDisp, at: best)), def: def)
+		end 'slot' else 'held'
+			moves.follow(fn, c: c, lo: lo, hi: hi, r: number, fixed: fixed != noValue)
+			let released = m if fixed != noValue else noValue
+			for i in 0 upto moves.runLo.count() 'runs'
+				self.recordIn(fn, places: places, lay: lay, b: b, lo: table.itemAt(moves.runLo, at: i), hi: table.itemAt(moves.runHi, at: i), binding: binding, kind: mxdbg.MxdbgLocKind.register, value: try table.itemAt(moves.runReg, at: i) as FullRangeInt otherwise panic("backend: a register past a figure"), def: def, released: released)
+			end 'runs'
+		end 'held'
+		return (stop, false)
+	end 'emitPiece'
 
 	// listStarts lists the places in here by where their pieces start: startAt is where one does, startingPlace which it is.
 	function listStarts(mutates self)

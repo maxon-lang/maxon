@@ -625,7 +625,12 @@ export type Definitions
 	export function begin(mutates self, f IrFunction)
 		head.clear()
 		next.clear()
-		let places = indexPlaces(f, firstPlace: firstPlace)
+		firstPlace.clear()
+		firstPlace.reserve(f.blocks.count())
+		var places = 0 as Count
+		for b in 0 upto f.blocks.count() 'blocks'
+			places = indexBlockPlaces(firstPlace, places: places, block: f.blockAt(b))
+		end 'blocks'
 		head.reserve(places)
 		for _ in 0 upto places 'places'
 			head.push(noDefinition)
@@ -669,18 +674,11 @@ export type Definitions
 	end 'nextAt'
 end 'Definitions'
 
-// indexPlaces gives each block of f, in firstPlace, the index of its first place, a place being each instruction before its
-// terminator and its end, and is how many places f has.
-function indexPlaces(f IrFunction, mutates firstPlace Array with Count) returns Count
-	firstPlace.clear()
-	firstPlace.reserve(f.blocks.count())
-	var places = 0 as Count
-	for b in 0 upto f.blocks.count() 'blocks'
-		firstPlace.push(places)
-		places = try places + (f.blockAt(b).endAt - f.blockAt(b).first) + 1 otherwise panic("ir: places past memory")
-	end 'blocks'
-	return places
-end 'indexPlaces'
+// Each instruction has a place and the terminator has one even in an empty block.
+function indexBlockPlaces(mutates firstPlace Array with Count, places Count, block Block) returns Count
+	firstPlace.push(places)
+	return try places + (block.endAt - block.first) + 1 otherwise panic("ir: places past memory")
+end 'indexBlockPlaces'
 
 function placeIn(firstPlace Array with Count, block Count, offset Count) returns Count
 	return try table.itemAt(firstPlace, at: block) + offset otherwise panic("ir: an anchor past memory")
@@ -704,6 +702,7 @@ export type AnchorMoves
 	var firstPlace as Array with Count
 	var toBlock as Array with Count
 	var toOffset as Array with Count
+	var skippedPlaces as Count
 	var entries as Count
 	// rankBase is, by old block the pass closed or laid, the rank in the order of the code of its first place, the ranks of
 	// the places closed so far being those up to ranks; lastRank, by new block, is the last one that apply met there.
@@ -718,7 +717,7 @@ export type AnchorMoves
 	var jumpDropped as Array with bool
 
 	export static function new() returns AnchorMoves
-		return AnchorMoves{oldFirst: Array.create(0), laidAs: Array.create(0), firstPlace: Array.create(0), toBlock: Array.create(0), toOffset: Array.create(0), entries: 0, rankBase: Array.create(0), ranks: 0, lastRank: Array.create(0), movedAt: Array.create(0), keys: Array.create(0), order: Array.create(0), taken: Array.create(0), jumpDropped: Array.create(0)}
+		return AnchorMoves{oldFirst: Array.create(0), laidAs: Array.create(0), firstPlace: Array.create(0), toBlock: Array.create(0), toOffset: Array.create(0), skippedPlaces: 0, entries: 0, rankBase: Array.create(0), ranks: 0, lastRank: Array.create(0), movedAt: Array.create(0), keys: Array.create(0), order: Array.create(0), taken: Array.create(0), jumpDropped: Array.create(0)}
 	end 'new'
 
 	// begin readies the moves of f's blocks and debug entries as they are, each place unreached.
@@ -726,21 +725,24 @@ export type AnchorMoves
 		oldFirst.clear()
 		laidAs.clear()
 		toBlock.clear()
-		toOffset.clear()
+		firstPlace.clear()
+		skippedPlaces = 0
 		entries = f.debug.count()
 		oldFirst.reserve(f.blocks.count())
 		laidAs.reserve(f.blocks.count())
+		firstPlace.reserve(f.blocks.count())
+		var places = 0 as Count
 		for b in 0 upto f.blocks.count() 'blocks'
-			oldFirst.push(f.blockAt(b).first)
+			let block = f.blockAt(b)
+			oldFirst.push(block.first)
 			laidAs.push(noAnchor)
+			places = indexBlockPlaces(firstPlace, places: places, block: block)
 		end 'blocks'
-		let places = indexPlaces(f, firstPlace: firstPlace)
 		toBlock.reserve(places)
-		toOffset.reserve(places)
 		for _ in 0 upto places 'places'
 			toBlock.push(noAnchor)
-			toOffset.push(0)
 		end 'places'
+		table.resetCounts(toOffset, n: places)
 		table.resetCounts(rankBase, n: f.blocks.count())
 		resetFlags(jumpDropped, n: f.blocks.count())
 		ranks = 0
@@ -794,7 +796,6 @@ export type AnchorMoves
 			end 'unclosed'
 		end 'blocks'
 		lastRank.clear()
-		movedAt.clear()
 		keys.clear()
 		var inOrder = true
 		for i in 0 upto entries 'entries'
@@ -816,7 +817,6 @@ export type AnchorMoves
 			end 'grow'
 			if rank < table.itemAt(lastRank, at: block) then inOrder = false
 			table.setItemAt(lastRank, at: block, value: rank)
-			movedAt.push(i)
 			keys.push(try rank * entries + i otherwise panic("ir: more entries than memory"))
 		end 'entries'
 		if not inOrder then self.inCodeOrder(f)
@@ -825,10 +825,12 @@ export type AnchorMoves
 	// inCodeOrder puts the entries apply moved in the order of their ranks, those of one rank as they were, at the places of
 	// the list they were at.
 	function inCodeOrder(mutates self, mutates f IrFunction)
-		order.clear()
-		for i in 0 upto f.debug.count() 'stay'
-			order.push(i)
-		end 'stay'
+		table.fillPlaces(order, n: f.debug.count())
+		movedAt.clear()
+		movedAt.reserve(keys.count())
+		for key in keys 'positions'
+			movedAt.push(try key mod entries otherwise panic("ir: an entry of a list of none"))
+		end 'positions'
 		keys.sort()
 		for k in 0 upto movedAt.count() 'moved'
 			table.setItemAt(order, at: table.itemAt(movedAt, at: k), value: try table.itemAt(keys, at: k) mod entries otherwise panic("ir: an entry of a list of none"))
@@ -847,13 +849,18 @@ export type AnchorMoves
 		let last = self.endPlace(b)
 		// What happens on an edge goes where the terminator goes, the end of what the block is laid as.
 		let place = (try table.itemAt(firstPlace, at: b) + entry.offset otherwise panic("ir: an anchor past memory")) if entry.edge == noAnchor else last
-		if place > last 'appended'
-			let past = place - last
-			entry.block = table.itemAt(toBlock, at: last)
-			entry.offset = try table.itemAt(toOffset, at: last) + past otherwise panic("ir: an anchor past memory")
+		// An unclosed block has no destination to cache. Rewriting its suffix would repeat for every anchor.
+		let endBlock = table.itemAt(toBlock, at: last)
+		if place >= last or endBlock == noAnchor 'atEnd'
+			entry.block = endBlock
+			entry.offset = table.itemAt(toOffset, at: last)
+			if place > last 'appended'
+				entry.offset = try entry.offset + (place - last) otherwise panic("ir: an anchor past memory")
+			end 'appended'
+			if endBlock == noAnchor then entry.edge = noAnchor
 			return
-		end 'appended'
-		var reached = place if table.itemAt(toBlock, at: last) != noAnchor else last
+		end 'atEnd'
+		var reached = place
 		while reached < last and table.itemAt(toBlock, at: reached) == noAnchor 'unreached'
 			reached = table.successor(reached)
 		end 'unreached'
@@ -861,12 +868,12 @@ export type AnchorMoves
 		let to = table.itemAt(toOffset, at: reached)
 		// The places passed over take what they reach, so that each place is walked once however many anchors it has.
 		for skipped in place upto reached 'skipped'
+			skippedPlaces = table.successor(skippedPlaces)
 			table.setItemAt(toBlock, at: skipped, value: block)
 			table.setItemAt(toOffset, at: skipped, value: to)
 		end 'skipped'
 		entry.block = block
 		entry.offset = to
-		if block == noAnchor then entry.edge = noAnchor
 	end 'move'
 
 	// endPlace is the place of the end of the old block b, after its instructions.
@@ -2130,6 +2137,16 @@ end 'bodiesAround'
 // carried it into f, or noBinding for an entry that is no local.
 typealias CarriedBindings = Array with Count
 
+export type CopyLocals
+	var bindings as CarriedBindings
+	var incoming as Array with Count
+	var awaiting as Array with bool
+
+	export static function new() returns CopyLocals
+		return CopyLocals{bindings: CarriedBindings.create(0), incoming: Array.create(0), awaiting: Array.create(0)}
+	end 'new'
+end 'CopyLocals'
+
 // LentWord is a binding of f whose word a call lends to a function that gives it back, as its parameter at place.
 export type LentWord
 	export var place as Count
@@ -2155,44 +2172,50 @@ end 'heldIndexOf'
 // entry is the argument the call passes for it (arguments, by parameter), whether the callee reads it or not. places is where
 // the copy laid each instruction and block of callee, which its anchors move to. A binding that the call lent (lent) has within the
 // copy what the parameter has: the copy changes a register of its own, which the call took back only at its end.
-export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocation, copy InlineCopy, arguments RegList, lent LentWords, mutates places AnchorMoves)
+export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocation, copy InlineCopy, arguments RegList, lent LentWords, mutates places AnchorMoves, mutates locals CopyLocals)
 	if callee.chained.count() > 0 then panic("ir: {panicName(callee)} is copied after its chains of tests were lowered")
-	var carried = CarriedBindings.create(0)
-	for i in 0 upto callee.debug.count() 'locals'
-		if not callee.debugAt(i).isBinding() 'other'
-			carried.push(noBinding)
-			continue 'locals'
+	locals.bindings.clear()
+	locals.bindings.reserve(callee.debug.count())
+	locals.incoming.clear()
+	locals.awaiting.clear()
+	for i in 0 upto callee.debug.count() 'bindings'
+		let original = callee.debugAt(i)
+		if not original.isBinding() 'other'
+			locals.bindings.push(noBinding)
+			continue 'bindings'
 		end 'other'
-		carried.push(f.debug.count())
+		locals.bindings.push(f.debug.count())
 		var slot = noBinding
-		if callee.debugAt(i).slot != noBinding then slot = try at.slots + callee.debugAt(i).slot otherwise panic("ir: a slot past memory")
-		if callee.debugAt(i).kind == DebugKind.debugHeld 'held'
+		if original.slot != noBinding then slot = try at.slots + original.slot otherwise panic("ir: a slot past memory")
+		if original.kind == DebugKind.debugHeld 'held'
 			// Its memory is held wherever the code of the copy goes, in no body's scope.
-			var held = DebugEntry.held(slot, piece: callee.debugAt(i).piece, binding: noBinding, bits: callee.debugAt(i).bits, overwritten: callee.debugAt(i).overwritten, payloadCase: callee.debugAt(i).payloadCase)
-			if callee.debugAt(i).binding != noBinding then held.binding = carriedBinding(carried, binding: callee.debugAt(i).binding)
+			var held = DebugEntry.held(slot, piece: original.piece, binding: noBinding, bits: original.bits, overwritten: original.overwritten, payloadCase: original.payloadCase)
+			if original.binding != noBinding then held.binding = carriedBinding(locals.bindings, binding: original.binding)
 			f.debug.push(held)
-			continue 'locals'
+			continue 'bindings'
 		end 'held'
-		let body = movedSite(callee.debugAt(i).body, siteBase: copy.site, copySite: copy.site)
-		var local = DebugEntry.local(callee.debugAt(i).name.clone(), ty: callee.debugAt(i).ty, param: noBinding, slot: slot, byRef: callee.debugAt(i).byRef, body: body)
-		local.depth = callee.debugAt(i).depth
-		local.piece = callee.debugAt(i).piece
-		local.byAddress = callee.debugAt(i).byAddress
-		local.lentForScope = callee.debugAt(i).lentForScope
-		if callee.debugAt(i).binding != noBinding then local.binding = carriedBinding(carried, binding: callee.debugAt(i).binding)
-		if callee.debugAt(i).offset != 0 then local.shareDeclaration(carriedBinding(carried, binding: callee.declarationOf(i)))
+		let body = movedSite(original.body, siteBase: copy.site, copySite: copy.site)
+		var local = DebugEntry.local(original.name.clone(), ty: original.ty, param: noBinding, slot: slot, byRef: original.byRef, body: body)
+		local.depth = original.depth
+		local.piece = original.piece
+		local.byAddress = original.byAddress
+		local.lentForScope = original.lentForScope
+		if original.binding != noBinding then local.binding = carriedBinding(locals.bindings, binding: original.binding)
+		if original.offset != 0 then local.shareDeclaration(carriedBinding(locals.bindings, binding: callee.declarationOf(i)))
+		if original.incomingPlace() != noBinding then locals.incoming.push(i)
 		f.debug.push(local)
-	end 'locals'
-	let anchoredFirst = f.debug.count()
+	end 'bindings'
+	let entryBlock = blockIndex(try at.blocks.get(0) otherwise panic("ir: a copy with no entry")) if callee.blocks.count() > 0 else noAnchor
 	for i in 0 upto callee.debug.count() 'anchored'
-		if not callee.debugAt(i).anchored() then continue 'anchored'
-		var entry = callee.debugAt(i).clone()
+		let original = callee.debugAt(i)
+		if not original.anchored() then continue 'anchored'
+		var entry = original.clone()
 		if entry.endsScopes() 'scopes'
 			entry.body = movedSite(entry.body, siteBase: copy.site, copySite: copy.site)
 		end 'scopes' else if entry.kind == DebugKind.debugStatement 'statement'
 			entry.call = movedSpan(entry.call, base: copy.origins)
 		end 'statement' else 'binding'
-			entry.binding = carriedBinding(carried, binding: entry.binding)
+			entry.binding = carriedBinding(locals.bindings, binding: entry.binding)
 			if entry.kind == DebugKind.debugValue then entry.param = noBinding
 		end 'binding'
 		entry.reg = renamedHeld(at.names, r: entry.reg)
@@ -2200,8 +2223,13 @@ export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocati
 		if entry.block != noAnchor 'copied'
 			if entry.block >= callee.blocks.count() then panic("ir: a callee's anchor in block b{entry.block} of {callee.blocks.count()}")
 			places.move(entry)
+			// Only the relocated place tells whether the end coincides with the incoming argument.
+			if entry.awaiting and entry.offset == 0 and entry.edge == noAnchor and entry.block == entryBlock 'awaiting'
+				if locals.awaiting.count() == 0 then locals.awaiting.resize(callee.debug.count())
+				table.setItemAt(locals.awaiting, at: original.binding, value: true)
+			end 'awaiting'
 		end 'copied'
-		if entry.binding != noBinding and not entry.byRef then shareWithLender(f, lent: lent, param: callee.debugAt(callee.debugAt(i).binding).param, entry: entry)
+		if lent.count() > 0 and entry.binding != noBinding and not entry.byRef then shareWithLender(f, lent: lent, param: callee.debugAt(original.binding).param, entry: entry)
 		pushDebug(f, entry: entry)
 	end 'anchored'
 	// The definitions carried name these as they name registers of the copy's own instructions.
@@ -2211,27 +2239,15 @@ export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocati
 		f.removedConstants.push(constant)
 	end 'constants'
 	if callee.blocks.count() == 0 then return
-	let entryBlock = blockIndex(try at.blocks.get(0) otherwise panic("ir: a copy with no entry"))
-	for i in 0 upto callee.debug.count() 'params'
+	for i in locals.incoming 'params'
 		let local = callee.debugAt(i)
-		if local.kind != DebugKind.debugLocal or local.incomingPlace() == noBinding then continue 'params'
 		let argument = try arguments.get(local.incomingPlace()) otherwise panic("ir: a call that passes no argument for a parameter")
-		let binding = carriedBinding(carried, binding: i)
+		let binding = carriedBinding(locals.bindings, binding: i)
 		// Entries at one place take effect in the order of the list, so the argument would outlast an end the callee has there.
-		if endsAt(f, first: anchoredFirst, binding: binding, block: entryBlock, offset: 0) then continue 'params'
+		if locals.awaiting.count() > 0 and table.itemAt(locals.awaiting, at: i) then continue 'params'
 		holdIn(f, binding: binding, r: argument, block: entryBlock, offset: 0)
 	end 'params'
 end 'carryLocals'
-
-// endsAt is whether an entry of f from first on says that binding holds no value from before instruction offset of block
-// (DebugEntry.awaiting).
-function endsAt(f IrFunction, first Count, binding Count, block Count, offset Count) returns bool
-	for i in first upto f.debug.count() 'entries'
-		let entry = f.debugAt(i)
-		if entry.awaiting and entry.binding == binding and entry.block == block and entry.offset == offset and entry.edge == noAnchor then return true
-	end 'entries'
-	return false
-end 'endsAt'
 
 // shareWithLender says entry, of the parameter at param of a function copied into f, of each binding that the call lent it too. A
 // parameter that stays in a slot has it there, which is not the binding's.

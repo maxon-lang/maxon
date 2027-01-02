@@ -1120,6 +1120,10 @@ The focused gate stops at the first step that fails, so it runs the quick steps 
 `debug info` and `maxon-dev builds`, the case steps, with `wasm cases` first, then `debug info`, `maxon-dev builds`, and
 `compiler reproduces itself` last.
 
+The `debug info` step reports processor nanoseconds per compiled line for its two uncached builds of the development compiler.
+The first uses `--no-debug-info`. The second emits debug info and checks the IR with `--verify-ir`, so the difference includes verification.
+Both take their line count from `--timings`. These figures are informational.
+
 **Six project-wide checks** (`projectWideSteps` in `tools/gate/check/focused.maxon`) are of every landing, an earlier one of a task too, each where the change touches
 what it reads: `site pages`, `CI workflows`, `lint maxon-bin`, the duplication ledger, `layers` and `source tests`. The first two read files alone and run in their place, before the compiler is
 built. **The other four run beside the other steps**: they start once the compiler is built, a heavy one as the memory allows (below), run beside each other and beside the steps that follow, and are waited for

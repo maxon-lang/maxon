@@ -1,0 +1,78 @@
+function expectSwept(words WordSweep, mutates row Count, binding Count, start Count, stop Count, value FullRangeInt, kind mxdbg.MxdbgLocKind = mxdbg.MxdbgLocKind.register)
+	if row >= words.outBinding.count() then panic("missing location {row} for binding {binding}")
+	if table.itemAt(words.outBinding, at: row) != binding or table.itemAt(words.outDef, at: row) != table.successor(binding) then panic("wrong definition at location {row}")
+	if table.itemAt(words.outKind, at: row) != kind or table.itemAt(words.outValue, at: row) != value then panic("wrong place at location {row}")
+	if table.itemAt(words.outStart, at: row) != start or table.itemAt(words.outStop, at: row) != stop then panic("wrong extent at location {row}")
+	row = table.successor(row)
+end 'expectSwept'
+
+test 'a lone piece follows windows, brackets and moves without competing for its block'
+	let home = target.X64Register.rax.rawValue
+	let window = target.X64Register.rbx.rawValue
+	let saved = target.X64Register.rcx.rawValue
+	var fn = MirFunction.new("locations", canThrow: false, arch: ast.TargetArch.x64)
+	var c = Colourer.new(fn.arch)
+	_ = fn.startBlock()
+	for k in 0 upto 7 'instructions'
+		if k == 6 then _ = fn.startBlock()
+		c.outStart.push(fn.instrs.count())
+		if k == 5 'moves'
+			fn.emit(newCopy(physOfCount(saved as Count), src: physOfCount(home as Count)))
+			fn.emit(newCopy(physOfCount(home as Count), src: physOfCount(window as Count)))
+		end 'moves'
+		c.outSelf.push(indexOfCount(fn.instrs.count()))
+		fn.emit(newFrameTeardown())
+		c.outEnd.push(fn.instrs.count())
+	end 'instructions'
+	fn.endBlock()
+	c.origBlocks = fn.blocks.clone()
+	(try c.origBlocks.get(0) otherwise panic("missing first block")).endAt = 6
+	(try c.origBlocks.get(1) otherwise panic("missing second block")).first = 6
+	(try c.origBlocks.get(1) otherwise panic("missing second block")).endAt = 7
+	c.reg.push(home as Count)
+	c.coloured.push(true)
+	c.winValue.push(0)
+	c.winFrom.push(1)
+	c.winTo.push(4)
+	c.winReg.push(window as Count)
+	c.indexWindows()
+	var places = ValuePlaces.new()
+	places.bracketValue.push(0)
+	places.bracketFrom.push(2)
+	places.bracketTo.push(3)
+	places.indexFamilies(1)
+	var lay = BlockLayout.new(ast.TargetSystem.linux)
+	lay.order = fn.order.clone()
+	for k in 0 upto fn.instrs.count() 'code'
+		lay.codeAt.push(k)
+	end 'code'
+	for block in fn.blocks 'blocks'
+		lay.codeEnd.push(block.endAt)
+	end 'blocks'
+	var spots = CodeSpots.new()
+	spots.find(fn, lay: lay)
+	var words = WordSweep.new()
+	words.moves.find(fn, c: c)
+	var row = 0 as Count
+	let names = sharedNames as Count
+	for binding in 0 upto addCounts(names, b: 2) 'names'
+		let before = words.steps
+		let across = binding >= names
+		let covered = binding > names
+		words.begin()
+		words.addPiece(0, lo: 0, hi: 6, member: 0, key: entryKey, binding: binding, disp: 0, fixed: noValue, value: table.successor(binding), rank: 0)
+		if across then words.addPiece(1, lo: 6, hi: 7, member: noValue, key: entryKey, binding: binding, disp: 0, fixed: saved as Count, value: table.successor(binding), rank: 0)
+		if covered then words.addRun(0, to: 1, key: entryKey, binding: binding, disp: -8, value: table.successor(binding), rank: 1)
+		words.sweep(places, spots: spots, fn: fn, c: c, lay: lay)
+		expectSwept(words, row: row, binding: binding, start: 0, stop: 1, value: home as FullRangeInt)
+		expectSwept(words, row: row, binding: binding, start: 1, stop: 2, value: window as FullRangeInt)
+		if covered then expectSwept(words, row: row, binding: binding, start: 2, stop: 3, value: -8, kind: mxdbg.MxdbgLocKind.stackSlot)
+		expectSwept(words, row: row, binding: binding, start: 3, stop: 4, value: window as FullRangeInt)
+		expectSwept(words, row: row, binding: binding, start: 4, stop: 7, value: home as FullRangeInt)
+		expectSwept(words, row: row, binding: binding, start: 7, stop: 9 if across else 8, value: saved as FullRangeInt)
+		if words.outBinding.count() != row then panic("extra location for binding {binding}")
+		let intervals = 5 as Count
+		let visits = 4 as Count if across else 0 as Count
+		if not covered and words.steps != addCounts(before, b: addCounts(intervals, b: visits)) then panic("unexpected sweep work for binding {binding}")
+	end 'names'
+end 'a lone piece follows windows, brackets and moves without competing for its block'

@@ -1,0 +1,87 @@
+let inlineStretches = 2048 as Count
+
+function locationFunction(name String, params Count) returns ir.IrFunction
+	var p = ir.irProject()
+	(var b, _) = spanningBuilder(p, name: name, params: params)
+	return b.f
+end 'locationFunction'
+
+function locationBinding(mutates f ir.IrFunction, consumes name String, ty ast.TypeID, param Count, body Count) returns Count
+	let binding = f.debug.count()
+	f.debug.push(ir.DebugEntry.local(name, ty: ty, param: param, slot: ir.noBinding, byRef: false, body: body))
+	return binding
+end 'locationBinding'
+
+function inlineBodySteps(n Count) returns Count
+	var f = locationFunction("stretches", params: 0)
+	let body = 1 as Count
+	let binding = locationBinding(f, name: "inside", ty: ast.noType, param: ir.noBinding, body: body)
+	var h = LocalHarvest.new(false)
+	h.named.push(MNamed.inFrame(binding, disp: 0, word: firstWord, value: heldInFrame))
+	h.groupWords(f)
+	h.requestGaps(f)
+	h.reach.tracked.resize(f.debug.count())
+	for i in 0 upto n 'stretches'
+		let base = try i * 4 otherwise panic("stretch past memory")
+		let stop = addCounts(base, b: 3)
+		h.rangeKey.push(body)
+		h.rangeStart.push(table.successor(base))
+		h.rangeStop.push(stop)
+		h.words.record(binding, kind: mxdbg.MxdbgLocKind.stackSlot, value: 0, start: base, stop: stop, def: heldInFrame)
+	end 'stretches'
+	h.bodyStarts.build(h.rangeKey, targets: h.rangeStart, nodes: table.successor(body))
+	h.bodyStops.build(h.rangeKey, targets: h.rangeStop, nodes: table.successor(body))
+	for i in 0 upto n 'singletons'
+		h.pendClipped(f, binding: binding, def: heldInFrame, first: i, past: table.successor(i))
+	end 'singletons'
+	var u = CodeUnit.new()
+	var placed = BoolList.create(f.debug.count())
+	h.notePending(u, f: f, placed: placed, binding: binding, pending: 0)
+	var constants = LocalConstants.new()
+	h.settle(u, f: f, constants: constants, word: firstWord)
+	if not h.placedKey.isEmpty() then panic("indexed locations without a parameter")
+	if u.debugLocals.count() != n then panic("expected {n} clipped locations")
+	for i in 0 upto n 'records'
+		let r = table.itemAt(u.debugLocals, at: i)
+		let base = i * 4
+		if r.start != table.successor(base) or r.stop != addCounts(base, b: 3) or r.body != body or r.name != "inside" or r.kind != mxdbg.MxdbgLocKind.stackSlot or r.value != 0 or r.second then panic("wrong inline location at {i}")
+	end 'records'
+	if h.bodySteps < n then panic("fewer body intervals visited than locations")
+	return h.bodySteps
+end 'inlineBodySteps'
+
+test 'singleton locations visit only the nearby stretches of their inline body'
+	table.expectLinear("clipping singleton locations", small: inlineBodySteps(inlineStretches), large: inlineBodySteps(inlineStretches * 2))
+end 'singleton locations visit only the nearby stretches of their inline body'
+
+test 'parameter gaps share alias coverage and keep first request order'
+	var f = locationFunction("aliases", params: 2)
+	let first = locationBinding(f, name: "x", ty: 1 as ast.TypeID, param: 0, body: ir.ownBody)
+	let second = locationBinding(f, name: "x", ty: 2 as ast.TypeID, param: 1, body: ir.ownBody)
+	let alias = ir.declaredLocal(f, name: "x", slot: ir.noBinding)
+	let other = ir.declaredLocal(f, name: "other", slot: ir.noBinding)
+	var h = LocalHarvest.new(false)
+	for binding in [second, first, second, alias, other] 'bindings'
+		h.named.push(MNamed.inFrame(binding, disp: 0, word: firstWord, value: heldInFrame))
+	end 'bindings'
+	h.named.push(MNamed.inFrame(first, disp: 0, word: secondWord, value: heldInFrame))
+	h.groupWords(f)
+	h.requestGaps(f)
+	var u = CodeUnit.new()
+	var placed = BoolList.create(f.debug.count())
+	var constants = LocalConstants.new()
+	for (binding, start) in [(other, 0 as Count), (alias, 4 as Count), (alias, 2 as Count)] 'locations'
+		h.pendWhole(binding, def: heldInFrame, kind: mxdbg.MxdbgLocKind.stackSlot, value: 0, start: start, stop: addCounts(start, b: 2))
+		h.notePending(u, f: f, placed: placed, binding: binding, pending: 0)
+		h.settle(u, f: f, constants: constants, word: firstWord)
+	end 'locations'
+	h.addParamGaps(u, f: f, placed: placed, start: 0, stop: 8)
+	if h.placedKey.count() != 2 or u.debugLocals.count() != 8 then panic("wrong parameter coverage")
+	if table.itemAt(u.debugTypeRoots, at: 1) != f.debugAt(second).ty or table.itemAt(u.debugTypeRoots, at: 2) != f.debugAt(first).ty then panic("wrong type order")
+	var at = 3 as Count
+	for (declared, start, stop, word, ty) in [(second, 0 as Count, 2 as Count, firstWord, 1 as Count), (second, 6 as Count, 8 as Count, firstWord, 1 as Count), (first, 0 as Count, 2 as Count, firstWord, 2 as Count), (first, 6 as Count, 8 as Count, firstWord, 2 as Count), (first, 0 as Count, 8 as Count, secondWord, 2 as Count)] 'gaps'
+		let r = table.itemAt(u.debugLocals, at: at)
+		if r.declared != declared or r.start != start or r.stop != stop or r.second != (word == secondWord) or r.ty != ty or r.kind != mxdbg.MxdbgLocKind.optimizedOut then panic("wrong parameter gap at {at}")
+		at = table.successor(at)
+	end 'gaps'
+end 'parameter gaps share alias coverage and keep first request order'

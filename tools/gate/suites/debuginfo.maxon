@@ -1980,29 +1980,45 @@ function hexAfter(text String, key String) returns String throws Miss
 	return text.sliceBytes(start, endPos: stop).clone()
 end 'hexAfter'
 
-// buildOne builds the source to out with the flags, uncached, and gives the executable.
-function buildOne(suite Suite, source String, out String, flags StringArray) returns ByteArray throws sys.Failure
+function buildOne(suite Suite, source String, out String, flags StringArray) returns sys.Ran throws sys.Failure
 	var sources = StringArray.create(0)
 	sources.push(source.clone())
 	sources.append(flags.clone())
 	let args = try compilers.buildArgs(suite.root, compiler: suite.compiler, path: out, args: sources)
 	let built = try compilers.ran(suite.root, env: suite.cacheOffEnvironment(), name: suite.compiler, args: args)
 	if not built.succeeded then throw sys.fail("debug info: the build of {source} [{flags.joined(separator: " ")}] failed: {built.output}")
-	return try sys.readBytes(out)
+	return built
 end 'buildOne'
+
+function cpuPerLine(built sys.Ran) returns String
+	let lines = try (try timings.read(built.output)).linesCompiled() otherwise (error) 'missing'
+		return "{notAvailable} ({error.text()})"
+	end 'missing'
+	if lines == 0 then return notAvailable
+	return match built.usage.cpu 'reading'
+		value(time) gives "{(time.total() as FullRangeFloat) / (lines as FullRangeFloat):.1}"
+		unsupported or
+		denied or
+		ended gives notAvailable
+	end 'reading'
+end 'cpuPerLine'
 
 // sameExecutable builds the source with the flags and --no-debug-info, and with the flags alone, and fails when the two differ,
 // when the first has a sidecar or when the second has none.
 function sameExecutable(suite Suite, root String, source String, flags StringArray, name String) throws sys.Failure
 	var plainFlags = flags.clone()
+	let measure = name == "self"
+	if measure then plainFlags.push("--timings")
 	plainFlags.push(hosts.noDebugInfoFlag.clone())
 	let plainOut = FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: "plain"), name: "{name}.exe")
 	let plain = try buildOne(suite, source: source, out: plainOut, flags: plainFlags)
 	var described = flags.clone()
+	if measure then described.push("--timings")
 	described.push(compilers.verifyIrFlag)
 	let out = FilePath.joinedSpelling(root, name: "{name}.exe")
 	let built = try buildOne(suite, source: source, out: out, flags: described)
-	if plain != built then throw sys.fail("debug info: the debug info changes the executable of {source} [{flags.joined(separator: " ")}]")
+	if measure then print("debug info self build CPU ns/line without debug info {cpuPerLine(plain)}, with debug info and --verify-ir {cpuPerLine(built)}\n")
+	if (try sys.readBytes(plainOut)) != (try sys.readBytes(out)) then throw sys.fail("debug info: the debug info changes the executable of {source} [{flags.joined(separator: " ")}]")
 	if File.exists(try sys.pathOf("{plainOut}.mxdbg")) then throw sys.fail("debug info: a sidecar beside the {hosts.noDebugInfoFlag} build of {source} [{flags.joined(separator: " ")}]")
 	if not File.exists(try sys.pathOf("{out}.mxdbg")) then throw sys.fail("debug info: no sidecar beside the build of {source} [{flags.joined(separator: " ")}]")
 end 'sameExecutable'

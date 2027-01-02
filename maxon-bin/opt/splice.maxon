@@ -59,6 +59,7 @@ type Splicer
 	// copied carries the anchors of the callee being copied, from relocate to startResume, and copiedBlock is the block of
 	// the callee being copied.
 	var copied as ir.AnchorMoves
+	var locals as ir.CopyLocals
 	var copiedBlock as Count
 	var edge as ir.RegList
 	// The copy being made (open, enterCopy): where its origins start among the function's and its inline site, the call's
@@ -78,7 +79,7 @@ type Splicer
 	var resume as Count
 
 	static function new() returns Splicer
-		return Splicer{head: ir.InstrList.create(0), tail: ir.InstrList.create(0), added: ir.BlockList.create(0), writingAdded: false, writing: 0, writingFirst: 0, ownOrigin: ir.originUnmarked, callOrigin: ir.originUnmarked, ownBlocks: 0, keepsSpans: false, headSpans: ir.SpanList.create(0), tailSpans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), owning: false, copying: false, ownBlock: 0, ownFirst: 0, ownOffset: 0, copied: ir.AnchorMoves.new(), copiedBlock: 0, edge: ir.RegList.create(0), copy: ir.InlineCopy.make(0, site: ir.ownBody), arguments: ir.RegList.create(0), dst: ResumeWord.ignored, err: ResumeWord.ignored, names: Array.create(0), taken: ir.RegList.create(0), lent: ir.LentWords.create(0), lentAt: Places.create(0), resume: 0}
+		return Splicer{head: ir.InstrList.create(0), tail: ir.InstrList.create(0), added: ir.BlockList.create(0), writingAdded: false, writing: 0, writingFirst: 0, ownOrigin: ir.originUnmarked, callOrigin: ir.originUnmarked, ownBlocks: 0, keepsSpans: false, headSpans: ir.SpanList.create(0), tailSpans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), owning: false, copying: false, ownBlock: 0, ownFirst: 0, ownOffset: 0, copied: ir.AnchorMoves.new(), locals: ir.CopyLocals.new(), copiedBlock: 0, edge: ir.RegList.create(0), copy: ir.InlineCopy.make(0, site: ir.ownBody), arguments: ir.RegList.create(0), dst: ResumeWord.ignored, err: ResumeWord.ignored, names: Array.create(0), taken: ir.RegList.create(0), lent: ir.LentWords.create(0), lentAt: Places.create(0), resume: 0}
 	end 'new'
 
 	// begin starts laying out f, which finish ends.
@@ -95,6 +96,7 @@ type Splicer
 		lent.clear()
 		lentAt.clear()
 		if not keepsSpans then return
+		headSpans.reserve(f.instrs.count())
 		moves.begin(f)
 		for i in 0 upto f.debug.count() 'lent'
 			if f.debugAt(i).kind == ir.DebugKind.debugLent and f.debugAt(i).block != ir.noAnchor then lentAt.push(i)
@@ -358,7 +360,7 @@ type Splicer
 	// its error and its words, the block being written. Where f keeps spans, callee's locals go with the copy, declared by its
 	// inline site.
 	function startResume(mutates self, mutates f ir.IrFunction, callee ir.IrFunction, at ir.Relocation)
-		if keepsSpans then ir.carryLocals(f, callee: callee, at: at, copy: copy, arguments: arguments, lent: lent, places: copied)
+		if keepsSpans then ir.carryLocals(f, callee: callee, at: at, copy: copy, arguments: arguments, lent: lent, places: copied, locals: locals)
 		copying = false
 		let params = f.blockParams.count()
 		dst.pushed(f.blockParams)
@@ -379,10 +381,10 @@ type Splicer
 		f.instrs = exchange(head, value: ir.InstrList.create(0))
 		f.instrs.append(tail.clone())
 		f.blocks.append(added.clone())
-		if keepsSpans then moves.apply(f)
 		if keepsSpans 'spans'
-			f.spans = exchange(headSpans, value: ir.SpanList.create(0))
-			f.spans.append(tailSpans.clone())
+			moves.apply(f)
+			ir.takeSpans(f, laid: headSpans)
+			f.spans.append(exchange(tailSpans, value: ir.SpanList.create(0)))
 			ir.bindPlaces(f)
 		end 'spans'
 	end 'finish'

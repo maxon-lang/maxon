@@ -800,45 +800,44 @@ export type Builder
 			i = table.predecessor(i)
 			if f.debugAt(i).kind == DebugKind.debugStatement then table.setItemAt(nextStatement, at: f.debugAt(i).block, value: f.debugAt(i).offset)
 			let last = table.predecessor(waiting)
-			let one = table.itemAt(moved, at: last).clone()
-			if one.entry != i then continue 'backwards'
+			if table.itemAt(moved, at: last).entry != i then continue 'backwards'
 			waiting = last
 			let block = f.debugAt(i).block
-			if block != noAnchor then self.placeMovedEnd(one, statement: table.itemAt(nextStatement, at: block))
+			if block == noAnchor then continue 'backwards'
+			let later = table.itemAt(moved, at: last).later
+			self.placeMovedEnd(i, later: later, block: block, statement: table.itemAt(nextStatement, at: block))
 		end 'backwards'
 		listEdgeEntries(f)
 	end 'placeMovedEnds'
 
-	// placeMovedEnd places one, statement being where the next statement of its block starts, or noAnchor.
-	function placeMovedEnd(mutates self, one MovedEnd, statement Count)
-		var ending = (try f.debug.get(one.entry) otherwise panic("ir: a moved local's end past the debug list")).clone()
-		let slot = f.debugAt(ending.binding).slot
-		let size = table.itemAt(blockSizes, at: ending.block)
+	// statement is where the next statement of the block starts, or noAnchor.
+	function placeMovedEnd(mutates self, entry Count, later Count, block Count, statement Count)
+		let slot = f.debugAt(f.debugAt(entry).binding).slot
+		let size = table.itemAt(blockSizes, at: block)
 		let limit = size if statement == noAnchor else statement
-		var offset = ending.offset
-		var k = one.later
+		var offset = f.debugAt(entry).offset
+		var k = later
 		var given = false
 		while offset < limit and not given 'following'
-			if table.itemAt(instrBlock, at: k) == ending.block 'ofBlock'
+			if table.itemAt(instrBlock, at: k) == block 'ofBlock'
 				let x = f.instrAt(k)
 				given = x.op == Opcode.opStoreSlot and instrSlot(x) == slot
 				if not given then offset = table.successor(offset)
 			end 'ofBlock'
 			k = table.successor(k)
 		end 'following'
-		ending.offset = offset
+		f.debugAt(entry).offset = offset
 		var edges = 0 as Count
 		if not given and statement == noAnchor 'out'
 			var next = SuccessorVisitor.new()
-			visitTerm(next, f: f, t: try terms.get(ending.block) otherwise panic("ir: a moved local's end in no block"))
+			visitTerm(next, f: f, t: try terms.get(block) otherwise panic("ir: a moved local's end in no block"))
 			edges = next.out.count()
 			// A block that nothing follows has no code past its statement: a stop on the statement reads the local.
-			if edges == 0 then ending.block = noAnchor
-			if edges > 0 then ending.edge = 0
+			if edges == 0 then f.debugAt(entry).block = noAnchor
+			if edges > 0 then f.debugAt(entry).edge = 0
 		end 'out'
-		try f.debug.set(one.entry, value: ending.clone()) otherwise panic("ir: a moved local's end past the debug list")
 		for edge in 1 upto edges 'others'
-			var other = ending.clone()
+			var other = f.debugAt(entry).clone()
 			other.edge = edge
 			f.debug.push(other)
 		end 'others'

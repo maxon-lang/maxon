@@ -114,7 +114,8 @@ test 'carryLocals preserves piece and remaps body depth reg slot and block'
 	places.begin(callee)
 	places.reach(0, offset: 1, block: 5, to: 0)
 	places.close(0, block: 5, to: 1)
-	carryLocals(caller, callee: callee, at: rel, copy: copy, arguments: RegList.create(0), lent: LentWords.create(0), places: places)
+	var locals = CopyLocals.new()
+	carryLocals(caller, callee: callee, at: rel, copy: copy, arguments: RegList.create(0), lent: LentWords.create(0), places: places, locals: locals)
 	let carriedLocal = caller.debugAt(before)
 	if carriedLocal.kind != DebugKind.debugLocal then panic("carried local has wrong kind")
 	if carriedLocal.piece != wordBytes then panic("carried piece is {carriedLocal.piece}, not {wordBytes}")
@@ -144,7 +145,8 @@ test 'carryLocals gives the second name of a parameter by reference the copy s f
 	let rel = Relocation.make(RegList.create(0), blocks: BlockIDList.create(0), args: 0, cases: 0, slots: 0, bodies: 0, frameBoxes: 0, strings: 0, types: 0, callees: 0, places: 0, datums: Array.create(0), tables: Array.create(0))
 	let first = caller.debug.count()
 	var places = AnchorMoves.new()
-	carryLocals(caller, callee: callee, at: rel, copy: InlineCopy.make(0, site: 1), arguments: RegList.create(0), lent: LentWords.create(0), places: places)
+	var locals = CopyLocals.new()
+	carryLocals(caller, callee: callee, at: rel, copy: InlineCopy.make(0, site: 1), arguments: RegList.create(0), lent: LentWords.create(0), places: places, locals: locals)
 	let second = caller.debugAt(table.successor(first))
 	if second.binding != first or second.piece != wordBytes or not second.byRef then panic("the second name is of entry {second.binding}, {second.piece} bytes past, not of {first}")
 end 'carryLocals gives the second name of a parameter by reference the copy s first one'
@@ -175,7 +177,8 @@ test 'carryLocals gives a parameter the argument at the copy s entry'
 	var places = AnchorMoves.new()
 	places.begin(callee)
 	places.close(0, block: 0, to: 0)
-	carryLocals(caller, callee: callee, at: rel, copy: InlineCopy.make(0, site: 1), arguments: regs2(regOf(4), b: regOf(5)), lent: LentWords.create(0), places: places)
+	var locals = CopyLocals.new()
+	carryLocals(caller, callee: callee, at: rel, copy: InlineCopy.make(0, site: 1), arguments: regs2(regOf(4), b: regOf(5)), lent: LentWords.create(0), places: places, locals: locals)
 	var text = ""
 	for i in 0 upto caller.debug.count() 'entries'
 		let e = caller.debugAt(i)
@@ -183,6 +186,41 @@ test 'carryLocals gives a parameter the argument at the copy s entry'
 	end 'entries'
 	if text != "changed %4;given %5;" then panic("the copy's entry says '{text}'")
 end 'carryLocals gives a parameter the argument at the copy s entry'
+
+test 'carryLocals indexes ends at the relocated entry once for many parameters'
+	let count = 4096 as Count
+	var callee = keptFunction(2)
+	var caller = keptFunction(1)
+	var arguments = RegList.create(0)
+	for i in 0 upto count 'params'
+		arguments.push(caller.newReg(IrKind.kindScalar))
+		callee.debug.push(DebugEntry.local("p{i}", ty: ast.noType, param: i, slot: noBinding, byRef: false, body: ownBody))
+	end 'params'
+	callee.paramCount = count
+	_ = returnFirstParameter(callee)
+	for i in 0 upto count 'ends'
+		callee.debug.push(DebugEntry.awaited(i, block: 0, offset: 1))
+	end 'ends'
+	let rel = relocationInto(caller, from: callee, names: RegList.create(0), blocks: BlockIDList from [blockOf(3)])
+	var locals = CopyLocals.new()
+	var places = AnchorMoves.new()
+	for skipped in [true, false] 'copies'
+		places.begin(callee)
+		places.close(0, block: 3, to: 0 if skipped else 1)
+		let first = caller.debug.count()
+		carryLocals(caller, callee: callee, at: rel, copy: InlineCopy.make(0, site: 1), arguments: arguments, lent: LentWords.create(0), places: places, locals: locals)
+		if locals.incoming.count() != count then panic("indexed {locals.incoming.count()} incoming values for {count} parameters")
+		let values = first + callee.debug.count()
+		let expected = values + (0 if skipped else count)
+		if caller.debug.count() != expected then panic("unexpected arguments after moving the end of the block")
+		for i in 0 upto count 'values'
+			let binding = first + i
+			let ended = caller.debugAt(binding + count)
+			if not ended.awaiting or ended.binding != binding or ended.offset != (0 if skipped else 1) then panic("lost the end of parameter {i}")
+			if not skipped then expectMovedValue(caller, at: values + i, binding: binding, r: i, block: 3, offset: 0)
+		end 'values'
+	end 'copies'
+end 'carryLocals indexes ends at the relocated entry once for many parameters'
 
 // A variable whose word the call lends has what the copy gives its parameter, which is no value where the parameter is in the copy's slot.
 test 'carryLocals gives a lent variable each value of the parameter it is lent for'
@@ -197,7 +235,8 @@ test 'carryLocals gives a lent variable each value of the parameter it is lent f
 	var places = AnchorMoves.new()
 	places.begin(callee)
 	places.close(0, block: 0, to: 0)
-	carryLocals(caller, callee: callee, at: rel, copy: InlineCopy.make(0, site: 1), arguments: regs2(regOf(1), b: regOf(1)), lent: LentWords from [LentWord.make(0, binding: level), LentWord.make(1, binding: rest)], places: places)
+	var locals = CopyLocals.new()
+	carryLocals(caller, callee: callee, at: rel, copy: InlineCopy.make(0, site: 1), arguments: regs2(regOf(1), b: regOf(1)), lent: LentWords from [LentWord.make(0, binding: level), LentWord.make(1, binding: rest)], places: places, locals: locals)
 	var text = ""
 	for i in 0 upto caller.debug.count() 'entries'
 		let e = caller.debugAt(i)

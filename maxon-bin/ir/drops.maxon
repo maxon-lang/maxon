@@ -339,31 +339,30 @@ function declareLocal(mutates l Lowerer, slot Count, in DeclaredIn)
 	if binding == noBinding then return
 	var scope = table.predecessor(l.scopes.count())
 	if in == DeclaredIn.block then scope = enclosingBlockScope(l, below: l.scopes.count())
-	var entry = (try l.b.f.debug.get(binding) otherwise panic("ir: a binding past the debug list")).clone()
-	entry.depth = declaredBelow(l, scope: table.successor(scope))
-	try l.b.f.debug.set(binding, value: entry) otherwise panic("ir: a binding past the debug list")
+	let depth = declaredBelow(l, scope: table.successor(scope))
+	l.b.f.debugAt(binding).depth = depth
 	// The scope that declares it lies at or just below the top, and each from it up counts it.
 	for i in scope upto l.scopes.count() 'above'
 		let counted = table.successor(l.scopes.scopeAt(i).declaredThrough)
 		l.scopes.scopeAt(i).declaredThrough = counted
 	end 'above'
-	shadowLent(l, binding: binding)
+	shadowLent(l, binding: binding, depth: depth)
 end 'declareLocal'
 
 // shadowLent takes from each local in scope of the name that binding, just declared, takes over what it says of its place
 // (DebugEntry.lentForScope), which would be shown for the inner local wherever that has no value.
-function shadowLent(mutates l Lowerer, binding Count)
-	let inner = l.b.f.debugAt(binding).clone()
+function shadowLent(mutates l Lowerer, binding Count, depth Count)
+	let lent = l.b.f.debugAt(binding).lentForScope
 	while l.lentNames.count() > 0 'left'
-		let depth = l.b.f.debugAt(l.lentNames.last()).depth
-		if depth == noBinding or depth < inner.depth then break 'left'
+		let outerDepth = l.b.f.debugAt(l.lentNames.last()).depth
+		if outerDepth == noBinding or outerDepth < depth then break 'left'
 		_ = l.lentNames.pop()
 	end 'left'
 	for outer in l.lentNames 'outer'
-		if l.b.f.debugAt(outer).name != inner.name then continue 'outer'
-		(try l.b.f.debug.get(outer) otherwise panic("ir: a binding past the debug list")).lentForScope = false
+		if l.b.f.debugAt(outer).name != l.b.f.debugAt(binding).name then continue 'outer'
+		l.b.f.debugAt(outer).lentForScope = false
 	end 'outer'
-	if inner.lentForScope then l.lentNames.push(binding)
+	if lent then l.lentNames.push(binding)
 end 'shadowLent'
 
 // awaitSlot says, for the debug info, that the local that slot holds has no value from here until something gives it one.

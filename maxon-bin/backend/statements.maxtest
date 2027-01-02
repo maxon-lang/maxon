@@ -209,15 +209,98 @@ typealias SharedLine = int(1 to 4)
 
 typealias SharedLines = Array with SharedLine
 
-// sharedLine is a selector that has harvested a function whose text has lines, and two of whose statements start on line 1 of them: the
-// first behind a call that runs straight into a join, where no address tells one way from the other, and the second in a window at the
-// join, of a statement on each of lines.
-function sharedLine(mutates p ast.Project, lines SharedLines, each bool) returns Selector
+function statementText(mutates p ast.Project)
 	let text = "statement\nstatement\nstatement\nstatement\nstatement\n"
 	let files = [ast.FileSpan.make("lines.maxon", start: 0, endOff: (sharedLineBytes * 5) as diag.U32, place: 0)] as ast.FileSpanList
 	p.moduleToChange(ast.modIndex(p.rootModule)).tree = freeze(ast.Tree.new(p.rootModule, text: text.clone(), lineTable: ast.LineTable.of(text, files: files)))
 	p.moduleToChange(ast.modIndex(p.rootModule)).anchors = freeze(ast.AnchorTable.of(ast.ParsedModule.new(p.rootModule, files: files.clone())))
 	p.moduleToChange(ast.modIndex(p.rootModule)).files = freeze(files)
+end 'statementText'
+
+// Each arm bypasses the same statement. Its first arm already has a stop, the others need places,
+// and the statement's own code resumes in the middle of a row past a shared run of neutral instructions.
+function bypassSteps(count Count) returns Count
+	var p = ir.irProject()
+	statementText(p)
+	(var b, _, let dispatch) = blocksBuilder(p, name: "bypass", params: 0)
+	let span = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: sharedLineBytes as diag.U32)
+	var fn = MirFunction.new("bypass", canThrow: false, arch: ast.TargetArch.x64)
+	fn.keepsSpans = true
+	fn.pos = dispatch
+	_ = fn.startBlock()
+	let tail = table.successor(count)
+	for arm in 1 upto count 'dispatch'
+		mirBranch(fn, cond: MCond.equal, target: blockIdOf(arm), args: MRegList.create(0))
+	end 'dispatch'
+	mirJump(fn, target: blockIdOf(count), args: MRegList.create(0))
+	fn.pos = ir.noSpan
+	for arm in 1 upto tail 'arms'
+		_ = fn.startBlock()
+		mirJump(fn, target: blockIdOf(tail), args: MRegList.create(0))
+	end 'arms'
+	for block in 0 upto tail 'anchors'
+		var entry = ir.DebugEntry.statement(dispatch if block == 0 else span, block: block, offset: 0)
+		entry.bypassed = block != 0
+		b.f.debug.push(entry)
+		fn.anchorBlock.push(block)
+		fn.anchorOffset.push(0)
+		fn.anchorRank.push(0)
+	end 'anchors'
+	_ = fn.startBlock()
+	for _ in 0 upto count 'neutral'
+		_ = mirConst(fn, value: 0)
+	end 'neutral'
+	let joined = fn.instrs.count()
+	fn.pos = span
+	let result = mirConst(fn, value: 1)
+	let last = fn.instrs.count()
+	mirReturn(fn, value: result)
+	fn.endBlock()
+	var lay = BlockLayout.new(ast.TargetSystem.linux)
+	lay.order = fn.order.clone()
+	for k in 0 upto fn.instrs.count() 'code'
+		lay.codeAt.push(k)
+	end 'code'
+	for block in 0 upto fn.blocks.count() 'blocks'
+		lay.position.push(block)
+		lay.codeEnd.push(fn.blockEnd(block))
+	end 'blocks'
+	var reach = ReachFlow.new()
+	reach.eventsOf.buildIndexes(project.CountList.create(0), nodes: fn.blocks.count())
+	var u = CodeUnit.new()
+	u.lineOrigins = b.f.origins.clone()
+	u.pushRow(0, span: dispatch, continues: false)
+	u.pushRow(count, span: span, continues: false)
+	u.pushRow(last, span: span, continues: false)
+	var places = StatementPlaces.new()
+	places.describe(u, p: p, f: b.f, fn: fn, lay: lay, reach: reach)
+	let offsets = [0 as Count, count, joined, last]
+	let arrivals = [RowArrival.enters, RowArrival.starts, RowArrival.resumes, RowArrival.resumes]
+	if u.lineOffsets.count() != offsets.count() then panic("wrong row count for {count} bypasses")
+	for (r, offset) in offsets.enumerated() 'rows'
+		let row = r as Count
+		let arrival = table.itemAt(arrivals, at: row)
+		let expected = dispatch if row == 0 else span
+		if table.itemAt(u.lineOffsets, at: row) != offset or u.lineSpanAt(row) != expected or u.lineArrivalAt(row) != arrival then panic("wrong row {row} for {count} bypasses")
+	end 'rows'
+	if u.debugPlaces.count() != table.predecessor(count) then panic("wrong place count for {count} bypasses")
+	for (i, place) in u.debugPlaces.enumerated() 'places'
+		if place.at != addCounts(tail, b: i as Count) or place.span != span or place.when != mxdbg.MxdbgPlaceWhen.always or place.unsettledCount != 0 or place.chainCount != 0 then panic("wrong place {i} for {count} bypasses")
+	end 'places'
+	return places.takeSteps()
+end 'bypassSteps'
+
+test 'bypassed anchors sharing a neutral tail take near-linear work'
+	let small = bypassSteps(64)
+	let large = bypassSteps(256)
+	if large / 8 >= small then panic("four times the bypasses took {large} steps against {small}")
+end 'bypassed anchors sharing a neutral tail take near-linear work'
+
+// sharedLine is a selector that has harvested a function whose text has lines, and two of whose statements start on line 1 of them: the
+// first behind a call that runs straight into a join, where no address tells one way from the other, and the second in a window at the
+// join, of a statement on each of lines.
+function sharedLine(mutates p ast.Project, lines SharedLines, each bool) returns Selector
+	statementText(p)
 	(var b, let span, let v) = paramFunction(p, name: "shared")
 	let limit = b.constant(3)
 	let low = b.cmp(ir.CmpOp.cmpLe, left: v, right: limit, unsigned: false)

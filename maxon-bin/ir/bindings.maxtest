@@ -32,14 +32,18 @@ function expectListed(f IrFunction, want String)
 	if got != want then panic("the debug list says '{got}', not '{want}'")
 end 'expectListed'
 
+function onFirstEdge(mutates f IrFunction, consumes entry DebugEntry)
+	var marked = entry
+	marked.edge = 0
+	pushDebug(f, entry: marked)
+end 'onFirstEdge'
+
 // Removing an instruction brings the definitions before it and after it to one place, where they take effect in the order
 // of the list, which here is not the order of the code.
 test 'a pass that removes an instruction leaves the definitions it brings to one place in the order of the code'
 	var f = constantsFunction([2])
 	let x = declaredLocal(f, name: "x", slot: noBinding)
-	var onEdge = DebugEntry.valueEnd(x, block: 0, offset: 2)
-	onEdge.edge = 0
-	pushDebug(f, entry: onEdge)
+	onFirstEdge(f, entry: DebugEntry.valueEnd(x, block: 0, offset: 2))
 	holdIn(f, binding: x, r: regOf(1), block: 0, offset: 1)
 	holdIn(f, binding: x, r: regOf(0), block: 0, offset: 0)
 	holdIn(f, binding: x, r: regOf(2), block: 0, offset: 0)
@@ -51,6 +55,53 @@ test 'a pass that removes an instruction leaves the definitions it brings to one
 	expectListed(f, want: "%0@b0+0;%2@b0+0;%1@b0+0;end@b0+1;")
 	if f.edgeEntries.count() != 1 or f.debugAt(f.edgeEntries.get(0)).edge == noAnchor then panic("the list of the entries on an edge does not name the one that moved")
 end 'a pass that removes an instruction leaves the definitions it brings to one place in the order of the code'
+
+function expectMovedValue(f IrFunction, at Count, binding Count, r Count, block Count, offset Count)
+	let entry = f.debugAt(at)
+	if entry.kind != DebugKind.debugValue or entry.binding != binding or entry.reg.required() != regOf(r) then panic("expected %{r} for binding {binding} at entry {at}")
+	if entry.block != block or entry.offset != offset or entry.edge != noAnchor then panic("entry {at} is at b{entry.block}+{entry.offset} edge {entry.edge}, expected b{block}+{offset} off the edge")
+end 'expectMovedValue'
+
+function holdAndJump(mutates f IrFunction, x Count, r Count, block Count, offset Count, edgeReg Count, from Count, endAt Count)
+	holdIn(f, binding: x, r: regOf(r), block: block, offset: offset)
+	onFirstEdge(f, entry: DebugEntry.value(x, reg: regOf(edgeReg), block: from, offset: endAt))
+end 'holdAndJump'
+
+test 'discarded anchors leave their places in the list without walking the block for each one'
+	let count = 4096 as Count
+	var f = constantsFunction([count, 2, 1, 1])
+	let x = declaredLocal(f, name: "x", slot: noBinding)
+	holdIn(f, binding: x, r: regOf(7), block: 3, offset: 0)
+	let discarded = f.debug.count()
+	for i in 0 upto count 'together'
+		holdIn(f, binding: x, r: regOf(i), block: 0, offset: 0)
+	end 'together'
+	holdAndJump(f, x: x, r: 0, block: 0, offset: count + 1, edgeReg: 1, from: 0, endAt: count)
+	let tail = f.debug.count()
+	holdAndJump(f, x: x, r: 6, block: 2, offset: 1, edgeReg: 5, from: 1, endAt: 2)
+	for (r, offset) in [(2 as Count, 0 as Count), (3, 0), (4, 1)] 'held'
+		holdIn(f, binding: x, r: regOf(r), block: 1, offset: offset)
+	end 'held'
+	var moves = AnchorMoves.new()
+	moves.begin(f)
+	moves.close(1, block: 0, to: 0)
+	moves.dropJump(1)
+	moves.lay(2, block: 1)
+	moves.close(3, block: 0, to: 0)
+	holdIn(f, binding: x, r: regOf(8), block: 0, offset: 1)
+	moves.apply(f)
+	if moves.skippedPlaces != 3 then panic("rewrote {moves.skippedPlaces} places for three skipped instructions in the closed blocks")
+	if f.debug.count() != tail + 6 or f.debugAt(x).name != "x" or f.edgeEntries.count() != 0 then panic("unexpected debug list after moving anchors")
+	expectMovedValue(f, at: 1, binding: x, r: 2, block: 0, offset: 0)
+	for i in 0 upto count 'discarded'
+		expectMovedValue(f, at: discarded + i, binding: x, r: i, block: noAnchor, offset: 0)
+	end 'discarded'
+	expectMovedValue(f, at: discarded + count, binding: x, r: 0, block: noAnchor, offset: 1)
+	expectMovedValue(f, at: discarded + count + 1, binding: x, r: 1, block: noAnchor, offset: 0)
+	for (i, block, offset) in [(0 as Count, 0 as Count, 0 as Count), (1, 0, 0), (2, 0, 0), (3, 1, 1), (4, 0, 0), (5, 0, 1)] 'moved'
+		expectMovedValue(f, at: tail + i, binding: x, r: 3 + i, block: block, offset: offset)
+	end 'moved'
+end 'discarded anchors leave their places in the list without walking the block for each one'
 
 // secondAfterFirst lays the second of f's two blocks, of one instruction each, at the end of the first, as a pass that
 // absorbs a block does.

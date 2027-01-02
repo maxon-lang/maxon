@@ -385,7 +385,7 @@ type LocalHarvest
 	var describer as project.CountList
 	// By described value, the first operand of a remade address that holds it (describeOperands), or noValue.
 	var operandByRoot as project.CountList
-	// By named word, whether a later one of its group says the same (markRepeats), and the words of a group as sorting finds that.
+	// By named word, whether a later one of its group says the same (markRepeats), then by binding and word whether it requested gaps.
 	var repeated as BoolList
 	var alike as project.CountList
 	// The names of the function's locals: by debug entry, the number of a local's name among nameCount in the order of the
@@ -408,9 +408,14 @@ type LocalHarvest
 	var pendingStart as project.CountList
 	var pendingStop as project.CountList
 	var pendingType as project.CountList
-	// The key and the start of each record finish added before the gaps of the parameters, from its first on.
+	// Each incoming binding and word requests its own gaps, but all bindings of one key share coverage.
+	// Aliases share the first request for a key. Only requested keys enter the sort.
+	var requests as project.CountList
+	var requestOf as Array with table.IndexWord
+	var placedRecord as project.CountList
 	var placedKey as project.CountList
 	var placedStart as project.CountList
+	var bodySteps as Count
 	// By name, how many locals have it and how many of those have a place.
 	var nameLocals as project.CountList
 	var namePlaced as project.CountList
@@ -437,7 +442,7 @@ type LocalHarvest
 	var reportsReach as bool
 
 	static function new(reportsReach bool) returns LocalHarvest
-		return LocalHarvest{named: MNamedList.create(0), pool: SharedSets.new(), spots: CodeSpots.new(), places: ValuePlaces.new(), reach: ReachFlow.new(), words: WordSweep.new(), paramOfReg: project.CountList.create(0), nowhereKey: project.CountList.create(0), reads: project.CountList.create(0), readRegs: ir.RegList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0), spareConstants: LocalConstants.new(), groupFirst: project.CountList.create(0), groupPast: project.CountList.create(0), groupBinding: project.CountList.create(0), groupWord: project.CountList.create(0), groupValue: project.CountList.create(0), shareOf: project.CountList.create(0), describer: project.CountList.create(0), operandByRoot: project.CountList.create(0), pastRead: false, repeated: BoolList.create(0), alike: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, baseOf: project.CountList.create(0), baseCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingBinding: project.CountList.create(0), pendingDef: project.CountList.create(0), pendingKind: Array.create(0), pendingValue: Array.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyStarts: table.Csr.new(), bodyStops: table.Csr.new(), within: ir.ownBody, heldHarvest: HeldHarvest.new(), exits: BlockExits.new(), areaCode: AreaStretches.new(), remakes: Remakes.new(), reportsReach: reportsReach}
+		return LocalHarvest{named: MNamedList.create(0), pool: SharedSets.new(), spots: CodeSpots.new(), places: ValuePlaces.new(), reach: ReachFlow.new(), words: WordSweep.new(), paramOfReg: project.CountList.create(0), nowhereKey: project.CountList.create(0), reads: project.CountList.create(0), readRegs: ir.RegList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0), spareConstants: LocalConstants.new(), groupFirst: project.CountList.create(0), groupPast: project.CountList.create(0), groupBinding: project.CountList.create(0), groupWord: project.CountList.create(0), groupValue: project.CountList.create(0), shareOf: project.CountList.create(0), describer: project.CountList.create(0), operandByRoot: project.CountList.create(0), pastRead: false, repeated: BoolList.create(0), alike: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, baseOf: project.CountList.create(0), baseCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingBinding: project.CountList.create(0), pendingDef: project.CountList.create(0), pendingKind: Array.create(0), pendingValue: Array.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), requests: project.CountList.create(0), requestOf: Array.create(0), placedRecord: project.CountList.create(0), bodySteps: 0, placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyStarts: table.Csr.new(), bodyStops: table.Csr.new(), within: ir.ownBody, heldHarvest: HeldHarvest.new(), exits: BlockExits.new(), areaCode: AreaStretches.new(), remakes: Remakes.new(), reportsReach: reportsReach}
 	end 'new'
 
 	// harvest finds where each named word of fn is, which s spilled, c coloured and rewrote and the encoder has just written
@@ -891,8 +896,7 @@ type LocalHarvest
 		var constants = exchange(self.spareConstants, value: LocalConstants.new())
 		let firstRecord = u.debugLocals.count()
 		self.countLocals(f)
-		placedKey.clear()
-		placedStart.clear()
+		self.requestGaps(f)
 		remakes.takeRecords(words, areaCode: areaCode)
 		remakes.passArguments(u, f: f, fn: fn, slots: slots, calls: calls, paramOfReg: paramOfReg, areaCode: areaCode)
 		for g in 0 upto shareOf.count() 'groups'
@@ -920,7 +924,7 @@ type LocalHarvest
 			end 'address'
 			self.settle(u, f: f, constants: constants, word: table.itemAt(groupWord, at: g))
 		end 'groups'
-		self.addParamGaps(u, f: f, placed: placed, firstRecord: firstRecord, start: lay.codeStart, stop: functionEnd)
+		self.addParamGaps(u, f: f, placed: placed, start: lay.codeStart, stop: functionEnd)
 		countPlacedBy(namePlaced, f: f, placed: placed, groupOf: nameOf, count: nameCount)
 		for i in 0 upto f.debug.count() 'unplaced'
 			if f.debug.get(i).kind != ir.DebugKind.debugLocal or (try placed.get(i) otherwise panic("placed: index out of range")) or lay.codeStart >= functionEnd then continue 'unplaced'
@@ -974,7 +978,7 @@ type LocalHarvest
 				panic("backend: a word taken back in '{fn.symbol}' behind no call")
 			end 'missing'
 			if f.debugAt(i).released 'returned'
-				self.returnWord(u, f: f, fn: fn, lay: lay, convs: convs, system: system, entry: f.debugAt(i).clone(), b: b, call: k, stored: at, firstRecord: firstRecord)
+				self.returnWord(u, f: f, fn: fn, lay: lay, convs: convs, system: system, entry: f.debugAt(i), b: b, call: k, stored: at, firstRecord: firstRecord)
 				continue 'lent'
 			end 'returned'
 			let (start, stop) = suspendedRange(fn, lay: lay, b: b, k: k)
@@ -1078,15 +1082,16 @@ type LocalHarvest
 	// that its body has and, for a binding f's list defines, where def is the value its definitions give it.
 	function pendClipped(mutates self, f ir.IrFunction, binding Count, def Count, first Count, past Count)
 		if first == past then return
-		if not reach.isTracked(binding) 'whole'
-			self.pendOver(f, binding: binding, def: def, first: first, past: past, start: 0, stop: notPlaced)
-			return
-		end 'whole'
 		let start = table.itemAt(words.outStart, at: first)
 		let stop = table.itemAt(words.outStop, at: table.predecessor(past))
+		if not reach.isTracked(binding) 'whole'
+			self.pendOver(f, binding: binding, def: def, first: first, past: past, start: start, stop: stop)
+			return
+		end 'whole'
 		for e in reach.placedStops.firstAtLeast(binding, value: table.successor(start)) upto reach.placedStops.rowEnd(binding) 'stretches'
-			if table.itemAt(reach.placedStart, at: e) >= stop then break 'stretches'
-			if table.itemAt(reach.placedDef, at: e) == def then self.pendOver(f, binding: binding, def: def, first: first, past: past, start: table.itemAt(reach.placedStart, at: e), stop: reach.placedStops.entryAt(e))
+			let from = table.itemAt(reach.placedStart, at: e)
+			if from >= stop then break 'stretches'
+			if table.itemAt(reach.placedDef, at: e) == def then self.pendOver(f, binding: binding, def: def, first: first, past: past, start: max(start, from), stop: min(stop, reach.placedStops.entryAt(e)))
 		end 'stretches'
 	end 'pendClipped'
 
@@ -1099,6 +1104,7 @@ type LocalHarvest
 			return
 		end 'own'
 		for e in bodyStops.firstAtLeast(body, value: table.successor(start)) upto bodyStops.rowEnd(body) 'ranges'
+			bodySteps = table.successor(bodySteps)
 			let from = bodyStarts.entryAt(e)
 			if from >= stop then return
 			self.pendRecords(binding, def: def, first: first, past: past, start: max(from, start), stop: min(bodyStops.entryAt(e), stop))
@@ -1333,13 +1339,14 @@ type LocalHarvest
 	end 'clearPending'
 
 	// settle adds the pending records, of one name and word, to u in the order of the code, each joined to the one before it
-	// where both say the same place and the code of one goes on into the other's, and notes the key and start of each it adds.
+	// where both say the same place and the code of one goes on into the other's.
 	// A record of a definition that is a constant says the constant.
 	function settle(mutates self, mutates u CodeUnit, f ir.IrFunction, mutates constants LocalConstants, word Count)
 		let first = u.debugLocals.count()
 		orderByCount(order, counts: pendingStart, moved: scratch, tally: tally)
 		var pairs = project.CountList.create(0)
-		for p in order 'pending'
+		for i in 0 upto order.count() 'pending'
+			let p = table.itemAt(order, at: i)
 			let start = table.itemAt(pendingStart, at: p)
 			let stop = table.itemAt(pendingStop, at: p)
 			if start >= stop then continue 'pending'
@@ -1367,38 +1374,61 @@ type LocalHarvest
 				end 'same'
 			end 'joins'
 			pushLocal(u, f: f, binding: binding, ty: table.itemAt(pendingType, at: p), held: held, start: start, stop: stop, second: word == secondWord)
-			placedKey.push(wordKeyOf(nameOf, binding: binding, word: word))
-			placedStart.push(start)
+			self.coverParam(binding, word: word, record: count, start: start)
 		end 'pending'
 		for p in pairs 'seconds'
 			let binding = table.itemAt(pendingBinding, at: p)
 			let fold = try constants.foldAt(u, f: f, v: table.itemAt(pendingDef, at: p), word: secondWord) otherwise panic("backend: a pair whose second word is no constant")
 			let start = table.itemAt(pendingStart, at: p)
 			pushLocal(u, f: f, binding: binding, ty: table.itemAt(pendingType, at: p), held: fold, start: start, stop: table.itemAt(pendingStop, at: p), second: true)
-			placedKey.push(wordKeyOf(nameOf, binding: binding, word: secondWord))
-			placedStart.push(start)
+			self.coverParam(binding, word: secondWord, record: table.predecessor(u.debugLocals.count()), start: start)
 		end 'seconds'
 		self.clearPending()
 	end 'settle'
 
-	// addParamGaps adds, for each word of a parameter, a record that it is optimized out over each stretch of the code from
-	// start up to stop that none of the records from firstRecord on of its name and word holds it over.
-	function addParamGaps(mutates self, mutates u CodeUnit, f ir.IrFunction, mutates placed BoolList, firstRecord Count, start Count, stop Count)
-		orderByCount(order, counts: placedStart, moved: scratch, tally: tally)
-		bucketByKey(order, keyOf: placedKey, keyCount: try nameCount * recordWords otherwise panic("backend: more names than a count holds"), first: keyFirst, members: keyMembers)
-		var seen = BoolList.create(f.debug.count() * recordWords)
-		for entry in named 'params'
+	function requestGaps(mutates self, f ir.IrFunction)
+		requests.clear()
+		placedKey.clear()
+		placedStart.clear()
+		placedRecord.clear()
+		for (i, entry) in named.enumerated() 'params'
+			if f.debugAt(entry.binding).incomingPlace() == ir.noBinding then continue 'params'
+			if requests.isEmpty() 'first'
+				ir.resetFlags(repeated, n: f.debug.count() * recordWords)
+				table.resetIndices(requestOf, n: table.predecessor(keyFirst.count()))
+			end 'first'
 			let own = try entry.binding * recordWords + entry.word otherwise panic("backend: more locals than a count holds")
-			let before = table.itemAt(seen, at: own)
-			table.setItemAt(seen, at: own, value: true)
-			if f.debugAt(entry.binding).incomingPlace() == ir.noBinding or before then continue 'params'
+			if table.itemAt(repeated, at: own) then continue 'params'
+			table.setItemAt(repeated, at: own, value: true)
+			let request = requests.count()
+			requests.push(i as Count)
+			let key = table.itemAt(wordKey, at: i as Count)
+			if not table.hasIndex(table.itemAt(requestOf, at: key)) then table.setItemAt(requestOf, at: key, value: table.indexWord(request))
+		end 'params'
+	end 'requestGaps'
+
+	function coverParam(mutates self, binding Count, word Count, record Count, start Count)
+		if requests.isEmpty() then return
+		let request = try table.readIndex(table.itemAt(requestOf, at: wordKeyOf(nameOf, binding: binding, word: word))) otherwise return
+		placedKey.push(request)
+		placedStart.push(start)
+		placedRecord.push(record)
+	end 'coverParam'
+
+	// A parameter is optimized out wherever no record of its name and word covers the code.
+	function addParamGaps(mutates self, mutates u CodeUnit, f ir.IrFunction, mutates placed BoolList, start Count, stop Count)
+		if requests.isEmpty() then return
+		orderByCount(order, counts: placedStart, moved: scratch, tally: tally)
+		bucketByKey(order, keyOf: placedKey, keyCount: requests.count(), first: keyFirst, members: keyMembers)
+		for i in requests 'params'
+			let entry = table.itemAt(named, at: i)
 			try placed.set(entry.binding, value: true) otherwise panic("placed: index out of range")
 			let ty = u.debugTypeOf(f.debugAt(entry.binding).ty)
-			let key = wordKeyOf(nameOf, binding: entry.binding, word: entry.word)
+			let key = try table.readIndex(table.itemAt(requestOf, at: table.itemAt(wordKey, at: i))) otherwise panic("backend: a parameter gap has no request")
 			var at = start
 			for m in table.itemAt(keyFirst, at: key) upto table.itemAt(keyFirst, at: table.successor(key)) 'records'
 				if at >= stop then break 'records'
-				let record = try firstRecord + table.itemAt(keyMembers, at: m) otherwise panic("backend: a record past a count")
+				let record = table.itemAt(placedRecord, at: table.itemAt(keyMembers, at: m))
 				let recordStart = table.itemAt(u.debugLocals, at: record).start
 				let recordStop = table.itemAt(u.debugLocals, at: record).stop
 				if recordStart > at 'gap'
@@ -1410,6 +1440,7 @@ type LocalHarvest
 			end 'records'
 			if at < stop then optimizedOutOver(u, f: f, entry: entry, ty: ty, start: at, stop: stop)
 		end 'params'
+		requests.clear()
 	end 'addParamGaps'
 
 	// countLocals counts, by name, the locals of f that have it (nameLocals), a second name of one none of its own (namesAgain).
