@@ -1,0 +1,78 @@
+// Each function tests how two things compare, changes one of them, and tests again: the second test can hold, its branch
+// runs, and 7 says that it did. A checker that took the branch for one that never runs would refuse the `try` as needless.
+// A coroutine that is awaited, one that throws and one that is cancelled change what their functions do.
+//> heldPromise=7
+//> awaitThrows=7
+//> cancelled=7
+typealias Num = int(0 to 1000) implements Count
+
+enum Stop implements Error
+	now
+end 'Stop'
+
+type Box
+	export var p as Num
+	export var q as Num
+
+	static function create(p Num, q Num) returns Self
+		return Self{p: p, q: q}
+	end 'create'
+
+	function swap(mutates self) returns Num
+		let t = self.p
+		self.p = self.q
+		self.q = t
+		return t
+	end 'swap'
+
+	function fail(mutates self) returns Num throws Stop
+		_ = self.swap()
+		throw Stop.now
+	end 'fail'
+end 'Box'
+
+function heldPromise(mutates o Box) returns Count
+	if o.p > o.q then return 0
+	let p = async o.swap()
+	_ = await p
+	var k = 0 as Num
+	if o.p > o.q 'x'
+		k = 5
+	end 'x'
+	return try 3 - k otherwise 7
+end 'heldPromise'
+
+function awaitThrows(mutates o Box) returns Count
+	if o.p > o.q then return 0
+	let p = async o.fail()
+	_ = try await p otherwise 0
+	var k = 0 as Num
+	if o.p > o.q 'x'
+		k = 5
+	end 'x'
+	return try 3 - k otherwise 7
+end 'awaitThrows'
+
+function cancelled(mutates o Box) returns Count
+	if o.p > o.q then return 0
+	let p = async o.swap()
+	sleep(1)
+	p.cancel()
+	var k = 0 as Num
+	if o.p > o.q 'x'
+		k = 5
+	end 'x'
+	return try 3 - k otherwise 7
+end 'cancelled'
+
+function main() returns ExitCode
+	var a = Box.create(1, q: 5)
+	print("heldPromise={heldPromise(a)}\n")
+	var b = Box.create(1, q: 5)
+	print("awaitThrows={awaitThrows(b)}\n")
+	var c = Box.create(1, q: 5)
+	print("cancelled={cancelled(c)}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -1,0 +1,40 @@
+// A test that no value meets leaves code that no path reaches, which is checked as any other with the test holding in it. What it
+// knows beside the test is chosen here alone, whatever the code that tests.
+
+// PastTest is a test that no value meets, as the code that makes it adds it to a state.
+union PastTest
+	// part is a part of a condition that had the value truth, when since places had been written (rangeNarrowTerm).
+	part(bare ast.NodeID, truth bool, since Count)
+	// clause is a comparison of the precondition of the function walked.
+	clause(term ast.RequireTerm)
+	// counted is the body of the for loop s running: its counter takes the values runs where the bounds are as they were known, and
+	// typed where they are as their types say (rangeCount).
+	counted(s ast.NodeID, counter Place, runs Span, typed Span, bound FollowedOffset, start FollowedOffset)
+	// matched is an arm of a match on the place subject of the type t being taken, whose patterns name values.
+	matched(subject Place, t ast.TypeID, values Span)
+end 'PastTest'
+
+// rangePastTest is the state past from and the test, which no value meets from there: the first, by what it keeps of from
+// (PastKnows), that the test does not contradict, with the test. Where no value meets the test by itself, it is the state that
+// knows the types of the places tested and not the test.
+function rangePastTest(mutates r Ranges, p ast.Project, ms ast.ModuleState, from Count, tested TestedPlaces, test PastTest) returns Count
+	var st = from
+	for knows in [PastKnows.allButCompared, PastKnows.comparisons, PastKnows.types] 'ways'
+		let past = r.states.pastTest(from, tested: tested, knows: knows)
+		st = past
+		if rangeAddPast(r, p: p, ms: ms, st: st, from: past, knows: knows, test: test) then return st
+		st = past
+	end 'ways'
+	return st
+end 'rangePastTest'
+
+// rangeAddPast gives st what is known where the test holds in from, and is whether some value meets it there.
+function rangeAddPast(mutates r Ranges, p ast.Project, ms ast.ModuleState, mutates st Count, from Count, knows PastKnows, test PastTest) returns bool
+	match test 'test'
+		part(bare, truth, since) then return termHolds(r, p: p, ms: ms, st: st, from: from, bare: bare, truth: truth, since: since)
+		clause(term) then st = rangeAssumedClause(r, p: p, ms: ms, from: from, term: term)
+		counted(s, counter, runs, typed, bound, start) then st = try rangeCount(r, p: p, ms: ms, s: s, from: from, counter: counter, v: runs.clone() if knows == PastKnows.allButCompared else typed.clone(), bound: bound, start: start) otherwise return false
+		matched(subject, t, values) then st = rangeMatched(r, p: p, ms: ms, from: from, subject: subject, t: t, values: values)
+	end 'test'
+	return not ruledOut(r, st: st, from: from)
+end 'rangeAddPast'

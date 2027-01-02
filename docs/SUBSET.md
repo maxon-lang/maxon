@@ -477,11 +477,12 @@ end 'forms'
   loop is entered stays at its top unless the body may falsify it ("Checked arithmetic"). What is known of how two places
   compare is given up only where one of them is written, or may be, however many others the code relates before or after
   (`check.Comparisons`). A branch that can never run is checked
-  like any other, as if nobody knew that it never runs: it keeps what was known before it, but for the values of the places that
-  the test no value meets is about, which start from their types, and of which the test then holds. How such places compare with
-  others stays too, unless the test contradicts that, and then none of it stays. So with
+  like any other, as if nobody knew that it never runs: the test holds there, beside the first of these that it does not
+  contradict (`check.rangePastTest`). All that was known but how the two places that the test compares lie to each other, one
+  of them leaving the other's group where they were a constant apart. All comparisons, the places tested starting from their
+  types. Neither. So with
   `let level = 0 as Count`, `if level > 2 then print("{xs.get(i)}")` is proven where `i < xs.count()` is known, and is `E3057` where it
-  is not (`check.States.pastTest`). The same holds of the bounds of a loop that never runs and of the pattern of an arm that none
+  is not. The same holds of the bounds of a loop that never runs and of the pattern of an arm that none
   takes; code past a loop without an end keeps what the loop's top knows. Such code changes nothing of what is known where a path
   does go. Every rule is checked by brute force against what the operations do to
   values (`maxon-bin/check/rules.maxtest`). An access that is not proven where no

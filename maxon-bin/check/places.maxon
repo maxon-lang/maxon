@@ -283,6 +283,38 @@ union Gone
 	end 'isGone'
 end 'Gone'
 
+// PastKnows is what a state past a test that no value meets keeps of what was known, the most first (rangePastTest).
+enum PastKnows
+	// allButCompared is all, less what holds directly between two places that the test compares.
+	allButCompared
+	// comparisons is how the places compare, their spans what their types say.
+	comparisons
+	// types is the places' types alone.
+	types
+end 'PastKnows'
+
+// ComparedPlaces are two places that a test compares.
+type ComparedPlaces
+	export var x as Place
+	export var y as Place
+
+	static function make(consumes x Place, consumes y Place) returns ComparedPlaces
+		return ComparedPlaces{x: x, y: y}
+	end 'make'
+end 'ComparedPlaces'
+
+typealias ComparedList = Array with ComparedPlaces
+
+// TestedPlaces are the places whose values a test tells of, and those of them that it compares.
+type TestedPlaces
+	export var places as PlaceList
+	export var compared as ComparedList
+
+	static function new() returns TestedPlaces
+		return TestedPlaces{places: PlaceList.create(0), compared: ComparedList.create(0)}
+	end 'new'
+end 'TestedPlaces'
+
 // isCountOfAny is whether the place p is the count of one of the tables.
 function isCountOfAny(p Place, tables PlaceList) returns bool
 	if not p.counted then return false
@@ -296,7 +328,7 @@ end 'isCountOfAny'
 // slots spans at root in its States' SpanTrie), the spans of the fields a condition narrowed, and how places compare. past is how
 // many points that no path passes lie before it: 0 where a path reaches it. A state past one knows what was known there and learns
 // from the code that follows as any does, so that code no path reaches is judged as other code is; past a test that no value meets it
-// knows of the values of the places tested what the test says and no more (States.pastTest). A join takes
+// knows the test in place of what the test contradicts (rangePastTest). A join takes
 // no notice of it beside a state that lies past fewer. A state that something keeps to come back to is kept, and is copied before it changes; the
 // current state is changed in place otherwise, so a run of statements copies nothing.
 type RangeState
@@ -746,16 +778,31 @@ type States
 		return out
 	end 'pastEnd'
 
-	// pastTest is the state of code past s and a test of the places that no value meets: it knows what s does, but of the values of the
-	// places tested what their types say. What the test says of them is the caller's to add, and rules every value out where it
-	// contradicts how the places compare with others: the caller then asks for the state with compares false, which knows nothing of that.
-	function pastTest(mutates self, s Count, places PlaceList, compares bool) returns Count
+	// pastTest is the state of code past s and a test of the places tested that no value meets, which keeps what knows says. The test
+	// is the caller's to add (rangePastTest).
+	function pastTest(mutates self, s Count, tested TestedPlaces, knows PastKnows) returns Count
 		let out = self.pastEnd(s)
-		for place in places 'places'
-			self.forget(out, p: place, compares: compares)
-		end 'places'
+		match knows 'knows'
+			allButCompared then self.forgetCompared(out, tested: tested)
+			comparisons then self.forgetValues(out, tested: tested, compares: true)
+			types then self.forgetValues(out, tested: tested, compares: false)
+		end 'knows'
 		return out
 	end 'pastTest'
+
+	// forgetCompared takes out what the state s knows directly between each two places that the test compares.
+	function forgetCompared(mutates self, s Count, tested TestedPlaces)
+		for pair in tested.compared 'pairs'
+			(try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.forgetBetween(pair.x, y: pair.y, store: store)
+		end 'pairs'
+	end 'forgetCompared'
+
+	// forgetValues is forget of each place tested.
+	function forgetValues(mutates self, s Count, tested TestedPlaces, compares bool)
+		for place in tested.places 'places'
+			self.forget(s, p: place, compares: compares)
+		end 'places'
+	end 'forgetValues'
 
 	// forget takes out what the state s knows of the value of the place p beyond its type, and, but where compares, how it compares with
 	// other places.

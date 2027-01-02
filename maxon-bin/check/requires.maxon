@@ -188,21 +188,24 @@ function rangeAssumeTerm(mutates r Ranges, p ast.Project, ms ast.ModuleState, te
 	if not ruledOut(r, st: r.st, from: before) then return
 	r.st = before
 	if again then return
-	var places = PlaceList.create(0)
+	var tested = TestedPlaces.new()
 	for side in [x.clone(), y.clone()] 'sides'
-		if side.at.isPlaced() then places.push(side.place())
+		if side.at.isPlaced() then tested.places.push(side.place())
 	end 'sides'
-	for compares in [true, false] 'ways'
-		let forgotten = r.states.pastTest(before, places: places, compares: compares)
-		r.st = forgotten
-		_ = rangeKeep(r)
-		let left = try ownSide(r, p: p, ms: ms, side: term.x) otherwise panic("ranges: a side of a precondition is no longer followed")
-		let right = try ownSide(r, p: p, ms: ms, side: term.y) otherwise panic("ranges: a side of a precondition is no longer followed")
-		rangeAssumeBoth(r, x: left, op: term.op, y: right)
-		if not ruledOut(r, st: r.st, from: forgotten) then return
-		r.st = forgotten
-	end 'ways'
+	if x.at.isPlaced() and y.at.isPlaced() then tested.compared.push(ComparedPlaces.make(x.place(), y: y.place()))
+	let past = rangePastTest(r, p: p, ms: ms, from: before, tested: tested, test: PastTest.clause(term.clone()))
+	r.st = past
 end 'rangeAssumeTerm'
+
+// rangeAssumedClause is the state from with the comparison term of the walked function's precondition known in it.
+function rangeAssumedClause(mutates r Ranges, p ast.Project, ms ast.ModuleState, from Count, term ast.RequireTerm) returns Count
+	r.st = from
+	_ = rangeKeep(r)
+	let left = try ownSide(r, p: p, ms: ms, side: term.x) otherwise panic("ranges: a side of a precondition is no longer followed")
+	let right = try ownSide(r, p: p, ms: ms, side: term.y) otherwise panic("ranges: a side of a precondition is no longer followed")
+	rangeAssumeBoth(r, x: left, op: term.op, y: right)
+	return r.st
+end 'rangeAssumedClause'
 
 // rangeAssumeBoth makes 'x op y' known in the current state of the places of both sides.
 function rangeAssumeBoth(mutates r Ranges, x CompareSide, op String, y CompareSide)

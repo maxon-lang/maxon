@@ -91,16 +91,32 @@ type RelatedStudy
 	end 'split'
 
 	// entered is what is known past a test of the condition, which made after of before: after itself, or, where no run
-	// comes that way, what the types and the last atom of the test say. The checker keeps more there by rules of its own,
-	// which the walk does not follow.
+	// comes that way, what is known but how its places compare, with the test, where the test is one comparison that
+	// contradicts nothing else (RelatedKnown.spares). Elsewhere there it is what the types and the last atom say: the checker
+	// keeps more by rules of its own, which the walk does not follow.
 	function entered(fn RelatedFunction, before RelatedKnown, consumes after RelatedKnown, condition RelatedCondition, truth bool) returns RelatedKnown
 		if not before.isDead() and not after.impossible then return after
+		if not before.isDead() 'live'
+			if let atom = try soleTested(condition, truth: truth) 'one'
+				if before.spares(atom) then return displaced(before, atom: atom)
+			end 'one'
+		end 'live'
 		var told = RelatedKnown.unreached(fn.places)
 		if let atom = try lastTested(condition, truth: truth) 'one'
 			told.assumeAtom(atom)
 		end 'one'
 		return RelatedKnown.unreached(fn.places) if told.impossible else told
 	end 'entered'
+
+	// displaced is what is known past a test of the atom that no run meets and that spares all but how its places compare.
+	function displaced(before RelatedKnown, atom RelatedAtom) returns RelatedKnown
+		let x = try atom.left.namedPlace() otherwise panic("fuzz: a comparison of no place")
+		let y = try atom.right.namedPlace() otherwise panic("fuzz: a comparison with no place")
+		var told = before.withoutComparison(x, y: y)
+		told.assumeAtom(atom)
+		told.die()
+		return told
+	end 'displaced'
 
 	// met is what is known where the paths of a statement meet, which began where before was known: a path that no run
 	// comes by tells nothing of one that a run does.
@@ -205,6 +221,7 @@ type RelatedStudy
 		known.forgetAll(change.forgotten)
 		match action 'action'
 			assign(target, source) then known.assign(target, value: source, offset: 0)
+			fresh(target, _) then known.setUnsettled(target, value: false)
 			push or
 			insert or
 			clear or
@@ -317,12 +334,27 @@ type RelatedStudy
 		var inside = start.copied()
 		if bounded then boundIndex(inside, index: index, first: first, past: past)
 		if start.isDead() or inside.impossible 'never'
-			inside = RelatedKnown.unreached(fn.places)
+			inside = deadInside(fn, start: start, bounded: bounded, first: first, past: past)
 			if bounded then boundIndex(inside, index: index, first: first, past: past)
 			if inside.impossible then inside = RelatedKnown.unreached(fn.places)
 		end 'never'
 		known = self.walkEach(fn, loop: loop, head: start, inside: inside)
 	end 'stepCounted'
+
+	// deadInside is what is known in the body of a counted loop that no run comes into, before its index is bounded. A loop
+	// that runs says that its start lies below its bound.
+	function deadInside(fn RelatedFunction, start RelatedKnown, bounded bool, first RelatedOperand, past RelatedOperand) returns RelatedKnown
+		if bounded and not start.isDead() 'bounded'
+			if start.spares(RelatedAtom.make(first.clone(), relation: RelatedRelation.below, right: past.clone())) 'spares'
+				let x = try first.namedPlace() otherwise panic("fuzz: a run from no place")
+				let y = try past.namedPlace() otherwise panic("fuzz: a run to no place")
+				var told = start.withoutComparison(x, y: y)
+				told.die()
+				return told
+			end 'spares'
+		end 'bounded'
+		return RelatedKnown.unreached(fn.places)
+	end 'deadInside'
 
 	function stepElements(mutates self, fn RelatedFunction, loop RelatedLoop, index Count, head RelatedKnown, mutates known RelatedKnown)
 		var start = head.copied()
@@ -395,6 +427,7 @@ function indexRead(action RelatedAction) returns Count throws Miss
 		growItems(index) then return index
 		replaceInner(index) then return index
 		assign or
+		fresh or
 		push or
 		insert or
 		clear or

@@ -810,8 +810,12 @@ them, facts that a group of names holds and relations between two names, what a 
 after a branch, loops whose bodies change what was known, returns and breaks in the middle, and calls of functions with
 clauses on their parameters. It knows a part of what the checker knows, never more, and runs each function over inputs of
 its own: it writes bare only an operation that it proves, writes a `try` only around one that a run made fail, and leaves out
-the rest. It writes a test that no run can meet as any other. Where it knows that no run comes, it takes only the types and the
-last comparison of the test for known, writes bare what those prove, leaves out everything else and breaks no rule there. Its
+the rest. It writes a test that no run can meet as any other. Where it knows that no run comes, and the test is one comparison
+of two places that contradicts only how those two lie to each other, and it knows all that the checker does of them, it takes
+for known all it knew but that, with the test; a counted loop that no run enters takes what it knew but how its two ends lie.
+Elsewhere there it takes only the types and the last comparison of the test. It writes bare what is so known, leaves out
+everything else and breaks no rule there. One kind of statement writes such a test after the guards that make it one, of new names, and reads
+in its branch what else is known of them. Its
 rules of refusal are those of `RelatedBreak` (`maxon-bin/dev/fuzz/compareranges.maxon`).
 
 The generator of generic types (`--generator=generics`) writes records, unions and functions of one to three type parameters,

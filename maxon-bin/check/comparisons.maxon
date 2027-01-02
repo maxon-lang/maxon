@@ -1496,6 +1496,83 @@ type Comparisons
 		if bare then self.trim(store)
 	end 'forget'
 
+	// forgetBetween takes out what holds directly between x and y: the relations of their groups and the gaps a table has between the
+	// two, or, where they lie in one group, y from it. What chains through other groups say of the two stays.
+	function forgetBetween(mutates self, x Place, y Place, mutates store CompareStore)
+		if x.same(y) then return
+		let first = try self.known(x, store: store) otherwise return
+		let second = try self.known(y, store: store) otherwise return
+		if first.group == second.group 'one'
+			self.leaveGroup(y, spot: second, store: store)
+			return
+		end 'one'
+		self.unrelatePair(first.group, lo: second.group, store: store)
+		self.unrelatePair(second.group, lo: first.group, store: store)
+		self.untable(first.group, b: second.group, store: store)
+	end 'forgetBetween'
+
+	function unrelatePair(mutates self, hi Count, lo Count, mutates store CompareStore)
+		let at = try self.relationOf(hi, lo: lo, store: store) otherwise return
+		self.removeRelation(at, store: store)
+	end 'unrelatePair'
+
+	// leaveGroup moves the place p, which lies at spot, to a group of its own that compares with the other groups as the one it leaves
+	// does. The gaps of a table are copied as relations, since the table says nothing of a new group.
+	function leaveGroup(mutates self, p Place, spot Spot, mutates store CompareStore)
+		let made = self.newGroup(store)
+		self.put(p, spot: Spot.make(made, by: spot.by.clone()), store: store)
+		var copied = RelationList.create(0)
+		for i in 0 upto relationCount 'relations'
+			let relation = self.relationAt(i)
+			if relation.hi == spot.group and relation.lo != spot.group then copied.push(Relation.make(made, lo: relation.lo, gap: relation.gap.clone()))
+			if relation.lo == spot.group and relation.hi != spot.group then copied.push(Relation.make(relation.hi, lo: made, gap: relation.gap.clone()))
+		end 'relations'
+		if self.isTabled(spot.group) 'tabled'
+			let tabled = table.itemAt(tables, at: 0)
+			for other in 0 upto tabled.ids.count() 'row'
+				if other == spot.group or not self.isTabled(other) then continue 'row'
+				let down = tabled.gapOf(spot.group, lo: other)
+				if not down.eq(noGap) then copied.push(Relation.make(made, lo: other, gap: down.clone()))
+				let up = tabled.gapOf(other, lo: spot.group)
+				if not up.eq(noGap) then copied.push(Relation.make(other, lo: made, gap: up.clone()))
+			end 'row'
+		end 'tabled'
+		for relation in copied 'copies'
+			_ = self.widen(relation.hi, lo: relation.lo, gap: relation.gap, store: store)
+		end 'copies'
+	end 'leaveGroup'
+
+	// untable gives the state a table of its own in which the gaps between the groups a and b are those that chains through the table's
+	// other groups give, which leaves it closed, as a search takes a row of it to be.
+	function untable(mutates self, a Count, b Count, mutates store CompareStore)
+		if not self.isTabled(a) or not self.isTabled(b) then return
+		let tabled = table.itemAt(tables, at: 0)
+		let down = self.gapThrough(tabled, hi: a, lo: b)
+		let up = self.gapThrough(tabled, hi: b, lo: a)
+		if down.eq(tabled.gapOf(a, lo: b)) and up.eq(tabled.gapOf(b, lo: a)) then return
+		self.writes(store)
+		let ids = tabled.ids.clone()
+		let rising = tabled.rising.clone()
+		var gaps = tabled.gaps.clone()
+		table.setItemAt(gaps, at: try a * ids.count() + b otherwise panic("comparisons: a gap past the table"), value: down)
+		table.setItemAt(gaps, at: try b * ids.count() + a otherwise panic("comparisons: a gap past the table"), value: up)
+		let made = self.newId()
+		try tables.set(0, value: freeze(GapTable.make(made, ids: ids, gaps: gaps, rising: rising))) otherwise panic("comparisons: a table that is not held")
+	end 'untable'
+
+	// gapThrough is the farthest that a chain of two of the table's gaps, by way of a third group, puts hi above lo, or noGap.
+	function gapThrough(tabled GapTable, hi Count, lo Count) returns ast.I128
+		var out = noGap.clone()
+		for by in 0 upto tabled.ids.count() 'through'
+			if by == hi or by == lo or not self.isTabled(by) then continue 'through'
+			let first = tabled.gapOf(hi, lo: by)
+			let second = tabled.gapOf(by, lo: lo)
+			if first.eq(noGap) or second.eq(noGap) then continue 'through'
+			out = ast.maxI128(out, b: heldGap(first.add(second)))
+		end 'through'
+		return out
+	end 'gapThrough'
+
 	// trim takes out the groups that no place is left of (bridge), and the places that nothing is known to compare with.
 	function trim(mutates self, mutates store CompareStore)
 		// The table says nothing of a group once it is gone, so no bridge leads there.

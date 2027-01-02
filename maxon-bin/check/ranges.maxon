@@ -1659,29 +1659,29 @@ end 'rangeLoopBody'
 // bounds say of the values, which a body that never runs knows, with the places of the bounds forgotten.
 function rangeCountedBody(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, top Count, local ast.LocalID, v Span, typed Span, bound FollowedOffset, start FollowedOffset) returns Count
 	let counter = Place.local(slotOf(r, local: local))
-	let runs = rangeCount(r, p: p, ms: ms, s: s, from: top, counter: counter, v: v, bound: bound, start: start)
-	if runs != top then return runs
-	var places = [counter.clone()] as PlaceList
-	for side in [bound.clone(), start.clone()] 'sides'
+	if let runs = try rangeCount(r, p: p, ms: ms, s: s, from: top, counter: counter, v: v, bound: bound, start: start) 'runs'
+		return runs
+	end 'runs'
+	var tested = TestedPlaces.new()
+	tested.places.push(counter.clone())
+	var bounds = PlaceList.create(0)
+	for side in [start.clone(), bound.clone()] 'sides'
 		let o = try side.offset() otherwise continue 'sides'
-		places.push(o.at.clone())
+		tested.places.push(o.at.clone())
+		bounds.push(o.at.clone())
 	end 'sides'
+	// A loop that runs says its start lies below its bound.
+	if bounds.count() == 2 then tested.compared.push(ComparedPlaces.make(bounds.get(0).clone(), y: bounds.get(1).clone()))
 	let held = typed.clamp(heldSpan(ms.types, reads: p.types, t: r.typing.localType(local)))
-	var forgotten = top
-	for compares in [true, false] 'ways'
-		forgotten = r.states.pastTest(top, places: places, compares: compares)
-		let body = rangeCount(r, p: p, ms: ms, s: s, from: forgotten, counter: counter, v: held, bound: bound, start: start)
-		if body != forgotten then return body
-	end 'ways'
-	return forgotten
+	return rangePastTest(r, p: p, ms: ms, from: top, tested: tested, test: PastTest.counted(s, counter: counter.clone(), runs: v.clone(), typed: held, bound: bound.clone(), start: start.clone()))
 end 'rangeCountedBody'
 
 // rangeCount is the state in the body of the for loop s, from the state from, whose variable at counter takes the values v and lies
-// below bound and at or above start, where the loop leaves each of those places so, or from where that leaves the variable no value.
-function rangeCount(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, from Count, counter Place, v Span, bound FollowedOffset, start FollowedOffset) returns Count
+// below bound and at or above start, where the loop leaves each of those places so. It throws where that leaves the variable no value.
+function rangeCount(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, from Count, counter Place, v Span, bound FollowedOffset, start FollowedOffset) returns Count throws ast.Miss
 	let body = r.states.copyOf(from)
 	r.states.narrow(body, p: counter, v: v)
-	if ruledOut(r, st: body, from: from) then return from
+	if ruledOut(r, st: body, from: from) then throw ast.Miss.notFound
 	match bound 'bound'
 		followed(o) then rangeRelateBound(r, p: p, ms: ms, s: s, body: body, bound: o, counter: counter)
 		unfollowed then break
@@ -1692,7 +1692,8 @@ function rangeCount(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.N
 	end 'start'
 	// What a dead state knows of the bounds may leave the variable no value.
 	if isDead(r, s: from) then r.states.narrow(body, p: counter, v: v)
-	return from if ruledOut(r, st: body, from: from) else body
+	if ruledOut(r, st: body, from: from) then throw ast.Miss.notFound
+	return body
 end 'rangeCount'
 
 // rangeRelateBound records that the counter of the for loop s is below its bound, a place moved by a constant: 'bound >
@@ -2217,18 +2218,16 @@ function rangeArmState(mutates r Ranges, p ast.Project, ms ast.ModuleState, star
 			values = values.unionWith(s)
 		end 'more'
 	end 'patterns'
-	let out = r.states.copyOf(start)
-	let narrowedTo = rangeSpanAt(r, p: p, ms: ms, s: start, place: subject, t: t).clamp(values)
-	r.states.narrow(out, p: subject, v: narrowedTo)
-	if ruledOut(r, st: out, from: start) 'never'
-		var forgotten = start
-		for compares in [true, false] 'ways'
-			forgotten = r.states.pastTest(start, places: [subject.clone()], compares: compares)
-			let named = r.states.copyOf(forgotten)
-			r.states.narrow(named, p: subject, v: rangeSpanAt(r, p: p, ms: ms, s: forgotten, place: subject, t: t).clamp(values))
-			if not ruledOut(r, st: named, from: forgotten) then return named
-		end 'ways'
-		return forgotten
-	end 'never'
-	return out
+	let out = rangeMatched(r, p: p, ms: ms, from: start, subject: subject, t: t, values: values)
+	if not ruledOut(r, st: out, from: start) then return out
+	var tested = TestedPlaces.new()
+	tested.places.push(subject.clone())
+	return rangePastTest(r, p: p, ms: ms, from: start, tested: tested, test: PastTest.matched(subject.clone(), t: t, values: values))
 end 'rangeArmState'
+
+// rangeMatched is the state from in which the place subject holds one of the values.
+function rangeMatched(mutates r Ranges, p ast.Project, ms ast.ModuleState, from Count, subject Place, t ast.TypeID, values Span) returns Count
+	let out = r.states.copyOf(from)
+	r.states.narrow(out, p: subject, v: rangeSpanAt(r, p: p, ms: ms, s: from, place: subject, t: t).clamp(values))
+	return out
+end 'rangeMatched'

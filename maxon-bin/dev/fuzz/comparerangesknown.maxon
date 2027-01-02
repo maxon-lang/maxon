@@ -16,6 +16,9 @@ type RelatedKnown
 	// related says that `x - y >= gaps` is known, at x * size + y.
 	var related as RelatedFlags
 	var gaps as RelatedNumbers
+	// unsettled says of each place whether the checker may know more of it than this says: a write of a computed value, a
+	// loop or a test that this does not follow leaves what it knows unsettled, and a comparison spreads that.
+	var unsettled as RelatedFlags
 	// impossible is whether what was said here contradicts itself.
 	var impossible as bool
 	// dead is whether no run comes this way.
@@ -27,7 +30,9 @@ type RelatedKnown
 		var relates = RelatedFlags.create(0)
 		var lows = RelatedNumbers.create(0)
 		var highs = RelatedNumbers.create(0)
+		var unsettled = RelatedFlags.create(0)
 		for place in places 'places'
+			unsettled.push(false)
 			limits.push(place.bounded)
 			narrows.push(place.at.takesBounds())
 			relates.push(place.at.takesRelations())
@@ -40,7 +45,11 @@ type RelatedKnown
 			ties.push(false)
 			least.push(0)
 		end 'pairs'
-		return RelatedKnown{size: places.count(), bounded: limits, narrows: narrows, relates: relates, low: lows, high: highs, related: ties, gaps: least, impossible: false, dead: false}
+		// The checker knows how many a fixed array holds, which this does not.
+		for at in sizePlaces(places, list: RelatedList.fixed.index()) 'fixed'
+			table.setItemAt(unsettled, at: at, value: true)
+		end 'fixed'
+		return RelatedKnown{size: places.count(), bounded: limits, narrows: narrows, relates: relates, low: lows, high: highs, related: ties, gaps: least, unsettled: unsettled, impossible: false, dead: false}
 	end 'new'
 
 	// unreached is what is known where no run comes, before anything is said there: what the types say.
@@ -53,6 +62,11 @@ type RelatedKnown
 	function isDead() returns bool
 		return self.dead
 	end 'isDead'
+
+	// die says that no run comes this way.
+	function die(mutates self)
+		self.dead = true
+	end 'die'
 
 	function pair(x Count, y Count) returns Count
 		return try x * self.size + y otherwise panic("fuzz: a pair past a Count")
@@ -94,7 +108,7 @@ type RelatedKnown
 	end 'setRelated'
 
 	function copied() returns RelatedKnown
-		return RelatedKnown{size: self.size, bounded: self.bounded.clone(), narrows: self.narrows.clone(), relates: self.relates.clone(), low: self.low.clone(), high: self.high.clone(), related: self.related.clone(), gaps: self.gaps.clone(), impossible: self.impossible, dead: self.dead}
+		return RelatedKnown{size: self.size, bounded: self.bounded.clone(), narrows: self.narrows.clone(), relates: self.relates.clone(), low: self.low.clone(), high: self.high.clone(), related: self.related.clone(), gaps: self.gaps.clone(), unsettled: self.unsettled.clone(), impossible: self.impossible, dead: self.dead}
 	end 'copied'
 
 	// forget drops all that is known of the place. What was known of two others through it stays, each chain being followed
@@ -105,7 +119,23 @@ type RelatedKnown
 			self.setRelated(other, y: at, tied: false, gap: 0)
 		end 'others'
 		self.setBounds(at, least: 0, most: self.mostOf(at))
+		self.setUnsettled(at, value: true)
 	end 'forget'
+
+	function isUnsettled(at Count) returns bool
+		return table.itemAt(self.unsettled, at: at)
+	end 'isUnsettled'
+
+	function setUnsettled(mutates self, at Count, value bool)
+		table.setItemAt(self.unsettled, at: at, value: value)
+	end 'setUnsettled'
+
+	// spread unsettles both places where either is, as a comparison of them makes what the checker knows of one bear on the other.
+	function spread(mutates self, x Count, y Count)
+		if not self.isUnsettled(x) and not self.isUnsettled(y) then return
+		self.setUnsettled(x, value: true)
+		self.setUnsettled(y, value: true)
+	end 'spread'
 
 	function forgetAll(mutates self, places project.CountList)
 		for at in places 'places'
@@ -279,6 +309,7 @@ type RelatedKnown
 			if most < self.highOf(y) then self.setBounds(y, least: self.lowOf(y), most: most)
 		end 'capped'
 		self.relate(x, y: y, gap: gap)
+		self.spread(x, y: y)
 		self.contradiction(y)
 		self.contradiction(x)
 	end 'narrowBetween'
@@ -329,7 +360,10 @@ type RelatedKnown
 
 	function assumeUnequal(mutates self, atom RelatedAtom)
 		let at = try atom.left.namedPlace() otherwise return
-		let value = try atom.right.constantValue() otherwise return
+		let value = try atom.right.constantValue() otherwise 'named'
+			self.unfollowed(atom)
+			return
+		end 'named'
 		self.exclude(at, value: relatedSum(value, more: atom.offset))
 	end 'assumeUnequal'
 
@@ -349,8 +383,21 @@ type RelatedKnown
 		end 'condition'
 	end 'assume'
 
+	// unfollowed unsettles the places of a test of which this takes nothing.
+	function unfollowed(mutates self, atom RelatedAtom)
+		if let at = try atom.left.namedPlace() 'left'
+			self.setUnsettled(at, value: true)
+		end 'left'
+		if let at = try atom.right.namedPlace() 'right'
+			self.setUnsettled(at, value: true)
+		end 'right'
+	end 'unfollowed'
+
 	function assumeEither(mutates self, first RelatedAtom, second RelatedAtom, truth bool)
-		if truth then return
+		if truth 'one'
+			self.unfollowed(first)
+			return
+		end 'one'
 		self.assumeAtom(first.denied())
 		self.assumeAtom(second.denied())
 	end 'assumeEither'
@@ -360,7 +407,12 @@ type RelatedKnown
 			self.assumeAll(atoms)
 			return
 		end 'all'
-		if atoms.count() != 1 then return
+		// Every way that a conjunction fails says its first test or the first test failed, so only of the places of that
+		// one can the checker, which joins the ways, know more.
+		if atoms.count() != 1 'one'
+			self.unfollowed(try atoms.get(0) otherwise panic("compare: a condition of no test"))
+			return
+		end 'one'
 		let only = atoms.get(0)
 		self.assumeAtom(only.denied())
 	end 'assumeEvery'
@@ -377,6 +429,7 @@ type RelatedKnown
 	function assignNumber(mutates self, target Count, value RelatedNumber)
 		self.forget(target)
 		self.setBounds(target, least: value, most: value)
+		self.setUnsettled(target, value: false)
 	end 'assignNumber'
 
 	function assignPlace(mutates self, target Count, source Count, offset RelatedNumber)
@@ -391,6 +444,7 @@ type RelatedKnown
 		self.clip(target, least: least, most: most)
 		self.relate(target, y: source, gap: offset)
 		self.relate(source, y: target, gap: relatedDifference(0, less: offset))
+		self.setUnsettled(target, value: self.isUnsettled(source))
 	end 'assignPlace'
 
 	// clip sets the bounds of the place, within those of its type.
@@ -411,6 +465,85 @@ type RelatedKnown
 		self.clip(target, least: relatedSum(self.lowOf(target), more: offset), most: most)
 	end 'shift'
 
+	// spares is whether a test of the atom that no run meets leaves all that is known but how its two places compare: the
+	// checker knows no more of them than this, and some values keep the atom and everything but that comparison.
+	function spares(atom RelatedAtom) returns bool
+		if atom.relation == RelatedRelation.differs then return false
+		let x = try atom.left.namedPlace() otherwise return false
+		let y = try atom.right.namedPlace() otherwise return false
+		if x == y or self.isUnsettled(x) or self.isUnsettled(y) then return false
+		var others = self.copied()
+		others.setRelated(x, y: y, tied: false, gap: 0)
+		others.setRelated(y, y: x, tied: false, gap: 0)
+		return others.meets(atom.facts())
+	end 'spares'
+
+	// withoutComparison is this less how x and y compare, and every difference that may follow from that alone.
+	function withoutComparison(x Count, y Count) returns RelatedKnown
+		var out = self.copied()
+		out.dropThrough(x, y: y, known: self)
+		out.dropThrough(y, y: x, known: self)
+		return out
+	end 'withoutComparison'
+
+	// dropThrough drops each difference that a chain of known's through `x - y` may give.
+	function dropThrough(mutates self, x Count, y Count, known RelatedKnown)
+		if not known.relatedAt(x, y: y) then return
+		for above in 0 upto self.size 'above'
+			if above != x and not known.relatedAt(above, y: x) then continue
+			for under in 0 upto self.size 'under'
+				if under != y and not known.relatedAt(y, y: under) then continue
+				self.setRelated(above, y: under, tied: false, gap: 0)
+			end 'under'
+		end 'above'
+	end 'dropThrough'
+
+	// meets is whether some values of the places keep their bounds, their differences and the facts: no ring of differences
+	// asks a value to lie above itself. The node past the places stands for 0.
+	function meets(facts RelatedFacts) returns bool
+		var least = RelatedNumbers.create(0)
+		for _ in 0 upto try self.size + 1 otherwise panic("fuzz: names past a Count") 'nodes'
+			least.push(0)
+		end 'nodes'
+		for _ in 0 upto try self.size + 2 otherwise panic("fuzz: names past a Count") 'rounds'
+			var raised = false
+			for x in 0 upto self.size 'places'
+				if raise(least, above: x, under: self.size, gap: self.lowOf(x)) then raised = true
+				if self.highOf(x) < relatedUnbounded and raise(least, above: self.size, under: x, gap: relatedDifference(0, less: self.highOf(x))) then raised = true
+				for y in 0 upto self.size 'pairs'
+					if self.relatedAt(x, y: y) and raise(least, above: x, under: y, gap: self.gapAt(x, y: y)) then raised = true
+				end 'pairs'
+			end 'places'
+			for fact in facts 'facts'
+				match fact 'fact'
+					apart(left, right, gap) then raised = self.raiseBy(least, left: left, right: right, gap: gap) or raised
+					sumWithin or
+					differenceWithin or
+					headroom or
+					unwalked then panic("fuzz: a test that is no difference")
+				end 'fact'
+			end 'facts'
+			if not raised then return true
+		end 'rounds'
+		return false
+	end 'meets'
+
+	// raiseBy raises the left of `left - right >= gap` in least to what the right asks of it.
+	function raiseBy(mutates least RelatedNumbers, left RelatedOperand, right RelatedOperand, gap RelatedNumber) returns bool
+		let (above, raised) = self.nodeOf(left)
+		let (under, lifted) = self.nodeOf(right)
+		return raise(least, above: above, under: under, gap: relatedSum(relatedDifference(gap, less: raised), more: lifted))
+	end 'raiseBy'
+
+	// nodeOf is the node of an operand and what the operand lies above it.
+	function nodeOf(operand RelatedOperand) returns (Count, RelatedNumber)
+		return match operand 'operand'
+			place(at) gives (at, 0 as RelatedNumber)
+			number(value) gives (self.size, value)
+			carried gives panic("fuzz: a test of what no name holds")
+		end 'operand'
+	end 'nodeOf'
+
 	// join keeps what holds on this path and on the other: the wider bounds, and of each two the lesser difference that
 	// both have.
 	function join(mutates self, other RelatedKnown)
@@ -419,6 +552,7 @@ type RelatedKnown
 			let top = self.highOf(x)
 			let least = other.lowOf(x)
 			let most = other.highOf(x)
+			if other.isUnsettled(x) then self.setUnsettled(x, value: true)
 			self.setBounds(x, least: bottom if bottom < least else least, most: top if top > most else most)
 			for y in 0 upto self.size 'pairs'
 				if not self.relatedAt(x, y: y) then continue
@@ -456,6 +590,25 @@ function lastOfEvery(atoms RelatedAtoms, truth bool) returns RelatedAtom throws 
 	let last = try atoms.last() otherwise panic("fuzz: a condition of no test")
 	return last.clone() if truth else last.denied()
 end 'lastOfEvery'
+
+// raise has the node above lie at least gap above the node under, and says whether it did not already.
+function raise(mutates least RelatedNumbers, above Count, under Count, gap RelatedNumber) returns bool
+	let asked = relatedSum(table.itemAt(least, at: under), more: gap)
+	if table.itemAt(least, at: above) >= asked then return false
+	table.setItemAt(least, at: above, value: asked)
+	return true
+end 'raise'
+
+// soleTested is the atom that a condition of one test says where it is as truth says.
+function soleTested(condition RelatedCondition, truth bool) returns RelatedAtom throws Miss
+	let (atoms, holds) = match condition 'condition'
+		every(said) gives (said.clone(), truth)
+		denied(said) gives (said.clone(), not truth)
+		either gives (RelatedAtoms.create(0), truth)
+	end 'condition'
+	if atoms.count() != 1 then throw Miss.notFound
+	return try lastOfEvery(atoms, truth: holds)
+end 'soleTested'
 
 // joinedKnown is what holds where the paths meet, of which there is at least one.
 function joinedKnown(paths RelatedKnowns) returns RelatedKnown
@@ -533,6 +686,7 @@ end 'RelatedChange'
 function actionChange(action RelatedAction, places RelatedPlaces) returns RelatedChange
 	match action 'action'
 		assign(target, _) then return RelatedChange.forgetting([target] as project.CountList)
+		fresh(target, _) then return RelatedChange.forgetting([target] as project.CountList)
 		push(list, _) then return RelatedChange.raising(sizePlaces(places, list: list))
 		insert(list, _) then return RelatedChange.raising(sizePlaces(places, list: list))
 		clear(list) then return RelatedChange.forgetting(sizePlaces(places, list: list))

@@ -115,6 +115,7 @@ enum RelatedStatement implements DrawnStatement
 	fork
 	drain
 	advance
+	contradiction
 
 	function weight() returns Count
 		return match self 'statement'
@@ -138,7 +139,8 @@ enum RelatedStatement implements DrawnStatement
 			elementTest or
 			elementChange or
 			boxItems or
-			search gives 1
+			search or
+			contradiction gives 1
 		end 'statement'
 	end 'weight'
 
@@ -156,7 +158,8 @@ enum RelatedStatement implements DrawnStatement
 			search or
 			fork or
 			drain or
-			advance gives true
+			advance or
+			contradiction gives true
 			probe or
 			write or
 			listChange or
@@ -1399,6 +1402,46 @@ type RelatedWriter
 		self.closeWhen(outer, atoms: atoms)
 	end 'advance'
 
+	// contradiction writes a test that no run can meet for how two names compare, of names that more is known of, which
+	// its branch reads. The names are new, so that nothing but what is written here is known of them.
+	function contradiction(mutates self)
+		let tested = self.freshName()
+		let bound = self.freshName()
+		let third = self.freshName()
+		let list = self.changedList()
+		let at = RelatedOperand.place(tested)
+		let least = RelatedOperand.number(self.drawnConstant())
+		self.leaveWhere(RelatedAtom.make(at.clone(), relation: RelatedRelation.below, right: least.clone()))
+		self.leaveWhere(RelatedAtom.make(at.clone(), relation: RelatedRelation.below, right: RelatedOperand.place(third)))
+		// What the checker knows of a size may be more than the walk knows, and a guard by one passes that on.
+		if self.even() then self.leaveWhere(RelatedAtom.make(at.clone(), relation: RelatedRelation.atLeast, right: RelatedOperand.place(self.sizeOf(list))))
+		let met = RelatedAtom.make(at.clone(), relation: RelatedRelation.above, right: RelatedOperand.place(bound))
+		self.leaveWhere(met.clone())
+		let outer = self.open()
+		self.probeSlot(RelatedInner.none, outer: self.readDifference(at.clone(), right: least))
+		self.probeSlot(RelatedInner.none, outer: self.readDifference(at.clone(), right: RelatedOperand.place(third)))
+		self.probeSlot(RelatedInner.none, outer: self.getAt(list, index: at))
+		self.statements(self.rng.atLeast(1, extra: 2))
+		var atoms = RelatedAtoms.create(0)
+		atoms.push(met)
+		self.closeWhen(outer, atoms: atoms)
+	end 'contradiction'
+
+	// freshName declares a name that holds the value of a drawn one.
+	function freshName(mutates self) returns Count
+		let source = self.boundedName()
+		let at = self.addHeld(self.namer.fresh("c"), bounded: true)
+		self.act("let {self.nameOf(at)} = fresh({self.nameOf(source)})", action: RelatedAction.fresh(at, source: source))
+		return at
+	end 'freshName'
+
+	// leaveWhere writes a way out that is taken where the atom holds.
+	function leaveWhere(mutates self, consumes atom RelatedAtom)
+		var atoms = RelatedAtoms.create(0)
+		atoms.push(atom)
+		self.addNode(RelatedNode.guard(RelatedCondition.every(atoms), exit: self.exit()))
+	end 'leaveWhere'
+
 	function writeStatement(mutates self, kind RelatedStatement) throws Miss
 		match kind 'kind'
 			probe then try self.probe()
@@ -1422,6 +1465,7 @@ type RelatedWriter
 			fork then try self.fork()
 			drain then try self.drain()
 			advance then try self.advance()
+			contradiction then self.contradiction()
 		end 'kind'
 	end 'writeStatement'
 

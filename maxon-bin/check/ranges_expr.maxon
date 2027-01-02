@@ -103,11 +103,8 @@ function rangeNarrow(mutates r Ranges, p ast.Project, ms ast.ModuleState, mutate
 	end 'logical'
 	let before = st
 	if termHolds(r, p: p, ms: ms, st: st, from: before, bare: bare, truth: truth, since: since) or again then return
-	let places = testedPlaces(r, p: p, ms: ms, bare: bare, since: since)
-	for compares in [true, false] 'ways'
-		let forgotten = r.states.pastTest(before, places: places, compares: compares)
-		if termHolds(r, p: p, ms: ms, st: st, from: forgotten, bare: bare, truth: truth, since: since) then return
-	end 'ways'
+	let tested = testedPlaces(r, p: p, ms: ms, bare: bare, since: since)
+	st = rangePastTest(r, p: p, ms: ms, from: before, tested: tested, test: PastTest.part(bare, truth: truth, since: since))
 end 'rangeNarrow'
 
 // termHolds is whether some value meets the part bare of a condition in the state from (rangeNarrowTerm), and gives st what is known
@@ -121,23 +118,27 @@ function termHolds(mutates r Ranges, p ast.Project, ms ast.ModuleState, mutates 
 end 'termHolds'
 
 // testedPlaces are the places whose values the part bare of a condition tells of (rangeNarrowTerm): the count that it tests, or those of
-// its sides.
-function testedPlaces(r Ranges, p ast.Project, ms ast.ModuleState, bare ast.NodeID, since Count) returns PlaceList
-	var places = PlaceList.create(0)
+// its sides, which it compares where each side is one place, as it does the two of a side that is their difference.
+function testedPlaces(r Ranges, p ast.Project, ms ast.ModuleState, bare ast.NodeID, since Count) returns TestedPlaces
+	var tested = TestedPlaces.new()
 	if ms.tree().kindOf(bare) == ast.NodeKind.callExpr 'call'
-		let q = try rangeReceiverPlace(r, p: p, ms: ms, call: bare) otherwise return places
-		places.push(placeCount(q))
-		return places
+		let q = try rangeReceiverPlace(r, p: p, ms: ms, call: bare) otherwise return tested
+		tested.places.push(placeCount(q))
+		return tested
 	end 'call'
+	var sides = PlaceList.create(0)
 	for side in [ast.binaryExprL(ms.tree(), id: bare), ast.binaryExprR(ms.tree(), id: bare)] 'sides'
 		if let o = try rangeOffsetOf(r, p: p, ms: ms, e: side, since: since) 'offset'
-			places.push(o.at.clone())
+			tested.places.push(o.at.clone())
+			sides.push(o.at.clone())
 		end 'offset' else if let d = try rangeDifferenceOf(r, p: p, ms: ms, e: side, since: since) 'difference'
-			places.push(d.hi.clone())
-			places.push(d.lo.clone())
+			tested.places.push(d.hi.clone())
+			tested.places.push(d.lo.clone())
+			tested.compared.push(ComparedPlaces.make(d.hi.clone(), y: d.lo.clone()))
 		end 'difference'
 	end 'sides'
-	return places
+	if sides.count() == 2 then tested.compared.push(ComparedPlaces.make(sides.get(0).clone(), y: sides.get(1).clone()))
+	return tested
 end 'testedPlaces'
 
 // rangeNarrowTerm is rangeNarrow by a part of a condition that no 'and', 'or' or 'not' makes.

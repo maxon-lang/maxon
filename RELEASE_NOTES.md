@@ -115,9 +115,10 @@ release's version as its heading when the release is cut.
   the interface takes the arguments of the map in another order, as `Valued with (Value, Key)`: another typealias is `E3005`.
   0.8.0 accepted it.
   Fix: make the entry of the typealias that the place wants, or re-brand it with `as`.
-- A test that contradicts what is known of how two values compare makes its branch one that can never run: there the tested
-  values start again from their types, and the test holds. After `if a > b then return 0`, the code of `if a > b` needs no
-  guard for `a - b - 1`, and `b - a` in it is `E3057`, as is arithmetic there that leaned on an earlier test of `a` or `b`.
+- A test that contradicts what is known of how two values compare makes its branch one that can never run: there the test
+  holds, and what it contradicts is no longer known. After `if a > b then return 0`, the code of `if a > b` needs no guard for
+  `a - b - 1`, and `b - a` in it is `E3057`. Where more than that one comparison contradicts the test, arithmetic there that
+  leaned on an earlier test of `a` or `b` is `E3057` too.
   What the branch assigns is not joined with what follows it, so a `try` there that can then not fail is `E3944`. 0.8.0 kept
   what the test contradicts beside it: it compiled `(a - b) + (b - a)` in such a branch with no guard, and refused `a - b - 1`.
   Fix: remove the branch, or test in it what its statements need, and remove a `try` that cannot fail, or run `maxon fix`.

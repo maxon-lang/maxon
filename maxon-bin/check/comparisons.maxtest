@@ -1,6 +1,7 @@
 // How the places of states compare is checked against the model of it: by state, the least that each place lies above
 // each other one, closed under chains. Random forks, relations, bindings, moves, drops and joins must leave every state
-// answering as its model does, so that no branch sees what another changed.
+// answering as its model does, so that no branch sees what another changed. What is left after the comparison of two
+// places is forgotten is checked against what was known, and the model then takes it.
 
 typealias ModelGap = int(-1000000000 to 1000000000)
 
@@ -8,6 +9,9 @@ typealias ModelGap = int(-1000000000 to 1000000000)
 let modelPlaces = 6 as Count
 
 let modelSlots = 6 as Count
+
+// ungrouped stands for the group of a place that nothing relates.
+let ungrouped = 1000 as Count
 
 // Model is what is known of a state: by hi and then lo whether and how far hi lies above lo, and a value of each place
 // that keeps all of it, by which only true relations are drawn.
@@ -136,6 +140,82 @@ function checkState(states States, s Count, model Model, seed Count, step Count)
 	end 'from'
 end 'checkState'
 
+// groupsOf is by place the group that the state s has it in, and a number past every group where nothing relates it.
+function groupsOf(states States, s Count) returns StateNumbers
+	var out = StateNumbers.create(0)
+	let compared = states.listAt(s).compared.clone()
+	for p in 0 upto modelPlaces 'places'
+		if let spot = try compared.known(modelPlace(p), store: states.store) 'known'
+			out.push(spot.group)
+		end 'known' else 'unrelated'
+			out.push(ungrouped)
+		end 'unrelated'
+	end 'places'
+	return out
+end 'groupsOf'
+
+// answers is the model of what the state s answers for every two places, with the values of before.
+function answers(states States, s Count, before Model) returns Model
+	var out = Model.empty()
+	out.values = before.values.clone()
+	for i in 0 upto modelPlaces 'from'
+		for j in 0 upto modelPlaces 'to'
+			if i == j then continue 'to'
+			let least = try states.leastAt(s, hi: modelPlace(i), lo: modelPlace(j)) otherwise continue 'to'
+			out.raise(i, lo: j, gap: try least.toSigned() as ModelGap otherwise panic("comparisons: a gap past the model's"))
+		end 'to'
+	end 'from'
+	return out
+end 'answers'
+
+// throughThird is whether the model knows a above some place above b, that lies in neither of their groups.
+function throughThird(model Model, groups StateNumbers, a Count, b Count) returns bool
+	for i in 0 upto modelPlaces 'by'
+		let group = table.itemAt(groups, at: i)
+		if group == table.itemAt(groups, at: a) or group == table.itemAt(groups, at: b) then continue 'by'
+		if model.has(a, lo: i) and model.has(i, lo: b) then return true
+	end 'by'
+	return false
+end 'throughThird'
+
+// forgetBetweenChecked takes what holds directly between the places p and q out of the state s and gives the model of what
+// it then answers: no more than before, closed under chains, nothing of the two that no third group says, and, where the two
+// lay in one group, all that each knew of the other groups.
+function forgetBetweenChecked(mutates states States, s Count, before Model, p Count, q Count, seed Count, step Count) returns Model
+	let groups = groupsOf(states, s: s)
+	(try states.list.get(s) otherwise panic("comparisons: no state {s}")).compared.forgetBetween(modelPlace(p), y: modelPlace(q), store: states.store)
+	let after = answers(states, s: s, before: before)
+	for i in 0 upto modelPlaces 'from'
+		for j in 0 upto modelPlaces 'to'
+			if i == j or not after.has(i, lo: j) then continue 'to'
+			if not before.has(i, lo: j) or after.gapOf(i, lo: j) > before.gapOf(i, lo: j) then panic("comparisons: seed {seed} step {step}: forgetting between {p} and {q} learns of {i} above {j}")
+		end 'to'
+	end 'from'
+	var closed = after.clone()
+	closed.close()
+	for i in 0 upto modelPlaces 'rows'
+		for j in 0 upto modelPlaces 'pairs'
+			if i != j and closed.has(i, lo: j) and (not after.has(i, lo: j) or after.gapOf(i, lo: j) != closed.gapOf(i, lo: j)) then panic("comparisons: seed {seed} step {step}: forgetting between {p} and {q} leaves {i} above {j} to a chain that no search follows")
+		end 'pairs'
+	end 'rows'
+	let ours = table.itemAt(groups, at: p)
+	let theirs = table.itemAt(groups, at: q)
+	if ours == ungrouped or theirs == ungrouped then return after
+	for a in [p, q] as StateNumbers 'ways'
+		let b = q if a == p else p
+		if after.has(a, lo: b) and not throughThird(before, groups: groups, a: a, b: b) then panic("comparisons: seed {seed} step {step}: {a} is still above {b}, which no third group says")
+	end 'ways'
+	if ours != theirs then return after
+	for a in [p, q] as StateNumbers 'one'
+		for i in 0 upto modelPlaces 'others'
+			if table.itemAt(groups, at: i) == ours then continue 'others'
+			if before.has(a, lo: i) and (not after.has(a, lo: i) or after.gapOf(a, lo: i) != before.gapOf(a, lo: i)) then panic("comparisons: seed {seed} step {step}: {a} above {i} is lost with the group of {p} and {q}")
+			if before.has(i, lo: a) and (not after.has(i, lo: a) or after.gapOf(i, lo: a) != before.gapOf(i, lo: a)) then panic("comparisons: seed {seed} step {step}: {i} above {a} is lost with the group of {p} and {q}")
+		end 'others'
+	end 'one'
+	return after
+end 'forgetBetweenChecked'
+
 // runModel makes the changes of one seed on states and on their models.
 function runModel(seed Count, steps Count, mutates joins Count)
 	var d = Draws.seeded(seed as Word64)
@@ -152,7 +232,7 @@ function runModel(seed Count, steps Count, mutates joins Count)
 		let s = try live.get(at) otherwise panic("comparisons: no state")
 		var model = (try models.get(at) otherwise panic("comparisons: no model")).clone()
 		var made = s
-		let kind = d.below(20)
+		let kind = d.below(23)
 		let p = d.below(modelPlaces)
 		let q = try (p + 1 + d.below(modelPlaces - 1)) mod modelPlaces otherwise panic("comparisons: places to draw")
 		if kind < 7 'relate'
@@ -182,7 +262,10 @@ function runModel(seed Count, steps Count, mutates joins Count)
 		end 'loosen' else if kind < 15 'drop'
 			states.forget(s, p: modelPlace(p), compares: false)
 			model.forgetPlace(p, above: true, below: true)
-		end 'drop' else if kind < 17 or live.count() < 2 'fork'
+		end 'drop' else if kind >= 20 'between'
+			made = states.copyOf(s)
+			model = forgetBetweenChecked(states, s: made, before: model, p: p, q: q, seed: seed, step: step)
+		end 'between' else if kind < 17 or live.count() < 2 'fork'
 			made = states.copyOf(s)
 		end 'fork' else 'join'
 			let beside = try (at + 1 + d.below(live.count() - 1)) mod live.count() otherwise panic("comparisons: no state")
@@ -210,13 +293,13 @@ function runModel(seed Count, steps Count, mutates joins Count)
 	end 'steps'
 end 'runModel'
 
-test 'states that fork, relate, move, drop and join answer as the model of each does'
+test 'states that fork, relate, move, drop, forget and join answer as the model of each does'
 	var joins = 0 as Count
 	for seed in 0 upto 3000 'seeds'
 		runModel(seed as Count, steps: 40 as Count, joins: joins)
 	end 'seeds'
 	if joins < 5000 then panic("comparisons: the runs joined only {joins} times")
-end 'states that fork, relate, move, drop and join answer as the model of each does'
+end 'states that fork, relate, move, drop, forget and join answer as the model of each does'
 
 typealias FarSlots = Array with Count
 
