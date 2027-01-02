@@ -2598,6 +2598,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-01 23:11:39 | 96cf8498 | Keep origin bookkeeping out of the function digest | 526771 | 9504 | 8257 | 7086 | 22854848 | 1507.3 | 1526.5 | eric-pc x64-windows | Cached +4.1% since 0a53bf7c, Lint +4.2% since 3f425811, Instructions +1.67% since 0a53bf7c | 4607 | 128758 | 3.1 | 1.7 | 0.4 | 27636 | — | 251143759125 (index 88.920048, e9dc14e9) |
 | 2027-01-01 23:50:01 | 6e201cfc | Distinguish discarded results and address sources in IR consumers | 526839 | 9375 | 8344 | 7222 | 22884480 | 1506.8 | 1524.3 | eric-pc x64-windows | C2 +5.6% since 8cd3f218, Cached +4.3% since 0a53bf7c, Lint +3.9% since 3f425811, Instructions +2.23% since 0a53bf7c | 4615 | 128758 | 3.7 | 2.9 | 1.3 | 27549 | — | 251355785256 (index 89.414499, e9dc14e9) |
 | 2027-01-02 00:13:04 | 49eb0d0c | maxon-dev compare draws programs of generic types, their bounds and instances | 526839 | 9043 | 10137 | 7274 | 22884480 | 1501.8 | 1522.9 | eric-pc x64-windows | C2 +6.4% since 8cd3f218, Cached +4.5% since 0a53bf7c, Lint +2.7% since 3f425811, Instructions +2.53% since 0a53bf7c | 4623 | 128758 | 5.2 | 4.0 | 1.2 | 27240 | — | 253467499086 (index 89.670458, e9dc14e9) |
+| 2027-01-02 00:20:06 | 6183e8d7 | The test of a cut beside a waiting step waits until the step before it has started | 526839 | 9437 | 9542 | 7232 | 22884480 | 1505.6 | 1522.3 | eric-pc x64-windows | busy machine | 4873 | 128758 | 11.1 | 118.3 | 0.8 | 28152 | — | 251339127238 (index 89.219363, e9dc14e9) |
 
 ## Accepted rises
 
@@ -4398,6 +4399,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-01 23:11:39 | 96cf8498 | eric-pc x64-windows | 6 | 51619825 | 10947.9 | 18734 | 1307.1 | 1.995 | 2.48 | 1.87 | NONDETERMINISTIC: rung 0 is nondeterministic: its two builds made 8940429 and 8940431 allocations of 1201837628 and 1201837740 bytes; allocations differ in inline 862709 and 862713, emit 1458861 and 1458859 | 36086413 | 1.999 |
 | 2027-01-01 23:50:01 | 6e201cfc | eric-pc x64-windows | 6 | 51619858 | 10948.8 | 18234 | 1305.2 | 1.995 | 2.37 | 1.84 | NONDETERMINISTIC: rung 0 is nondeterministic: its two builds made 8940478 and 8940472 allocations of 1202008964 and 1202008628 bytes; allocations differ in inline 862710 and 862706, emit 1458856 and 1458854 | 36086460 | 1.999 |
 | 2027-01-02 00:13:04 | 49eb0d0c | eric-pc x64-windows | 6 | 51619852 | 10948.8 | 18109 | 1321.2 | 1.995 | 2.11 | 1.80 | NONDETERMINISTIC: rung 0 is nondeterministic: its two builds made 8940466 and 8940478 allocations of 1202008292 and 1202008964 bytes; allocations differ in emit 1458848 and 1458859, inline 862706 and 862707 | 36086460 | 1.999 |
+| 2027-01-02 00:20:06 | 6183e8d7 | eric-pc x64-windows | 6 | 51619861 | 10948.8 | 18968 | 1312.8 | 1.995 | 2.57 | 1.87 | NONDETERMINISTIC: rung 0 is nondeterministic: its two builds made 8940487 and 8940475 allocations of 1202009468 and 1202008796 bytes; allocations differ in emit 1458863 and 1458856, inline 862712 and 862707 | 36086460 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
