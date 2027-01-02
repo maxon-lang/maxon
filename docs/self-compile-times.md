@@ -2602,6 +2602,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-02 00:41:44 | cc3afb64 | Name the missing operands of calls and their lowering | 526954 | 8919 | 8633 | 7076 | 22896000 | 1523.4 | 1541.6 | eric-pc x64-windows | Lint +2.0% since 3f425811, Instructions +2.22% since 0a53bf7c | 4606 | 128758 | 3.9 | 5.5 | 2.1 | 27063 | — | 249901338960 (index 89.405491, e9dc14e9) |
 | 2027-01-02 01:21:12 | 36fbbb99 | Name absent types in checker requests and declaration contexts | 527044 | 9020 | 8652 | 6726 | 22898752 | 1518.9 | 1538.1 | eric-pc x64-windows | Lint +2.0% since 3f425811, Instructions +2.31% since 0a53bf7c | 4580 | 128758 | 5.4 | 0.3 | 2.7 | 27050 | — | 253016421387 (index 89.478409, e9dc14e9) |
 | 2027-01-02 02:26:00 | fc77d4cd | Let each loop pay for the calls that flatten it | 527050 | 9302 | 8487 | 7004 | 22898752 | 1519.3 | 1535.8 | eric-pc x64-windows | Cached +7.1% since 0a53bf7c, Lint +2.7% since 3f425811, Instructions +2.02% since 0a53bf7c | 4741 | 128758 | 5.6 | 2.0 | 1.3 | 27247 | — | 251624788431 (index 89.229556, e9dc14e9) |
+| 2027-01-02 02:54:52 | f7c2e49f | A local whose value was moved away is not live in the debugger | 527171 | 9487 | 8405 | 6840 | 22902336 | 1510.2 | 1529.3 | eric-pc x64-windows | Lint +2.2% since 3f425811, Instructions +2.08% since 0a53bf7c | 4660 | 128758 | 5.0 | 5.6 | 2.1 | 27108 | — | 252896126568 (index 89.281889, e9dc14e9) |
 
 ## Accepted rises
 
@@ -4406,6 +4407,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-02 00:41:44 | cc3afb64 | eric-pc x64-windows | 6 | 51622703 | 10950.9 | 18312 | 1306.9 | 1.995 | 2.54 | 1.88 | — | 36094176 | 1.999 |
 | 2027-01-02 01:21:12 | 36fbbb99 | eric-pc x64-windows | 6 | 51618228 | 10950.6 | 17921 | 1302.0 | 1.995 | 2.29 | 1.83 | — | 36089717 | 1.999 |
 | 2027-01-02 02:26:00 | fc77d4cd | eric-pc x64-windows | 6 | 51652299 | 10963.3 | 17984 | 1311.0 | 1.997 | 2.25 | 1.83 | — | 36089717 | 1.999 |
+| 2027-01-02 02:54:52 | f7c2e49f | eric-pc x64-windows | 6 | 51703136 | 10862.8 | 18515 | 1288.2 | 1.997 | 2.29 | 1.86 | — | 36089717 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
