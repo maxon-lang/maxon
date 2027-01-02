@@ -42,6 +42,13 @@ export union BreakOwner
 	end 'same'
 end 'BreakOwner'
 
+// StopReading is what the conditions of one stop that read a place read the stopped thread's innermost frame with, which the
+// first of them walks the program for.
+union StopReading
+	unwalked
+	walked(reading Reading)
+end 'StopReading'
+
 // HoldCondition is what a breakpoint stops under: nothing, or a condition as its view reads it.
 union HoldCondition
 	unconditional
@@ -899,12 +906,26 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	end 'standingCondition'
 
 	// holdVerdict is what a breakpoint's condition says of a thread's stop at it: one with no condition holds.
-	function holdVerdict(hold HoldView, t Count) returns ConditionVerdict
+	function holdVerdict(hold HoldView, t Count, mutates walked StopReading) returns ConditionVerdict
 		return match hold.condition 'condition'
-			under(c) gives conditionVerdict(host, reader: reader, reading: interruptedAt(host, reader: reader, registers: try FrameRegisters.held(host.registers(t)) otherwise FrameRegisters.unheld, offset: c.scope.offset), armed: c)
+			under(c) gives self.conditionAt(c, t: t, walked: walked)
 			unconditional gives ConditionVerdict.holds
 		end 'condition'
 	end 'holdVerdict'
+
+	// conditionAt judges a condition at thread t's stop. One that reads a place reads it as `print` does there (readingAtStop),
+	// since another frame or green thread may hold its word out of memory; any other needs the thread's own frame alone.
+	function conditionAt(c ArmedCondition, t Count, mutates walked StopReading) returns ConditionVerdict
+		if not c.readsPlaces 'ownFrame'
+			let registers = try FrameRegisters.held(host.registers(t)) otherwise FrameRegisters.unheld
+			return conditionVerdict(host, reader: reader, reading: interruptedAt(host, reader: reader, registers: registers, offset: c.scope.offset), armed: c)
+		end 'ownFrame'
+		match walked 'made'
+			walked(reading) then return conditionVerdict(host, reader: reader, reading: reading, armed: c)
+			unwalked then walked = StopReading.walked(readingAtStop(self, trail: threadTrail(self, thread: t), physical: 0))
+		end 'made'
+		return self.conditionAt(c, t: t, walked: walked)
+	end 'conditionAt'
 
 	// firedAt is the breakpoints on the trap at an index that stop a thread there, none for a thread at no trap: each whose
 	// condition does not fail, so it holds, or it cannot be read, which stops so that no hit is lost without a word. way is the
@@ -915,10 +936,11 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		var stopping = FiredHolds.create(0)
 		let trap = try traps.get(held) otherwise panic("traps: index out of range")
 		var first = StopShown.noStop
+		var walked = StopReading.unwalked
 		for hold in trap.holds 'holds'
 			for shown in hold.views 'views'
 				if shown.judged or not shown.view.when(reader).isReachedBy(way) or not standing.comesTo(reader, offset: trap.offset, view: shown.view) then continue 'views'
-				let verdict = self.holdVerdict(shown, t: t)
+				let verdict = self.holdVerdict(shown, t: t, walked: walked)
 				if verdict == ConditionVerdict.fails then continue 'views'
 				stopping.push(FiredHold.make(hold.owner, unreadable: verdict == ConditionVerdict.unreadable, view: shown.view))
 				first = StopShown.at(earlierShown(first, view: shown.view, reader: reader, offset: trap.offset))

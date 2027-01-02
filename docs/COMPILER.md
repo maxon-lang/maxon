@@ -5841,8 +5841,13 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     place while another breakpoint or a motion still needs it. The console refuses a condition at an offset where its own
     breakpoint has another condition or none (`condition-differs-at-a-shared-offset`). An unconditional `break` replaces
     the console's breakpoint. The `breakpoint` event names its condition last (`"condition":"wide == 3"`).
-    At each hit the debugger reads each condition once in the stopped thread's frame. A breakpoint fires if it has no
-    condition, the condition holds or the value is unreadable (the local is not live there or its memory is unreadable).
+    At each hit the debugger reads each condition once in the stopped thread's frame, and reads its value as `print` does
+    (`readingAtStop`): a word that a frame or a green thread holds out of memory, lent to a call or written by a store that is
+    gone, is read where it is held, or is optimized out, and memory never answers for it. A condition reads a place where its
+    path goes past its local, or its local lies in a slot or behind an address, either of which a call may be lent; the first
+    of a stop that does walks every green thread, once for the stop. Any other reads the stopped frame alone. A breakpoint
+    fires if it has no condition, the condition holds or the value is unreadable (the local is not live there, its memory is
+    unreadable or its value is optimized out).
     If every condition is false, execution continues. The debugger records which breakpoints fired in `StopReport.fired`.
     DAP takes `hitBreakpointIds` from the editor IDs in that record and explains an unreadable condition in `description`.
     A console breakpoint that fired on an unreadable condition writes `"condition":"unreadable"` after the `stop`'s reason.

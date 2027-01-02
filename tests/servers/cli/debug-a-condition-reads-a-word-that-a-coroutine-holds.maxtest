@@ -1,0 +1,51 @@
+let HeldConditionCase = "cli-debug-held-condition"
+
+// HeldConditionStop is a breakpoint of the case: its function, what its line probes, its condition, the path printed where it stops and what
+// that shows there, and whether its condition is one that cannot be read. One that never stops shows nothing.
+type HeldConditionStop
+	export var functionName as String
+	export var probe as String
+	export var condition as String
+	export var shown as String
+
+	static function make(functionName String, probe String, condition String, shown String) returns Self
+		return Self{functionName: functionName.clone(), probe: probe.clone(), condition: condition.clone(), shown: shown.clone()}
+	end 'make'
+end 'HeldConditionStop'
+
+test 'a condition reads a word that a coroutine holds out of memory as print does'
+	if not (try harness.sessionsRun()) then return
+	let source = harness.checkoutDocumentText("tests/check/debug-info-condition.maxon")
+	let executable = harness.debuggeeIn(HeldConditionCase, source: source, extraArguments: ["--verify-ir"])
+	let caseDir = harness.testScratchDir().join(HeldConditionCase)
+	// Memory holds 1 at every stop. Each pair is a breakpoint that may not stop and one that must, in the program's order.
+	let olderStops = [HeldConditionStop.make("field", probe: "field older", condition: "box.x == 1", shown: ""), HeldConditionStop.make("variable", probe: "variable older", condition: "n == 1", shown: "")]
+	let stops = [HeldConditionStop.make("field", probe: "field held", condition: "box.x == 5", shown: "\"display\":\"5\""), HeldConditionStop.make("variable", probe: "variable held", condition: "n == 5", shown: "\"display\":\"5\""), HeldConditionStop.make("untold", probe: "untold", condition: "box.x == 5", shown: "\"unavailable\":\"optimized-out\"")]
+	var commands = StringArray.create(0)
+	for stop in olderStops 'older'
+		commands.push("break main.maxon:{sourceLineStarting(source, text: "probe(\"{stop.probe}\")")} if {stop.condition}")
+	end 'older'
+	for stop in stops 'breaks'
+		commands.push("break main.maxon:{sourceLineStarting(source, text: "probe(\"{stop.probe}\")")} if {stop.condition}")
+	end 'breaks'
+	commands.push("run")
+	for stop in stops 'reads'
+		commands.push("print {"n" if stop.functionName == "variable" else "box.x"}")
+		commands.push("continue")
+	end 'reads'
+	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands={commands.joined(separator: ";")}", executable.path.clone()], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
+	try Expect.isTrue(session.succeeded(), message: "the session {session.status.description()}. {said}")
+	let stopped = eventLines(session.stdout, start: "\{\"event\":\"stop\"")
+	let shown = eventLines(session.stdout, start: ThreadedJoinEventStart)
+	try Expect.equal(stopped.count(), expected: stops.count(), message: "the session did not stop where the conditions hold, and there alone. {said}")
+	try Expect.equal(shown.count(), expected: stops.count(), message: "the session did not answer at each stop. {said}")
+	for (at, stop) in stops.enumerated() 'stops'
+		let event = stopped.get(at as Count)
+		let line = sourceLineStarting(source, text: "probe(\"{stop.probe}\")")
+		try Expect.isTrue(event.contains("\"function\":\"export::{stop.functionName}\",\"file\":\"main.maxon\",\"line\":{line},"), message: "stop {at} is not at `{stop.probe}`. {said}")
+		try Expect.equal(event.contains("\"condition\":\"unreadable\""), expected: stop.functionName == "untold", message: "what stop {at} says of its condition. {said}")
+		try Expect.isTrue(shown.get(at as Count).contains(stop.shown), message: "what stop {at} shows. {said}")
+	end 'stops'
+end 'a condition reads a word that a coroutine holds out of memory as print does'

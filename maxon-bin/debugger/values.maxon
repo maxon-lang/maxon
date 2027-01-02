@@ -610,6 +610,40 @@ function localRecords(reader mxdbg.MxdbgReader, scope LocalScope, name String) r
 	return records
 end 'localRecords'
 
+// pathReadsPlaces is whether the value at a path is read at a place whose word another frame or thread may hold out of memory: past
+// its local, or, for the local itself, in a slot or behind an address, either of which a call may be lent. A register and a
+// constant are the frame's alone.
+function pathReadsPlaces(reader mxdbg.MxdbgReader, scope LocalScope, path ResolvedPath) returns bool
+	if path.steps.count() > 0 then return true
+	let records = localRecords(reader, scope: scope, name: path.local)
+	if let first = try records.held.index() 'first'
+		if recordReadsPlaces(reader, k: first) then return true
+	end 'first'
+	if let second = try records.second.index() 'second'
+		if recordReadsPlaces(reader, k: second) then return true
+	end 'second'
+	for piece in records.pieces 'pieces'
+		if recordReadsPlaces(reader, k: piece) then return true
+	end 'pieces'
+	return false
+end 'pathReadsPlaces'
+
+function recordReadsPlaces(reader mxdbg.MxdbgReader, k Count) returns bool
+	if byReference(reader, record: k) then return true
+	return match reader.localKind(k) 'kind'
+		stackSlot or
+		areaSlot or
+		areaAddress or
+		remade gives true
+		register or
+		frameAddress or
+		optimizedOut or
+		constant or
+		constantAddress or
+		lent gives false
+	end 'kind'
+end 'recordReadsPlaces'
+
 // holdsAt is whether the record k of a local holds at the code offset.
 function holdsAt(reader mxdbg.MxdbgReader, k Count, offset Count) returns bool
 	return reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalScopeStart) as Count <= offset and offset < reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalScopeEnd) as Count

@@ -367,16 +367,17 @@ function textOrder(bytes ByteArray, length Count, literal ByteArray) returns Ord
 end 'textOrder'
 
 // ArmedCondition is a condition as one offset of its breakpoint judges it: the locals there, the path resolved in it, the
-// comparison and the literal as its leaf's operand.
+// comparison and the literal as its leaf's operand. readsPlaces is pathReadsPlaces of the path.
 type ArmedCondition
 	var text as String
 	var scope as LocalScope
 	var path as ResolvedPath
 	var comparison as Comparison
 	var operand as Operand
+	var readsPlaces as bool
 
-	static function make(consumes text String, consumes scope LocalScope, consumes path ResolvedPath, comparison Comparison, consumes operand Operand) returns ArmedCondition
-		return ArmedCondition{text: text, scope: scope, path: path, comparison: comparison, operand: operand}
+	static function make(consumes text String, consumes scope LocalScope, consumes path ResolvedPath, comparison Comparison, consumes operand Operand, readsPlaces bool) returns ArmedCondition
+		return ArmedCondition{text: text, scope: scope, path: path, comparison: comparison, operand: operand, readsPlaces: readsPlaces}
 	end 'make'
 end 'ArmedCondition'
 
@@ -405,8 +406,9 @@ function armCondition(reader mxdbg.MxdbgReader, f Count, offset Count, condition
 		end 'kind'
 	end 'steps'
 	let leaf = try leafOf(reader, typeId: path.leaf) otherwise return ConditionArming.refused(unsupportedAction.clone(), reason: notComparableReason.clone())
+	let readsPlaces = pathReadsPlaces(reader, scope: scope, path: path)
 	return match consumes operandOf(leaf, literal: condition.literal, comparison: condition.comparison) 'fit'
-		fits(operand) gives ConditionArming.armed(ArmedCondition.make(condition.text(), scope: scope, path: path, comparison: condition.comparison, operand: operand))
+		fits(operand) gives ConditionArming.armed(ArmedCondition.make(condition.text(), scope: scope, path: path, comparison: condition.comparison, operand: operand, readsPlaces: readsPlaces))
 		invalid(reason) gives ConditionArming.refused(invalidAction.clone(), reason: reason)
 	end 'fit'
 end 'armCondition'
@@ -419,7 +421,7 @@ enum ConditionVerdict
 end 'ConditionVerdict'
 
 // conditionVerdict judges a condition at a hit of its offset, from the stopped thread's registers and the program's memory:
-// unreadable where the path's value cannot be read there (a local not live, a word that cannot be read).
+// unreadable where the path's value cannot be read there (a local not live, a word that cannot be read or is optimized out).
 function conditionVerdict(host M, reader mxdbg.MxdbgReader, reading Reading, armed ArmedCondition) uses M returns ConditionVerdict where M implements ProgramMemory
 	var place as Place
 	match consumes pathPlace(host, reader: reader, scope: armed.scope, reading: reading, path: armed.path) 'place'

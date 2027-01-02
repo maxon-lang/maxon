@@ -120,6 +120,15 @@ that reaches the element by another way reads nothing either.
 subexpression pass). Its record holds the word from where it stood until past the later store and is marked overwritten: a stop
 between the two shows that value where a register or a constant still has it and `optimized-out` where nothing does, never the
 older value in memory.
+
+**A breakpoint's condition** reads its value by the reading `print` has (`readingAtStop`): the held words of every frame of
+the stopped thread and of every green thread, a word that a call has and one that a removed store wrote alike. A coroutine
+that was lent a field or a variable and has parked holds its word while the caller stands at a breakpoint, and memory has
+what the call was passed. The condition reads the word where it is held, and one that nothing tells is unreadable, which
+stops. The walk is made once for a stop, by the first condition there that reads a place: a path past its local, or a local
+that lies in a slot or behind an address, since a call may be lent either. A register and a constant are the frame's alone.
+So a condition that reads a field walks every green thread at each hit, and one on a local that lies in a register does not.
+
 The rendering is eager and bounded: an array shows its first 32 elements, a
 String the whole characters of its first 256 bytes, and a value 8 values below the one asked for that has parts of its own is marked `too-deep` and not
 opened, so a chain in the program's memory costs neither a deep recursion nor a large tree. A path (`print a.b.c`) is rendered

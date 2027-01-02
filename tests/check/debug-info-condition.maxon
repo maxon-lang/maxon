@@ -1,0 +1,66 @@
+// Exercises breakpoint conditions over a word that a coroutine holds out of memory: the coroutine is lent a field or a variable, writes it
+// and parks, so memory keeps the older value until the coroutine ends. tests/servers/cli/debug-a-condition-reads-a-word-that-a-coroutine-holds.maxtest
+// holds a session of it to its stops: `Scheduler.yield()` runs the coroutine up to its park, and it cannot run again before the await.
+typealias Flag = int(0 to 10)
+
+type Box
+	export var x as Flag
+
+	static function make() returns Self
+		return Self{x: 1}
+	end 'make'
+end 'Box'
+
+function bump(mutates n Flag)
+	n = 5
+	sleep(1)
+	print("bump has {n}\n")
+end 'bump'
+
+// late parks before it writes, so that nothing holds what it was lent.
+function late(mutates n Flag)
+	sleep(1)
+	n = 7
+end 'late'
+
+function probe(what String)
+	print("{what}\n")
+end 'probe'
+
+function field()
+	var box = Box.make()
+	let bumping = async bump(box.x)
+	Scheduler.yield()
+	probe("field older") // stop
+	probe("field held") // stop
+	await bumping
+	print("{box.x}\n")
+end 'field'
+
+function variable()
+	var n = try ("a".count() as Flag) otherwise panic("a count of one")
+	let bumping = async bump(n)
+	Scheduler.yield()
+	probe("variable older") // stop
+	probe("variable held") // stop
+	await bumping
+	print("{n}\n")
+end 'variable'
+
+function untold()
+	var box = Box.make()
+	let parking = async late(box.x)
+	Scheduler.yield()
+	probe("untold") // stop
+	await parking
+	print("{box.x}\n")
+end 'untold'
+
+function main() returns ExitCode
+	field()
+	variable()
+	untold()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
