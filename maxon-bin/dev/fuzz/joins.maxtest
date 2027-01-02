@@ -26,14 +26,28 @@ function arrayAndCall(c JoinCase) returns JoinPlacements
 	return joinPlacements(c, containers: [JoinContainer.array, JoinContainer.call])
 end 'arrayAndCall'
 
+// typedAs is the accepted verdict of a type that carries no brand.
+function typedAs(shown String) returns JoinVerdict
+	return JoinVerdict.accepted(shown.clone(), bare: shown.clone())
+end 'typedAs'
+
 // alikeVerdicts is one accepted verdict of the same type for each placement.
 function alikeVerdicts(count Count) returns JoinVerdicts
 	var verdicts = JoinVerdicts.create(0)
 	for _ in 0 upto count 'each'
-		verdicts.push(JoinVerdict.accepted("Array with Amount"))
+		verdicts.push(typedAs("Array with Amount"))
 	end 'each'
 	return verdicts
 end 'alikeVerdicts'
+
+// verdictsWithCalls are alike verdicts but for the two orders of the call, placed after those of the array, which say call.
+function verdictsWithCalls(placements JoinPlacements, call JoinVerdict) returns JoinVerdicts
+	var verdicts = alikeVerdicts(placements.count())
+	for at in 2 upto 4 'calls'
+		try verdicts.set(at, value: call.clone()) otherwise panic("no placement {at}")
+	end 'calls'
+	return verdicts
+end 'verdictsWithCalls'
 
 // typedPair is the case of a seed with two values that each have a type alone.
 function typedPair() returns JoinCase
@@ -225,9 +239,9 @@ end 'verdicts that agree are no fault'
 test 'an order that alone is refused, or of another type, or that names no type, is a fault of its container'
 	let refused = judgedWith(1, verdict: joinRefusal(["E3005"], messages: ["no"]))
 	if refused != "verdict array 0 1;" then panic("a refused order gives '{refused}'")
-	let typed = judgedWith(3, verdict: JoinVerdict.accepted("Array with Tiny"))
+	let typed = judgedWith(3, verdict: typedAs("Array with Tiny"))
 	if typed != "type call 2 3;" then panic("an order of another type gives '{typed}'")
-	let erased = judgedWith(1, verdict: JoinVerdict.accepted("Array with (Desk.Message with erased)"))
+	let erased = judgedWith(1, verdict: typedAs("Array with (Desk.Message with erased)"))
 	if erased != "erased array 1 1;type array 0 1;" then panic("a type that names no type gives '{erased}'")
 end 'an order that alone is refused, or of another type, or that names no type, is a fault of its container'
 
@@ -249,13 +263,24 @@ end 'a pair is refused in one text, but for the order its branches are named in'
 test 'an array literal and a call that do not agree are a fault'
 	let c = typedPair()
 	let placements = arrayAndCall(c)
-	var verdicts = alikeVerdicts(placements.count())
-	for at in 2 upto 4 'calls'
-		try verdicts.set(at, value: joinRefusal(["E3180"], messages: ["no"])) otherwise panic("no placement {at}")
-	end 'calls'
+	let verdicts = verdictsWithCalls(placements, call: joinRefusal(["E3180"], messages: ["no"]))
 	let faults = judgesOf(judgeJoinVerdicts(c, placements: placements, verdicts: verdicts))
 	if faults != "call array 0 2;" then panic("a refused call beside an accepted literal gives '{faults}'")
 end 'an array literal and a call that do not agree are a fault'
+
+test 'a call of a brand beside an array literal of its type is no fault, and an order of another brand is one'
+	let c = typedPair()
+	let placements = arrayAndCall(c)
+	var verdicts = verdictsWithCalls(placements, call: JoinVerdict.accepted("Array with Sized", bare: "Array with Amount"))
+	let branded = judgesOf(judgeJoinVerdicts(c, placements: placements, verdicts: verdicts))
+	if branded != "" then panic("a call that keeps a brand gives '{branded}'")
+	try verdicts.set(3, value: JoinVerdict.accepted("Array with Two", bare: "Array with Amount")) otherwise panic("no placement 3")
+	let ordered = judgesOf(judgeJoinVerdicts(c, placements: placements, verdicts: verdicts))
+	if ordered != "type call 2 3;" then panic("an order of another brand gives '{ordered}'")
+	let otherType = verdictsWithCalls(placements, call: JoinVerdict.accepted("Array with Sized", bare: "Array with Other"))
+	let other = judgesOf(judgeJoinVerdicts(c, placements: placements, verdicts: otherType))
+	if other != "call array 0 2;" then panic("a call of another type gives '{other}'")
+end 'a call of a brand beside an array literal of its type is no fault, and an order of another brand is one'
 
 test 'a match and conditionals in one another that do not agree are a fault'
 	var seed = 1 as Count
@@ -268,7 +293,7 @@ test 'a match and conditionals in one another that do not agree are a fault'
 	var verdicts = alikeVerdicts(placements.count())
 	if judgesOf(judgeJoinVerdicts(c, placements: placements, verdicts: verdicts)) != "" then panic("alike verdicts are a fault")
 	for at in orders upto 2 * orders 'chained'
-		try verdicts.set(at, value: JoinVerdict.accepted("Array with Tiny")) otherwise panic("no placement {at}")
+		try verdicts.set(at, value: typedAs("Array with Tiny")) otherwise panic("no placement {at}")
 	end 'chained'
 	let faults = judgesOf(judgeJoinVerdicts(c, placements: placements, verdicts: verdicts))
 	if faults != "grouping matched 0 {orders};" then panic("a chain of another type than the match gives '{faults}'")
@@ -295,6 +320,8 @@ end 'what a run prints is held to what the values give, and a refused placement 
 test 'a probe names the type, and no other message does'
 	let shown = try joinProbedType("argument type mismatch for 'x': expected 'Marker', got 'Array with (Amount, Amount)'") otherwise panic("the type of a probe is not read")
 	if shown != "Array with (Amount, Amount)" then panic("the type of a probe is read as '{shown}'")
+	let bare = try joinStrippedType("argument type mismatch for 'bare': expected 'Marker', got 'Array with Amount'") otherwise panic("the type without brands is not read")
+	if bare != "Array with Amount" then panic("the type without brands is read as '{bare}'")
 	let other = try joinProbedType("argument type mismatch for 'value': expected 'Amount', got 'Other'") otherwise return
 	panic("another refusal is read as a probe's: '{other}'")
 end 'a probe names the type, and no other message does'
@@ -381,7 +408,7 @@ test 'a closure and its twin that do not agree are a fault, and two orders of on
 	let refused = joinRefusal(["E3005"], messages: ["no"])
 	let alike = judgedPair(refused, twin: joinRefusal(["E3005"], messages: ["said otherwise"]))
 	if alike != "" then panic("a pair refused beside a pair accepted gives '{alike}'")
-	let accepted = judgedPair(refused, twin: JoinVerdict.accepted("Arm"))
+	let accepted = judgedPair(refused, twin: typedAs("Arm"))
 	if accepted != "twin returnedFallback 0 1;" then panic("a closure refused whose twin is accepted gives '{accepted}'")
 	let other = judgedPair(refused, twin: joinRefusal(["E3013"], messages: ["no"]))
 	if other != "twin returnedFallback 0 1;" then panic("a closure refused for another code than its twin gives '{other}'")

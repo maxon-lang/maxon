@@ -151,7 +151,7 @@ and [Constant Data](/docs/language/ownership-and-borrowing/#constant-data)).
 - **A `var` takes the brand of the first branded value stored into it** when its initializer has none:
   `var a = [1 as Item, 2 as Item]` followed by `a = xs` for an `Xs` makes `a` an `Xs` for its whole life,
   and a later store of a `Ys` is **E3005** (`cannot assign a value of type 'Ys' to variable 'a', which
-  holds 'Xs'`). The first store in source order decides. See [Generic-Instance and Function-Type Aliases Are Brands](/docs/language/ranged-typealiases/#generic-instance-and-function-type-aliases-are-brands).
+  holds 'Xs'`). The first store in source order decides; a `mutates` argument is such a store. See [Generic-Instance and Function-Type Aliases Are Brands](/docs/language/ranged-typealiases/#generic-instance-and-function-type-aliases-are-brands).
 - Variables are block-scoped. A name is bound once in a scope: a second binding of it in the same scope is **E3006**.
   A binding in a block may shadow one of an enclosing block: inside the block the name means the inner binding, and
   after the block the outer one again.

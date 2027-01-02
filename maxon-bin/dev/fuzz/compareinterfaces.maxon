@@ -847,6 +847,10 @@ enum ConformedBreak
 	boundBrand
 	boundBinding
 	inferredBrand
+	conformerBrand
+	boundOnlyBrand
+	mergedPartBrand
+	mutatedBrand
 	twoBrands
 	requirementArgumentBrand
 	requirementResultBrand
@@ -872,7 +876,6 @@ enum ConformedBreak
 			brandClosureParameter or
 			brandCaptured or
 			brandShelved or
-			brandPromised or
 			brandArm or
 			brandVarKept or
 			brandCompared or
@@ -884,6 +887,9 @@ enum ConformedBreak
 			valueIntoOther or
 			valuesCompared or
 			valueMatched or
+			boundOnlyBrand or
+			mergedPartBrand or
+			mutatedBrand or
 			twoBrands or
 			requirementArgumentBrand or
 			requirementResultBrand or
@@ -891,6 +897,10 @@ enum ConformedBreak
 			conditionalConformanceUnmet gives [diag.errTypeMismatch] as StringList
 			boundBrand or
 			inferredBrand gives [diag.errTypeMismatch, diag.errBoundBindingDisagrees] as StringList
+			// A conformer put where the parameter is already bound is refused as a value put in the interface.
+			conformerBrand gives [diag.errTypeMismatch, diag.errWideningBindingDisagrees] as StringList
+			// The promise of a function alias is a promise of another result.
+			brandPromised gives [diag.errTypeMismatch, diag.errPromiseStorageMismatch] as StringList
 			brandConditional gives [diag.errMatchTypeMismatch] as StringList
 			brandFallback or
 			errorPassedOn gives [diag.errErrorTypeMismatch] as StringList
@@ -2951,6 +2961,80 @@ type ConformedWriter implements ComparedWriter, StatementWriter
 		self.put(reported("echo({self.sourceValue(source)}, v: {self.brandValue(self.another(brand))})"))
 	end 'inferredBrandBreak'
 
+	// conformerBrandBreak gives a type parameter that is bound to an interface a conformer of another brand: beside a value
+	// of the interface, or alone at a parameter of the interface.
+	function conformerBrandBreak(mutates self)
+		let (source, brand) = self.brandSource()
+		let wanted = self.another(brand)
+		let conformer = self.sourceValue(source)
+		if self.rng.chance(conformedHalf) 'alone'
+			if self.once("pulled") then self.declare(block("{kwFunction} pulled(s Source {kwWith} I) {kwUses} I {kwReturns} I", label: "pulled", body: ["{kwReturn} s.give()"]))
+			self.put(self.usedLine(wanted, expression: "pulled({conformer})"))
+			return
+		end 'alone'
+		if self.once("either") then self.declare(block("{kwFunction} either({kwConsumes} x T, {kwConsumes} y T, first bool) {kwUses} T {kwReturns} T {kwWhere} T {kwImplements} Droppable", label: "either", body: ["{kwIf} first {kwThen} {kwReturn} x", "{kwReturn} y"]))
+		let face = self.declareSource(ConformedBinding.brand(wanted))
+		let value = "{self.sourceValue(face)} {kwAs} {self.sourceAt(face).alias}"
+		let ahead = self.rng.chance(conformedHalf)
+		let x = value.clone() if ahead else conformer.clone()
+		let y = conformer.clone() if ahead else value.clone()
+		self.put(reported("either({x}, y: {y}, first: bump(1) > 0).count()"))
+	end 'conformerBrandBreak'
+
+	// boundOnlyBrandBreak takes what a call gives of a type parameter that only a bound fixes as a value of another brand
+	// than the conformer binds.
+	function boundOnlyBrandBreak(mutates self)
+		let (source, brand) = self.brandSource()
+		if self.once("bounded") then self.declare(block("{kwFunction} bounded(s S) {kwUses} S, I {kwReturns} I {kwWhere} S {kwImplements} Source {kwWith} I", label: "bounded", body: ["{kwReturn} s.give()"]))
+		self.put(self.usedLine(self.another(brand), expression: "bounded({self.sourceValue(source)})"))
+	end 'boundOnlyBrandBreak'
+
+	// literalBrand is a brand whose values a literal with no head makes, of a shape that has another brand.
+	function literalBrand(mutates self) returns Count
+		var found = project.CountList.create(0)
+		for (i, each) in self.brands.enumerated() 'brands'
+			if each.shape.literal() then found.push(i as Count)
+		end 'brands'
+		if found.count() > 0 then return chosen(self.rng, from: found)
+		let at = self.brands.count()
+		self.declareBrand(ConformedShape.numbers)
+		self.declareBrand(ConformedShape.numbers)
+		return at
+	end 'literalBrand'
+
+	// mergedPartBrandBreak takes a part of a tuple that a merge within a merge brands as a value of another brand: each of
+	// the inner values brands one part.
+	function mergedPartBrandBreak(mutates self)
+		let have = self.literalBrand()
+		let wanted = self.another(have)
+		let plain = self.brandAt(have).shape.literalOf(self.number())
+		let name = self.namer.fresh("v")
+		self.put("{kwLet} {name} = ({plain}, {plain}) {kwIf} bump(1) > 5 {kwElse} (({self.brandValue(have)}, {plain}) {kwIf} bump(1) > 0 {kwElse} ({plain}, {self.brandValue(wanted)}))")
+		self.put(self.usedLine(have, expression: "{name}.1"))
+	end 'mergedPartBrandBreak'
+
+	// mutatedBrandBreak gives a `var` of no brand to a `mutates` parameter that has a brand, and takes it as another.
+	function mutatedBrandBreak(mutates self)
+		let have = self.literalBrand()
+		let wanted = self.another(have)
+		let brand = self.brandAt(have)
+		let slot = self.namer.fresh("v")
+		self.put("{kwVar} {slot} = {brand.shape.literalOf(self.number())}")
+		let value = self.brandValue(have)
+		let stored = self.rng.intn(3)
+		if stored == 0 'generic'
+			if self.once("refill") then self.declare(block("{kwFunction} refill(mutates slot T, {kwConsumes} v T) {kwUses} T {kwWhere} T {kwImplements} Droppable", label: "refill", body: ["slot = v"]))
+			self.put("refill({slot}, v: {value})")
+		end 'generic' else if stored == 1 'written'
+			let name = "store{brand.name}"
+			if self.once(name.clone()) then self.declare(block("{kwFunction} {name}(mutates slot {brand.name}, {kwConsumes} v {brand.name})", label: name, body: ["slot = v"]))
+			self.put("{name}({slot}, v: {value})")
+		end 'written' else 'exchanged'
+			self.put("_ = exchange({slot}, value: {value})")
+		end 'exchanged'
+		self.put(self.usedLine(wanted, expression: slot))
+	end 'mutatedBrandBreak'
+
 	// requirementBrandBreak gives a requirement a value of another brand than it names, or takes its result as one.
 	function requirementBrandBreak(mutates self, asResult bool)
 		let (named, wanted) = self.wrongBrands()
@@ -3096,6 +3180,10 @@ type ConformedWriter implements ComparedWriter, StatementWriter
 			boundBrand then self.boundBrandBreak()
 			boundBinding then self.boundBindingBreak()
 			inferredBrand then self.inferredBrandBreak()
+			conformerBrand then self.conformerBrandBreak()
+			boundOnlyBrand then self.boundOnlyBrandBreak()
+			mergedPartBrand then self.mergedPartBrandBreak()
+			mutatedBrand then self.mutatedBrandBreak()
 			twoBrands then self.twoBrandsBreak()
 			requirementArgumentBrand then self.requirementBrandBreak(false)
 			requirementResultBrand then self.requirementBrandBreak(true)

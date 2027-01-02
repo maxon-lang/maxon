@@ -3,3 +3,29 @@ test 'two typealiases of one name in a mismatch are named with their modules'
 	let want = "argument type mismatch for 'arguments': expected 'stdlib.StringArray', got 'StringArray'"
 	if message != want then panic("the mismatch of two StringArrays is said as: {message}")
 end 'two typealiases of one name in a mismatch are named with their modules'
+
+// Entries of one brand are one brand to the type parameter that they are brought to, so the check of a call given a literal
+// is linear in its entries. Each entry nests a tuple, which makes a comparison of two brands allocate.
+test 'the brands that the entries of a literal bring are compared in time linear in their number'
+	let fewest = 200 as Count
+	var work = driver.TestDirectory.make("brandedentries", of: "check")
+	_ = brandedEntryAllocations(work, entries: fewest)
+	let one = brandedEntryAllocations(work, entries: fewest)
+	let two = brandedEntryAllocations(work, entries: 2 * fewest)
+	let four = brandedEntryAllocations(work, entries: 4 * fewest)
+	work.ended()
+	let g = driver.growthRatio(one, second: two, third: four, figure: "check's allocations")
+	if g > driver.linearGrowthBound then panic("brandedentries: the allocations grow {g:.3} times as fast from {2 * fewest} to {4 * fewest} entries as from {fewest} to {2 * fewest}, past {driver.linearGrowthBound} ({one}, {two}, {four})")
+end 'the brands that the entries of a literal bring are compared in time linear in their number'
+
+function brandedEntryAllocations(work driver.TestDirectory, entries Count) returns FullRangeFloat
+	return driver.checkAllocations(work, name: "entries{entries}", source: brandedEntriesProgram(entries)) as FullRangeFloat
+end 'brandedEntryAllocations'
+
+function brandedEntriesProgram(entries Count) returns String
+	var items = ast.StringList.create(0)
+	for i in 0 upto entries 'entries'
+		items.push("((ys.clone(), {i}), {i})")
+	end 'entries'
+	return "typealias Ys = Array with Count\n\nfunction listed(a Array with T) uses T returns Count\n\treturn a.count()\nend 'listed'\n\nfunction f(consumes ys Ys) returns Count\n\treturn listed([{items.joined(separator: ", ")}])\nend 'f'\n\nfunction main() returns ExitCode\n\tprint(\"\{f([1])\}\\n\")\n\treturn 0\nend 'main'\n"
+end 'brandedEntriesProgram'

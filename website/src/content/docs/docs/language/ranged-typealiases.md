@@ -393,8 +393,10 @@ no cost, and `return` re-brands implicitly.
   parameter's type writes for it, through a typealias or written out (`Array with Xs`, `Map with (String, Xs)`), or that
   the instance binds its type parameter to (`Array with Element`).
 - An unbranded `var` takes the brand of the first branded value stored into it, and keeps it: a later
-  store of another brand is **E3005** (see [Variables](/docs/language/variables/#rules)). One declared without a value (`var a as Xs`) has the
-  brand of its written type, and a field that writes a default and no type has that of its default's value.
+  store of another brand is **E3005** (see [Variables](/docs/language/variables/#rules)). Giving it to a `mutates` parameter is such a store, of
+  the brand that the parameter has at that call, written by the callee or brought by the arguments. One declared without
+  a value (`var a as Xs`) has the brand of its written type, and a field that writes a default and no type has that of its
+  default's value.
 - Comparing values of two brands (`xs == ys`) is **E3005**: a `Self` parameter, as `equals`' operand is,
   takes the receiver's brand. Inside a generic type, a parameter spelled with the bare base (`other Box`)
   fits every brand of the instance.
@@ -420,11 +422,15 @@ no cost, and `return` re-brands implicitly.
   T`, a tuple, a `Promise with T`, the error of `throws Fail with T`, and a case or a static of a generic type named
   bare (`Box.create(xs)` is a `Box with Xs`). A value of no brand chooses none. Two values that bring one parameter two
   brands are **E3005** at the later written one, until `as` re-brands it, which `fix` writes (`first(xs, y: ys as Xs)`).
-  A literal brings none by itself; at an `Array with T` its entries bring theirs. What a function given to the call
-  writes of `T` counts only where no value brings a brand. A bound is held at the brand of the parameter and at each
-  that the arguments bring it.
+  A literal brings none by itself; at an `Array with T` its entries bring theirs. Where a parameter is bound to an
+  interface, a type that implements it brings what its head writes of the interface, never its own brand, and a
+  parameter that only a bound names (`I` of `where S implements Source with I`) takes the brand of the argument's
+  conformance. What a function given to the call writes of `T` counts only where no value brings a brand. A bound is held
+  at the brand of the parameter and at each that the arguments bring it.
 - A merge of two values of one type, as a conditional, a `match` or one type parameter given both, takes the brands of
-  both part by part: `(xs, [1])` and `([1], ys)` give `(Xs, Ys)`, in either order.
+  both part by part: `(xs, [1])` and `([1], ys)` give `(Xs, Ys)`, in either order, and so does a merge that holds
+  another. A typealias of an instance that brands only some of its arguments merges by them too, and its value still goes
+  where the typealias is wanted.
 - An `await` gives what the call would: the reply of a message carries the brand that its `returns` clause names,
   and the result of an [`async` call](/docs/language/async/#starting-a-coroutine) the brand of the call's. The promise keeps it in a local, a tuple,
   a collection, a field or a payload, so it does not go where a `Promise with Ys` of another brand is wanted without

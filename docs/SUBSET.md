@@ -1376,8 +1376,8 @@ operand would move, so `String.from(u as ByteArray)` reads a borrowed `u`, and e
 through it. Every module's typealias and the
 library's are brands alike, whatever their visibility. A brand is compared only where the two typealiases name one instance.
 A value whose own typealias states a size (`typealias Three = FixedArray with 3 Amount`) has no brand of it where it joins one
-that states none (`typealias Sized = FixedArray with Amount`): `three() if c else sized()` is a `Sized` in either order
-(`check.brandOfType`).
+that states none (`typealias Sized = FixedArray with Amount`): `three() if c else sized()` is a `Sized` in either order,
+and so is what a call gives of the two at one type parameter (`check.brandOfType`).
 What carries one: a parameter, a field, a payload and a result as declared (by a typealias, or by the arguments of an
 instance written out), a local, a variable declared without a value as its written type, a closure's written parameters and
 result, a field that writes no type as its default's value, a module-level `let` and a `static let` as its value, a match
@@ -1413,8 +1413,10 @@ carries the brand wherever the declaration writes the parameter, also of a case 
 bare: the values given to it are joined at once, in no order, two brands of one type are `E3005` at the later written
 value, and a function's parameters and result count only where no value brings one (`check.inferredBrands`, which
 records them at the call). Its bounds are held at that brand and at each that its arguments bring it, also through their
-parts, a literal's entries and a function's parameters and result. A merge of two values of one type takes the brands of
-both part by part (`check.composedBrands`).
+parts, a literal's entries and a function's parameters and result. A conformer brings a parameter that is bound to an
+interface the brand of its head, and a parameter that only a bound names takes that of the argument's conformance. A
+merge of two values of one type takes the brands of both part by part (`check.composedBrands`), each merge within it
+recording its own.
 
 **A member seen through an instance.** What a use has of a member of a generic type through a value or a typealias of an
 instance (`XsBox` for `typealias XsBox = Box with Xs`) is decided in one place (`seenBrand`), for a field, a result, a
@@ -1455,7 +1457,8 @@ for `typealias XPair = (Xs, Item)`, `PX` for `typealias PX = ((int, int), int)`)
 two tuple brands meet only through their items' brands, so one whose items carry none refuses no value. A typealias of a
 promise records what it gives too, and is a brand as of any instance: two of one promise do not meet, and a promise of no
 typealias meets one by what it gives. A
-`var` of no brand takes the brand of its first branded store and keeps it; where that first store is of another `var` of no
+`var` of no brand takes the brand of its first branded store and keeps it, a `mutates` argument being a store of the brand
+that the parameter has at that call (`check.takesLentBrand`); where that first store is of another `var` of no
 brand yet, it takes the brand that `var` settles on, settled at the end of the function in the order of the first stores (a
 `var` whose source is the one being settled takes the brand of its own first branded store). `return` re-brands as it
 converts. The elements of a typealias written through another, `typealias Rows = Array with Row`, are `Row`s: a `for`'s

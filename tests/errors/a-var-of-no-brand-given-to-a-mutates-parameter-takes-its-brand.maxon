@@ -1,0 +1,107 @@
+// A `var` of no brand given to a `mutates` parameter takes the brand that the parameter has at that call, written by the
+// callee or brought by the arguments, as an assignment to it does: of a generic callee, a written one, a built-in, a
+// function value and a closure that captures the variable, and where the variable's brand is another variable's.
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+typealias Does = function() mutates captures
+
+function takesXs(xs Xs) returns Count
+	return xs.count()
+end 'takesXs'
+
+function put(mutates slot T, consumes v T) uses T where T implements Droppable
+	slot = v
+end 'put'
+
+function written(mutates slot Ys, consumes v Ys)
+	slot = v
+end 'written'
+
+function add(mutates rows Array with T, consumes v T) uses T
+	rows.push(v)
+end 'add'
+
+function generic(consumes ys Ys) returns Count
+	var slot = [1 as Count]
+	put(slot, v: ys)
+	return takesXs(slot)
+end 'generic'
+
+function builtin(consumes ys Ys) returns Count
+	var slot = [1 as Count]
+	_ = exchange(slot, value: ys)
+	return takesXs(slot)
+end 'builtin'
+
+function twice(consumes ys Ys, consumes xs Xs)
+	var slot = [1 as Count]
+	put(slot, v: ys)
+	put(slot, v: xs)
+end 'twice'
+
+function declared(consumes ys Ys) returns Count
+	var slot = [1 as Count]
+	written(slot, v: ys)
+	return takesXs(slot)
+end 'declared'
+
+function elements(consumes ys Ys) returns Count
+	var rows = [[1 as Count]]
+	add(rows, v: ys)
+	return takesXs(try rows.first() otherwise panic("one"))
+end 'elements'
+
+function value(consumes ys Ys) returns Count
+	var slot = [1 as Count]
+	let f = written
+	f(slot, v: ys)
+	return takesXs(slot)
+end 'value'
+
+function captured(consumes ys Ys) returns Count
+	var slot = [1 as Count]
+	if ys.count() > 0 'stores'
+		var f = (function() gives put(slot, v: ys.clone())) as Does
+		f()
+	end 'stores'
+	return takesXs(slot)
+end 'captured'
+
+function linked(consumes ys Ys) returns Count
+	var source = [1 as Count]
+	var slot = [1 as Count]
+	slot = source
+	put(slot, v: ys)
+	return takesXs(slot)
+end 'linked'
+
+function linkedElsewhere(consumes xs Xs, consumes ys Ys) returns Count
+	var source = [1 as Count]
+	var slot = [1 as Count]
+	slot = source
+	source = xs
+	put(slot, v: ys)
+	return slot.count()
+end 'linkedElsewhere'
+
+function parameter(mutates slot Array with Count, consumes ys Ys) returns Count
+	put(slot, v: ys)
+	return takesXs(slot)
+end 'parameter'
+
+function main() returns ExitCode
+	print("{generic([1])}\n")
+	return 0
+end 'main'
+
+// expect-error: E3005 at 29:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 35:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 41:15 containing the arguments of 'put' give type parameter 'T' two brands of one type: argument 1 gives 'Ys' and this one 'Xs'
+// expect-error: E3005 at 47:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 53:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 60:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 69:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 85:2 containing argument type mismatch for 'slot': expected 'Ys', got 'Xs'
+// expect-error: E3005 at 91:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'

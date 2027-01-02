@@ -123,16 +123,23 @@ release's version as its heading when the release is cut.
 - A call that infers a type parameter binds it with the brand of its arguments, so its result carries the brand wherever
   the declaration writes the parameter: what `keep(ys)` returns, an element or an item of what a generic returns, the
   promise of an `async` call of it, the error it throws, and `Box.create(ys)` or `Cell.held(ys)` of a generic type named
-  bare. Such a result where an `Xs` is wanted is `E3005` (`E3059` for an error). Two arguments that bring one parameter
-  two brands are `E3005` at the later written one, also as entries of a literal at an `Array with T`, `exchange(ysVar,
-  value: xs)` among them. 0.8.0 accepted all of these, and that `exchange` put a value of one typealias into a place of
-  the other.
+  bare. A parameter that only a bound names (`I` of `where S implements Source with I`) takes the brand of the
+  argument's conformance, and a type given where `T` is bound to an interface, alone, beside a value of the interface,
+  or as an item of a tuple literal, brings the brand that its head writes of it. Such a result where an `Xs` is wanted
+  is `E3005` (`E3059` for an error). Two arguments that bring one parameter two brands are `E3005` at the later written
+  one, also as entries of a literal at an `Array with T`, `exchange(ysVar, value: xs)` among them. 0.8.0 accepted all of
+  these, and that `exchange` put a value of one typealias into a place of the other.
   Fix: re-brand the value with `as` (`keep(ys) as Xs`, `first(xs, y: ys as Xs)`), which `maxon fix` writes for most of
   these.
 - A merge of two values that each carry a part's brand that the other does not, as a conditional of `(xs, [1])` and
-  `([1], ys)`, carries both, in either order: a part of it where another typealias is wanted is `E3005`. 0.8.0 kept the
-  brands of one side, and accepted the other's anywhere.
+  `([1], ys)`, carries both, in either order and within a merge that holds it, also where one is of a typealias that
+  brands only some arguments of an instance: a part of it where another typealias is wanted is `E3005`, and so are two
+  values whose brands differ at one part. 0.8.0 kept the brands of one side, and accepted the other's anywhere.
   Fix: re-brand the part with `as`.
+- A `var` of no brand given to a `mutates` parameter takes the brand that the parameter has at that call, as an
+  assignment to it does: `written(slot, v: ys)` into `mutates slot Ys`, or `exchange(slot, value: ys)`, makes `slot` a
+  `Ys`, so a use of it where an `Xs` is wanted, and a later store of an `Xs`, is `E3005`. 0.8.0 accepted both.
+  Fix: declare the variable of the typealias that it holds (`var slot = Xs from [1]`), or re-brand the value with `as`.
 - A test that contradicts what is known of how two values compare makes its branch one that can never run: there the test
   holds, and what it contradicts is no longer known. After `if a > b then return 0`, the code of `if a > b` needs no guard for
   `a - b - 1`, and `b - a` in it is `E3057`. Where more than that one comparison contradicts the test, arithmetic there that

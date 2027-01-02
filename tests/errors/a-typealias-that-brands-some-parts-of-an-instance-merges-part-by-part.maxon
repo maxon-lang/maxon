@@ -1,0 +1,84 @@
+// A typealias of an instance that brands some of its arguments merges by them: the merge has the brand of every part that
+// any of its values brought, whichever comes first, and goes where the typealias is wanted.
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+typealias Zs = Array with Count
+
+type Two uses A, B
+	export var a as A
+	export var b as B
+
+	static function make(consumes a A, consumes b B) returns Self
+		return Self{a: a, b: b}
+	end 'make'
+end 'Two'
+
+typealias XPlain = Two with (Xs, Array with Count)
+
+typealias XOther = Two with (Xs, Zs)
+
+function takesZs(zs Zs) returns Count
+	return zs.count()
+end 'takesZs'
+
+function takesPlain(p XPlain) returns Count
+	return p.a.count()
+end 'takesPlain'
+
+function choose(consumes x T, consumes y T, first bool) uses T returns T where T implements Droppable
+	if first then return x
+	return y
+end 'choose'
+
+function aliasFirst(consumes p XPlain, consumes ys Ys, consumes zs Zs, n Count) returns Count
+	let r = match n 'n'
+		0 gives p
+		1 gives Two.make([1 as Count], b: ys)
+		default gives Two.make([1 as Count], b: zs)
+	end 'n'
+	return r.b.count()
+end 'aliasFirst'
+
+function aliasLast(consumes p XPlain, consumes ys Ys, consumes zs Zs, n Count) returns Count
+	let r = match n 'n'
+		0 gives Two.make([1 as Count], b: ys)
+		1 gives Two.make([1 as Count], b: zs)
+		default gives p
+	end 'n'
+	return r.b.count()
+end 'aliasLast'
+
+function aliasPart(consumes p XPlain, consumes ys Ys, n Count) returns Count
+	let r = p if n == 0 else Two.make([1 as Count], b: ys)
+	return takesZs(r.b)
+end 'aliasPart'
+
+function aliasCall(consumes p XPlain, consumes ys Ys) returns Count
+	return takesZs(choose(p, y: Two.make([1 as Count], b: ys), first: false).b)
+end 'aliasCall'
+
+function otherAlias(consumes p XPlain, consumes q XOther, consumes ys Ys, n Count) returns Count
+	let r = match n 'n'
+		0 gives p
+		1 gives Two.make([1 as Count], b: ys)
+		default gives q
+	end 'n'
+	return r.b.count()
+end 'otherAlias'
+
+function meetsItsOwn(consumes p XPlain, consumes ys Ys, n Count) returns Count
+	return takesPlain(p if n == 0 else Two.make([1 as Count], b: ys))
+end 'meetsItsOwn'
+
+function main() returns ExitCode
+	print("ok\n")
+	return 0
+end 'main'
+
+// expect-error: E3005 at 36:10 containing match arms give incompatible types: 'Two with (Array with Count, Zs)' vs 'Two with (Xs, Ys)'
+// expect-error: E3005 at 45:10 containing match arms give incompatible types: 'Two with (Array with Count, Zs)' vs 'Two with (Array with Count, Ys)'
+// expect-error: E3005 at 55:9 containing argument type mismatch for 'zs': expected 'Zs', got 'Ys'
+// expect-error: E3005 at 59:9 containing argument type mismatch for 'zs': expected 'Zs', got 'Ys'
+// expect-error: E3005 at 63:10 containing match arms give incompatible types: 'XOther' vs 'Two with (Xs, Ys)'

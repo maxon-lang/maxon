@@ -1,0 +1,109 @@
+// Where a type parameter is bound to an interface, a conformer brings it the brand that its head writes of the interface,
+// never that of its own type: beside a value of the interface, as an entry of a literal, as an item of a tuple literal,
+// and alone at a parameter of the interface. The verdict is the same in either order.
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+interface Source uses Item
+	function give() returns Item
+end 'Source'
+
+type YSrc implements Source with Ys
+	var n as Count
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+
+	function give() returns Ys
+		return [7, 8]
+	end 'give'
+end 'YSrc'
+
+type Box uses T implements Source with Count
+	var held as T
+
+	static function create(consumes held T) returns Self
+		return Self{held: held}
+	end 'create'
+
+	function give() returns Count
+		return 6
+	end 'give'
+end 'Box'
+
+typealias ABox = Box with Count
+
+typealias SC = Source with Count
+
+typealias SD = Source with Count
+
+typealias XSource = Source with Xs
+
+function choose(consumes x T, consumes y T, first bool) uses T returns T where T implements Droppable
+	if first then return x
+	return y
+end 'choose'
+
+function listed(consumes a Array with T) uses T returns Array with T
+	return a
+end 'listed'
+
+function pull(s Source with I) uses I returns I
+	return s.give()
+end 'pull'
+
+function takesXs(xs Xs) returns Count
+	return xs.count()
+end 'takesXs'
+
+function takesSX(s XSource) returns Count
+	let xs = s.give()
+	return xs.count()
+end 'takesSX'
+
+function takesSC(n SC) returns Count
+	return n.give()
+end 'takesSC'
+
+function valueBeside(consumes a XSource) returns Count
+	return takesSX(choose(a, y: YSrc.create(), first: false))
+end 'valueBeside'
+
+function conformerFirst(consumes a XSource) returns Count
+	return takesSX(choose(YSrc.create(), y: a, first: true))
+end 'conformerFirst'
+
+function entry(consumes a XSource) returns Count
+	return listed([a, YSrc.create()]).count()
+end 'entry'
+
+function item(consumes a XSource) returns Count
+	return takesSX(choose((a, 0), y: (YSrc.create(), 1), first: false).0)
+end 'item'
+
+function alone() returns Count
+	return takesXs(pull(YSrc.create()))
+end 'alone'
+
+function boxFirst(consumes a ABox, consumes d SD) returns Count
+	return takesSC(choose(a, y: d, first: true))
+end 'boxFirst'
+
+function boxLast(consumes a ABox, consumes d SD) returns Count
+	return takesSC(choose(d, y: a, first: true))
+end 'boxLast'
+
+function main() returns ExitCode
+	print("{alone()}\n")
+	return 0
+end 'main'
+
+// expect-error: E3005 at 71:30 containing the arguments of 'choose' give type parameter 'T' two brands of one type: argument 1 gives 'XSource' and this one 'Source with Ys'
+// expect-error: E3005 at 75:42 containing the arguments of 'choose' give type parameter 'T' two brands of one type: argument 1 gives 'Source with Ys' and this one 'XSource'
+// expect-error: E3005 at 79:20 containing the arguments of 'listed' give type parameter 'T' two brands of one type: argument 1 gives 'XSource' and this one 'Source with Ys'
+// expect-error: E3005 at 83:35 containing the arguments of 'choose' give type parameter 'T' two brands of one type: argument 1 gives '(XSource, int(0 to 1))' and this one '(Source with Ys, int(0 to 1))'
+// expect-error: E3005 at 87:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 91:9 containing argument type mismatch for 'n': expected 'SC', got 'SD'
+// expect-error: E3005 at 95:9 containing argument type mismatch for 'n': expected 'SC', got 'SD'

@@ -2,15 +2,15 @@
 // what it says to what it says of the same values in another order, or in a call, and what a run prints to what was drawn. A
 // closure that states no result is held to its twin (joinsreturned.maxon).
 
-// JoinVerdict is what the check said of a placement: the type of what its place holds, or the codes and the messages of its
-// refusal, each sorted.
+// JoinVerdict is what the check said of a placement: the type of what its place holds, as it is and with its brands taken off,
+// or the codes and the messages of its refusal, each sorted.
 export union JoinVerdict
-	accepted(shown String)
+	accepted(shown String, bare String)
 	refused(codes String, text String)
 
 	export function isAccepted() returns bool
 		return match self 'verdict'
-			accepted(_) gives true
+			accepted(_, _) gives true
 			refused(_, _) gives false
 		end 'verdict'
 	end 'isAccepted'
@@ -18,7 +18,7 @@ export union JoinVerdict
 	// answer is what every order of one multiset in one place must say: that it is accepted, or the codes it is refused with.
 	function answer() returns String
 		return match self 'verdict'
-			accepted(_) gives "accepted"
+			accepted(_, _) gives "accepted"
 			refused(codes, _) gives "refused {codes}"
 		end 'verdict'
 	end 'answer'
@@ -26,10 +26,19 @@ export union JoinVerdict
 	// message is the type the place has, or what it is refused with.
 	function message() returns String
 		return match self 'verdict'
-			accepted(shown) gives shown.clone()
+			accepted(shown, _) gives shown.clone()
 			refused(_, text) gives text.clone()
 		end 'verdict'
 	end 'message'
+
+	// formsText is what judge, which tells two forms of one place apart, holds one to the other by. A call keeps the brand
+	// that some of its values carry and an array literal carries none, so those two are held to the type without its brands.
+	function formsText(judge JoinJudge) returns String
+		return match self 'verdict'
+			accepted(shown, bare) gives bare.clone() if judge == JoinJudge.call else shown.clone()
+			refused(_, text) gives text.clone()
+		end 'verdict'
+	end 'formsText'
 end 'JoinVerdict'
 
 export typealias JoinVerdicts = Array with JoinVerdict
@@ -49,7 +58,7 @@ export enum JoinJudge
 	text
 	// type is two orders of one place that give it two types.
 	type
-	// call is an array literal and a call of the same values that do not agree on whether they join, or on what.
+	// call is an array literal and a call of the same values that do not agree on whether they join, or on what, brands aside.
 	call
 	// grouping is a match and conditionals in one another of the same values that do not.
 	grouping
@@ -84,17 +93,29 @@ export typealias JoinFaults = Array with JoinFault
 // The messages that name the branches of a merge in the order they stand.
 let branchMarks = ["true branch is '", "incompatible types: '"]
 
-// The message of the call that a probe makes, whose type the placement's place gave.
+// The messages of the calls that the probes make, of the type that the placement's place gave: as it is, and with its brands
+// taken off.
 let probeRefusalStart = "argument type mismatch for 'x': expected 'Marker', got '"
+
+let strippedRefusalStart = "argument type mismatch for 'bare': expected 'Marker', got '"
 
 let erasedName = "erased"
 
 // joinProbedType is the type that a probe's refusal names, which no other message does.
 export function joinProbedType(message String) returns String throws Miss
-	let rest = try message.cutPrefix(probeRefusalStart) otherwise throw Miss.notFound
+	return try namedAfter(message, start: probeRefusalStart)
+end 'joinProbedType'
+
+// joinStrippedType is the type without its brands that the refusal of the other probe names: that of an array of the value.
+export function joinStrippedType(message String) returns String throws Miss
+	return try namedAfter(message, start: strippedRefusalStart)
+end 'joinStrippedType'
+
+function namedAfter(message String, start String) returns String throws Miss
+	let rest = try message.cutPrefix(start) otherwise throw Miss.notFound
 	let shown = try rest.cutSuffix("'") otherwise throw Miss.notFound
 	return shown.clone()
-end 'joinProbedType'
+end 'namedAfter'
 
 // joinRefusal is the refusal of the errors that the codes and the messages, one of each for each error, say.
 export function joinRefusal(codes StringList, messages StringList) returns JoinVerdict
@@ -274,16 +295,16 @@ function orderText(placements JoinPlacements, at Count) returns String
 	return "({parts.joined(separator: " ")})"
 end 'orderText'
 
-// formsFault throws where judge tells two forms of one place, one and other, apart: the array literal and the call, or
-// the match and conditionals in one another. Each container gives one answer and, where accepted, one type, so the first order
-// of each speaks for all.
+// formsFault throws where judge tells two forms of one place, one and other, apart (formsText): the array literal and the call,
+// or the match and conditionals in one another. Each container gives one answer and, where accepted, one type, so the first
+// order of each speaks for all.
 function formsFault(judge JoinJudge, one JoinContainer, other JoinContainer, placements JoinPlacements, verdicts JoinVerdicts) throws ToldApart
 	let first = firstPlacementIn(placements, container: one)
 	let second = firstPlacementIn(placements, container: other)
 	let said = verdictAt(verdicts, at: first)
 	let told = verdictAt(verdicts, at: second)
-	if said.isAccepted() == told.isAccepted() and (not said.isAccepted() or said.message() == told.message()) then return
-	throw ToldApart.by(JoinFault.make(judge, container: one, first: first, second: second, detail: "{one.name} is {said.answer()}: {said.message()}\n{other.name} is {told.answer()}: {told.message()}"))
+	if said.isAccepted() == told.isAccepted() and (not said.isAccepted() or said.formsText(judge) == told.formsText(judge)) then return
+	throw ToldApart.by(JoinFault.make(judge, container: one, first: first, second: second, detail: "{one.name} is {said.answer()}: {said.formsText(judge)}\n{other.name} is {told.answer()}: {told.formsText(judge)}"))
 end 'formsFault'
 
 function firstPlacementIn(placements JoinPlacements, container JoinContainer) returns Count

@@ -239,6 +239,15 @@ enum BrandDoor
 	// inferredExchange and inferredPair give one type parameter the value beside one of the brand wanted.
 	inferredExchange
 	inferredPair
+	// Each of the conformer doors gives a type parameter a conformer, which brings it the brand that its head writes:
+	// alone, beside a value of the interface, and where only a bound fixes the parameter.
+	conformerAlone
+	conformerBeside
+	conformerBound
+	// partMerged merges within a merge two tuples, each of which brands one part.
+	partMerged
+	// mutatedVar gives a `var` of no brand to a `mutates` parameter of a brand, which brands it.
+	mutatedVar
 end 'BrandDoor'
 
 typealias BrandDoors = Array with BrandDoor
@@ -253,9 +262,15 @@ function passesNested(door BrandDoor) returns bool
 	return door == BrandDoor.awaitedCall or door == BrandDoor.heldPromise or door == BrandDoor.assignment or door == BrandDoor.conditional or door == BrandDoor.matchMerge or door == BrandDoor.nestedMember
 end 'passesNested'
 
+// needsUnbranded is whether the door starts from a value of no brand, which only the arrays have.
+function needsUnbranded(door BrandDoor) returns bool
+	return door == BrandDoor.partMerged or door == BrandDoor.mutatedVar
+end 'needsUnbranded'
+
 function doorsOf(matter Matter) returns BrandDoors
 	let nested = matter == Matter.nested
-	return BrandDoor.allCases.filter(function(door BrandDoor) gives passesNested(door) if nested else door != BrandDoor.nestedMember)
+	let arrays = matter == Matter.arrays
+	return BrandDoor.allCases.filter(function(door BrandDoor) gives passesNested(door) if nested else door != BrandDoor.nestedMember and (arrays or not needsUnbranded(door)))
 end 'doorsOf'
 
 // BrandGiven is a value of the brand had as a door is given it: name is the place that holds it, owned a value of its own of it, and cast the
@@ -518,8 +533,51 @@ type CaseWriter
 			inferredCase gives self.chosenBy("{kwConsumes} {home}Cell.held({owned})", arms: ["held(one) {kwGives} {self.named("passed", brand: wanted)}(one)", "empty {kwGives} {made}"])
 			inferredExchange gives self.exchanged(made, owned: owned)
 			inferredPair gives self.bind("{home}lastOf({made}, y: {owned})")
+			conformerAlone gives self.bind("{self.named("passed", brand: wanted)}({home}pulled({self.conformer(wanted, given: given)}))")
+			conformerBeside gives self.besideInterface(wanted, given: given)
+			conformerBound gives self.inferred(wanted, call: "{home}bounded({self.kind(given.had, word: "Giver")}.create({given.own})){given.cast}")
+			partMerged gives self.partMerged(wanted, made: made, owned: owned)
+			mutatedVar gives self.mutatedVar(wanted, given: given)
 		end 'door'
 	end 'pass'
+
+	// conformer is a conformer of the value at the brand had; a calm case makes it at the brand wanted, of the value cast to
+	// it, since its brand is that of its head.
+	function conformer(wanted Brand, given BrandGiven) returns String
+		let conforms = given.had.clone() if given.cast == "" else wanted.clone()
+		return "{self.kind(conforms, word: "Giver")}.create({given.owned()})"
+	end 'conformer'
+
+	// besideInterface gives one type parameter a value of the interface at the brand wanted and a conformer at the brand had.
+	function besideInterface(mutates self, wanted Brand, given BrandGiven) returns String
+		let conformer = self.conformer(wanted, given: given)
+		let voiced = "{self.named("voiced", brand: wanted)}()"
+		let ahead = rng.chance(50)
+		let x = voiced.clone() if ahead else conformer.clone()
+		let y = conformer.clone() if ahead else voiced.clone()
+		return self.bind("{self.bind("{home}lastOf({x}, y: {y})")}.give()")
+	end 'besideInterface'
+
+	function partMerged(mutates self, wanted Brand, made String, owned String) returns String
+		let plain = "{home}plainInner()"
+		let inner = "({made}, {plain}) {kwIf} n > 1 {kwElse} ({plain}, {owned})"
+		let merged = self.bind("({plain}, {plain}) {kwIf} n > 5 {kwElse} ({inner})")
+		return self.bind("{self.named("passed", brand: wanted)}({merged}.1)")
+	end 'partMerged'
+
+	// mutatedVar stores the value into a `var` of no brand through a `mutates` parameter, and takes it at the brand wanted.
+	function mutatedVar(mutates self, wanted Brand, given BrandGiven) returns String
+		let slot = self.bind("{home}plainInner()", keyword: kwVar)
+		let stored = rng.pick(3)
+		if stored == 0 'generic'
+			self.put("{home}refill({slot}, x: {given.own})")
+		end 'generic' else if stored == 1 'written'
+			self.put("{self.named("stored", brand: given.had)}({slot}, x: {given.own})")
+		end 'written' else 'exchanged'
+			self.put("_ = exchange({slot}, value: {given.own})")
+		end 'exchanged'
+		return self.bind("{self.named("passed", brand: wanted)}({slot}{given.cast})")
+	end 'mutatedVar'
 
 	// inferred binds what a function of the brand wanted gives of the result of the call.
 	function inferred(mutates self, wanted Brand, call String) returns String

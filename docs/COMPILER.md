@@ -11335,17 +11335,20 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   aliases, computed ranges, `let`s, conditionals of literals), open values (empty and payload cases of generic unions, arrays), messages of a
   generic service, function values, classes beside interfaces and fixed arrays, and enums. The values are wrapped alike, up to twice,
   in a tuple, an array, a union case or a generic call, some bound to a `let`. Its program places them, in every order, in an array
-  literal, a map's values and keys, what each of `Array`, `List`, `Set`, `FixedArray` and a user's `InitableFromArrayLiteral` type
-  builds `from` them, a tuple in an array, a conditional, conditionals in one another, chained and grouped, a `match` and the
-  arguments of a generic call, one function for each placement. Each accepted one prints what it holds, the values in the order they
-  were drawn and, for each value that is no literal, a constant of it beside. The lane judges that the orders of one place are
-  accepted alike or refused with one code and in one text (but for the order its branches are named in, and not at a call, whose
-  refusal names an argument), that an accepted place has one type, that the array literal and the call agree on whether the values join and on
-  what, and so do the `match` and the conditionals in one another, that what is printed
-  is what was drawn, under the interpreter and natively, and that no message names `erased`. A run of 12 seeds or more also fails where
-  the checker accepts fewer than a third of the placements or none of a family's. A failing case is made smaller by a value, a wrap
-  or its `let`s at a time while the same judge finds the same place at fault; the seed keeps the program of the orders that are told
-  apart and the report names every judge and place that failed. A seed takes about 0.6 s; the gate runs 120.
+  literal, a map's values and keys, what each of `Array`, `List`, `Set`, `FixedArray` and a user's `InitableFromArrayLiteral`
+  type builds `from` them, a tuple in an array, a conditional, conditionals in one another, chained and grouped, a `match` and
+  the arguments of a generic call, one function for each placement. Each accepted one prints what it holds, the values in the
+  order they were drawn and, for each value that is no literal, a constant of it beside. The lane judges that the orders of
+  one place are accepted alike or refused with one code and in one text (but for the order its branches are named in, and not
+  at a call, whose refusal names an argument), that an accepted place has one type, brands included, that the array literal
+  and the call agree on whether the values join and on what once the brands are taken off (a call keeps the brand that some of
+  its values carry and an array literal carries none; each place is probed twice, the second time with the value inside an
+  array literal, whose type the compiler names with no brand), and so do the `match` and the conditionals in one another, that
+  what is printed is what was drawn, under the interpreter and natively, and that no message names `erased`. A run of 12 seeds
+  or more also fails where the checker accepts fewer than a third of the placements or none of a family's. A failing case is
+  made smaller by a value, a wrap or its `let`s at a time while the same judge finds the same place at fault; the seed keeps
+  the program of the orders that are told apart and the report names every judge and place that failed. A seed takes about 0.6
+  s; the gate runs 120.
 
   The program also returns the values from inside closures that write no result (`maxon-bin/dev/fuzz/joinsreturned.maxon`). A closure
   gives the first value of an order by a `try` of a function that writes that value's type, and returns another value, or a literal
