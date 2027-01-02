@@ -2629,6 +2629,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-02 10:51:40 | c306175d | The debug info finds the records of a value once, however many operands hold it | 531273 | 9216 | 8874 | 7069 | 23096960 | 1552.4 | 1570.8 | eric-pc x64-windows | Peak MB +3.8% since 10187c16, Lint +4.1% since 6eb6fc85, Instructions +2.03% since a6e5f010 | 4625 | 129244 | 7.0 | 0.8 | 3.4 | 27826 | — | 254181208364 (index 89.240448, a6e5f010) |
 | 2027-01-02 11:20:22 | d2ce4678 | Share checked column access and keep failing checks after visible stores | 531074 | 9470 | 8966 | 7322 | 23113024 | 1526.3 | 1547.8 | eric-pc x64-windows | busy machine | 4725 | 129244 | 8.0 | 1.0 | 3.2 | 27881 | — | 255702695792 (index 89.556370, a6e5f010) |
 | 2027-01-02 11:28:40 | 8be7388e | An arm that was there before is copied at its own edge, and each arm names the place of the whole itself | 531570 | 9024 | 8349 | 10119 | 23139776 | 1559.5 | 1580.8 | eric-pc x64-windows | busy machine | 4618 | 129244 | 55.0 | 5.9 | 2.1 | 59652 | — | 253509727935 (index 89.188094, a6e5f010) |
+| 2027-01-02 11:40:36 | 8b66b682 | The range steps test of loops and writes takes a quarter of a second | 531570 | 9015 | 8433 | 6979 | 23139776 | 1525.4 | 1547.0 | eric-pc x64-windows | Cached +4.4% since 0a53bf7c, Lint +2.2% since 6eb6fc85, Instructions +2.71% since a6e5f010 | 4658 | 129244 | 7.3 | 1.3 | 2.7 | 27313 | — | 255576475956 (index 89.828683, a6e5f010) |
 
 ## Accepted rises
 
@@ -4460,6 +4461,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-02 10:51:40 | c306175d | eric-pc x64-windows | 6 | 52683983 | 11002.5 | 19078 | 1303.5 | 1.997 | 2.50 | 1.90 | — | 36612178 | 1.999 |
 | 2027-01-02 11:20:22 | d2ce4678 | eric-pc x64-windows | 6 | 52742145 | 11003.8 | 19781 | 1301.6 | 1.997 | 2.33 | 1.88 | — | 36668391 | 1.999 |
 | 2027-01-02 11:28:40 | 8be7388e | eric-pc x64-windows | 6 | 52744983 | 10993.2 | 19046 | 1307.6 | 1.997 | 2.41 | 1.89 | — | 36668391 | 1.999 |
+| 2027-01-02 11:40:36 | 8b66b682 | eric-pc x64-windows | 6 | 52744983 | 10993.2 | 18812 | 1302.1 | 1.997 | 2.34 | 1.87 | — | 36668391 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
