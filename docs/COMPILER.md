@@ -6804,9 +6804,9 @@ what a later pass such as reference counting or an optimization changes.
     value that is read behind the join stays where it is, and its words are copied to the place ahead of the join (`HandOver.copyArms`), over what
     an arm that was made before the ways part, or a call that failed half way, left there. The copy behind the join goes, so there is one all
     the same: at the end of the block that a lone such arm jumps from, or else in one block that the edges of them all enter
-    (`Editor.enterThrough`). The whole is copied from the join instead where such arms are passed to several joins of one value, where no arm is
+    (`Editor.enterThrough`). A join all of whose arms are kept is such an arm itself, and is copied in its own block. The whole is copied from the join instead where such arms are passed to several joins of one value, where no arm is
     made in the place, where such an arm may lie in the place itself, as anything on its way has named that or an edge has passed it on
-    (`HandOver.mayLieIn`), and where more is done between the join and the last store of the copy than to store to the place and what neither
+    (`HandOver.mayLieIn`), and where more is done from the join on to the last store of the copy than to store to the place and what neither
     fails, calls, branches nor writes memory (`HandOver.isStraight`). A choice between two addresses that were both there when the ways
     part is no join by then but a `select`, whose words are copied.
   - **One way leads** from each arm's first write to its edge, and from the join to the last store of the copy, with nothing on either that
