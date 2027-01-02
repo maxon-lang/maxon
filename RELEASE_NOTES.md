@@ -158,6 +158,11 @@ release's version as its heading when the release is cut.
   loop that holds the store, through a copy of `slot`, or through another `var` that holds it. 0.8.0 accepted these,
   and the `Ys` of a loop's first lap, or of another `var`, was read as an `Xs`.
   Fix: declare a second variable for the other value, or re-brand the use with `as`.
+- A call of a function value has the brands that its function type writes, and the array that `toArray` of a view gives is
+  of the brand of the array it views. With `typealias Maker = function() returns Ys` and `typealias Taker = function(Ys)
+  returns Count`, `takesXs(maker())` and `taker(xs)` are `E3005` where `maker` and `taker` are parameters, fields, elements
+  or returned values of those typealiases, and so is `takesXs(ysView.toArray())`. 0.8.0 accepted these.
+  Fix: re-brand the value with `as` (`maker() as Xs`, `taker(xs as Ys)`, `ysView.toArray() as Xs`).
 - A test that contradicts what is known of how two values compare makes its branch one that can never run: there the test
   holds, and what it contradicts is no longer known. After `if a > b then return 0`, the code of `if a > b` needs no guard for
   `a - b - 1`, and `b - a` in it is `E3057`. Where more than that one comparison contradicts the test, arithmetic there that

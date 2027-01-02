@@ -389,6 +389,8 @@ no cost, and `return` re-brands implicitly.
 - A brand travels with the value: through a tuple element (`(Xs, Item)` and `(Ys, Item)` are two types),
   a destructuring, a merge, a read of a `var`, and a module-level or `static` `let`, which carries the brand of its
   value. The arms of a merge holding two brands are refused.
+- A slice of an array carries the array's brand, and the array that `toArray` of a view gives is of it: a view made by
+  slicing a `Ys` gives a `Ys`.
 - A literal passed to an array or map parameter has each element (each key and value of a map) held to the brand that the
   parameter's type writes for it, through a typealias or written out (`Array with Xs`, `Map with (String, Xs)`), or that
   the instance binds its type parameter to (`Array with Element`).
@@ -404,6 +406,9 @@ no cost, and `return` re-brands implicitly.
 - A closure literal or a declared function carries no brand and fits any function alias of its shape. The parameters and
   result that a closure writes carry their brands, so its body, a call of it where it is written and a call of a `let`
   bound to it are held to them.
+- A call of a function value has the brands that its function type writes, for the result and for the parameters: through
+  `typealias Maker = function() returns Ys`, `maker()` is a `Ys`. Where the call is of a named function or of a closure,
+  written there or bound by a `let`, what that declaration writes comes first.
 - A function alias declared **inside a type or extension body** carries no brand either, in both
   directions: `Array.SortComparator` spells the shared body's signature over the type's own parameters,
   and a brand is a file-scope name an author chose to distinguish two shapes. A value of any other alias
@@ -447,7 +452,7 @@ no cost, and `return` re-brands implicitly.
   is that instance's. A written `Self` (a result, a parameter, a field, a payload, an element of `Array with Self`), or a
   result that is the type at its own parameters in order, is of what the member is seen through. A result that is the
   generic type at other arguments or in another order (`flip() returns Pair with (B, A)`) carries the brands of those
-  arguments, read at the instance. A function value's type gives no brand.
+  arguments, read at the instance. A function type carries none of the instance's brands.
 - An error that is an instance of a generic type keeps the brand its `throws` writes. `throw` does not re-brand as
   `return` does: an error of another brand thrown is **E3005** until `as` re-brands it, one that a `try` would pass on is
   **E3059**, and a `try` block that names its error takes one brand of it (**E3991**): what the brands of the errors it

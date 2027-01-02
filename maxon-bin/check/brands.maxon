@@ -527,8 +527,8 @@ function recordUseBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, e 
 		if kind != ast.CallKind.callBound and not kind.runsItsFunction() then return
 		let fn = try calledFunc(c, call: e) otherwise return
 		used = callTake(c, p: p, ms: ms, call: e, fn: fn, thrown: false)
-		// A view an array's method gives carries the array's brand (callBrand).
-		if kind == ast.CallKind.callMethod and not used.declared.isBranded() and viewOfArray(p, ms: ms, owner: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: declaredFunc(p, ms: ms, fn: fn)).ownerTy, result: used.ty) then return
+		// The brand of an array, or of its view, goes over whole (callBrand).
+		if kind == ast.CallKind.callMethod and crossedBrand(c, p: p, ms: ms, call: e, fn: declaredFunc(p, ms: ms, fn: fn)).isBranded() then return
 		let seen = composedSeenBrand(p, ms: ms, t: used.ty, declared: used.declared, through: used.owner)
 		let bound = atInferred(p, ms: ms, call: e, t: used.ty, seen: seen, params: calleeGenerics(p, ms: ms, fn: fn))
 		notePartBrand(ms, node: e, index: usedPart, branding: bound)
@@ -822,11 +822,10 @@ function declareAliasBrands(p ast.Project, mutates ms ast.ModuleState, ad ast.Al
 	if writesParts(p, ms: ms, tr: ad.instance, t: declared) then _ = declarePartsBrand(p, ms: ms, tr: ad.instance, t: declared, at: ad.id)
 end 'declareAliasBrands'
 
-// declareFuncAliasBrands records, for the typealias ad of a function type that is a brand, the brands of the tuples that its
-// parameters and its result are, where their items carry brands, at the declaration as a tuple's items (the result's after
-// the parameters'): maxon's function types compare their tuples, brands and all, so a named function over a tuple of other
-// brands does not fit it (refusesFunctionBrands). Any other position is compared by its type alone, as maxon compares an
-// instance of a generic type whatever its typealias, and a typealias with no such tuple records nothing.
+// declareFuncAliasBrands records, for the typealias ad of a function type that is a brand, the brands that its parameters
+// and its result are written with, at the declaration as a tuple's items (the result's after the parameters'). A call of a
+// value of the type has them (funcPositionBrand). A named function fits the type by those of its tuples alone
+// (refusesFunctionBrands): maxon compares an instance of a generic type whatever its typealias.
 function declareFuncAliasBrands(p ast.Project, mutates ms ast.ModuleState, ad ast.AliasDecl, ref ast.DeclRef)
 	let t = try ast.declType(p, ms: ms, ref: ref) otherwise return
 	if not ast.funcIsBrand(ms.types, reads: p.types, t: t) then return
@@ -841,16 +840,17 @@ function declareFuncAliasBrands(p ast.Project, mutates ms ast.ModuleState, ad as
 	if ret != 0 then declarePositionBrand(p, ms: ms, at: ad.id, index: n, tr: ret, t: ast.funcResult(ms.types, reads: p.types, t: t))
 end 'declareFuncAliasBrands'
 
-// declarePositionBrand records at the declaration at the brand of the tuple written at tr, of type t, at index among the
-// positions of a function type, where it is a tuple whose items carry brands (declareFuncAliasBrands).
+// declarePositionBrand records at the declaration at the brand of the type written at tr, of type t, at index among the
+// positions of a function type (declareFuncAliasBrands).
 function declarePositionBrand(p ast.Project, mutates ms ast.ModuleState, at ast.NodeID, index Count, tr ast.NodeID, t ast.TypeID)
 	let b = brandOfTypeRef(p, ms: ms, tr: tr, t: t)
-	if ast.isTupleType(ms.types, reads: p.types, t: t) then notePartBrand(ms, node: at, index: index, branding: b)
+	notePartBrand(ms, node: at, index: index, branding: b)
 end 'declarePositionBrand'
 
-// funcPositionBrand is the brand that the typealias of the function type t, a brand, records for the tuple at index among
-// its positions, its parameters and then its result (declareFuncAliasBrands).
+// funcPositionBrand is the brand that the typealias of the function type t records for the position at index, its
+// parameters and then its result (declareFuncAliasBrands), and none where t is not a typealias's own.
 function funcPositionBrand(p ast.Project, ms ast.ModuleState, t ast.TypeID, index Count) returns ast.Branding
+	if not ast.funcIsBrand(ms.types, reads: p.types, t: t) then return ast.Branding.unbranded
 	let ref = ast.funcBrandDecl(ms.types, reads: p.types, t: t)
 	return recordedBranding(p, ms: ms, module: ref.module, node: ast.declNodeID(p, ref: ref), index: index)
 end 'funcPositionBrand'
@@ -870,7 +870,8 @@ function refusesFunctionBrands(mutates c Checker, p ast.Project, ms ast.ModuleSt
 	var want = ast.BrandColumn.create(0)
 	var have = ast.BrandColumn.create(0)
 	for i in 0 upto table.successor(n) 'positions'
-		let declared = funcPositionBrand(p, ms: ms, t: expected, index: i)
+		let isTuple = ast.isTupleType(ms.types, reads: p.types, t: positionType(p, ms: ms, t: expected, index: i))
+		let declared = funcPositionBrand(p, ms: ms, t: expected, index: i) if isTuple else ast.Branding.unbranded
 		let given = valueParamBrand(p, ms: ms, fn: fn, index: i) if i < n else ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).retBrand.clone()
 		let byParts = givesByParts(p, ms: ms, b: given)
 		if declared.isBranded() and byParts and brandsConflict(c, p: p, ms: ms, expected: declared, got: given) then clashes = true
@@ -1316,23 +1317,32 @@ function callBrand(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID
 		return seenBrand(p, ms: ms, t: required.ty, declared: required.declared, through: required.owner)
 	end 'requirement'
 	if kind == ast.CallKind.callUnionCtor then return constructedBrand(p, ms: ms, call: call)
-	// A call of a `let` bound to a named function or to a closure, or of a closure where it is written, is a call of that
-	// function.
 	if kind == ast.CallKind.callValue 'value'
-		let named = try calledFunction(c, p: p, ms: ms, e: ast.callExprCallee(ms.tree(), id: call)) otherwise return ast.Branding.unbranded
-		return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: named).retBrand.clone()
+		let t = c.typing.calls.valueAt(slot).receiverTy
+		return calledValueBrand(c, p: p, ms: ms, callee: ast.callExprCallee(ms.tree(), id: call), t: t, index: ast.funcParamCount(ms.types, reads: p.types, t: t))
 	end 'value'
 	if not kind.runsItsFunction() then return ast.Branding.unbranded
 	let declared = declaredFunc(p, ms: ms, fn: c.typing.calls.valueAt(slot).fn)
 	let fn = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: declared)
 	if kind == ast.CallKind.callFunction then return fn.retBrand.clone()
+	if kind == ast.CallKind.callMethod 'crossing'
+		let crossed = crossedBrand(c, p: p, ms: ms, call: call, fn: declared)
+		if crossed.isBranded() then return crossed
+	end 'crossing'
 	let used = callTake(c, p: p, ms: ms, call: call, fn: declared, thrown: false)
-	let seen = seenBrand(p, ms: ms, t: used.ty, declared: used.declared, through: used.owner)
-	if seen.isBranded() then return seen
-	// A view an array's method gives (slice) carries the array's brand, as maxon's slice, which copies, returns Self.
-	if kind == ast.CallKind.callMethod and viewOfArray(p, ms: ms, owner: fn.ownerTy, result: fn.retTy) then return receiverBrand(c, p: p, ms: ms, call: call)
-	return ast.Branding.unbranded
+	return seenBrand(p, ms: ms, t: used.ty, declared: used.declared, through: used.owner)
 end 'callBrand'
+
+// calledValueBrand is the brand of the position at index, as funcPositionBrand counts them, of a call of callee, a function
+// value of type t: the one that the function it is known to run declares (calledFunction), and where that declares none,
+// the one that its function type writes.
+function calledValueBrand(c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID, t ast.TypeID, index Count) returns ast.Branding
+	if let named = try calledFunction(c, p: p, ms: ms, e: callee) 'named'
+		let own = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: named).retBrand.clone() if index == ast.funcParamCount(ms.types, reads: p.types, t: t) else valueParamBrand(p, ms: ms, fn: named, index: index)
+		if own.isBranded() then return own
+	end 'named'
+	return funcPositionBrand(p, ms: ms, t: t, index: index).held()
+end 'calledValueBrand'
 
 // isSelfResult is whether result, the type that a method of owner declares, is what `Self` is: owner at its own type
 // parameters, in order. An interface's default declares both as one type parameter.
@@ -1350,11 +1360,38 @@ function isSelfResult(p ast.Project, ms ast.ModuleState, owner ast.TypeID, resul
 	return true
 end 'isSelfResult'
 
-// viewOfArray is whether a method of owner whose result is of type result gives a view of its array: owner is an array and
-// result a view.
-function viewOfArray(p ast.Project, ms ast.ModuleState, owner ast.TypeID, result ast.TypeID) returns bool
-	return ast.originOf(ms.types, reads: p.types, t: owner) == p.builtins.arrayOrigin and ast.originOf(ms.types, reads: p.types, t: result) == p.builtins.arrayViewOrigin
-end 'viewOfArray'
+// crossesArrayAndView is whether a method of owner whose result is of type result gives its receiver's elements as the
+// other of an array and a view: an array's view of them (slice), or a view's array (toArray, source).
+function crossesArrayAndView(p ast.Project, ms ast.ModuleState, owner ast.TypeID, result ast.TypeID) returns bool
+	if owner == ast.noType or result == ast.noType then return false
+	let from = ast.originOf(ms.types, reads: p.types, t: owner)
+	let to = ast.originOf(ms.types, reads: p.types, t: result)
+	let viewed = from == p.builtins.arrayOrigin and to == p.builtins.arrayViewOrigin
+	let copied = from == p.builtins.arrayViewOrigin and to == p.builtins.arrayOrigin
+	if not viewed and not copied then return false
+	return elementOf(p, ms: ms, t: owner) == elementOf(p, ms: ms, t: result)
+end 'crossesArrayAndView'
+
+// elementOf is what the array or view type t holds: its argument, or the type parameter of the bare type.
+function elementOf(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
+	let args = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs)
+	if not args.isEmpty() then return args.get(0)
+	return try ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: t).typeParams).get(0) otherwise panic("check: an array type has no element")
+end 'elementOf'
+
+// crossedBrand is the brand of a call of fn that crosses between an array and its view (crossesArrayAndView): the array's,
+// which its view carries too. It is none for any other call, and where the receiver is of a typealias of a view, which
+// names no array.
+function crossedBrand(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, fn ast.FuncID) returns ast.Branding
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).retBrand.isBranded() then return ast.Branding.unbranded
+	if not crossesArrayAndView(p, ms: ms, owner: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).ownerTy, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).retTy) then return ast.Branding.unbranded
+	let array = ast.viewedBrand(try receiverBrand(c, p: p, ms: ms, call: call).brand() otherwise return ast.Branding.unbranded)
+	if ast.isDeclBrand(array) 'declared'
+		let target = try brandTarget(p, ms: ms, b: array) otherwise return ast.Branding.unbranded
+		if ast.originOf(ms.types, reads: p.types, t: target) == p.builtins.arrayViewOrigin then return ast.Branding.unbranded
+	end 'declared'
+	return ast.Branding.branded(array)
+end 'crossedBrand'
 
 // calleeObject is the value a method is called on, or the type a static call is made through, where the callee is a member.
 function calleeObject(ms ast.ModuleState, call ast.NodeID) returns ast.NodeID throws ast.Miss

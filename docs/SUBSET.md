@@ -1359,7 +1359,9 @@ spells the signature that its instances share; but where a brand's parameter or 
 one, given as an argument there fits only if its tuple at that position carries no other brands (`E3005`, `expected
 'fn((Xs, Item))', got 'fn((Ys, Item))'`), as maxon's function types compare their tuples, brands and all. Any other position
 is compared by its type, as maxon compares an instance of a generic type whatever its typealias, so a `function(Xs)` takes a
-named function over `Ys`, and a closure is not held to the tuples' brands. `h as Callback` re-brands a value of the same shape (another shape is `E3005`), and so does
+named function over `Ys`, and a closure is not held to the tuples' brands. A call of a value of the alias takes and gives
+the brands that the alias writes at its positions, where the function that the call is known to run declares none there
+(`check.calledValueBrand`). `h as Callback` re-brands a value of the same shape (another shape is `E3005`), and so does
 a `return` without a cast. A `mutates` parameter of a brand takes a variable of its shape that holds no other
 brand, since a value it writes there fits the variable. A conditional of a branded value and an unbranded one of its shape is of the brand; of two
 brands it is `E2028`. A message names a function type by its brand where only the brands differ, and by its shape
@@ -1441,9 +1443,9 @@ instance's member (below). A tuple or a promise is each of its parts so, so `(T,
 `(Idx, Count)` through `IntPool` is `(IntPool.Idx, Count)`. The head of the construction of a case (`XsCell.held(x)`,
 `XsCell.empty`, `IntPool.request.use(1)`) is a typealias as any: the payload is held to it, and a match binds the payload as
 seen through its subject. A call of a `let` bound to a named function gives what the function declares. A nested typealias of an instance is no
-brand of its own: a value of it carries those of its arguments, as one written out does. A function value's type and a
-closure value have no brand, though a call of a `let` bound to a named function or to a closure, or of a closure where it
-is written, takes and gives what that declares.
+brand of its own: a value of it carries those of its arguments, as one written out does. A function type and a
+closure value carry none of an instance's brands, and a call of a `let` bound to a named function or to a closure, or of a
+closure where it is written, takes and gives what that declares.
 
 **Errors.** An error that is an instance of a generic type (`union Fail uses T implements Error`) carries the brand that its
 `throws` writes, to the handler that names it, to the payloads it matches and to the await of a promise of it. `return` re-brands;
@@ -1481,7 +1483,8 @@ that view) carries the array's own brand, as maxon's slice, which copies, return
 is refused at a built-in's `ByteArray` view (`String.from`, the crypto built-ins) until its array is
 re-branded, `(bytes as ByteArray).slice(a, endIndex: b)`, which `fix` writes on the receiver; a slice of an array of no
 brand carries none. A parameter declared `ArrayView with Byte`, as `File.writeBinary`'s `content` is, takes the slice and
-the array as they are. A call of a `let` bound to a named function takes that
+the array as they are. The array that a view's `toArray` or `source` gives is of the viewed array's brand
+(`check.crossedBrand`). A call of a `let` bound to a named function takes that
 function's parameters' brands, and a method meets an interface's requirement only where the brands both declare agree
 (`E3016`). Only the check knows brands (`ast.Brand`, the handle of the typealias's declaration): the type table, the IR, the
 instance table and the code see the instance. A typealias nested in the body of a type brands only a field declared with it, as in maxon: reading the field gives its brand and storing a value of another brand into it is refused, while a local, a parameter or a result written through it carries no brand of the typealias. It reads as what it is written as, so through a nested typealias of a tuple or a promise they carry the brands of its parts.
