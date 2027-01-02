@@ -5548,7 +5548,12 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   over a block it is live through, and in its spill slot where no register holds it and a reload or a restore of it is
   still ahead; a reload is the value it reloads, as a constant made again and a value read again from its place are the value they
   make, and a bracket has the value out of its register. No slot holds a value that is read again from its place, so between the
-  last use of a register that holds it and the read that makes it again the local is optimized out. The moves that
+  loss of the last register that holds it and the read that makes it again the local is optimized out.
+  After a register's last use, the debugger can still read a number or a place lent for the scope from that register
+  up to the first physical write in the same block. A partial write ends the whole register's record. A call can
+  overwrite volatile registers and move the stack, so an address left behind in a register ends there too.
+  A live copy or spill slot takes precedence. A move out of the name, a new definition or the end of the scope
+  ends the record even where the old bits remain. The moves that
   colouring writes (the copies ahead of an instruction, a parallel copy's, an edge's arguments) write registers one at a
   time between the places the harvest looks at, so a record stays in its register only where that register holds its
   value: past a move that writes over it, it is in a register the value was copied to, or nowhere
@@ -5596,7 +5601,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   past the end of the constant data. A local of a constant type (`const(7)`, a float literal's) is its type's value, by the same rules, wherever it
   would be optimized out and no other local of its name holds there (`foldConstantTypes`, as its unit closes its types). The address of a place that is lent a binding for its whole scope (`DebugEntry.lentForScope`: the element of a loop over an array, what
   an arm binds with `mutates`, what a parameter borrows, and where a call wrote the record of a local, "Names in the IR"; no other `let`, whose loan ends with its last reader) holds for that scope, while
-  its register lives only up to its last reader, which an optimization may take away: a read behind a store gives the stored value.
+  its register may be reused after its last reader, which an optimization may take away: a read behind a store gives the stored value.
   Where no record holds such an address, it is made again from what it was made of, as far as that is still held (`Remakes`,
   `backend/remakes.maxon`): a `remade` record, whose figure is the offset in the constant data of the words that say how (`MxdbgRemade`),
   a base in a register or a slot, or the word in memory at an offset past it, the strides of an index, a displacement, and for an

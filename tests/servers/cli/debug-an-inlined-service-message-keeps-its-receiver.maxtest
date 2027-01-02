@@ -1,0 +1,25 @@
+let MessageReceiverCase = "cli-debug-inlined-service-receiver"
+
+let MessageReceiverSource = "service Box has stopPolicy Drain\n\tvar x as Count\n\n\tstatic function create() returns Self\n\t\treturn Self\{x: 37\}\n\tend 'create'\n\n\texport function update(mutates self, n Count) returns Count\n\t\tlet old = self.x\n\t\tself.x = n\n\t\treturn old xor self.x\n\tend 'update'\nend 'Box'\n\nfunction main() returns ExitCode\n\tlet box = spawn Box.create()\n\tfor n in [42, 37, 42] 'updates'\n\t\tlet result = await try box.update(n) otherwise panic(\"send\")\n\t\tprint(\"\{result\}\\n\")\n\tend 'updates'\n\tbox.stop()\n\treturn 0\nend 'main'\n"
+
+test 'an inlined service message reads its receiver after a store in print and breakpoint conditions'
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(MessageReceiverCase, source: MessageReceiverSource)
+	let before = sourceLineStarting(MessageReceiverSource, text: "self.x = n")
+	let after = sourceLineStarting(MessageReceiverSource, text: "return old xor")
+	let commands = "break main.maxon:{before};break main.maxon:{after};run;print self.x;clear main.maxon:{before};continue;frame 0;print self.x;clear main.maxon:{after};break main.maxon:{after} if self.x == 42;continue;print self.x;continue"
+	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands={commands}", executable.path.clone()], staged: harness.testScratchDir())
+	harness.discardStagedDir(harness.testScratchDir().join(MessageReceiverCase))
+	let shown = session.stdout.clone()
+	try Expect.isTrue(session.succeeded(), message: "the session {session.status.description()}: {shown}{session.stderr}")
+	try Expect.contains(shown, needle: "\"event\":\"frame\",\"frame\":0,\"function\":\"export::Box.update\",\"file\":\"main.maxon\",\"line\":{after},", message: "the stop after the store is in the message: {shown}")
+	try Expect.contains(shown, needle: "\"inlined\":true", message: "the message must be inlined into its runner: {shown}")
+	let values = eventLines(shown, start: "\{\"event\":\"value\"")
+	let expected = ["37", "42", "42"]
+	try Expect.equal(values.count(), expected: expected.count(), message: "print self.x at each stop: {shown}")
+	for (at, value) in expected.enumerated() 'values'
+		try Expect.contains(values.get(at as Count), needle: "\"display\":\"{value}\"", message: "self.x at stop {at}: {shown}")
+	end 'values'
+	try Expect.isFalse(shown.contains("\"condition\":\"unreadable\""), message: "the condition must read self.x: {shown}")
+	try Expect.contains(shown, needle: "\"event\":\"exit\",\"code\":0", message: "only the last update meets the condition: {shown}")
+end 'an inlined service message reads its receiver after a store in print and breakpoint conditions'

@@ -550,7 +550,7 @@ function readsRegister(x MInstr, fn MirFunction, number target.RegNum) returns b
 		copy or
 		reread or
 		spill gives usesOperand(x, number: number)
-		parallelCopy gives copiesName(x, fn: fn, number: number, written: false)
+		parallelCopy gives maskHas(copyRegisters(x, fn: fn, written: false), number: number)
 		reload or
 		restore or
 		areaBase or
@@ -565,23 +565,17 @@ end 'readsRegister'
 // writesRegister is whether x, an instruction of fn as selection wrote it, writes the physical register number: the
 // operand it defines or restores, a register it writes that no operand names, or a target of its copies.
 function writesRegister(x MInstr, fn MirFunction, convs Conventions, number target.RegNum) returns bool
-	if (implicitDefs(x, convs: convs) and regBit(number)) != 0 then return true
-	return match x.kind 'kind'
-		target gives (defines(x) and isRegisterNumber(x.a, number: number)) or (isExchange(x) and isRegisterNumber(x.c, number: number))
-		copy or
-		areaBase or
-		reread or
-		reload gives defines(x) and isRegisterNumber(x.a, number: number)
-		restore gives isRegisterNumber(x.a, number: number)
-		parallelCopy gives copiesName(x, fn: fn, number: number, written: true)
-		spill or
-		frameSetup or
-		frameTeardown or
-		areaTake or
-		areaGive or
-		counter gives false
-	end 'kind'
+	return maskHas(physicalWrites(x, fn: fn, convs: convs), number: number)
 end 'writesRegister'
+
+function physicalWrites(x MInstr, fn MirFunction, convs Conventions) returns RegMask
+	if x.kind == MKind.parallelCopy then return copyRegisters(x, fn: fn, written: true)
+	if x.kind == MKind.frameTeardown then return fn.savedRegs
+	var written = implicitDefs(x, convs: convs)
+	if defines(x) or x.kind == MKind.restore then written = written or maskOfMReg(x.a)
+	if isExchange(x) then written = written or maskOfMReg(x.c)
+	return written
+end 'physicalWrites'
 
 function usesOperand(x MInstr, number target.RegNum) returns bool
 	var first = 0 as Count
@@ -592,14 +586,14 @@ function usesOperand(x MInstr, number target.RegNum) returns bool
 	return false
 end 'usesOperand'
 
-// copiesName is whether a copy of the parallel copy x of fn writes the physical register number, where written, or reads it.
-function copiesName(x MInstr, fn MirFunction, number target.RegNum, written bool) returns bool
+function copyRegisters(x MInstr, fn MirFunction, written bool) returns RegMask
+	var registers = 0 as RegMask
 	for i in 0 upto copyCount(x) 'copies'
 		let copy = fn.copyAt(addCounts(refIndex(x), b: i))
-		if isRegisterNumber(copy.dst if written else copy.src, number: number) then return true
+		registers = registers or maskOfMReg(copy.dst if written else copy.src)
 	end 'copies'
-	return false
-end 'copiesName'
+	return registers
+end 'copyRegisters'
 
 function isRegisterNumber(r MReg, number target.RegNum) returns bool
 	return isPhysical(r) and physicalNumber(r) == number

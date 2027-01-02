@@ -33,6 +33,10 @@ type ValuePlaces
 	var liveWalk as LiveWalk
 	var useStamp as project.CountList
 	var lastUse as project.CountList
+	// By physical register, the writes in the coloured code, then a row for calls that can move the stack. Even a saved
+	// register holding a dead address (moving, by family root) need not be updated when the stack moves.
+	var writes as table.Csr
+	var moving as BoolList
 	var mark as Count
 	// The values described, by the virtual register that roots the family, and the key of each, where its definition is in the
 	// layout; by virtual register, its place among them, or noValue. A holding of each by its slot is numbered with its
@@ -48,7 +52,9 @@ type ValuePlaces
 	var rankRoom as Count
 	// The pieces staged while the values are described, and then those in blocks that have code, by value from first up to
 	// past and in it by spot and rank: the block and the instructions from lo up to hi, the virtual register whose register holds
-	// the value (or noValue for its slot, at disp, or for the fixed register a copy put it in).
+	// the value (or noValue for its slot, at disp, or for the fixed register a copy put it in). Both a member and a fixed
+	// register name what a member leaves behind after its last read. The member then names the root whose form governs
+	// the record, since the same copy can occur in more than one family.
 	var stRoot as project.CountList
 	var stRank as project.CountList
 	var stBlock as project.CountList
@@ -73,7 +79,7 @@ type ValuePlaces
 	var tally as project.CountList
 
 	static function new() returns ValuePlaces
-		return ValuePlaces{rootOf: project.CountList.create(0), reloads: project.CountList.create(0), bracketValue: project.CountList.create(0), bracketFrom: project.CountList.create(0), bracketTo: project.CountList.create(0), copyFrom: project.CountList.create(0), copyTo: project.CountList.create(0), edgesInto: project.CountList.create(0), family: project.CountList.create(0), familyOf: project.CountList.create(0), reloadsByRoot: table.Csr.new(), holdingsByValue: table.Csr.new(), copiesByRoot: table.Csr.new(), bracketsByValue: table.Csr.new(), bracketStops: table.Csr.new(), slots: SlotFlow.new(), outStamp: project.CountList.create(0), liveWalk: LiveWalk.new(), useStamp: project.CountList.create(0), lastUse: project.CountList.create(0), mark: 0, roots: project.CountList.create(0), rootKey: project.CountList.create(0), described: project.CountList.create(0), heldRoot: project.CountList.create(0), heldHolding: project.CountList.create(0), heldRank: project.CountList.create(0), heldOf: table.Csr.new(), ranks: 0, rankRoom: 0, stRoot: project.CountList.create(0), stRank: project.CountList.create(0), stBlock: project.CountList.create(0), stLo: project.CountList.create(0), stHi: project.CountList.create(0), stMember: project.CountList.create(0), stDisp: Array.create(0), stFixed: project.CountList.create(0), piecesOf: table.Csr.new(), pieceSpot: project.CountList.create(0), namedKeys: project.CountList.create(0), namedPairs: project.CountList.create(0), located: project.CountList.create(0), keys: project.CountList.create(0), targets: project.CountList.create(0), order: project.CountList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0)}
+		return ValuePlaces{rootOf: project.CountList.create(0), reloads: project.CountList.create(0), bracketValue: project.CountList.create(0), bracketFrom: project.CountList.create(0), bracketTo: project.CountList.create(0), copyFrom: project.CountList.create(0), copyTo: project.CountList.create(0), edgesInto: project.CountList.create(0), family: project.CountList.create(0), familyOf: project.CountList.create(0), reloadsByRoot: table.Csr.new(), holdingsByValue: table.Csr.new(), copiesByRoot: table.Csr.new(), bracketsByValue: table.Csr.new(), bracketStops: table.Csr.new(), slots: SlotFlow.new(), outStamp: project.CountList.create(0), liveWalk: LiveWalk.new(), useStamp: project.CountList.create(0), lastUse: project.CountList.create(0), writes: table.Csr.new(), moving: BoolList.create(0), mark: 0, roots: project.CountList.create(0), rootKey: project.CountList.create(0), described: project.CountList.create(0), heldRoot: project.CountList.create(0), heldHolding: project.CountList.create(0), heldRank: project.CountList.create(0), heldOf: table.Csr.new(), ranks: 0, rankRoom: 0, stRoot: project.CountList.create(0), stRank: project.CountList.create(0), stBlock: project.CountList.create(0), stLo: project.CountList.create(0), stHi: project.CountList.create(0), stMember: project.CountList.create(0), stDisp: Array.create(0), stFixed: project.CountList.create(0), piecesOf: table.Csr.new(), pieceSpot: project.CountList.create(0), namedKeys: project.CountList.create(0), namedPairs: project.CountList.create(0), located: project.CountList.create(0), keys: project.CountList.create(0), targets: project.CountList.create(0), order: project.CountList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0)}
 	end 'new'
 
 	// findFamilies finds the value each spill slot holds, the value each reload reloads, the brackets and the copies.
@@ -165,7 +171,7 @@ type ValuePlaces
 
 	// describe describes the value of each word in a register, named or an operand of a remade one (Remakes): the pieces in registers,
 	// and which holdings hold it.
-	function describe(mutates self, named MNamedList, operands MNamedList, fn MirFunction, s Spiller, c Colourer)
+	function describe(mutates self, named MNamedList, operands MNamedList, f ir.IrFunction, fn MirFunction, s Spiller, c Colourer)
 		let vregs = s.lv.vregCount()
 		table.resetCounts(familyOf, n: vregs)
 		described.clear()
@@ -191,10 +197,23 @@ type ValuePlaces
 		stDisp.clear()
 		stFixed.clear()
 		rankRoom = 1
+		ir.resetFlags(moving, n: vregs)
+		if not named.isEmpty() or not operands.isEmpty() then self.findWrites(fn, convs: s.convs)
+		// The form of every alias must be known before the first binding describes the whole family.
+		self.markMoving(named, f: f)
+		self.markMoving(operands, f: f)
 		self.describeWords(named, fn: fn, s: s, c: c)
 		self.describeWords(operands, fn: fn, s: s, c: c)
 		heldOf.buildIndexes(heldRoot, nodes: roots.count())
 	end 'describe'
+
+	function markMoving(mutates self, words MNamedList, f ir.IrFunction)
+		for entry in words 'words'
+			if not isVirtual(entry.reg) or entry.holdsNumber(f) then continue 'words'
+			let v = vregIndex(entry.reg)
+			if v < moving.count() then moving.set(v, value: true)
+		end 'words'
+	end 'markMoving'
 
 	function describeWords(mutates self, words MNamedList, fn MirFunction, s Spiller, c Colourer)
 		for entry in words 'words'
@@ -293,10 +312,59 @@ type ValuePlaces
 		end 'out' else if table.itemAt(useStamp, at: b) == mark and table.itemAt(lastUse, at: b) > hi 'dies'
 			hi = table.itemAt(lastUse, at: b)
 			self.addForwarded(fn, s: s, c: c, m: m, b: b, at: table.predecessor(hi))
+			if hi < c.origBlockAt(b).endAt 'after'
+				let at = table.predecessor(hi)
+				let (number, _) = c.registerOf(m, k: at)
+				let root = table.predecessor(roots.count())
+				let v = table.itemAt(roots, at: root)
+				let stop = self.heldUntil(c, b: b, at: at, number: number, v: v)
+				self.stage(root, rank: ranks, b: b, lo: hi, hi: stop, member: v, disp: 0, fixed: number)
+			end 'after'
 		end 'dies'
 		self.stage(table.predecessor(roots.count()), rank: ranks, b: b, lo: lo, hi: hi, member: m, disp: 0, fixed: noValue)
 		ranks = table.successor(ranks)
 	end 'stretchIn'
+
+	function findWrites(mutates self, fn MirFunction, convs Conventions)
+		keys.clear()
+		targets.clear()
+		for p in 0 upto fn.instrs.count() 'code'
+			let x = fn.instrAt(p)
+			var mask = physicalWrites(x, fn: fn, convs: convs) and not convs.reserved
+			while mask != 0 'registers'
+				let number = __Builtins.trailingZeros(mask as Count)
+				keys.push(number)
+				targets.push(p)
+				mask = mask xor maskOfCount(number)
+			end 'registers'
+			if isCallInstr(x) or x.kind == MKind.areaTake 'moves'
+				keys.push(firstVirtual as Count)
+				targets.push(p)
+			end 'moves'
+		end 'code'
+		writes.build(keys, targets: targets, nodes: table.successor(firstVirtual as Count))
+	end 'findWrites'
+
+	// The copies inserted before the last read establish its register. The read itself may overwrite that register.
+	function heldUntil(c Colourer, b Count, at Count, number Count, v Count) returns Count
+		let from = addCounts(c.outStartAt(at), b: c.insertedAt(at))
+		let past = c.origBlockAt(b).endAt
+		let stop = c.outEndAt(table.predecessor(past))
+		var write = self.nextWrite(number, from: from, stop: stop)
+		if table.itemAt(moving, at: v) then write = self.nextWrite(firstVirtual as Count, from: from, stop: write)
+		if write == stop then return past
+		if write < c.outEndAt(at) then return table.successor(at)
+		let endAt = firstColouredAtLeast(c, from: table.successor(at), to: past, at: table.successor(write))
+		let kind = c.origInstrAt(table.predecessor(endAt)).kind
+		// A stop precedes a single instruction's write, but can be inside a frame or area operation.
+		if kind == MKind.frameTeardown or kind == MKind.frameSetup or kind == MKind.areaTake or kind == MKind.areaGive then return table.predecessor(endAt)
+		return endAt
+	end 'heldUntil'
+
+	function nextWrite(number Count, from Count, stop Count) returns Count
+		let w = writes.firstAtLeast(number, value: from)
+		return min(writes.entryAt(w), stop) if w < writes.rowEnd(number) else stop
+	end 'nextWrite'
 
 	// addForwarded adds, where the last use of m in block b is the copy at into a fixed register, where that register holds
 	// m after it: up to the last instruction that reads the register before one writes it, as the call that takes it as an

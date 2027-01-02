@@ -1,0 +1,121 @@
+function savedParameters(name String, params Count, arch ast.TargetArch = ast.TargetArch.x64) returns (ast.Project, ir.BpFn, ir.Word, ir.BlockID, ir.Reg, ir.Reg)
+	var p = ir.irProject(target: ast.Target.make(arch, system: ast.TargetSystem.linux))
+	(var bp, let span) = helpedBuilder(p, name: name, params: params)
+	let entry = bp.block()
+	let value = bp.loadedParam(entry, param: 0)
+	let base = bp.loadedParam(entry, param: 1)
+	_ = bp.holdsNamed("saved", r: value, block: entry, offset: 2)
+	return (p, bp, span, entry, value, base)
+end 'savedParameters'
+
+function storeBeforeStop(mutates bp ir.BpFn, block ir.BlockID, base ir.Reg, offset Count, value ir.Reg, delta diag.U32)
+	bp.b.emit(block, i: ir.newStoreField(base, offset: offset, src: value, borrow: false, place: ir.rawAccess()))
+	bp.b.pos = ir.ownSpan(bp.b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: delta)
+end 'storeBeforeStop'
+
+test 'the first arm64 halfword move ends the old register location before movk'
+	(var p, var bp, let span, let entry, let value, let base) = savedParameters("halfwords", params: 2, arch: arm64Arch)
+	storeBeforeStop(bp, block: entry, base: base, offset: 0, value: value, delta: branchSpanOffset)
+	let twoHalves = 0x12345678
+	let result = bp.konst(entry, value: twoHalves)
+	bp.b.pos = span
+	bp.returns(entry, value: result)
+	let sel = harvested(p, f: bp.b.finish(), symbol: "halfwords")
+	let moves = codeOf(sel, offset: branchSpanOffset)
+	let first = moves.start / arm64InstrBytes
+	var expected = ByteArray.create(0)
+	encodeArm64MovRegWord(expected, dest: arm64InternalResult, imm: twoHalves)
+	for i in 0 upto 2 'halves'
+		if arm64WordAt(sel.u.asm.code, i: first + i) != arm64WordAt(expected, i: i) then panic("expected halfword move {i} into the result register")
+	end 'halves'
+	if registerShowing(sel, name: "saved", at: moves.start) != arm64InternalResult.rawValue as FullRangeInt then panic("the first move does not overwrite saved")
+	if shownAt(sel, name: "saved", at: moves.start + arm64InstrBytes) then panic("saved still names the overwritten register at movk")
+end 'the first arm64 halfword move ends the old register location before movk'
+
+test 'a local stays in its register past its last store up to the end of the block'
+	(var p, var bp, let span, let entry, let value, let base) = savedParameters("heldAfterStore", params: 3)
+	let yes = bp.block()
+	let no = bp.block()
+	let limit = bp.loadedParam(entry, param: 2)
+	storeBeforeStop(bp, block: entry, base: base, offset: 0, value: value, delta: branchSpanOffset)
+	bp.branchOn(entry, op: ir.CmpOp.cmpLt, left: base, right: limit, ifTrue: yes, ifFalse: no)
+	bp.b.pos = span
+	bp.b.terminate(yes, t: ir.newRet(base))
+	bp.b.terminate(no, t: ir.newRet(limit))
+	let sel = harvested(p, f: bp.b.finish(), symbol: "heldAfterStore")
+	let branch = codeOf(sel, offset: branchSpanOffset)
+	let reg = registerShowing(sel, name: "saved", at: table.predecessor(branch.start))
+	if registerShowing(sel, name: "saved", at: table.predecessor(branch.stop)) != reg then panic("the branch moved saved")
+	if shownAt(sel, name: "saved", at: branch.stop) then panic("saved extends into another block")
+end 'a local stays in its register past its last store up to the end of the block'
+
+test 'a second copy holds a local after the first register is reused and until the call'
+	(var p, var bp, let span, let entry, let value, let base) = savedParameters("twoCopies", params: 2)
+	let callee = addFunction(p, name: "consume", errTy: ast.noType)
+	let body = bp.block()
+	bp.jumpTo(entry, target: body, args: ir.regs1(value))
+	let other = bp.param(body)
+	namedFromStart(bp.b.f, name: "other", r: other, block: body)
+	bp.b.emit(body, i: ir.newStoreField(base, offset: 0, src: other, borrow: false, place: ir.rawAccess()))
+	storeBeforeStop(bp, block: body, base: base, offset: ir.wordBytes, value: value, delta: jumpSpanOffset)
+	let result = ir.calledWith(bp.b, block: body, target: callee, arg: base)
+	bp.b.pos = span
+	bp.returns(body, value: result)
+	let sel = harvested(p, f: bp.b.finish(), symbol: "twoCopies")
+	let call = codeOf(sel, offset: jumpSpanOffset)
+	let before = table.predecessor(call.start)
+	let first = registerShowing(sel, name: "saved", at: before)
+	let second = registerShowing(sel, name: "other", at: before)
+	if first == second or first != x64InternalArg(0).rawValue as FullRangeInt then panic("expected distinct copies, got {first} and {second}")
+	if registerShowing(sel, name: "saved", at: table.predecessor(call.stop)) != second then panic("saved did not follow the surviving copy")
+	if shownAt(sel, name: "saved", at: call.stop) then panic("saved remains visible after both registers were clobbered")
+end 'a second copy holds a local after the first register is reused and until the call'
+
+test 'physical writes include a byte destination, both exchanged registers and restored saves'
+	var fn = MirFunction.new("writes", canThrow: false, arch: x64Arch)
+	let convs = Conventions.make(ast.Target.linuxX64())
+	let first = target.X64Register.rax
+	let second = target.X64Register.rbx
+	let a = x64PhysReg(first)
+	let b = x64PhysReg(second)
+	fn.savedRegs = regMaskOf(second)
+	let set = newConditional(X64Form.setccReg, cond: MCond.equal, a: a, ref: MRef.none, aux: 0)
+	let swap = newX64Target(X64Form.xchgRegReg, a: a, b: a, c: b, aux: 0, imm: 0)
+	let call = newCall(X64Form.callRel32, a: noMReg, ref: MRef.symbol, aux: 0, argRegs: 0)
+	if physicalWrites(set, fn: fn, convs: convs) != regMaskOf(first) then panic("setcc must kill the full register")
+	if physicalWrites(swap, fn: fn, convs: convs) != (regMaskOf(first) or regMaskOf(second)) then panic("xchg must kill both copies")
+	if physicalWrites(call, fn: fn, convs: convs) != x64InternalCallerSaved() then panic("the call must kill every volatile register")
+	if (physicalWrites(newFrameSetup(), fn: fn, convs: convs) and fn.savedRegs) != 0 then panic("saving a register killed its value")
+	if (physicalWrites(newFrameTeardown(), fn: fn, convs: convs) and fn.savedRegs) != fn.savedRegs then panic("restoring a register left its old value visible")
+end 'physical writes include a byte destination, both exchanged registers and restored saves'
+
+test 'a paired arm64 load ends both old locations together'
+	var p = ir.irProject(target: ast.Target.make(arm64Arch, system: ast.TargetSystem.linux))
+	(var b, let span) = spanningBuilder(p, name: "pair", params: 3)
+	let callee = addFunction(p, name: "consumeBoth", errTy: ast.noType)
+	let low = b.loadedParam(0)
+	let high = b.loadedParam(1)
+	let base = b.loadedParam(2, form: ir.RegForm.address)
+	namedFromStart(b.f, name: "low", r: low, block: ir.block(0))
+	namedFromStart(b.f, name: "high", r: high, block: ir.block(0))
+	b.storeWord(base, offset: ir.wordBytes * 2, src: low)
+	b.storeWord(base, offset: ir.wordBytes * 3, src: high)
+	ir.spanEach(b.f, span: span)
+	let left = b.loadWord(base, offset: 0)
+	let right = b.loadWord(base, offset: ir.wordBytes)
+	let pairSpan = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: branchSpanOffset)
+	ir.spanEach(b.f, span: pairSpan)
+	let result = b.call(callee, args: ir.regs2(left, b: right), errReg: ir.noReg)
+	spannedReturn(b, r: result, span: span)
+	let sel = harvested(p, f: b.f, symbol: "pair")
+	let pair = codeOf(sel, offset: branchSpanOffset)
+	let word = arm64WordAt(sel.u.asm.code, i: pair.start / arm64InstrBytes)
+	var expected = ByteArray.create(0)
+	encodeArm64Ldp64(expected, first: arm64InternalArg(0), second: arm64InternalArg(1), base: arm64InternalArg(2), disp: 0)
+	if word != arm64WordAt(expected, i: 0) or pair.stop != pair.start + arm64InstrBytes then panic("expected one paired load into both argument registers")
+	for (index, name) in ["low", "high"].enumerated() 'words'
+		let old = registerShowing(sel, name: name, at: pair.start)
+		if old != arm64InternalArg(index as Count).rawValue as FullRangeInt then panic("{name} is outside its argument register")
+		if shownAt(sel, name: name, at: pair.stop) then panic("{name} remains visible after the load")
+	end 'words'
+end 'a paired arm64 load ends both old locations together'

@@ -228,13 +228,13 @@ type WordSweep
 				k = max(k, from)
 			end 'nothing'
 			while next < startKeys.count() and self.startAt(next) <= k 'starts'
-				self.pushOver(self.startingPlace(next))
+				self.pushOver(self.startingPlace(next), places: places, c: c)
 				next = table.successor(next)
 			end 'starts'
 			while not returning.isEmpty() and returning.leastMajor() <= k 'returns'
 				let p = returning.leastMinor()
 				returning.pop()
-				self.pushOver(p)
+				self.pushOver(p, places: places, c: c)
 			end 'returns'
 			steps = table.successor(steps)
 			let place = self.bestOver()
@@ -270,11 +270,12 @@ type WordSweep
 			let lo = newIndex(c, k: k)
 			let hi = fn.blockAt(b).endAt if stop == c.origBlockAt(b).endAt else newIndex(c, k: stop)
 			if number == noValue 'slot'
-				self.recordIn(fn, lay: lay, b: b, lo: lo, hi: hi, binding: binding, kind: placeKind(table.itemAt(pieceDisp, at: best)), value: placeFigure(table.itemAt(pieceDisp, at: best)), def: def)
+				self.recordIn(fn, places: places, lay: lay, b: b, lo: lo, hi: hi, binding: binding, kind: placeKind(table.itemAt(pieceDisp, at: best)), value: placeFigure(table.itemAt(pieceDisp, at: best)), def: def)
 			end 'slot' else 'held'
-				moves.follow(fn, c: c, lo: lo, hi: hi, r: number)
+				moves.follow(fn, c: c, lo: lo, hi: hi, r: number, fixed: fixed != noValue)
+				let released = m if fixed != noValue else noValue
 				for i in 0 upto moves.runLo.count() 'runs'
-					self.recordIn(fn, lay: lay, b: b, lo: table.itemAt(moves.runLo, at: i), hi: table.itemAt(moves.runHi, at: i), binding: binding, kind: mxdbg.MxdbgLocKind.register, value: try table.itemAt(moves.runReg, at: i) as FullRangeInt otherwise panic("backend: a register past a figure"), def: def)
+					self.recordIn(fn, places: places, lay: lay, b: b, lo: table.itemAt(moves.runLo, at: i), hi: table.itemAt(moves.runHi, at: i), binding: binding, kind: mxdbg.MxdbgLocKind.register, value: try table.itemAt(moves.runReg, at: i) as FullRangeInt otherwise panic("backend: a register past a figure"), def: def, released: released)
 				end 'runs'
 			end 'held'
 			k = stop
@@ -307,23 +308,50 @@ type WordSweep
 
 	// pushOver puts the piece at a place in here among those over, behind each that holds the word before it does; bestOver
 	// is the first of them.
-	function pushOver(mutates self, place Count)
+	function pushOver(mutates self, place Count, places ValuePlaces, c Colourer)
 		let n = here.count()
 		let p = table.itemAt(here, at: place)
-		let held = table.itemAt(pieceMember, at: p) != noValue or table.itemAt(pieceFixed, at: p) != noValue
+		let member = table.itemAt(pieceMember, at: p) != noValue
+		let fixed = table.itemAt(pieceFixed, at: p) != noValue
 		let later = try n - table.successor(place) otherwise panic("backend: a piece past the pieces")
-		over.push(lastKey - table.itemAt(pieceKey, at: p), minor: later if held else addCounts(n, b: later))
+		// A live register wins over a slot, and either over a register the allocator has released.
+		var priority = later
+		if member == fixed then priority = addCounts(priority, b: n)
+		if member and fixed 'released'
+			// Two copies can both die in one parallel move. Prefer the one the move overwrites last.
+			let first = c.outStartAt(table.itemAt(pieceLo, at: p))
+			let last = c.outEndAt(table.predecessor(table.itemAt(pieceHi, at: p)))
+			let write = places.nextWrite(table.itemAt(pieceFixed, at: p), from: first, stop: last)
+			let past = c.outEndAt(table.predecessor(c.origBlockAt(table.itemAt(pieceBlock, at: p)).endAt))
+			priority = try priority + n * (past - write + 1) otherwise panic("backend: a register's priority past a count")
+		end 'released'
+		over.push(lastKey - table.itemAt(pieceKey, at: p), minor: priority)
 	end 'pushOver'
 
 	function bestOver() returns Count
 		let n = here.count()
-		let later = over.leastMinor()
-		return table.predecessor(try n - (later if later < n else later - n) otherwise panic("backend: a piece past the pieces"))
+		let priority = over.leastMinor()
+		let later = priority if priority < n else try priority mod n otherwise panic("backend: choosing among no pieces")
+		return table.predecessor(try n - later otherwise panic("backend: a piece past the pieces"))
 	end 'bestOver'
 
 	// recordIn records the instructions of block b of the coloured function from lo up to hi, where the encoder put their code.
-	function recordIn(mutates self, fn MirFunction, lay BlockLayout, b Count, lo Count, hi Count, binding Count, kind mxdbg.MxdbgLocKind, value FullRangeInt, def Count)
-		let (start, stop) = try placeStretch(fn, lay: lay, b: b, lo: lo, hi: hi) otherwise return
+	function recordIn(mutates self, fn MirFunction, places ValuePlaces, lay BlockLayout, b Count, lo Count, hi Count, binding Count, kind mxdbg.MxdbgLocKind, value FullRangeInt, def Count, released Count = noValue)
+		(let start, var stop) = try placeStretch(fn, lay: lay, b: b, lo: lo, hi: hi) otherwise return
+		if released != noValue 'released'
+			let last = table.predecessor(hi)
+			if table.itemAt(places.moving, at: released) and isCallInstr(fn.instrAt(last)) 'call'
+				let (suspended, _) = suspendedRange(fn, lay: lay, b: b, k: last)
+				stop = min(stop, suspended)
+			end 'call' else if fn.arch == ast.TargetArch.arm64 'arm64'
+				// A single MIR definition can write several halfwords. Only its first instruction sees the old register.
+				let at = lay.codeAtAt(last)
+				if at < stop and stop - at > arm64WordBytes 'several'
+					let number = try value as Count otherwise panic("backend: a negative register")
+					if places.nextWrite(number, from: last, stop: hi) == last then stop = addCounts(at, b: arm64WordBytes)
+				end 'several'
+			end 'arm64'
+		end 'released'
 		self.record(binding, kind: kind, value: value, start: start, stop: stop, def: def)
 	end 'recordIn'
 

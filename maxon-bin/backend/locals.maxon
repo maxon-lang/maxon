@@ -4,7 +4,8 @@
 //
 // A binding names, after selection, the virtual registers of its values (MNamed), and a slot that stays in the frame or a
 // parameter on the stack a displacement from the frame pointer. A value is where its register is (or a window of colouring
-// moved it to) wherever it is live, and in its spill slot where its value is still to be reloaded and no register holds it;
+// moved it to) wherever it is live, in its spill slot where its value is still to be reloaded and no register holds it,
+// and past its last read where the binding keeps the value and the register still has it;
 // a reload is the value it reloads, and so is a copy of it into another virtual register or a block's parameter that no other
 // edge passes. A copy into a fixed register that is a value's last use leaves it in that register up to the call or return
 // that reads the register. A parameter's word is in its argument register from the start, where its reach starts, until the
@@ -125,6 +126,13 @@ type MNamed
 	static function inFrame(binding Count, disp FullRangeInt, word Count, value Count) returns MNamed
 		return MNamed{binding: binding, reg: noMReg, disp: disp, word: word, incoming: noValue, value: value}
 	end 'inFrame'
+
+	// Selection can replace a load of a parameter with its prologue copy, whose virtual register names no IR register.
+	function holdsNumber(f ir.IrFunction) returns bool
+		if value < f.regs.count() then return f.regs.get(value) == ir.RegForm.number
+		let param = value - f.regs.count()
+		return param < f.paramCount and f.passes.holdsAt(param, wide: f.wideArgs) == ir.Representation.word
+	end 'holdsNumber'
 end 'MNamed'
 
 typealias MNamedList = Array with MNamed
@@ -359,7 +367,9 @@ type LocalHarvest
 	// The groups in the order of their records: the first of each one's records and the one past its last, the binding of its
 	// first word and its word, and, for a group of one word that is a value's register, the group that described the
 	// value (shareOf): only that one has records, the value's alone, which finish clips to the reach of every group of the
-	// value. describer is, by value, the group that described it.
+	// value. A loan that ends at its last read cannot share the records of one lent for its scope, even at the same address.
+	// describer holds the groups that keep the value past its last read, then those that stop there, each by value.
+	var pastRead as bool
 	var groupFirst as project.CountList
 	var groupPast as project.CountList
 	var groupBinding as project.CountList
@@ -419,7 +429,7 @@ type LocalHarvest
 	var reportsReach as bool
 
 	static function new(reportsReach bool) returns LocalHarvest
-		return LocalHarvest{named: MNamedList.create(0), pool: SharedSets.new(), spots: CodeSpots.new(), places: ValuePlaces.new(), reach: ReachFlow.new(), words: WordSweep.new(), paramOfReg: project.CountList.create(0), nowhereKey: project.CountList.create(0), reads: project.CountList.create(0), readRegs: ir.RegList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0), spareConstants: LocalConstants.new(), groupFirst: project.CountList.create(0), groupPast: project.CountList.create(0), groupBinding: project.CountList.create(0), groupWord: project.CountList.create(0), groupValue: project.CountList.create(0), shareOf: project.CountList.create(0), describer: project.CountList.create(0), repeated: BoolList.create(0), alike: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, baseOf: project.CountList.create(0), baseCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingBinding: project.CountList.create(0), pendingDef: project.CountList.create(0), pendingKind: Array.create(0), pendingValue: Array.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyStarts: table.Csr.new(), bodyStops: table.Csr.new(), within: ir.ownBody, heldHarvest: HeldHarvest.new(), exits: BlockExits.new(), areaCode: AreaStretches.new(), remakes: Remakes.new(), reportsReach: reportsReach}
+		return LocalHarvest{named: MNamedList.create(0), pool: SharedSets.new(), spots: CodeSpots.new(), places: ValuePlaces.new(), reach: ReachFlow.new(), words: WordSweep.new(), paramOfReg: project.CountList.create(0), nowhereKey: project.CountList.create(0), reads: project.CountList.create(0), readRegs: ir.RegList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0), spareConstants: LocalConstants.new(), groupFirst: project.CountList.create(0), groupPast: project.CountList.create(0), groupBinding: project.CountList.create(0), groupWord: project.CountList.create(0), groupValue: project.CountList.create(0), shareOf: project.CountList.create(0), describer: project.CountList.create(0), pastRead: false, repeated: BoolList.create(0), alike: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, baseOf: project.CountList.create(0), baseCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingBinding: project.CountList.create(0), pendingDef: project.CountList.create(0), pendingKind: Array.create(0), pendingValue: Array.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyStarts: table.Csr.new(), bodyStops: table.Csr.new(), within: ir.ownBody, heldHarvest: HeldHarvest.new(), exits: BlockExits.new(), areaCode: AreaStretches.new(), remakes: Remakes.new(), reportsReach: reportsReach}
 	end 'new'
 
 	// harvest finds where each named word of fn is, which s spilled, c coloured and rewrote and the encoder has just written
@@ -434,10 +444,10 @@ type LocalHarvest
 		words.clearRecords()
 		spots.find(fn, lay: lay)
 		self.findBodies(u, functionEnd: functionEnd)
+		places.findFamilies(fn, s: s, c: c, pool: pool)
+		places.describe(named, operands: remakes.operands, f: f, fn: fn, s: s, c: c)
 		self.findParams(f)
 		self.groupWords(f)
-		places.findFamilies(fn, s: s, c: c, pool: pool)
-		places.describe(named, operands: remakes.operands, fn: fn, s: s, c: c)
 		reach.findPairs(f, fn: fn, paramOfReg: paramOfReg)
 		self.findNowhere(f, fn: fn, s: s, c: c)
 		pool.start(max(places.slots.holdings.count(), reach.pairs.count()))
@@ -448,11 +458,7 @@ type LocalHarvest
 		reach.place(f, fn: fn, lay: lay, spots: spots, functionEnd: functionEnd)
 		heldHarvest.findStretches(f, fn: fn, s: s, events: reach.eventsByBinding, exits: exits)
 		words.moves.find(fn, c: c)
-		describer.clear()
-		describer.reserve(places.roots.count())
-		for _ in 0 upto places.roots.count() 'none'
-			describer.push(noValue)
-		end 'none'
+		fillNone(describer, n: addCounts(places.roots.count(), b: places.roots.count()))
 		for i in 0 upto named.count() 'groups'
 			let key = table.itemAt(wordKey, at: i)
 			let first = table.itemAt(keyFirst, at: key)
@@ -465,6 +471,7 @@ type LocalHarvest
 	// described its value where one did.
 	function describeOperands(mutates self, fn MirFunction, s Spiller, c Colourer, lay BlockLayout, functionEnd Count)
 		within = ir.ownBody
+		pastRead = true
 		for o in 0 upto remakes.operands.count() 'operands'
 			let word = (try remakes.operands.get(o) otherwise panic("operands: index out of range")).clone()
 			words.begin()
@@ -504,9 +511,10 @@ type LocalHarvest
 		end 'nowhere'
 		let sole = noValue if upTo != table.successor(first) or head.reg == noMReg else places.describedAs(s, r: head.reg)
 		if sole != noValue 'sole'
-			let describedBy = table.itemAt(describer, at: sole)
+			let index = sole if self.keepsPastRead(f, word: head) else addCounts(sole, b: places.roots.count())
+			let describedBy = table.itemAt(describer, at: index)
 			shareOf.push(g if describedBy == noValue else describedBy)
-			if describedBy == noValue then table.setItemAt(describer, at: sole, value: g)
+			if describedBy == noValue then table.setItemAt(describer, at: index, value: g)
 		end 'sole' else 'own'
 			shareOf.push(noValue)
 		end 'own'
@@ -525,12 +533,21 @@ type LocalHarvest
 			self.markRepeats(first, upTo: upTo)
 			for m in first upto upTo 'words'
 				if table.itemAt(repeated, at: table.itemAt(keyMembers, at: m)) then continue 'words'
+				pastRead = self.keepsPastRead(f, word: self.memberAt(m))
 				self.addMember(m, fn: fn, s: s, c: c, shared: sole != noValue, rank: try (m - first) * table.successor(places.rankRoom) otherwise panic("backend: a piece's rank past a count"))
 			end 'words'
 			words.sweep(places, spots: spots, fn: fn, c: c, lay: lay)
 		end 'placed'
 		groupPast.push(words.outBinding.count())
 	end 'describeGroup'
+
+	function keepsPastRead(f ir.IrFunction, word MNamed) returns bool
+		let entry = f.debugAt(word.binding)
+		if entry.lentForScope or entry.kind == ir.DebugKind.debugHeld then return true
+		if entry.byRef or not isVirtual(word.reg) then return false
+		let v = vregIndex(word.reg)
+		return v < places.moving.count() and not places.moving.get(v)
+	end 'keepsPastRead'
 
 	// markRepeats marks each word of the group from first up to upTo of keyMembers that a later one says again. Each word adds all
 	// the stretches of its value, so a name given one value many times would cost the product of the two. The last one stays, as
@@ -676,6 +693,7 @@ type LocalHarvest
 	end 'addPart'
 
 	function addPlacePiece(mutates self, root Count, p Count, lo Count, hi Count, binding Count, value Count, rank Count)
+		if not pastRead and table.itemAt(places.stMember, at: p) != noValue and table.itemAt(places.stFixed, at: p) != noValue then return
 		words.addPiece(table.itemAt(places.stBlock, at: p), lo: lo, hi: hi, member: table.itemAt(places.stMember, at: p), key: table.itemAt(places.rootKey, at: root), binding: binding, disp: table.itemAt(places.stDisp, at: p), fixed: table.itemAt(places.stFixed, at: p), value: value, rank: addCounts(rank, b: table.itemAt(places.stRank, at: p)))
 	end 'addPlacePiece'
 

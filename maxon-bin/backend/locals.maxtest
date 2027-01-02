@@ -652,7 +652,7 @@ test 'the address of a place lent for a scope is made again where nothing holds 
 	b.emit(ir.newLoadParam(index, param: 1))
 	let elements = b.reg()
 	b.emit(ir.newBuffer(elements, src: array))
-	let address = b.reg()
+	let address = b.f.newFormReg(ir.RegForm.address)
 	b.emit(ir.newElemAddrAt(address, data: elements, index: index, stride: 24, disp: 0, units: false))
 	for name in ["scoped", "borrowed"] 'bindings'
 		let binding = ir.declaredLocal(b.f, name: name, slot: ir.noBinding)
@@ -660,6 +660,8 @@ test 'the address of a place lent for a scope is made again where nothing holds 
 		ir.holdIn(b.f, binding: binding, r: address, block: 0, offset: 4)
 	end 'bindings'
 	b.storeWord(address, offset: 8, src: index)
+	// The call clobbers the address while the array and index stay live.
+	_ = b.call(addFunction(p, name: "observe", errTy: ast.noType), args: ir.regs1(index), errReg: ir.noReg)
 	let first = b.loadWord(array, offset: 0)
 	b.storeWord(array, offset: 8, src: first)
 	b.storeWord(array, offset: 0, src: index)
@@ -740,6 +742,7 @@ test 'an address is made again only where each word that it is made of is held, 
 	let element = bp.holdsNamed("element", r: address, block: body, offset: 2)
 	(try bp.b.f.debug.get(element) otherwise panic("no binding")).lentForScope = true
 	bp.b.emit(body, i: ir.newStoreField(address, offset: 8, src: limit, borrow: false, place: ir.rawAccess()))
+	_ = ir.calledWith(bp.b, block: body, target: addFunction(p, name: "observe", errTy: ast.noType), arg: index)
 	bp.b.emit(body, i: ir.newStoreField(array, offset: 8, src: index, borrow: false, place: ir.rawAccess()))
 	bp.b.pos = addSpan
 	let next = bp.bin(body, op: ir.BinOp.binAdd, left: index, right: limit, fail: overflow)

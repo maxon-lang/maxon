@@ -1,0 +1,64 @@
+let gapSpanOffset = 7 as diag.U32
+
+function requireLocalEnds(form ir.RegForm)
+	var p = ir.irProject()
+	(var b, let span) = spanningBuilder(p, name: "ends", params: 3)
+	let destination = b.loadedParam(0, form: ir.RegForm.address)
+	let old = b.loadedParam(1, form: form)
+	let next = b.loadedParam(2, form: form)
+	let scoped = scopedLocal(b.f, name: "scoped")
+	let moved = ir.declaredLocal(b.f, name: "moved", slot: ir.noBinding)
+	let changed = ir.declaredLocal(b.f, name: "changed", slot: ir.noBinding)
+	let kept = ir.declaredLocal(b.f, name: "kept", slot: ir.noBinding)
+	let replacement = ir.declaredLocal(b.f, name: "replacement", slot: ir.noBinding)
+	for binding in [scoped, moved, changed, kept, replacement] 'bindings'
+		if form == ir.RegForm.address 'address'
+			(try b.f.debug.get(binding) otherwise panic("missing binding")).byRef = true
+			(try b.f.debug.get(binding) otherwise panic("missing binding")).lentForScope = true
+		end 'address'
+		ir.holdIn(b.f, binding: binding, r: next if binding == replacement else old, block: 0, offset: b.f.instrs.count())
+	end 'bindings'
+	let start = b.f.instrs.count()
+	if form == ir.RegForm.address then _ = ir.passedAddress(b.f, name: "brief", r: old, offset: start)
+	// A store leaves the old register intact past its last use.
+	b.emit(ir.newStoreRaw(destination, src: old, width: ir.RawWidth.width64))
+	ir.spanEach(b.f, span: span)
+	b.emit(ir.newStoreRaw(destination, src: next, width: ir.RawWidth.width64))
+	let gapSpan = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: gapSpanOffset)
+	ir.spanEach(b.f, span: gapSpan)
+	let boundary = b.f.instrs.count()
+	b.f.debug.push(ir.DebugEntry.scopesEnd(0, block: 0, offset: boundary))
+	b.f.debug.push(ir.DebugEntry.awaited(moved, block: 0, offset: boundary))
+	ir.holdIn(b.f, binding: changed, r: next, block: 0, offset: boundary)
+	b.emit(ir.newStoreRaw(destination, src: next, width: ir.RawWidth.width64))
+	b.f.passes.result = form.holds()
+	spannedReturn(b, r: next, span: span)
+	let sel = harvested(p, f: b.f, symbol: "ends")
+	let gap = codeOf(sel, offset: gapSpanOffset)
+	let before = registerShowing(sel, name: "kept", at: table.predecessor(gap.start))
+	let after = registerShowing(sel, name: "replacement", at: gap.stop)
+	if form == ir.RegForm.address 'shortLoan'
+		if registerShowing(sel, name: "brief", at: table.predecessor(gap.start)) != before then panic("the short loan did not share the address")
+		if shownAt(sel, name: "brief", at: gap.start) then panic("the short loan outlived its last reader")
+	end 'shortLoan'
+	if before == after then panic("the replacement must live in a different register")
+	if registerShowing(sel, name: "kept", at: gap.stop) != before then panic("the old register did not survive")
+	for name in ["scoped", "moved", "changed"] 'names'
+		if registerShowing(sel, name: name, at: gap.start) != before then panic("{name} lost its value before the binding ended")
+		for record in sel.u.debugLocals 'records'
+			if record.name != name or record.kind != mxdbg.MxdbgLocKind.register then continue 'records'
+			if record.byRef != (form == ir.RegForm.address) then panic("{name} has the wrong register form")
+			if record.value as FullRangeInt == before and record.stop > gap.stop then panic("{name} still names the old register past its end")
+		end 'records'
+	end 'names'
+	if shownAt(sel, name: "scoped", at: gap.stop) or shownAt(sel, name: "moved", at: gap.stop) then panic("a local is shown after it ended")
+	if registerShowing(sel, name: "changed", at: gap.stop) != after then panic("the assignment did not take effect")
+end 'requireLocalEnds'
+
+test 'scope exit, a move and reassignment end a name while its number remains in a register'
+	requireLocalEnds(ir.RegForm.number)
+end 'scope exit, a move and reassignment end a name while its number remains in a register'
+
+test 'scope exit, a move and reassignment end a name while its address remains in a register'
+	requireLocalEnds(ir.RegForm.address)
+end 'scope exit, a move and reassignment end a name while its address remains in a register'
