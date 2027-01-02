@@ -5503,7 +5503,10 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   the place from the first write there up to where something else may change what lies there, as the copy of an arm that is kept does, in code that one way leads to from the
   first write, and one that held what the arms of a value made from where they meet. Past that the local has no value, and one that held a word of the copy has none, but where the word is read once more: that
   load, of the place now, keeps its statement and what it defines. A local has no value either where nothing reads its area and the value
-  is kept nowhere. The address of a part of the place is read by the call alone, or by nothing where stores write the value, in which case no
+  is kept nowhere, or where nothing reads one of the words that were stored there, or in what is copied or passed there: the store of that
+  is left out, and the debugger shows no word that the program did not store. A definition names an area whole, as the part of one is a
+  value that a register, a slot or a constant holds (`mxdbgPieceLocalRefusal`), so the words that are there have no entry of their own. What a
+  call wrote is there whole (`HandOver.endLacking`, `tests/check/debug-info-unread-words.maxon`). The address of a part of the place is read by the call alone, or by nothing where stores write the value, in which case no
   code is selected for it, so its register ends there. It is made whether a local lies there or not, as the pass makes the same instructions and
   registers with debug info and without, and a local that is given the value before the place is given its address has it from there on: a local that lies in such places and nowhere
   else says that its place is its own for its scope (`DebugEntry.lentForScope`), and the debugger makes the address again from that of
