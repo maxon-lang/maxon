@@ -15107,7 +15107,8 @@ and `maxon profile run` and `maxon profile report` name its addresses by the pro
   (`profileLock`, the runtime's mutex, whose waiters park) is a word that nobody waits for; the threads that a profile samples
   (`profileThreads`) are the main one; and the writer's and the ticker's records are pages of the system's own (`newProfileThread`), which
   name the profile's word that the thread is for in place of the address of its code (`profileThreadMain`): a thread there that names anything
-  else ends the program with a fatal error. Such a thread blocks every signal but the synchronous ones from its start on,
+  else ends the program with a fatal error. The walk of a sample (`sampleStack`) has a form that knows of no green thread, and so of no stop, switch, growth or
+  move of a stack (`sampleStackAlone`). Such a thread blocks every signal but the synchronous ones from its start on,
   so a signal of the program's comes to its one thread. No code of the profile's is called by an address there, which would leave the stack's
   area with no bound that the link can tell (`areadepth.maxon`). The ring and the room in which `startCpuProfile` converts a path are
   pages of the system's own in every program. Such a program may have been started with a standard stream closed, so the profile's file never keeps the number

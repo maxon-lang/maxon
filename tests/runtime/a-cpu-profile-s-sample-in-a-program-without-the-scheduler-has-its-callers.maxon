@@ -1,0 +1,91 @@
+// A program without the scheduler has a sampler of its own (sampleStackAlone), which the link puts in the place of the one that knows of green
+// threads. It names the callers of the code that it finds as that one does: at the entry of a function and in a routine of the entry stub's,
+// which keep no frame record, and behind a call that the thread's record tells of. Where the stack pointer is on no stack of the thread's, and
+// where the code is none of the program's, the place stands alone.
+// with: runtime/cpuprofiles
+// with: runtime/frames
+// with: runtime/instructions
+// with: runtime/looks
+// with: runtime/returns
+// with: runtime/samplers
+// with: runtime/signals
+// with: runtime/stops
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// expect-scheduler: none
+//> at the entry of a function: yes
+//> in a routine of the entry stub's: yes
+//> in a call that the thread's record tells of: yes
+//> with a stack pointer on no stack: yes
+//> outside the program's code: yes
+
+// testRoomBelow is how far below the frame record of the callers the stack pointer of the sampled code lies, past what the calls of the test take.
+let testRoomBelow = 12288 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		testSamples()
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function testSamples()
+		let chain = callersFrame()
+		let sp = __Raw.wrappingSub(chain, right: testRoomBelow)
+		let returned = framedAt(__Raw.codeAddress("testSpins"))
+		__Raw.storeWord(sp, offset: 0, value: returned)
+		let wanted = __Raw.frameBuffer(wantedBytes)
+		__Raw.storeWord(wanted, offset: wordBytes, value: returned)
+		let count = callersTold(wanted, index: 2, frame: chain)
+		let entry = __Raw.codeAddress("testSpins")
+		__Raw.storeWord(wanted, offset: 0, value: entry)
+		reportIs("at the entry of a function", ok: testIs(stoppedWith(entry, stackPointer: sp, framePointer: chain, link: returned), wanted: wanted, count: count, flag: 0))
+		let wipe = stubRoutineCalled(__Raw.codeAddress("testWipe"))
+		__Raw.storeWord(wanted, offset: 0, value: wipe)
+		reportIs("in a routine of the entry stub's", ok: testIs(stoppedWith(wipe, stackPointer: sp, framePointer: chain, link: returned), wanted: wanted, count: count, flag: 0))
+		reportIs("in a call that the thread's record tells of", ok: __Raw.invoke1(__Raw.codeOf("testCalls"), arg1: __Raw.nullAddress()) == set)
+		// Windows tells no low end of a thread's own stack, so an address on none lies above it.
+		let above = __Raw.wrappingAdd(__Raw.loadWord(__Raw.threadContext(), offset: contextStackRootOffset), right: wordBytes)
+		__Raw.storeWord(wanted, offset: 0, value: entry)
+		reportIs("with a stack pointer on no stack", ok: testIs(stoppedWith(entry, stackPointer: above, framePointer: chain, link: returned), wanted: wanted, count: 1, flag: mxcpuSampleSystem))
+		let off = __Raw.addressBits(keep(wantedBytes))
+		__Raw.storeWord(wanted, offset: 0, value: off)
+		reportIs("outside the program's code", ok: testIs(stoppedWith(off, stackPointer: sp, framePointer: chain, link: returned), wanted: wanted, count: 1, flag: mxcpuSampleExternal))
+	end 'testSamples'
+
+	// testCalls is called by its address, so that its code is not made a part of its caller's.
+	function testCalls(_ __Address) returns Count
+		return __Raw.onWorkerStack(__Raw.codeAddress("testRecorded"), arg1: 0)
+	end 'testCalls'
+
+	// testRecorded runs in the call of a door, whose record of testCalls is there, and gives set where the sample is of that call. The
+	// registers, as the system's code may leave them, lead nowhere.
+	function testRecorded(_ Count, caller Count) returns Count
+		let wanted = __Raw.frameBuffer(wantedBytes)
+		let frames = __Raw.frameBuffer(mostFramesBytes)
+		let count = callersTold(wanted, index: 1, frame: caller)
+		let (flags, found) = sampleStack(__Raw.threadContext(), registers: stoppedWith(caller, stackPointer: 0, framePointer: 0, link: 0), into: frames)
+		let place = __Raw.loadWord(frames, offset: 0)
+		if not inFunction(place, code: __Raw.codeAddress("testCalls")) then return unset
+		__Raw.storeWord(wanted, offset: 0, value: place)
+		return set if flags == 0 and samePlaces(frames, found: found, wanted: wanted, count: count) else unset
+	end 'testRecorded'
+
+	function testIs(registers Count, wanted Count, count Count, flag Count) returns bool
+		let frames = __Raw.frameBuffer(mostFramesBytes)
+		let (flags, found) = sampleStack(__Raw.threadContext(), registers: registers, into: frames)
+		return flags == flag and samePlaces(frames, found: found, wanted: wanted, count: count)
+	end 'testIs'
+
+	// The function that calls the stub's routine, whose code the test reads, and the one that is sampled. Nothing runs them.
+	function testWipe()
+		__Raw.wipeStack(__Raw.calleeStackDepth())
+	end 'testWipe'
+
+	function testSpins(n Count) returns Count
+		osyield()
+		return __Raw.wrappingAdd(n, right: 1)
+	end 'testSpins'
+#endif

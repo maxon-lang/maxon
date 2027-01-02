@@ -1105,8 +1105,6 @@
 			if tells != codeTellsReturn then return placeAlone(place, flag: mxcpuSampleSystem, into: into)
 			stub = true
 		end 'opaque'
-		__Raw.storeWord(into, offset: 0, value: place)
-		var count = 1 as Count
 		// A return that was changed goes to code that has made the call it returns from, and so has its frame.
 		var own = noReturnSlot
 		if stub 'stub'
@@ -1114,10 +1112,39 @@
 		end 'stub' else if not inReturnStub(stopped) 'called'
 			own = stoppedReturn(row, instruction: place, stackPointer: stackPointer, link: link)
 		end 'called'
+		return sampleFrom(context, g: runs, place: place, own: own, link: link, frame: frame, low: low, high: high, into: into)
+	end 'sampleStack'
+
+	// sampleStackAlone is sampleStack in a program without the scheduler, which the link puts in its place. No green thread, and so no stop, switch,
+	// growth or move of a stack, is there to be met: every thread runs on its own stack alone.
+	function sampleStackAlone(context Count, registers Count, into Count) returns (Count, Count)
+		let place = stoppedRegister(registers, register: SignalRegister.pc)
+		let calls = recordedCall(__Raw.addressFromBits(context))
+		let stackPointer = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset) if calls else stoppedRegister(registers, register: SignalRegister.sp)
+		let (held, low, high) = threadStack(context, live: stackPointer)
+		if calls and held then return sampleOfRecord(context, g: noGreen, stopped: place, low: low, high: high, into: into)
+		let map = __Raw.codeMapAddress()
+		let row = mapRowOf(map, address: place)
+		let fields = mapRowFields(map, row: row)
+		let kind = rowKind(fields)
+		if not calls and kind == codeOutside then return placeAlone(place, flag: mxcpuSampleExternal, into: into)
+		let stub = kind == codeOpaque
+		if not held or (stub and rowTells(fields) != codeTellsReturn) then return placeAlone(place, flag: mxcpuSampleSystem, into: into)
+		let link = stoppedLink(registers, stackPointer: stackPointer)
+		let own = stubReturn(context, registers: registers, stackPointer: stackPointer) if stub else stoppedReturn(row, instruction: place, stackPointer: stackPointer, link: link)
+		return sampleFrom(context, g: noGreen, place: place, own: own, link: link, frame: stoppedRegister(registers, register: SignalRegister.fp), low: low, high: high, into: into)
+	end 'sampleStackAlone'
+
+	// sampleFrom is the sample of code at a place on a stack between low and high: the place, its own return at own, where no frame record holds
+	// it, and the callers that the frame records from frame lead to.
+	function sampleFrom(context Count, g Count, place Count, own Count, link Count, frame Count, low Count, high Count, into Count) returns (Count, Count)
+		__Raw.storeWord(into, offset: 0, value: place)
+		var count = 1 as Count
+		var least = low
 		if own != noReturnSlot 'own'
 			if not returnReadable(own, link: link, low: low, high: high) then return (0, count)
-			if own != link then low = __Raw.wrappingAdd(own, right: wordBytes)
-			let returned = returnHeld(runs, slot: own)
+			if own != link then least = __Raw.wrappingAdd(own, right: wordBytes)
+			let returned = returnHeld(g, slot: own)
 			if isStubStart(returned, start: traceFactsGreenStartOffset) then return placeAlone(returned, flag: 0, into: into)
 			#if os(Windows)
 				if not inCode(placeOfCall(returned)) then return (0, count)
@@ -1125,9 +1152,9 @@
 			__Raw.storeWord(into, offset: wordBytes, value: returned)
 			count = 2
 		end 'own'
-		let flags = sampleCallers(context, g: runs, frame: frame, low: low, high: high, into: into, count: count)
+		let flags = sampleCallers(context, g: g, frame: frame, low: least, high: high, into: into, count: count)
 		return (flags, count)
-	end 'sampleStack'
+	end 'sampleFrom'
 
 	// placeAlone is the sample of an address with no caller.
 	function placeAlone(place Count, flag Count, into Count) returns (Count, Count)
@@ -1157,10 +1184,15 @@
 	// first address is no return address. The scheduler makes calls while the thread still names the green thread that it switched from, so
 	// the record's stack pointer says whose the call is.
 	function sampleOfCall(context Count, g Count, stopped Count, into Count) returns (Count, Count)
-		let record = __Raw.wrappingAdd(context, right: contextSystemRecordOffset)
-		let (caller, low, high) = try stackHolds(context, g: g, live: __Raw.loadWord(record, offset: systemRecordSpOffset)) otherwise return placeAlone(stopped, flag: mxcpuSampleSystem, into: into)
-		return sampleBehind(context, g: caller, stopped: stopped, slot: __Raw.wrappingAdd(record, right: systemRecordPcOffset), frame: __Raw.loadWord(record, offset: systemRecordFpOffset), low: low, high: high, into: into)
+		let (caller, low, high) = try stackHolds(context, g: g, live: __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset)) otherwise return placeAlone(stopped, flag: mxcpuSampleSystem, into: into)
+		return sampleOfRecord(context, g: caller, stopped: stopped, low: low, high: high, into: into)
 	end 'sampleOfCall'
+
+	// sampleOfRecord is the sample of the call that the thread's record tells of, which left the stack between low and high.
+	function sampleOfRecord(context Count, g Count, stopped Count, low Count, high Count, into Count) returns (Count, Count)
+		let record = __Raw.wrappingAdd(context, right: contextSystemRecordOffset)
+		return sampleBehind(context, g: g, stopped: stopped, slot: __Raw.wrappingAdd(record, right: systemRecordPcOffset), frame: __Raw.loadWord(record, offset: systemRecordFpOffset), low: low, high: high, into: into)
+	end 'sampleOfRecord'
 
 	// sampleOfMove is sampleOfCall while the words that name the green thread's stack go over to another (stackMoved): the record of the call
 	// tells of no place, and of the rest some words are of the old stack and some of the new. Both stacks hold all of the frames until the last
