@@ -2621,6 +2621,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-02 08:02:49 | e46e3ea5 | Collect every promise in order and count pending completions | 529971 | 9555 | 8757 | 7015 | 23040768 | 1547.1 | 1566.4 | eric-pc x64-windows | Cached +4.8% since 0a53bf7c, Peak MB +3.7% since 10187c16, Lint +5.8% since 6eb6fc85 | 4664 | 129165 | 7.4 | 3.6 | 2.9 | 28212 | — | 250581208441 (index 87.626261, per 1000 lines) |
 | 2027-01-02 08:06:03 | f4fb7c05 | A branch that can never run keeps what its test does not contradict | 530120 | 9389 | 11592 | 7403 | 23049472 | 1537.6 | 1559.0 | eric-pc x64-windows | C2 +7.7%, Lint +2.3% since 6eb6fc85, Instructions +1.61% | 4574 | 129165 | 5.9 | 1.4 | 3.0 | 27272 | — | 254062100493 (index 88.871006, e46e3ea5) |
 | 2027-01-02 08:21:42 | c10f07e3 | The completion test counts awaitAnySuccess, awaitAll and awaitAllSettled among the methods of Array | 530186 | 9059 | 8683 | 6979 | 23053376 | 1520.2 | 1538.9 | eric-pc x64-windows | Cached +5.4% since 0a53bf7c, Lint +7.0% since 6eb6fc85, Instructions +1.84% since f4fb7c05 | 4689 | 129165 | 11.8 | 2.4 | 2.4 | 28539 | — | 253573707987 (index 89.067280, e46e3ea5) |
+| 2027-01-02 08:51:41 | a6e5f010 | A brand travels through inference | 531127 | 9116 | 8313 | 7007 | 23085376 | 1538.7 | 1556.9 | eric-pc x64-windows | Lint +3.0% since 6eb6fc85, Instructions +2.16% | 4590 | 129165 | 3.1 | 1.2 | 1.4 | 27501 | — | 254742864239 (index 89.350426, per 1000 lines) |
 
 ## Accepted rises
 
@@ -4444,6 +4445,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-02 08:02:49 | e46e3ea5 | eric-pc x64-windows | 6 | 52734502 | 10976.0 | 19296 | 1299.4 | 1.997 | 2.36 | 1.88 | — | 36706129 | 1.999 |
 | 2027-01-02 08:06:03 | f4fb7c05 | eric-pc x64-windows | 6 | 52734514 | 10976.0 | 18968 | 1301.3 | 1.997 | 2.31 | 1.85 | — | 36706053 | 1.999 |
 | 2027-01-02 08:21:42 | c10f07e3 | eric-pc x64-windows | 6 | 52753279 | 10983.0 | 20734 | 1300.0 | 1.997 | 2.78 | 1.92 | — | 36706053 | 1.999 |
+| 2027-01-02 08:51:41 | a6e5f010 | eric-pc x64-windows | 6 | 52781710 | 11004.8 | 19000 | 1300.9 | 1.997 | 2.11 | 1.83 | — | 36714303 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
