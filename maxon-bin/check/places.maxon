@@ -328,9 +328,9 @@ end 'isCountOfAny'
 // slots spans at root in its States' SpanTrie), the spans of the fields a condition narrowed, and how places compare. past is how
 // many points that no path passes lie before it: 0 where a path reaches it. A state past one knows what was known there and learns
 // from the code that follows as any does, so that code no path reaches is judged as other code is; past a test that no value meets it
-// knows the test in place of what the test contradicts (rangePastTest). A join takes
-// no notice of it beside a state that lies past fewer. A state that something keeps to come back to is kept, and is copied before it changes; the
-// current state is changed in place otherwise, so a run of statements copies nothing.
+// knows the test in place of what the test contradicts (rangePastTest). A join takes no notice of it beside a state that
+// lies past fewer and has not ended (isPast). A state that something keeps to come back to is kept, and is copied before it changes;
+// the current state is changed in place otherwise, so a run of statements copies nothing.
 type RangeState
 	export var root as Count
 	export var slots as Count
@@ -670,7 +670,8 @@ function emptyComparison(truth bool) returns String
 	return "==" if truth else "!="
 end 'emptyComparison'
 
-// deadState is no state, which a join takes no notice of: the first of the arena, which is never released. No code is walked from it.
+// deadState is no state, which a join takes no notice of, as it has ended past more points than any: the first of the arena, which is
+// never released. No code is walked from it.
 let deadState = 0 as Count
 
 // ArenaMark is where the arenas of States ended at a mark, which release cuts them back to.
@@ -711,7 +712,9 @@ type States
 		var trie = SpanTrie.new()
 		let root = trie.fresh(0 as Count)
 		var list = RangeStateList.create(0)
-		list.push(RangeState.make(root, slots: 0 as Count, chunkFloor: 0 as Count, nodeFloor: 0 as Count, past: ast.maxElementCount, typed: root, kept: true))
+		var none = RangeState.make(root, slots: 0 as Count, chunkFloor: 0 as Count, nodeFloor: 0 as Count, past: ast.maxElementCount, typed: root, kept: true)
+		none.ended = true
+		list.push(none)
 		return States{list: list, trie: trie, facts: FactTree.new(), store: CompareStore.new(), marks: ArenaMarks.create(0), forks: 0 as Count, tabling: ast.GapTabling.asCheaper, steps: 0 as Count}
 	end 'new'
 
@@ -817,10 +820,11 @@ type States
 		self.setSpan(s, slot: p.root, v: typed)
 	end 'forget'
 
-	// isPast is whether the state a lies past more points that no path passes than b, so that a join of the two is b. Of two that lie
-	// past as many, one that has ended goes nowhere, and the other is the code after it.
+	// isPast is whether a join of the states a and b is b. One that has ended goes nowhere, so the other, where it goes on, is the code
+	// after it, however many points that no path passes each lies past. Of two alike in that, the one past more of them is dropped.
 	function isPast(a Count, b Count) returns bool
-		if self.listAt(a).past == self.listAt(b).past then return self.listAt(a).ended and not self.listAt(b).ended
+		let ended = self.listAt(a).ended
+		if ended != self.listAt(b).ended then return ended
 		return self.listAt(a).past > self.listAt(b).past
 	end 'isPast'
 
@@ -1166,8 +1170,8 @@ type States
 	end 'copyOf'
 
 	// joined is the state where the paths of a and b meet, which may be a or b itself. It knows what both know, and may
-	// share the spans of either, as a join remembers what it found of them. Where one lies past more points that no path passes
-	// (isPast), it is the other.
+	// share the spans of either, as a join remembers what it found of them. Where it takes no notice of one (isPast), it is the
+	// other.
 	function joined(mutates self, a Count, b Count) returns Count
 		if self.isPast(a, b: b) then return b
 		if a == b or self.isPast(b, b: a) then return a
