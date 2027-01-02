@@ -11,11 +11,12 @@ type MatchState
 	export var refusedQualified as bool
 	// refusedValue is whether an arm gave a value that was refused, so a match of no result gave values all the same.
 	export var refusedValue as bool
-	// subject is the brand of the value matched on, which a message names it by.
+	// subject is the brand of the value matched on, which a message names it by, and on the value.
 	export var subject as ast.Branding
+	export var on as ast.NodeID
 
-	static function make(subject ast.Branding) returns MatchState
-		return MatchState{seen: BoolIntMap.new(), sawTrue: false, sawFalse: false, hasDefault: false, refusedOrder: false, refusedQualified: false, refusedValue: false, subject: subject.clone()}
+	static function make(subject ast.Branding, on ast.NodeID) returns MatchState
+		return MatchState{seen: BoolIntMap.new(), sawTrue: false, sawFalse: false, hasDefault: false, refusedOrder: false, refusedQualified: false, refusedValue: false, subject: subject.clone(), on: on}
 	end 'make'
 end 'MatchState'
 
@@ -141,7 +142,7 @@ function readMatch(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	markMatchedBinding(c, p: p, ms: ms, subject: subject)
 	if not checkSubject(c, p: p, ms: ms, core: core, subject: subject, subjectTy: subjectTy, st: st, errs: errs) then return false
 	noteMatchSubjects(c, ms: ms, core: core)
-	var state = MatchState.make(operandBrand(c, p: p, ms: ms, e: subject, t: st))
+	var state = MatchState.make(operandBrand(c, p: p, ms: ms, e: subject, t: st), on: subject)
 	let from = branches.nodes.count()
 	let parted = branches.partCount()
 	pushBlock(c, label: ast.matchCoreLabel(ms.tree(), id: core).clone(), givesValue: isExpr, node: core)
@@ -241,7 +242,7 @@ function checkSubject(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 			let first = ms.tree().listAt(patternsRef, index: 0) as ast.NodeID
 			let mark = errs.count()
 			if ast.patternForm(ms.tree(), id: first) == ast.PatternKind.patLiteral 'literal'
-				var state = MatchState.make(operandBrand(c, p: p, ms: ms, e: subject, t: st))
+				var state = MatchState.make(operandBrand(c, p: p, ms: ms, e: subject, t: st), on: subject)
 				_ = checkPatternOperand(c, p: p, ms: ms, node: ast.patternValue(ms.tree(), id: first), st: st, domain: SubjectDomain.noDomain, state: state, errs: errs)
 			end 'literal'
 			if failedSince(errs, mark: mark) then return false
@@ -478,7 +479,7 @@ function checkCasePattern(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	end 'unknown'
 	var locals = ast.PayloadBindingList.create(0)
 	if ast.patternHasBindings(ms.tree(), id: pattern) 'binds'
-		if not bindCase(c, p: p, ms: ms, pattern: pattern, st: st, through: state.subject, caseIdx: caseIdx, owned: owned, altCount: altCount, locals: locals, errs: errs) 'bad'
+		if not bindCase(c, p: p, ms: ms, pattern: pattern, st: st, subject: state.on, caseIdx: caseIdx, owned: owned, altCount: altCount, locals: locals, errs: errs) 'bad'
 			return
 		end 'bad'
 	end 'binds'
@@ -496,7 +497,7 @@ end 'reportUnknownCase'
 
 // bindCase declares the locals that a pattern binds to the payload of a case of a union, and refuses bindings for an
 // enum's.
-function bindCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, pattern ast.NodeID, st ast.TypeID, through ast.Branding, caseIdx Count, owned bool, altCount Count, mutates locals ast.PayloadBindingList, mutates errs diag.ErrorList) returns bool
+function bindCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, pattern ast.NodeID, st ast.TypeID, subject ast.NodeID, caseIdx Count, owned bool, altCount Count, mutates locals ast.PayloadBindingList, mutates errs diag.ErrorList) returns bool
 	let off = offsetOf(c, p: p, ms: ms, node: pattern)
 	let caseName = ast.patternCaseName(ms.tree(), id: pattern).clone()
 	let bindingsRef = ast.patternBindingsRef(ms.tree(), id: pattern)
@@ -532,8 +533,7 @@ function bindCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		// payload is a view, which a union's case may not hold.
 		(try c.typing.locals.get(id as Count) otherwise panic("check: no element {id} in locals")).projected = (lent or ast.isManagedType(ms.types, reads: p.types, t: payloadTy)) and not owned
 		if ast.mayCarryBrand(ms.types, reads: p.types, t: payloadTy) 'branded'
-			let brand = payloadBrand(p, ms: ms, union_: ast.originOf(ms.types, reads: p.types, t: st), caseIndex: caseIdx, index: i, through: Through.make(through, ty: st))
-			(try c.typing.locals.get(id as Count) otherwise panic("check: no element {id} in locals")).brand = brand
+			bindBrand(c, p: p, ms: ms, local: id, flow: BrandFlow.payload(subject, st: st, caseIndex: caseIdx, index: i))
 		end 'branded'
 		locals.push(ast.PayloadBinding.bound(id))
 	end 'payload'

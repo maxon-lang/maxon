@@ -77,8 +77,8 @@ end 'patternText'
 
 // declarePatternLocal makes the local that holds what the statement s takes apart, named by its pattern for the messages. The
 // program writes no name for it and names each of its elements, so the debug info leaves it out.
-function declarePatternLocal(mutates c Checker, tree ast.Tree, s ast.NodeID, t ast.TypeID, definedAt ast.NodeID, brand ast.Branding) returns ast.LocalID
-	let local = declareHidden(c, name: patternText(tree, s: s), t: t, definedAt: definedAt, brand: brand)
+function declarePatternLocal(mutates c Checker, tree ast.Tree, s ast.NodeID, t ast.TypeID, definedAt ast.NodeID) returns ast.LocalID
+	let local = declareHidden(c, name: patternText(tree, s: s), t: t, definedAt: definedAt)
 	c.typing.localAt(local as Count).unshown = true
 	return local
 end 'declarePatternLocal'
@@ -159,7 +159,8 @@ function tupleSource(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	let hold = ast.newLetStmt(ms.ownTree, start: ms.tree().startOf(s))
 	ast.setLetStmtNameRef(ms.ownTree, id: hold, ref: nameRefAt(ms.tree().startOf(s)))
 	ast.setLetStmtInit(ms.ownTree, id: hold, value: value)
-	let local = declarePatternLocal(c, tree: ms.tree(), s: s, t: t, definedAt: hold, brand: brandOf(c, p: p, ms: ms, e: value))
+	let local = declarePatternLocal(c, tree: ms.tree(), s: s, t: t, definedAt: hold)
+	bindBrand(c, p: p, ms: ms, local: local, flow: BrandFlow.value(value))
 	let lends = lendsResult(c, tree: ms.tree(), e: value)
 	c.typing.localAt(local as Count).projected = lends
 	c.typing.nodeLocals.insert(hold as Count, value: local)
@@ -225,9 +226,6 @@ function bindElement(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		end 'bareNumber'
 	end 'var'
 	bindLet(c, p: p, ms: ms, s: bound, name: name, t: t, isVar: isVar, off: offsetOf(c, p: p, ms: ms, node: at), errs: errs)
-	// An element keeps the brand its tuple gives it, as a let of it would.
-	let brand = brandOf(c, p: p, ms: ms, e: elem)
-	if brand.isBranded() then setLocalBrand(c, node: bound, brand: brand)
 	if let localSlot = try c.typing.nodeLocals.find(bound as Count) 'foundLocal'
 		let local = c.typing.nodeLocals.valueAt(localSlot)
 		c.typing.elementLocals.insert(local as Count, value: true)
@@ -251,12 +249,12 @@ end 'checkDestruct'
 
 // bindRefusedElements declares each name of the destructuring s with no type, so that its uses are silent, where the errors
 // after mark that refused the value let the check go on.
-function bindRefusedElements(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, namesRef diag.U32, mark Count, mutates errs diag.ErrorList)
+function bindRefusedElements(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, namesRef diag.U32, mark Count, mutates errs diag.ErrorList)
 	if diag.haltsSince(errs, mark: mark) then return
 	let isVar = ast.destructStmtIsVar(ms.tree(), id: s)
 	for i in 0 upto ms.tree().listLen(namesRef) 'each'
 		let at = ms.tree().listAt(namesRef, index: i) as ast.NodeID
-		let name = ms.tree().nameAt(ast.bindNameNameRef(ms.tree(), id: at))
+		let name = ms.tree().nameAt(ast.bindNameNameRef(ms.tree(), id: at)).clone()
 		if name != "_" 'named'
 			bindLet(c, p: p, ms: ms, s: at, name: name, t: ast.failedType, isVar: isVar, off: offsetOf(c, p: p, ms: ms, node: at), errs: errs)
 		end 'named'
@@ -315,11 +313,12 @@ end 'assignElements'
 // declareTupleVariable declares the variable of a for over tuples, which no name reaches, and the lets that bind each element
 // of what it holds to the names of the loop. It throws after it reported why the elements are no tuple of as many elements
 // as there are names.
-function declareTupleVariable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, varType ast.TypeID, lends bool, brand ast.Branding, mutates bound ast.NodeIDList, mutates errs diag.ErrorList) returns ast.LocalID throws Reported
+function declareTupleVariable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, varType ast.TypeID, lends bool, from BrandFlow, mutates bound ast.NodeIDList, mutates errs diag.ErrorList) returns ast.LocalID throws Reported
 	let namesRef = ast.forStmtVarsRef(ms.tree(), id: s)
 	let count = ms.tree().listLen(namesRef)
 	if not requireTupleOf(c, p: p, ms: ms, s: s, t: varType, names: count, site: DestructureSite.looped, errs: errs) then throw Reported.refused
-	let local = declarePatternLocal(c, tree: ms.tree(), s: s, t: varType, definedAt: s, brand: brand)
+	let local = declarePatternLocal(c, tree: ms.tree(), s: s, t: varType, definedAt: s)
+	bindBrand(c, p: p, ms: ms, local: local, flow: from.clone())
 	let name = localNameExpr(c, ms: ms, start: ms.tree().startOf(s), refAt: ms.tree().startOf(s), local: local, t: varType)
 	let source = TupleSource.make(name, ty: varType, lends: lends)
 	bindNamedElements(c, p: p, ms: ms, source: source, namesRef: namesRef, isVar: false, syn: bound, errs: errs)

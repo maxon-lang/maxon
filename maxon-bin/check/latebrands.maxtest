@@ -1,0 +1,145 @@
+// A body whose variables take a brand after a use of them is checked again (checkBrandedBody), and how often is bounded
+// whatever the length of the chain that carries the brand: a way of a brand that the check does not note costs a check for
+// each of its links, which these programs count.
+
+// A LateLink is a way in which the variable v{n} takes the brand of v{n + 1}.
+enum LateLink
+	stored
+	copied
+	generic
+	tupled
+	either
+	matched
+	bound
+	apart
+	element
+	payload
+	lent
+	tried
+	cycled
+end 'LateLink'
+
+// A LateBody is the shape of the body that a chain of links stands in.
+enum LateBody
+	flat
+	closures
+	loops
+end 'LateBody'
+
+typealias LateChain = int(0 to 1000)
+
+let lateHead = "typealias Xs = Array with Count\n\nunion Box uses T\n\theld(value T)\nend 'Box'\n\nenum Boom implements Error\n\tcrash\nend 'Boom'\n\ntypealias Reading = function(Count) returns Count\n\nfunction takesXs(x Xs) returns Count\n\treturn x.count()\nend 'takesXs'\n\nfunction applied(f Reading) returns Count\n\treturn f(1)\nend 'applied'\n\nfunction same(consumes x T) uses T returns T where T implements Droppable\n\treturn x\nend 'same'\n\nfunction first(consumes x (T, Count)) uses T returns T where T implements Droppable\n\tlet (a, _) = x\n\treturn a\nend 'first'\n\nfunction put(mutates slot T, consumes x T) uses T where T implements Droppable\n\tslot = x\nend 'put'\n\nfunction maybe(consumes x T, fail bool) uses T returns T throws Boom where T implements Droppable\n\tif fail 'no'\n\t\tthrow Boom.crash\n\tend 'no'\n\treturn x\nend 'maybe'\n\n"
+
+// linkLines are the statements that give the variable v{at} the brand of the one after it.
+function linkLines(link LateLink, at Count) returns String
+	let next = "v{table.successor(at)}"
+	return match link 'link'
+		stored or
+		cycled gives "\tv{at} = {next}\n"
+		copied gives "\tv{at} = {next}.clone()\n"
+		generic gives "\tv{at} = same({next}.clone())\n"
+		tupled gives "\tv{at} = first(({next}.clone(), 1 as Count))\n"
+		either gives "\tv{at} = {next}.clone() if flag else {next}.clone()\n"
+		matched gives "\tv{at} = match n 'm{at}'\n\t\t0 gives {next}.clone()\n\t\tdefault gives {next}.clone()\n\tend 'm{at}'\n"
+		bound gives "\tlet t{at} = {next}.clone()\n\tv{at} = t{at}.clone()\n"
+		apart gives "\tlet (a{at}, _) = ({next}.clone(), 1 as Count)\n\tv{at} = a{at}.clone()\n"
+		element gives "\tfor e{at} in [{next}.clone()] 'f{at}'\n\t\tv{at} = e{at}.clone()\n\tend 'f{at}'\n"
+		payload gives "\tmatch Box.held({next}.clone()) 'p{at}'\n\t\theld(h{at}) then v{at} = h{at}.clone()\n\tend 'p{at}'\n"
+		lent gives "\tput(v{at}, x: {next}.clone())\n"
+		tried gives "\tv{at} = try maybe({next}.clone(), fail: flag) otherwise panic(\"never\")\n"
+	end 'link'
+end 'linkLines'
+
+// lateProgram is a program whose function has count links, each read before the store that gives its brand, and the last
+// of which takes it from a parameter.
+function lateProgram(link LateLink, shape LateBody, count LateChain) returns String
+	var declared = ""
+	var chain = ""
+	var reads = ""
+	for at in 0 to count 'declared'
+		declared = "{declared}\tvar v{at} = [1 as Count]\n"
+		if shape == LateBody.closures 'captured'
+			// A closure takes what it reads, so each read stands before the store that gives the variable a value again.
+			let stored = "\tv{at} = xs\n" if at == count else linkLines(link, at: at as Count)
+			chain = "{chain}\t_ = applied(function(k) gives takesXs(v{at}) if k == 0 else k)\n{stored}"
+			continue 'declared'
+		end 'captured'
+		reads = "{reads}\t_ = takesXs(v{at})\n"
+		if at < count then chain = "{chain}{linkLines(link, at: at as Count)}"
+	end 'declared'
+	if link == LateLink.cycled then chain = "{chain}\tv{count} = v0.clone()\n"
+	var body = chain.clone()
+	if shape == LateBody.flat then body = "{reads}{chain}\tv{count} = xs\n"
+	if shape == LateBody.loops 'nested'
+		let lines = "\n{reads}{chain}\tv{count} = xs.clone()".replace("\n\t", with: "\n\t\t\t")
+		body = "\tfor _ in 0 upto 2 'outer'\n\t\tfor _ in 0 upto 2 'inner'{lines}\n\t\tend 'inner'\n\tend 'outer'\n"
+	end 'nested'
+	return "{lateHead}function late(consumes xs Xs, flag bool, n Count) returns Count\n{declared}{body}\treturn n if flag else takesXs(v0)\nend 'late'\n\nfunction main() returns ExitCode\n\t_ = late([1], flag: false, n: 1)\n\treturn 0\nend 'main'\n"
+end 'lateProgram'
+
+// A LateCost is how often the body checked most often was checked, and what the checks read.
+type LateCost
+	var checks as Count
+	var work as Count
+
+	static function make(checks Count, work Count) returns Self
+		return Self{checks: checks, work: work}
+	end 'make'
+end 'LateCost'
+
+// lateCost is the cost of checking the program source, whose errors it pushes to errs.
+function lateCost(source String, mutates errs diag.ErrorList) returns LateCost
+	var p = ast.Project.new("", home: project.findHome(), target: ast.Target.linuxX64())
+	let order = orderedProgram(p, root: source, util: "", errs: errs)
+	checkModules(p, order: order, lints: false, errs: errs)
+	let checked = p.moduleAt(ast.modIndex(p.rootModule))
+	return LateCost.make(checked.bodyChecks, work: checked.checkWork)
+end 'lateCost'
+
+// acceptedCost is lateCost of the program source, which the check is to accept.
+function acceptedCost(source String) returns LateCost
+	var errs = diag.ErrorList.create(0)
+	let cost = lateCost(source, errs: errs)
+	for e in errs 'errors'
+		panic("latebrands: {e.format()}\n{source}")
+	end 'errors'
+	return cost
+end 'acceptedCost'
+
+let shortChain = 20 as LateChain
+
+let longChain = 40 as LateChain
+
+// assertBounded holds the checks of a chain of link in a body of shape to mostBodyChecks, and what they read of the longer
+// chain to at most two and a half times that of the shorter.
+function assertBounded(link LateLink, shape LateBody)
+	let short = acceptedCost(lateProgram(link, shape: shape, count: shortChain))
+	let long = acceptedCost(lateProgram(link, shape: shape, count: longChain))
+	if short.checks < 2 then panic("latebrands: {link.name} in {shape.name} makes no brand come late")
+	if long.checks > mostBodyChecks then panic("latebrands: {link.name} in {shape.name}: {longChain} links took {long.checks} checks, more than {mostBodyChecks}")
+	if (try long.work * 2 otherwise panic("latebrands: a count past memory")) > (try short.work * 5 otherwise panic("latebrands: a count past memory")) then panic("latebrands: {link.name} in {shape.name} read {short.work} for {shortChain} links and {long.work} for {longChain}")
+end 'assertBounded'
+
+test 'no body of a program of a brand that comes late is checked more often than a chain'
+	for path in ["errors/a-use-before-a-store-in-what-a-message-holds-is-judged-by-the-brand-of-the-store.maxon", "errors/a-use-of-a-var-before-the-store-that-brands-it-is-judged-by-that-brand.maxon", "errors/a-var-linked-to-another-is-used-as-the-brand-it-settles-on.maxon", "errors/a-var-of-no-brand-given-to-a-mutates-parameter-takes-its-brand.maxon", "errors/a-var-takes-the-brand-of-the-first-store-written-though-a-later-one-settles-first.maxon", "run/a-var-that-a-later-store-brands-is-used-as-that-brand.maxon", "run/a-variable-takes-its-brand-in-the-order-written-from-a-store-in-what-a-message-holds.maxon"] 'cases'
+		let file = try FilePath.from("../../tests/{path}") otherwise panic("latebrands: '{path}' is no path")
+		let source = try File.readText(file) otherwise panic("latebrands: '{path}' cannot be read")
+		// The errors of a case are for its run to judge.
+		var errs = diag.ErrorList.create(0)
+		let cost = lateCost(source, errs: errs)
+		if cost.checks < 1 or cost.checks > mostBodyChecks then panic("latebrands: a body of {path} took {cost.checks} checks, more than {mostBodyChecks}")
+	end 'cases'
+end 'no body of a program of a brand that comes late is checked more often than a chain'
+
+test 'a chain of late brands is settled in a bounded number of checks, whatever carries it'
+	for link in LateLink.allCases 'links'
+		assertBounded(link, shape: LateBody.flat)
+	end 'links'
+end 'a chain of late brands is settled in a bounded number of checks, whatever carries it'
+
+test 'a chain of late brands that closures read, or that stands in a loop in a loop, costs what its length does'
+	for link in [LateLink.copied, LateLink.generic, LateLink.tupled] 'links'
+		assertBounded(link, shape: LateBody.closures)
+		assertBounded(link, shape: LateBody.loops)
+	end 'links'
+end 'a chain of late brands that closures read, or that stands in a loop in a loop, costs what its length does'

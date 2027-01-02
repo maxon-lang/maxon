@@ -197,7 +197,8 @@ end 'layeredCheck'
 // checked and the functions of each settled in another order, which no verdict may show.
 function splitCheck(options FuzzOptions, form dev.fuzz.SplitForm, reverses bool, libraries driver.FixLibraries) returns diag.ErrorList
 	if form.expects.layer != "" then return layeredCheck(form, options: laneChecking(options, reverses: reverses))
-	return checkedOnLibrary(options, program: form.program, libraries: libraries, reverses: reverses)
+	let (errs, _) = checkedOnLibrary(options, program: form.program, libraries: libraries, reverses: reverses)
+	return errs
 end 'splitCheck'
 
 // laneChecking are the options that a lane checks a program with, reversed as splitCheck says.
@@ -208,14 +209,21 @@ function laneChecking(options FuzzOptions, reverses bool) returns driver.Options
 	return check
 end 'laneChecking'
 
-// checkedOnLibrary is the errors of the check of a program, compiled as a user's project is on the library the run shares, sorted.
-function checkedOnLibrary(options FuzzOptions, program dev.fuzz.GeneratedProgram, libraries driver.FixLibraries, reverses bool = false) returns diag.ErrorList
-	let check = laneChecking(options, reverses: reverses)
-	var p = driver.sharedProject(libraries, options: check)
+// checkedOnLibrary is the errors of the check of a program, compiled as a user's project is on the library the run shares, sorted,
+// and how often the body of the program that was checked most often was checked.
+function checkedOnLibrary(options FuzzOptions, program dev.fuzz.GeneratedProgram, libraries driver.FixLibraries, reverses bool = false) returns (diag.ErrorList, Count)
+	let lane = laneChecking(options, reverses: reverses)
+	var p = driver.sharedProject(libraries, options: lane)
 	var errs = diag.ErrorList.create(0)
 	let first = p.moduleCount()
 	let memory = discoverGenerated(p, program: program, errs: errs)
-	return laneErrors(p, memory: memory, first: first, options: check, errs: errs)
+	let found = laneErrors(p, memory: memory, first: first, options: lane, errs: errs)
+	var bodyChecks = 0 as Count
+	for i in first upto p.moduleCount() 'modules'
+		let checked = p.moduleAt(i).bodyChecks
+		if checked > bodyChecks then bodyChecks = checked
+	end 'modules'
+	return (found, bodyChecks)
 end 'checkedOnLibrary'
 
 // laneErrors are the errors of laneVerdict, sorted.

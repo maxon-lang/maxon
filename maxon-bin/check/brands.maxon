@@ -64,6 +64,20 @@ function declarePartsBrand(p ast.Project, mutates ms ast.ModuleState, tr ast.Nod
 	return whole
 end 'declarePartsBrand'
 
+// recordStartedBrand is recordPromiseBrand of the promise of the `async` e, which starts call.
+function recordStartedBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.NodeID)
+	let given = brandOf(c, p: p, ms: ms, e: call)
+	let fails = thrownBrand(c, p: p, ms: ms, source: call)
+	recordPromiseBrand(ms, node: e, gives: given, fails: fails)
+end 'recordStartedBrand'
+
+// recordSentBrand is recordPromiseBrand of the promise of the send call.
+function recordSentBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID)
+	let given = sentBrand(c, p: p, ms: ms, call: call, thrown: false)
+	let fails = sentBrand(c, p: p, ms: ms, call: call, thrown: true)
+	recordPromiseBrand(ms, node: call, gives: given, fails: fails)
+end 'recordSentBrand'
+
 // recordPromiseBrand records that the promise which the send or the `async` call at node makes gives a value of brand gives
 // and fails with one of brand fails. It is the one record of what such a promise carries (brandOf), written where the node is
 // typed, before anything reads it.
@@ -493,9 +507,10 @@ end 'isWholeBrand'
 // recordUseBrand records, at the call or the read e of the type t, the brand that it composes of a tuple or an instance seen
 // through another, at a call also the one that its arguments brought a type parameter its callee writes, and at a merge the
 // one its values join to (mergedBrand), which brandOf reads. It is written where the node is typed.
-function recordUseBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID)
+function recordUseBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID)
 	let k = ms.tree().kindOf(e)
 	if k != ast.NodeKind.callExpr and k != ast.NodeKind.memberExpr and not isBranching(k) then return
+	if c.lateBrands.noting then noteBrandStep(c, step: BrandStep.used(e, t: t))
 	if isBranching(k) 'merge'
 		if not ast.mayCarryBrand(ms.types, reads: p.types, t: t) then return
 		let values = triedBrandValues(ms, e: e) if k == ast.NodeKind.tryExpr else ast.branchValues(ms.tree(), e: e)
@@ -688,7 +703,8 @@ end 'addedArgumentsBrand'
 // noteInterfaceThrough records, at the call of a member of the interface want on a value of the type receiver, a
 // requirement or a method that an extension adds, the brand it is seen through where the head, the bound or the interface
 // that receiver gives writes one (implementedThrough), which calleeThrough reads.
-function noteInterfaceThrough(c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, want ast.TypeID, receiver ast.TypeID)
+function noteInterfaceThrough(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, want ast.TypeID, receiver ast.TypeID)
+	if c.lateBrands.noting then noteBrandStep(c, step: BrandStep.seenThrough(call, want: want, receiver: receiver))
 	let own = receiverBrand(c, p: p, ms: ms, call: call)
 	let seen = try implementedThrough(c, p: p, ms: ms, t: receiver, own: own, want: want) otherwise return
 	notePartBrand(ms, node: call, index: calleePart, branding: seen.brand)
@@ -923,21 +939,26 @@ end 'brandOf'
 function expressionBrand(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.Branding
 	if e == 0 or not ast.mayCarryBrand(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: e)) then return ast.Branding.unbranded
 	let k = ms.tree().kindOf(e)
+	// A late brand takes a bounded number of checks only where what each kind carries out of a variable follows the
+	// variable's brand: it is read anew at each call, or what its check recorded of it is derived again by a note
+	// (BrandStep), without which each link of a chain costs a check of the body.
 	return match k 'kind'
+		// Read anew of the variable, or of an operand that is.
 		nameExpr gives nameBrand(c, p: p, ms: ms, e: e)
-		castExpr gives brandOfWrittenType(p, ms: ms, tr: ast.castExprTarget(ms.tree(), id: e), t: ast.nodeType(c.typing, node: e), nested: false)
+		awaitExpr gives partBrandAt(c, p: p, ms: ms, b: brandOf(c, p: p, ms: ms, e: ast.awaitExprE(ms.tree(), id: e)), index: promisedPart)
+		// A static let and another module's constant are read by name, and no variable's.
+		memberExpr gives composedOr(p, ms: ms, node: e, other: nameBrand(c, p: p, ms: ms, e: e) if ast.isNameRead(ms.tree(), typing: c.typing, e: e) else memberBrand(c, p: p, ms: ms, e: e))
+		tupleExpr gives literalTupleBrand(c, p: p, ms: ms, e: e)
+		// Recorded by the check of the expression, and derived again by its note.
 		callExpr gives composedOr(p, ms: ms, node: e, other: callBrand(c, p: p, ms: ms, call: e))
 		asyncExpr gives madePromiseBrand(p, ms: ms, node: e)
-		awaitExpr gives partBrandAt(c, p: p, ms: ms, b: brandOf(c, p: p, ms: ms, e: ast.awaitExprE(ms.tree(), id: e)), index: promisedPart)
-		// A spawned service's owner is that of the typealias it is spawned through.
-		spawnExpr gives serviceBrand(p, ms: ms, instance: staticBaseBrand(p, ms: ms, call: ast.spawnExprCall(ms.tree(), id: e)))
-		// A static let and another module's constant are read by name.
-		memberExpr gives composedOr(p, ms: ms, node: e, other: nameBrand(c, p: p, ms: ms, e: e) if ast.isNameRead(ms.tree(), typing: c.typing, e: e) else memberBrand(c, p: p, ms: ms, e: e))
-		fromExpr gives typeNameBrand(p, ms: ms, node: ast.fromExprHead(ms.tree(), id: e))
 		condExpr or
 		matchExpr or
 		tryExpr gives recordedBranding(p, ms: ms, module: ms.module, node: e, index: usedPart)
-		tupleExpr gives literalTupleBrand(c, p: p, ms: ms, e: e)
+		// Written, and no variable's. A spawned service's owner is that of the typealias it is spawned through.
+		castExpr gives brandOfWrittenType(p, ms: ms, tr: ast.castExprTarget(ms.tree(), id: e), t: ast.nodeType(c.typing, node: e), nested: false)
+		spawnExpr gives serviceBrand(p, ms: ms, instance: staticBaseBrand(p, ms: ms, call: ast.spawnExprCall(ms.tree(), id: e)))
+		fromExpr gives typeNameBrand(p, ms: ms, node: ast.fromExprHead(ms.tree(), id: e))
 		// A number that an operator makes is of no alias, and what is written out carries none.
 		unaryExpr or
 		binaryExpr or
@@ -1030,6 +1051,12 @@ function mergedValueBrand(c Checker, p ast.Project, ms ast.ModuleState, value as
 	if isConformerAt(p, ms: ms, place: at, valueType: ast.nodeType(c.typing, node: value)) then return recordedBranding(p, ms: ms, module: ms.module, node: value, index: conformedPart)
 	return brandOfType(p, ms: ms, b: brandOf(c, p: p, ms: ms, e: value), t: ast.nodeType(c.typing, node: value), at: at)
 end 'mergedValueBrand'
+
+// noteJoinedConformer is noteConformedBrand of a value of a join, noted for a body whose late brands are settled.
+function noteJoinedConformer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, joined ast.TypeID)
+	if c.lateBrands.noting then noteBrandStep(c, step: BrandStep.conformed(value, joined: joined))
+	noteConformedBrand(c, p: p, ms: ms, value: value, joined: joined)
+end 'noteJoinedConformer'
 
 // noteConformedBrand records, at the value of a join that only implements the interface joined that the join gives, and at
 // each item of a tuple literal that does so at its column, the brand it has as a value of it (brandAtPlace), which
@@ -1991,39 +2018,22 @@ type Brought
 	end 'enters'
 end 'Brought'
 
-// inferredBrands takes what the values of ordered bring, each through its parameter in declared to the type of it in bound,
-// and what the bounds of params say of them (bringBounds), to the type parameters params of
-// callee, which are bound to args: those from firstOpen on that the call infers, the ones before bound by receiver, the brand
-// of what the call is made through. It records with the call the brand that each inferred one is bound to (inferredPart),
-// and queues the bounds of boundsOf, a method's or for noCall an instance's, at the brand each parameter is bound to and at
-// each other brand brought to one that says more (holdsAll), beside the rest. It throws where two values bring one parameter
-// brands that conflict, which it refuses.
-function inferredBrands(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, boundsOf ast.Callee, callee String, params ast.TypeIDList, declared ast.ParamSpecList, bound ast.ParamSpecList, ordered ast.NodeIDList, args ast.TypeIDList, receiver ast.Branding, firstOpen Count, mutates errs diag.ErrorList) throws ast.Miss
-	var brought = Brought.new()
-	if receiver.isBranded() 'receiver'
-		for i in 0 upto firstOpen 'bound'
-			brought.add(i, b: declaredPartBrand(p, ms: ms, b: receiver, index: i))
-		end 'bound'
-	end 'receiver'
-	bringArguments(c, p: p, ms: ms, call: call, params: params, declared: declared, bound: bound, ordered: ordered, brought: brought)
-	bringBounds(c, p: p, ms: ms, params: params, args: args, brought: brought)
+// inferredBrands takes what the arguments of the call bring its type parameters (broughtToParams) to params, those of
+// callee: it records with the call the brand that each inferred one is bound to (bindInferredBrands), and queues the bounds
+// of boundsOf, a method's or for noCall an instance's, at the brand each parameter is bound to and at each other brand
+// brought to one that says more (holdsAll), beside the rest. It throws where two values bring one parameter brands that
+// conflict, which it refuses.
+function inferredBrands(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, boundsOf ast.Callee, callee String, params ast.TypeIDList, declared ast.ParamSpecList, bound ast.ParamSpecList, ordered ast.NodeIDList, args ast.TypeIDList, receiver ReceiverBrand, firstOpen Count, mutates errs diag.ErrorList) throws ast.Miss
+	let brought = broughtToParams(c, p: p, ms: ms, call: call, params: params, declared: declared, bound: bound, ordered: ordered, args: args, receiver: receiver, firstOpen: firstOpen)
 	if refusesTwoBrands(c, p: p, ms: ms, call: call, callee: callee, params: params, specs: declared, ordered: ordered, args: args, brought: brought, firstOpen: firstOpen, errs: errs) then throw ast.Miss.notFound
-	var joined = ast.BrandColumn.create(0)
-	var firsts = ast.BrandColumn.create(0)
-	var joins = JoinedBrands.new()
-	for i in 0 upto params.count() 'params'
-		let joinedTo = ast.Branding.unbranded if i < firstOpen else boundBrand(c, p: p, ms: ms, brought: brought, place: i, joins: joins)
-		var first = joinedTo.clone()
-		for held in brought.each 'brought'
-			if not first.isBranded() and held.place == i then first = ast.Branding.branded(held.brand)
-		end 'brought'
-		joined.push(joinedTo)
-		firsts.push(first)
-	end 'params'
-	let bindings = argumentsBrand(ms, parts: joined)
-	notePartBrand(ms, node: call, index: inferredPart, branding: bindings)
+	if c.lateBrands.noting 'noted'
+		let inference = Inference.make(call, params: params.clone(), declared: declared.clone(), bound: bound.clone(), ordered: ordered.clone(), args: args.clone(), receiver: receiver.clone(), firstOpen: firstOpen)
+		noteBrandStep(c, step: BrandStep.inferred(inference))
+	end 'noted'
+	let firsts = bindInferredBrands(c, p: p, ms: ms, call: call, count: params.count(), firstOpen: firstOpen, brought: brought)
 	var out = ast.BrandColumn.create(0)
 	out.push(argumentsBrand(ms, parts: firsts))
+	var joins = JoinedBrands.new()
 	for other in brought.each 'others'
 		let brand = ast.Branding.branded(other.brand)
 		if holdsAll(c, p: p, ms: ms, held: table.itemAt(firsts, at: other.place), b: brand, joins: joins) then continue 'others'
@@ -2040,6 +2050,45 @@ function inferredBrands(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		queueMethodBounds(c, p: p, ms: ms, off: off, method: method, args: args, arguments: arguments)
 	end 'bounded'
 end 'inferredBrands'
+
+// broughtToParams is what the values of ordered bring, each through its parameter in declared to the type of it in bound,
+// what the bounds of params say of them (bringBounds), and what receiver binds of those before firstOpen, to the type
+// parameters params of the callee of call, which are bound to args.
+function broughtToParams(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, params ast.TypeIDList, declared ast.ParamSpecList, bound ast.ParamSpecList, ordered ast.NodeIDList, args ast.TypeIDList, receiver ReceiverBrand, firstOpen Count) returns Brought
+	var brought = Brought.new()
+	let seen = match receiver 'receiver'
+		givenBy(method) gives givenArgumentsBrand(c, p: p, ms: ms, call: call, method: method)
+		unbound gives ast.Branding.unbranded
+	end 'receiver'
+	if seen.isBranded() 'bound'
+		for i in 0 upto firstOpen 'given'
+			brought.add(i, b: declaredPartBrand(p, ms: ms, b: seen, index: i))
+		end 'given'
+	end 'bound'
+	bringArguments(c, p: p, ms: ms, call: call, params: params, declared: declared, bound: bound, ordered: ordered, brought: brought)
+	bringBounds(c, p: p, ms: ms, params: params, args: args, brought: brought)
+	return brought
+end 'broughtToParams'
+
+// bindInferredBrands records with the call the brand that each of its count type parameters from firstOpen on is bound to
+// by what was brought (inferredPart), and gives the first brand brought to each, bound or not.
+function bindInferredBrands(c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, count Count, firstOpen Count, brought Brought) returns ast.BrandColumn
+	var joined = ast.BrandColumn.create(0)
+	var firsts = ast.BrandColumn.create(0)
+	var joins = JoinedBrands.new()
+	for i in 0 upto count 'params'
+		let joinedTo = ast.Branding.unbranded if i < firstOpen else boundBrand(c, p: p, ms: ms, brought: brought, place: i, joins: joins)
+		var first = joinedTo.clone()
+		for held in brought.each 'brought'
+			if not first.isBranded() and held.place == i then first = ast.Branding.branded(held.brand)
+		end 'brought'
+		joined.push(joinedTo)
+		firsts.push(first)
+	end 'params'
+	let bindings = argumentsBrand(ms, parts: joined)
+	notePartBrand(ms, node: call, index: inferredPart, branding: bindings)
+	return firsts
+end 'bindInferredBrands'
 
 // holdsAll is whether a value of brand held is one of b too: b says nothing that held does not.
 function holdsAll(c Checker, p ast.Project, mutates ms ast.ModuleState, held ast.Branding, b ast.Branding, mutates joins JoinedBrands) returns bool
@@ -2623,6 +2672,7 @@ function refusesAssignedBrand(mutates c Checker, p ast.Project, mutates ms ast.M
 	let named = try namedLocal(c, e: target) otherwise return false
 	let variable = writtenVariable(c, local: named)
 	let held = c.typing.localAt(variable as Count).brand.clone()
+	if c.lateBrands.noting and isMutableLocal(c.typing.localAt(variable as Count)) then noteBrandStep(c, step: BrandStep.flowed(named, flow: BrandFlow.value(value)))
 	if isOpenToBrand(c, p: p, ms: ms, variable: variable) 'adopts'
 		if c.brandLinks.has(variable as Count) 'linked'
 			c.brandStores.note(BrandStore.make(variable, given: StoredBrand.assigned(value), place: ast.nodeType(c.typing, node: target), wrong: wrong.clone(), at: at))
@@ -2645,11 +2695,12 @@ end 'refusesAssignedBrand'
 // (refusesAssignedBrand), since the callee stores one. A parameter of no brand gives none.
 function takesLentBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, value ast.NodeID, callee String, spec ast.ParamSpec)
 	if spec.conv != ast.Convention.convMutates or not writableAs(p, ms: ms, t: ast.nodeType(c.typing, node: value), want: spec.ty, targetReads: c.reads) then return
+	let named = try namedLocal(c, e: ast.throughPlace(ms.tree(), typing: c.typing, e: value)) otherwise return
+	let variable = writtenVariable(c, local: named)
+	if c.lateBrands.noting and isMutableLocal(c.typing.localAt(variable as Count)) then noteBrandStep(c, step: BrandStep.flowed(named, flow: BrandFlow.lent(call, spec: spec.clone())))
 	let written = paramBrand(c, p: p, ms: ms, call: call, spec: spec)
 	let expected = lentParamBrand(c, p: p, ms: ms, call: call, spec: spec, written: written)
 	if not expected.isBranded() then return
-	let named = try namedLocal(c, e: ast.throughPlace(ms.tree(), typing: c.typing, e: value)) otherwise return
-	let variable = writtenVariable(c, local: named)
 	if not isOpenToBrand(c, p: p, ms: ms, variable: variable) then return
 	dropOpenRead(c, variable: variable)
 	if c.brandLinks.has(variable as Count) 'linked'
@@ -2751,13 +2802,6 @@ function refuseJoinedBrand(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	if not expected.isBranded() then return
 	try brandClash(c, p: p, ms: ms, expected: expected, place: place, value: value)
 end 'refuseJoinedBrand'
-
-// setLocalBrand gives the local that the let at node binds the brand b.
-function setLocalBrand(mutates c Checker, node ast.NodeID, brand ast.Branding)
-	let slot = try c.typing.nodeLocals.find(node as Count) otherwise return
-	let local = c.typing.nodeLocals.valueAt(slot) as Count
-	c.typing.localAt(local).brand = brand.clone()
-end 'setLocalBrand'
 
 // writesSelf is whether the type written at tr is `Self`.
 function writesSelf(t ast.Tree, tr ast.NodeID) returns bool

@@ -1,0 +1,447 @@
+// A brand reaches a local from a value, and the value may be read from a local whose brand comes from a later store: a
+// check of the body learns one step of such a chain. So a body that has one is checked once more with what each brand
+// comes from noted (BrandNote), and the notes are settled (resettleBrands): each brand is derived after those that it is
+// derived from, by the functions that the check derives it with, which carries it through a chain of any length.
+
+// BrandFlow is where the brand of a local comes from. expressionBrand names which expressions carry one.
+union BrandFlow
+	unbranded
+	// value is a binding of e, or a store of it.
+	value(e ast.NodeID)
+	// lent is what the call stores into a variable that it is lent for the 'mutates' parameter spec.
+	lent(call ast.NodeID, spec ast.ParamSpec)
+	// payload is the payload at index of the case at caseIndex of the union st, bound by a match of subject.
+	payload(subject ast.NodeID, st ast.TypeID, caseIndex Count, index Count)
+	// element is the element, of the type elem, that a walk of collection lends.
+	element(collection ast.NodeID, elem ast.TypeID)
+	// walked is element for the for s, which walks collection through the iteration protocol.
+	walked(s ast.NodeID, collection ast.NodeID, elem ast.TypeID)
+	// caught is the error that the handler of source binds.
+	caught(source ast.NodeID)
+	// captured is what a closure captures of outer.
+	captured(outer ast.LocalID)
+end 'BrandFlow'
+
+// ReceiverBrand is what binds the type parameters of a call's receiver.
+union ReceiverBrand
+	unbound
+	givenBy(method ast.FuncID)
+end 'ReceiverBrand'
+
+// Inference is what the brands that a call's arguments bring its type parameters are derived from (inferredBrands).
+type Inference
+	var call as ast.NodeID
+	var params as ast.TypeIDList
+	var declared as ast.ParamSpecList
+	var bound as ast.ParamSpecList
+	var ordered as ast.NodeIDList
+	var args as ast.TypeIDList
+	var receiver as ReceiverBrand
+	var firstOpen as Count
+
+	static function make(call ast.NodeID, consumes params ast.TypeIDList, consumes declared ast.ParamSpecList, consumes bound ast.ParamSpecList, consumes ordered ast.NodeIDList, consumes args ast.TypeIDList, receiver ReceiverBrand, firstOpen Count) returns Self
+		return Self{call: call, params: params, declared: declared, bound: bound, ordered: ordered, args: args, receiver: receiver.clone(), firstOpen: firstOpen}
+	end 'make'
+end 'Inference'
+
+// BrandStep is one thing that the check derived a brand by, in the order that it did.
+union BrandStep
+	read(local ast.LocalID)
+	used(e ast.NodeID, t ast.TypeID)
+	inferred(inference Inference)
+	seenThrough(call ast.NodeID, want ast.TypeID, receiver ast.TypeID)
+	started(e ast.NodeID, call ast.NodeID)
+	sent(call ast.NodeID)
+	conformed(value ast.NodeID, joined ast.TypeID)
+	// declared is a variable as its declaration has it, before any value gives it a brand.
+	declared(local ast.LocalID, brand ast.Branding)
+	flowed(local ast.LocalID, flow BrandFlow)
+end 'BrandStep'
+
+// A BrandNote is a step and the statement it is a step of.
+type BrandNote
+	var statement as ast.NodeID
+	var step as BrandStep
+
+	static function make(statement ast.NodeID, consumes step BrandStep) returns Self
+		return Self{statement: statement, step: step}
+	end 'make'
+end 'BrandNote'
+
+typealias BrandNotes = Array with BrandNote
+
+// noteBrandStep adds step to the notes of the statement being checked. A caller asks LateBrands.noting first, so that a
+// body that no brand comes late in builds no step.
+function noteBrandStep(mutates c Checker, consumes step BrandStep)
+	c.brandNotes.push(BrandNote.make(c.lateBrands.statement, step: step))
+end 'noteBrandStep'
+
+// broughtBrand is the brand that flow brings, as the nodes stand now.
+function broughtBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, flow BrandFlow) returns ast.Branding
+	return match flow 'flow'
+		unbranded gives ast.Branding.unbranded
+		value(e) gives brandOf(c, p: p, ms: ms, e: e)
+		lent(call, spec) gives lentBrand(c, p: p, ms: ms, call: call, spec: spec)
+		payload(subject, st, caseIndex, index) gives payloadBrand(p, ms: ms, union_: ast.originOf(ms.types, reads: p.types, t: st), caseIndex: caseIndex, index: index, through: Through.make(operandBrand(c, p: p, ms: ms, e: subject, t: st), ty: st))
+		element(collection, elem) gives elemBrand(c, p: p, ms: ms, collection: collection, elem: elem)
+		walked(s, collection, elem) gives walkedBrand(c, p: p, ms: ms, s: s, collection: collection, elem: elem)
+		caught(source) gives thrownBrand(c, p: p, ms: ms, source: source)
+		captured(outer) gives c.typing.localAt(outer as Count).brand.clone()
+	end 'flow'
+end 'broughtBrand'
+
+// lentBrand is lentParamBrand of the parameter spec at the call, with what the callee writes of it.
+function lentBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, spec ast.ParamSpec) returns ast.Branding
+	let written = paramBrand(c, p: p, ms: ms, call: call, spec: spec)
+	return lentParamBrand(c, p: p, ms: ms, call: call, spec: spec, written: written)
+end 'lentBrand'
+
+// bindBrand gives local the brand that flow brings, and notes that it comes from there.
+function bindBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, consumes flow BrandFlow)
+	let brand = broughtBrand(c, p: p, ms: ms, flow: flow)
+	(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).brand = brand
+	if c.lateBrands.noting then noteBrandStep(c, step: BrandStep.flowed(local, flow: flow))
+end 'bindBrand'
+
+// SettledBrand is what settling the notes found of the variable local: the brand its declaration has (base), the one that
+// the check left it with (held), and the one that the notes settle on.
+type SettledBrand
+	var local as ast.LocalID
+	var base as ast.Branding
+	var held as ast.Branding
+	var settled as ast.Branding
+
+	static function make(local ast.LocalID, consumes base ast.Branding, consumes held ast.Branding) returns Self
+		return Self{local: local, base: base, held: held, settled: ast.Branding.unbranded}
+	end 'make'
+end 'SettledBrand'
+
+typealias SettledBrands = Array with SettledBrand
+
+typealias NoteIndexes = Array with Count
+
+typealias NoteLists = table.IntMap with NoteIndexes
+
+typealias NoteSlots = table.IntMap with Count
+
+// StatementNotes are the notes of one statement, in order, of which the first replayed are made again.
+type StatementNotes
+	var notes as NoteIndexes
+	var reads as ast.LocalIDList
+	var replayed as Count
+
+	static function new() returns Self
+		return Self{notes: NoteIndexes.create(0), reads: ast.LocalIDList.create(0), replayed: 0}
+	end 'new'
+end 'StatementNotes'
+
+typealias StatementNotesList = Array with StatementNotes
+
+// A FlowSite is a flow noted at the note index, whose value is read by the first before notes of the statement at
+// statement, and which writes target: where it stores, as a value into a variable, and else as what target is.
+type FlowSite
+	var target as ast.LocalID
+	var stores as bool
+	var index as Count
+	var statement as Count
+	var before as Count
+
+	static function make(target ast.LocalID, stores bool, index Count, statement Count, before Count) returns Self
+		return Self{target: target, stores: stores, index: index, statement: statement, before: before}
+	end 'make'
+end 'FlowSite'
+
+typealias FlowSites = Array with FlowSite
+
+// BrandGraph is the notes of a body by what depends on what: the flows into each local, by target, and the flows whose
+// values read each one, by readers.
+type BrandGraph
+	var statements as StatementNotesList
+	var flows as FlowSites
+	var targets as NoteLists
+	var readers as NoteLists
+	// flowAt finds the flow that was noted by the index of its note.
+	var flowAt as NoteSlots
+
+	static function of(c Checker) returns BrandGraph
+		var graph = Self{statements: StatementNotesList.create(0), flows: FlowSites.create(0), targets: NoteLists.new(), readers: NoteLists.new(), flowAt: NoteSlots.new()}
+		var slots = NoteSlots.new()
+		for (i, note) in c.brandNotes.enumerated() 'notes'
+			var slot = graph.statements.count()
+			if let known = try slots.find(note.statement as Count) 'known'
+				slot = slots.valueAt(known)
+			end 'known' else 'new'
+				slots.insert(note.statement as Count, value: slot)
+				graph.statements.push(StatementNotes.new())
+			end 'new'
+			graph.add(c, index: i as Count, slot: slot)
+		end 'notes'
+		return graph
+	end 'of'
+
+	function add(mutates self, c Checker, index Count, slot Count)
+		match table.itemAt(c.brandNotes, at: index).step.clone() 'step'
+			read(local) then (try statements.get(slot) otherwise panic("check: a read of no statement")).reads.push(local)
+			flowed(local, flow) then addFlow(c, local: local, flow: flow, index: index, slot: slot)
+			used or
+			inferred or
+			seenThrough or
+			started or
+			sent or
+			conformed or
+			declared then break 'step'
+		end 'step'
+		(try statements.get(slot) otherwise panic("check: a note of no statement")).notes.push(index)
+	end 'add'
+
+	function addFlow(mutates self, c Checker, local ast.LocalID, flow BrandFlow, index Count, slot Count)
+		var target = writtenVariable(c, local: local)
+		var stores = isMutableLocal(c.typing.localAt(target as Count))
+		let at = flows.count()
+		if let outer = try capturedOuter(flow) 'source'
+			// A capture is what it captures, and no store into it.
+			target = local
+			stores = false
+			addToList(readers, key: outer as Count, at: at)
+		end 'source'
+		let statement = (try statements.get(slot) otherwise panic("check: a flow of no statement")).clone()
+		flows.push(FlowSite.make(target, stores: stores, index: index, statement: slot, before: statement.notes.count()))
+		flowAt.insert(index, value: at)
+		addToList(targets, key: target as Count, at: at)
+		for read in statement.reads 'reads'
+			addToList(readers, key: read as Count, at: at)
+		end 'reads'
+	end 'addFlow'
+end 'BrandGraph'
+
+// addToList adds at to the list of key in lists.
+function addToList(mutates lists NoteLists, key Count, at Count)
+	if not lists.has(key) then lists.insert(key, value: NoteIndexes.create(0))
+	(try lists.get(key) otherwise panic("check: a list just made is not there")).push(at)
+end 'addToList'
+
+function capturedOuter(flow BrandFlow) returns ast.LocalID throws ast.Miss
+	match flow 'flow'
+		captured(outer) then return outer
+		unbranded or
+		value or
+		lent or
+		payload or
+		element or
+		walked or
+		caught then throw ast.Miss.notFound
+	end 'flow'
+end 'capturedOuter'
+
+function redoInferred(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, inference Inference)
+	let brought = broughtToParams(c, p: p, ms: ms, call: inference.call, params: inference.params, declared: inference.declared, bound: inference.bound, ordered: inference.ordered, args: inference.args, receiver: inference.receiver, firstOpen: inference.firstOpen)
+	_ = bindInferredBrands(c, p: p, ms: ms, call: inference.call, count: inference.params.count(), firstOpen: inference.firstOpen, brought: brought)
+end 'redoInferred'
+
+// redoBrandStep derives again what the step derived.
+function redoBrandStep(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, index Count)
+	match table.itemAt(c.brandNotes, at: index).step.clone() 'step'
+		used(e, t) then recordUseBrand(c, p: p, ms: ms, e: e, t: t)
+		inferred(inference) then redoInferred(c, p: p, ms: ms, inference: inference)
+		seenThrough(call, want, receiver) then noteInterfaceThrough(c, p: p, ms: ms, call: call, want: want, receiver: receiver)
+		started(e, call) then recordStartedBrand(c, p: p, ms: ms, e: e, call: call)
+		sent(call) then recordSentBrand(c, p: p, ms: ms, call: call)
+		conformed(value, joined) then noteConformedBrand(c, p: p, ms: ms, value: value, joined: joined)
+		read or
+		declared or
+		flowed then return
+	end 'step'
+end 'redoBrandStep'
+
+// applyBrandFlow makes the flow at the site again: a variable takes what a store brings, and any other local has it. It is
+// whether the brand changed.
+function applyBrandFlow(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site FlowSite) returns bool
+	let flow = try flowOfStep(table.itemAt(c.brandNotes, at: site.index).step.clone()) otherwise panic("check: a flow site holds no flow")
+	let held = c.typing.localAt(site.target as Count).brand.clone()
+	let brought = broughtBrand(c, p: p, ms: ms, flow: flow)
+	if site.stores 'store'
+		if not brought.isBranded() or not isInertBrand(c, p: p, ms: ms, b: held) then return false
+		takeBrand(c, local: site.target, given: brought)
+	end 'store' else 'bound'
+		(try c.typing.locals.get(site.target as Count) otherwise panic("check: no element {site.target} in locals")).brand = brought
+	end 'bound'
+	return not c.typing.localAt(site.target as Count).brand.equals(held)
+end 'applyBrandFlow'
+
+// readByStep is the local that the step reads.
+function readByStep(consumes step BrandStep) returns ast.LocalID throws ast.Miss
+	match step 'step'
+		read(local) then return local
+		used or
+		inferred or
+		seenThrough or
+		started or
+		sent or
+		conformed or
+		declared or
+		flowed then throw ast.Miss.notFound
+	end 'step'
+end 'readByStep'
+
+// flowOfStep is the flow that the step notes.
+function flowOfStep(consumes step BrandStep) returns BrandFlow throws ast.Miss
+	match step 'step'
+		flowed(_, flow) then return flow.clone()
+		read or
+		used or
+		inferred or
+		seenThrough or
+		started or
+		sent or
+		conformed or
+		declared then throw ast.Miss.notFound
+	end 'step'
+end 'flowOfStep'
+
+// unsettled is whether flows into local are yet to be made.
+function unsettled(met BoolIntMap, graph BrandGraph, local ast.LocalID) returns bool
+	return not met.has(local as Count) and graph.targets.has(local as Count)
+end 'unsettled'
+
+// neededBy is a local that the flow at site, of whose statement the first replayed notes are made again, waits for: one that
+// its next note reads, or that it captures.
+function neededBy(c Checker, met BoolIntMap, graph BrandGraph, site FlowSite, replayed Count) returns ast.LocalID throws ast.Miss
+	if replayed < site.before 'reading'
+		let statement = try graph.statements.get(site.statement) otherwise panic("check: a flow of no statement")
+		let index = table.itemAt(statement.notes, at: replayed)
+		let read = try readByStep(table.itemAt(c.brandNotes, at: index).step.clone()) otherwise throw ast.Miss.notFound
+		if unsettled(met, graph: graph, local: read) then return read
+		throw ast.Miss.notFound
+	end 'reading'
+	let flow = try flowOfStep(table.itemAt(c.brandNotes, at: site.index).step.clone()) otherwise throw ast.Miss.notFound
+	let outer = try capturedOuter(flow) otherwise throw ast.Miss.notFound
+	if unsettled(met, graph: graph, local: outer) then return outer
+	throw ast.Miss.notFound
+end 'neededBy'
+
+// settleInDepth makes the flows into each local after those into the locals that their values read, so that a chain of
+// brands is carried in one pass, whatever its direction. A local that reads itself, through others or none, is read as it
+// stands then.
+function settleInDepth(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, graph BrandGraph)
+	var met = BoolIntMap.new()
+	var stack = ast.LocalIDList.create(0)
+	// How many of the flows into each local, and of the notes of each statement, are made again.
+	var applied = NoteSlots.new()
+	var replayed = Array.create(0) as NoteIndexes
+	replayed.growFilled(graph.statements.count(), value: 0 as Count)
+	for root in graph.flows 'roots'
+		if met.has(root.target as Count) then continue 'roots'
+		met.insert(root.target as Count, value: true)
+		stack.push(root.target)
+		while stack.count() > 0 'settling'
+			let local = table.itemAt(stack, at: table.predecessor(stack.count()))
+			let into = try graph.targets.get(local as Count) otherwise panic("check: a local settled has no flow")
+			var done = 0 as Count
+			if let slot = try applied.find(local as Count) 'some'
+				done = applied.valueAt(slot)
+			end 'some'
+			if done == into.count() 'finished'
+				_ = stack.pop()
+				continue 'settling'
+			end 'finished'
+			let site = table.itemAt(graph.flows, at: table.itemAt(into, at: done)).clone()
+			let made = table.itemAt(replayed, at: site.statement)
+			if let needed = try neededBy(c, met: met, graph: graph, site: site, replayed: made) 'needed'
+				met.insert(needed as Count, value: true)
+				stack.push(needed)
+				continue 'settling'
+			end 'needed'
+			if made < site.before 'replay'
+				let statement = try graph.statements.get(site.statement) otherwise panic("check: a flow of no statement")
+				redoBrandStep(c, p: p, ms: ms, index: table.itemAt(statement.notes, at: made))
+				table.setItemAt(replayed, at: site.statement, value: table.successor(made))
+				continue 'settling'
+			end 'replay'
+			_ = applyBrandFlow(c, p: p, ms: ms, site: site)
+			applied.insert(local as Count, value: table.successor(done))
+		end 'settling'
+	end 'roots'
+end 'settleInDepth'
+
+// settleCycles makes every flow once more, in the order noted, and then those whose values read a local whose brand changed,
+// until none does: what a local that reads itself was read without.
+function settleCycles(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, graph BrandGraph)
+	var queue = NoteIndexes.create(0)
+	var queued = BoolIntMap.new()
+	for index in 0 upto c.brandNotes.count() 'notes'
+		redoBrandStep(c, p: p, ms: ms, index: index)
+		let at = try graph.flowAt.get(index) otherwise continue 'notes'
+		let site = table.itemAt(graph.flows, at: at).clone()
+		if applyBrandFlow(c, p: p, ms: ms, site: site) then queueReaders(graph, target: site.target, queue: queue, queued: queued)
+	end 'notes'
+	var next = 0 as Count
+	while next < queue.count() 'changed'
+		let at = table.itemAt(queue, at: next)
+		next = table.successor(next)
+		try queued.remove(at) otherwise ignore
+		let site = table.itemAt(graph.flows, at: at).clone()
+		let statement = try graph.statements.get(site.statement) otherwise panic("check: a flow of no statement")
+		for k in 0 upto site.before 'replay'
+			redoBrandStep(c, p: p, ms: ms, index: table.itemAt(statement.notes, at: k))
+		end 'replay'
+		if applyBrandFlow(c, p: p, ms: ms, site: site) then queueReaders(graph, target: site.target, queue: queue, queued: queued)
+	end 'changed'
+end 'settleCycles'
+
+function queueReaders(graph BrandGraph, target ast.LocalID, mutates queue NoteIndexes, mutates queued BoolIntMap)
+	let readers = try graph.readers.get(target as Count) otherwise return
+	for at in readers 'readers'
+		if queued.has(at) then continue 'readers'
+		queued.insert(at, value: true)
+		queue.push(at)
+	end 'readers'
+end 'queueReaders'
+
+// noteDeclared adds the variable local, declared with the brand base, to found, which slots finds it in by local. Where it
+// was declared before, the later declaration gives its base.
+function noteDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, base ast.Branding, mutates found SettledBrands, mutates slots NoteSlots)
+	if let slot = try slots.find(local as Count) 'again'
+		(try found.get(slots.valueAt(slot)) otherwise panic("check: no variable declared")).base = base.clone()
+		return
+	end 'again'
+	slots.insert(local as Count, value: found.count())
+	let held = c.typing.localAt(local as Count).brand.clone()
+	found.push(SettledBrand.make(local, base: base.clone(), held: keptBrand(c, p: p, ms: ms, b: held)))
+end 'noteDeclared'
+
+// resettleBrands derives the brand of every local of the body that the notes name again, each after those that it is
+// derived from, and gives what that found of each variable.
+function resettleBrands(mutates c Checker, p ast.Project, mutates ms ast.ModuleState) returns SettledBrands
+	c.lateBrands.noting = false
+	var found = SettledBrands.create(0)
+	var slots = NoteSlots.new()
+	for index in 0 upto c.brandNotes.count() 'declared'
+		match table.itemAt(c.brandNotes, at: index).step.clone() 'step'
+			declared(local, brand) then noteDeclared(c, p: p, ms: ms, local: local, base: brand, found: found, slots: slots)
+			read or
+			used or
+			inferred or
+			seenThrough or
+			started or
+			sent or
+			conformed or
+			flowed then continue 'declared'
+		end 'step'
+	end 'declared'
+	withdrawBrands(c, run: LeftRun.make(0, until: c.brandsTaken.count()))
+	var graph = BrandGraph.of(c)
+	for site in graph.flows 'bound'
+		if site.stores then continue 'bound'
+		(try c.typing.locals.get(site.target as Count) otherwise panic("check: no element {site.target} in locals")).brand = ast.Branding.unbranded
+	end 'bound'
+	for variable in found 'bases'
+		c.typing.localAt(variable.local as Count).brand = variable.base.clone()
+	end 'bases'
+	settleInDepth(c, p: p, ms: ms, graph: graph)
+	settleCycles(c, p: p, ms: ms, graph: graph)
+	for mutates variable in found 'settled'
+		variable.settled = keptBrand(c, p: p, ms: ms, b: c.typing.localAt(variable.local as Count).brand)
+	end 'settled'
+	ms.checkWork = try ms.checkWork + c.brandNotes.count() otherwise panic("check: more notes than a count holds")
+	return found
+end 'resettleBrands'

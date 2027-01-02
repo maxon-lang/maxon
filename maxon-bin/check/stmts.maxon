@@ -226,8 +226,10 @@ end 'discardText'
 function checkStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
 	let own = FirstLocal.from(c.typing.nextLocal())
 	let outer = exchange(c.firstStmtLocal, value: own)
+	let around = exchange(c.lateBrands.statement, value: s)
 	checkStmtOfKind(c, p: p, ms: ms, s: s, errs: errs)
 	c.firstStmtLocal = outer
+	c.lateBrands.statement = around
 end 'checkStmt'
 
 function checkStmtOfKind(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
@@ -604,7 +606,7 @@ function checkFor(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 			failAt(c, p: p, ms: ms, node: s, code: diag.errTypeMismatch, msg: "a range of characters needs bounds of one code point each", errs: errs)
 			return
 		end 'cluster'
-		checkForBody(c, p: p, ms: ms, s: s, varType: p.builtins.characterTy, borrows: false, brand: ast.Branding.unbranded, errs: errs)
+		checkForBody(c, p: p, ms: ms, s: s, varType: p.builtins.characterTy, borrows: false, from: BrandFlow.unbranded, errs: errs)
 		return
 	end 'characters'
 	let lowerTy = integerized(c, p: p, ms: ms, e: lowerNode, t: checkedLower, other: checkedUpper)
@@ -619,7 +621,7 @@ function checkFor(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	end 'upperNotInt'
 	let varType = forVariableType(c, p: p, ms: ms, s: s, lowerTy: lowerTy, upperTy: upperTy, errs: errs)
 	if varType == ast.failedType then return
-	checkForBody(c, p: p, ms: ms, s: s, varType: varType, borrows: false, brand: ast.Branding.unbranded, errs: errs)
+	checkForBody(c, p: p, ms: ms, s: s, varType: varType, borrows: false, from: BrandFlow.unbranded, errs: errs)
 end 'checkFor'
 
 // rangeKeywordOffset is where the `to` or `upto` of a counted range stands, which is where maxon reports its end bound.
@@ -629,20 +631,20 @@ function rangeKeywordOffset(c Checker, p ast.Project, ms ast.ModuleState, lower 
 end 'rangeKeywordOffset'
 
 // checkForBody declares the variable of a for and checks the body it is in scope for. A variable that borrows is an
-// element the collection lends, as a match binding of a payload is. brand is the brand of the elements.
-function checkForBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, varType ast.TypeID, borrows bool, brand ast.Branding, mutates errs diag.ErrorList)
+// element the collection lends, as a match binding of a payload is. from is where the brand of the elements comes from.
+function checkForBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, varType ast.TypeID, borrows bool, from BrandFlow, mutates errs diag.ErrorList)
 	enterForBody(c, p: p, ms: ms, s: s)
 	let destructures = ms.tree().listLen(ast.forStmtVarsRef(ms.tree(), id: s)) > 0
 	if destructures 'tuples'
 		var bound = ast.NodeIDList.create(0)
-		if let tuple = try declareTupleVariable(c, p: p, ms: ms, s: s, varType: varType, lends: borrows, brand: brand, bound: bound, errs: errs) 'declared'
+		if let tuple = try declareTupleVariable(c, p: p, ms: ms, s: s, varType: varType, lends: borrows, from: from, bound: bound, errs: errs) 'declared'
 			checkForBodyOf(c, p: p, ms: ms, s: s, local: tuple, projected: borrows, errs: errs)
 			putStepsBeforeBody(c, p: p, ms: ms, s: s, steps: bound)
 		end 'declared'
 	end 'tuples' else 'single'
 		let name = ast.forStmtVar(ms.tree(), id: s)
 		if let local = try declareLocal(c, p: p, ms: ms, name: name, t: varType, isVar: false, definedAt: s, off: offsetOf(c, p: p, ms: ms, node: s), errs: errs) 'variable'
-			c.typing.localAt(local as Count).brand = brand.clone()
+			bindBrand(c, p: p, ms: ms, local: local, flow: from.clone())
 			checkForBodyOf(c, p: p, ms: ms, s: s, local: local, projected: borrows, errs: errs)
 		end 'variable'
 	end 'single'
@@ -778,8 +780,7 @@ function checkForEach(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	end 'drain'
 	let (elem, lent) = forElement(c, p: p, ms: ms, s: s, source: source, errs: errs)
 	if elem == ast.failedType then return
-	let brand = walkedBrand(c, p: p, ms: ms, s: s, collection: source, elem: elem)
-	checkForBody(c, p: p, ms: ms, s: s, varType: elem, borrows: lent, brand: brand, errs: errs)
+	checkForBody(c, p: p, ms: ms, s: s, varType: elem, borrows: lent, from: BrandFlow.walked(s, collection: source, elem: elem), errs: errs)
 end 'checkForEach'
 
 // walkedBrand is the brand of the elements, of type elem, that the for s walks collection for: where it walks through a
@@ -893,8 +894,7 @@ function checkDrain(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	ast.setForStmtFrom(ms.ownTree, id: s, value: receiver)
 	c.typing.drains.insert(s as Count, value: true)
 	let elem = try typeElemType(p, ms: ms, ownerTy: t) otherwise ast.failedType
-	let brand = elemBrand(c, p: p, ms: ms, collection: receiver, elem: elem)
-	checkForBody(c, p: p, ms: ms, s: s, varType: elem, borrows: false, brand: brand, errs: errs)
+	checkForBody(c, p: p, ms: ms, s: s, varType: elem, borrows: false, from: BrandFlow.element(receiver, elem: elem), errs: errs)
 end 'checkDrain'
 
 // checkEnumerated types `for (i, x) in xs.enumerated()`: the for over the elements of xs, which also binds the index of
@@ -930,8 +930,7 @@ function checkEnumerated(mutates c Checker, p ast.Project, mutates ms ast.Module
 			return
 		end 'refused'
 	end 'named'
-	let brand = walkedBrand(c, p: p, ms: ms, s: s, collection: receiver, elem: elem)
-	c.typing.localAt(element as Count).brand = brand
+	bindBrand(c, p: p, ms: ms, local: element, flow: BrandFlow.walked(s, collection: receiver, elem: elem))
 	checkForBodyOf(c, p: p, ms: ms, s: s, local: element, projected: lent, errs: errs)
 	leaveForBody(c, s: s)
 end 'checkEnumerated'
@@ -1452,8 +1451,9 @@ function checkLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 			return
 		end 'badType'
 		let local = try declareLet(c, p: p, ms: ms, s: s, name: name, t: declared, isVar: isVar, off: off, errs: errs) otherwise return
-		c.typing.localAt(local as Count).brand = brandOfTypeRef(p, ms: ms, tr: ast.letStmtType(ms.tree(), id: s), t: declared).held()
-		seedBrand(c, p: p, ms: ms, local: local)
+		let written = brandOfTypeRef(p, ms: ms, tr: ast.letStmtType(ms.tree(), id: s), t: declared).held()
+		c.typing.localAt(local as Count).brand = written.clone()
+		seedBrand(c, ms: ms, local: local, base: written)
 		return
 	end 'declaredOnly'
 	let checked = checkExpr(c, p: p, ms: ms, e: initNode, errs: errs)
@@ -1742,25 +1742,25 @@ function bindsLent(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t
 	return ast.isManagedType(ms.types, reads: p.types, t: t) and lendsResult(c, tree: ms.tree(), e: e)
 end 'bindsLent'
 
-function bindLet(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, name String, t ast.TypeID, isVar bool, off diag.U32, mutates errs diag.ErrorList)
+function bindLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, name String, t ast.TypeID, isVar bool, off diag.U32, mutates errs diag.ErrorList)
 	_ = try declareLet(c, p: p, ms: ms, s: s, name: name, t: t, isVar: isVar, off: off, errs: errs) otherwise return
 end 'bindLet'
 
 // declareLet declares the local that the statement s binds. It throws where declareLocal refuses the declaration.
-function declareLet(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, name String, t ast.TypeID, isVar bool, off diag.U32, mutates errs diag.ErrorList) returns ast.LocalID throws Reported
+function declareLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, name String, t ast.TypeID, isVar bool, off diag.U32, mutates errs diag.ErrorList) returns ast.LocalID throws Reported
 	let local = try declareLocal(c, p: p, ms: ms, name: name, t: t, isVar: isVar, definedAt: s, off: off, errs: errs)
 	c.typing.nodeLocals.insert(s as Count, value: local)
 	if ms.tree().kindOf(s) == ast.NodeKind.letStmt 'let'
-		(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).brand = brandOf(c, p: p, ms: ms, e: ast.letStmtInit(ms.tree(), id: s))
+		bindBrand(c, p: p, ms: ms, local: local, flow: BrandFlow.value(ast.letStmtInit(ms.tree(), id: s)))
 		if not isVar 'fn'
 			if let bound = try calledFunction(c, p: p, ms: ms, e: ast.letStmtInit(ms.tree(), id: s)) 'function'
 				(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).fn = ast.BoundFunction.boundTo(bound)
 			end 'function'
 		end 'fn'
 	end 'let' else if ms.tree().kindOf(s) == ast.NodeKind.ifTryStmt 'ifTry'
-		(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).brand = brandOf(c, p: p, ms: ms, e: ast.ifTryStmtCall(ms.tree(), id: s))
+		bindBrand(c, p: p, ms: ms, local: local, flow: BrandFlow.value(ast.ifTryStmtCall(ms.tree(), id: s)))
 	end 'ifTry'
-	seedBrand(c, p: p, ms: ms, local: local)
+	seedBrand(c, ms: ms, local: local, base: ast.Branding.unbranded)
 	return local
 end 'declareLet'
 
@@ -2371,7 +2371,12 @@ function checkHandlerBinding(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	let handled = handlerError(c, p: p, ms: ms, s: s, binding: binding, caught: caught, errs: errs)
 	if handled == ast.failedType then return
 	let local = try declareLocal(c, p: p, ms: ms, name: binding, t: handled, isVar: false, definedAt: declaredBy, off: offsetOf(c, p: p, ms: ms, node: s), errs: errs) otherwise return
-	c.typing.localAt(local as Count).brand = try caught.brandOfError(handled) otherwise ast.Branding.unbranded
+	(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).brand = try caught.brandOfError(handled) otherwise ast.Branding.unbranded
+	if c.lateBrands.noting 'noted'
+		if let source = try caught.sourceOfError(handled) 'source'
+			noteBrandStep(c, step: BrandStep.flowed(local, flow: BrandFlow.caught(source)))
+		end 'source'
+	end 'noted'
 	c.typing.nodeLocals.insert(s as Count, value: local)
 	c.bindings.push(TryBinding.make(local))
 	checkStmts(c, p: p, ms: ms, body: body, errs: errs)
