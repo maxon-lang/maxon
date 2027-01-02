@@ -38,9 +38,14 @@ function walkText(walk CodeWalk) returns String
 		framed gives "framed"
 		framedLeaf gives "framed leaf"
 		leaf(pushes, prologue) gives "leaf {pushes} {prologue}"
-		opaque gives "opaque"
+		opaque(tells) gives "opaque{"" if tells == codeTellsNothing else " {tells}"}"
 	end 'walk'
 end 'walkText'
+
+// isOpaque is whether a stop of a green thread reads of code of a walk that nothing is known of it, whatever it tells a sample.
+function isOpaque(walk CodeWalk) returns bool
+	return (walk.byte(false) and codeRowKindMask) == codeOpaque
+end 'isOpaque'
 
 // onlyWalk is the walk of the unit's one section.
 function onlyWalk(u CodeUnit) returns String
@@ -111,8 +116,9 @@ end 'walkOfSymbol'
 test 'the code of the entry stub is opaque but its doors to the worker stack and the slow paths of an area, its routines without a frame and the crossings of an area are leaves and its others keep a frame record'
 	for machine in nativeTargets 'targets'
 		let u = startUnitOf(machine, coverage: CoveragePlan.off, heapProfile: HeapProfiling.off)
-		for entry in [ir.Rt.rtStackSwitch, ir.Rt.rtGreenStart, ir.Rt.rtAsyncPreempt, ir.Rt.rtReturnPreempt, ir.Rt.rtStackWipe, ir.Rt.rtEntry] as ir.RtList 'opaque'
-			table.assertEqStr(walkOfSymbol(u, symbol: ir.rtSymbol(entry)), expected: "opaque", label: "{machine.name()}: {ir.rtSymbol(entry)}")
+		let called = codeTellsReturn if machine.system == ast.TargetSystem.linux else codeTellsNothing
+		for (entry, tells) in [(ir.Rt.rtStackSwitch, codeTellsNothing as Count), (ir.Rt.rtAsyncPreempt, codeTellsNothing), (ir.Rt.rtReturnPreempt, codeTellsNothing), (ir.Rt.rtGreenStart, codeTellsStart), (ir.Rt.rtEntry, codeTellsStart), (ir.Rt.rtStackWipe, codeTellsReturn), (ir.Rt.rtRunningStackRecord, codeTellsReturn), (ir.Rt.rtSetStackLimit, codeTellsReturn), (ir.Rt.rtUseStackRecord, codeTellsReturn), (ir.Rt.rtThreadStart, called), (ir.Rt.rtMoreStack, codeTellsGrowthCalled), (ir.Rt.rtMoreStackBig, codeTellsGrowth)] 'opaque'
+			table.assertEqStr(walkOfSymbol(u, symbol: ir.rtSymbol(entry)), expected: walkText(CodeWalk.opaque(tells)), label: "{machine.name()}: {ir.rtSymbol(entry)}")
 		end 'opaque'
 		for leaf in [ir.rtSymbol(ir.Rt.rtCopyBytes), ir.rtSymbol(ir.Rt.rtAreaMore), ir.rtSymbol(ir.Rt.rtAreaLess), ir.unpinAloneSymbol, ir.setExitCodeAloneSymbol] 'leaves'
 			table.assertEqStr(walkOfSymbol(u, symbol: leaf), expected: "leaf 0 0", label: "{machine.name()}: {leaf}")
@@ -126,7 +132,7 @@ test 'the code of the entry stub is opaque but its doors to the worker stack and
 		let slowPaths = [ir.Rt.rtAreaMoreSlow, ir.Rt.rtAreaLessSlow, ir.Rt.rtAreaMoreOnWorker, ir.Rt.rtAreaLessOnWorker] as ir.RtList
 		var framedStubs = 0 as Count
 		for section in u.sections 'sections'
-			if section.kind != SectionKind.intrinsic or walkText(section.walk) == "opaque" then continue 'sections'
+			if section.kind != SectionKind.intrinsic or isOpaque(section.walk) then continue 'sections'
 			if walkText(section.walk) == "leaf 0 0" then continue 'sections'
 			if walkText(section.walk) != "framed" then panic("{machine.name()}: intrinsic code at {section.code} is {walkText(section.walk)}")
 			framedStubs = table.successor(framedStubs)
@@ -222,7 +228,11 @@ end 'a function that stands for C has a row of its own beside neighbours of its 
 // writableWalks are the cases of every walk that a byte of the map says, each leaf with each count of pushes that a byte holds, with a
 // push of one byte among them and without.
 function writableWalks() returns Array with CodeWalk
-	var walks = [CodeWalk.program, CodeWalk.framed, CodeWalk.framedLeaf, CodeWalk.opaque] as Array with CodeWalk
+	var walks = [CodeWalk.program, CodeWalk.framed, CodeWalk.framedLeaf] as Array with CodeWalk
+	for tells in codeTellsNothing to codeTellsGrowth 'tells'
+		if not isOpaque(CodeWalk.opaque(tells)) then panic("opaque code that tells {tells} is of another kind to a stop")
+		walks.push(CodeWalk.opaque(tells))
+	end 'tells'
 	for pushes in 0 upto table.successor(codeRowMostPushes) 'pushes'
 		let long = try pushes * codeRowLongPushBytes otherwise panic("pushes past memory")
 		walks.push(CodeWalk.leaf(pushes, prologue: long))

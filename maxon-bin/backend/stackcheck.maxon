@@ -246,19 +246,6 @@ end 'arm64BranchBack'
 // handlers, neither of which has a limit. The green thread stays on the thread, since a stop that finds it here or on the thread's own stack
 // is refused or changes a return that it has yet to take. So the thread whose block is asked for on the way back is the same.
 
-// The words of its frame, from the stack pointer up: its own record, the return into the check over it, the record of the function that
-// called the checking one, and the return of the checking function over that. moreStackFrameBytes is all of it, right above which lie the
-// return into the check and the return of the function as the two calls pushed them.
-export let moreStackOwnRecord = 0 as Count
-
-export let moreStackCheckReturn = moreStackOwnRecord + wordBytes
-
-export let moreStackCallerRecord = 16 as Count
-
-export let moreStackFunctionReturn = moreStackCallerRecord + wordBytes
-
-export let moreStackFrameBytes = 32 as Count
-
 // moreStackGenerals are the general registers that it keeps, by their numbers.
 export function moreStackGenerals(arch ast.TargetArch) returns project.CountList
 	var kept = project.CountList.create(0)
@@ -280,12 +267,14 @@ end 'moreStackKeptVectors'
 function emitX64MoreStack(mutates u CodeUnit, system ast.TargetSystem)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtMoreStack))
+	u.setSectionTells(codeTellsGrowthCalled)
 	// The stack pointer that the function was entered with lies over the return into its check.
 	u.asm.lea(checkWanted, base: rsp, disp: imm32Of(wordBytes))
 	u.asm.jmpSymbol(ir.rtSymbol(ir.Rt.rtMoreStackBig))
 	u.setSectionStack(wordBytes)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtMoreStackBig))
+	u.setSectionTells(codeTellsGrowth)
 	let start = u.asm.pos()
 	let generals = moreStackGenerals(x64Arch)
 	u.asm.subImm(rsp, imm: imm32Of(moreStackFrameBytes))
@@ -322,11 +311,13 @@ function emitArm64MoreStack(mutates u CodeUnit, system ast.TargetSystem)
 	let sp = target.Arm64Register.sp
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtMoreStack))
+	u.setSectionTells(codeTellsGrowthCalled)
 	u.asm.arm64Mov(arm64CheckWanted, src: sp)
 	u.asm.arm64JumpSymbol(ir.rtSymbol(ir.Rt.rtMoreStackBig))
 	u.setSectionStack(0)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtMoreStackBig))
+	u.setSectionTells(codeTellsGrowth)
 	let start = u.asm.pos()
 	let generals = moreStackGenerals(arm64Arch)
 	u.asm.arm64ReserveStack(moreStackFrameBytes)
@@ -336,7 +327,11 @@ function emitArm64MoreStack(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.arm64Store(sp, disp: arm64Disp(moreStackOwnRecord), src: arm64FramePointer)
 	u.asm.arm64Store(sp, disp: arm64Disp(moreStackCheckReturn), src: arm64LinkRegister)
 	u.asm.arm64Mov(arm64FramePointer, src: sp)
-	_ = describeWrittenFrame(u, start: start, size: moreStackFrameBytes)
+	// A sample of a CPU profile takes the two returns from the registers up to here, and from the frame after.
+	let prologue = describeWrittenFrame(u, start: start, size: moreStackFrameBytes)
+	if prologue != moreStackArm64PrologueBytes then panic("backend: rt.moreStackBig's prologue is {prologue} bytes, and moreStackArm64PrologueBytes says {moreStackArm64PrologueBytes}")
+	let belowLink = (arm64RegNumOf(arm64LinkRegister) - arm64RegNumOf(arm64CheckReturn)) * wordBytes
+	if belowLink != moreStackArm64ReturnBelowLink then panic("backend: an entry check keeps its return {belowLink} bytes below the link register, and moreStackArm64ReturnBelowLink says {moreStackArm64ReturnBelowLink}")
 	// The return into the check is in the frame, so that its register is free for the block's address.
 	emitArm64LoadBlock(u, system: system, dst: arm64CheckReturn)
 	emitArm64KeptRegisters(u, generals: generals, base: arm64CheckReturn, at: threadBlockArgumentsOffset, saves: true)

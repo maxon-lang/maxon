@@ -1,0 +1,106 @@
+// The routines of the entry stub's that give, set and use the record of the stack in use, that wipe the stack, and that make a thread on Linux
+// keep no frame record, and the map of the code says to a stop that nothing is known of them. None moves the stack pointer, the frame pointer
+// or the link register, so a sample that finds a thread in one is of it and of its callers: the return is the word at the stack pointer on x64
+// and the link register on arm64. No stop may be made at any of their instructions for that, and no return may be changed there.
+//
+// Each instruction up to the return is asked of, read from the program's own code, with registers that the test makes over its own stack, by
+// the thread itself and by another (sampledAs).
+// with: runtime/cpuprofiles
+// with: runtime/frames
+// with: runtime/instructions
+// with: runtime/looks
+// with: runtime/returns
+// with: runtime/samplers
+// with: runtime/signals
+// with: runtime/stops
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// expect-scheduler: used
+//> in rt.runningStackRecord: yes
+//> in rt.setStackLimit: yes
+//> in rt.useStackRecord: yes
+//> in rt.stackWipe: yes
+//> in rt.threadStart, where a thread calls it: yes
+//> in rt.threadEndWatch, where a thread calls it: yes
+
+// testRoomBelow is how far below the frame record of the callers the stack pointer of the routine lies: on the stack, whose room stackStands
+// took, and past what the calls of the test take of it.
+let testRoomBelow = 12288 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		sleepMs(0)
+		let sampler = samplerBegun()
+		testRoutines(sampler)
+		samplerEnded(sampler)
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function testRoutines(sampler __Address)
+		let chain = callersFrame()
+		reportIs("in rt.runningStackRecord", ok: testRoutine(sampler, start: stubRoutineCalled(__Raw.codeAddress("testRecord")), chain: chain))
+		reportIs("in rt.setStackLimit", ok: testRoutine(sampler, start: stubRoutineCalled(__Raw.codeAddress("testLimit")), chain: chain))
+		reportIs("in rt.useStackRecord", ok: testRoutine(sampler, start: stubRoutineCalled(__Raw.codeAddress("testUse")), chain: chain))
+		reportIs("in rt.stackWipe", ok: testRoutine(sampler, start: stubRoutineCalled(__Raw.codeAddress("testWipe")), chain: chain))
+		#if os(Linux)
+			reportIs("in rt.threadStart, where a thread calls it", ok: testRoutine(sampler, start: __Raw.threadStartAddress(), chain: chain))
+			reportIs("in rt.threadEndWatch, where a thread calls it", ok: testRoutine(sampler, start: __Raw.threadEndWatchAddress(), chain: chain))
+		#else
+			// A new thread starts at rt.threadStart here, which none calls, and there is no watch.
+			reportIs("in rt.threadStart, where a thread calls it", ok: true)
+			reportIs("in rt.threadEndWatch, where a thread calls it", ok: true)
+		#endif
+	end 'testRoutines'
+
+	// testRoutine is whether the sample at each instruction of the routine at start, up to its return, is of the instruction, of the routine's
+	// caller, and of the callers that the frame records from chain have, and whether no stop is made there.
+	function testRoutine(sampler __Address, start Count, chain Count) returns bool
+		let wanted = __Raw.frameBuffer(wantedBytes)
+		let returned = framedAt(__Raw.codeAddress("testSpins"))
+		let sp = __Raw.wrappingSub(chain, right: testRoomBelow)
+		__Raw.storeWord(sp, offset: 0, value: returned)
+		__Raw.storeWord(wanted, offset: wordBytes, value: returned)
+		let count = callersTold(wanted, index: 2, frame: chain)
+		let link = __Raw.frameBuffer(wordBytes)
+		__Raw.storeWord(link, offset: 0, value: returned)
+		let context = __Raw.threadContext()
+		let g = __Raw.addressBits(greenCurrent())
+		var same = true
+		var at = start
+		while true 'instructions'
+			__Raw.storeWord(wanted, offset: 0, value: at)
+			if not sampledAs(sampler, registers: stoppedWith(at, stackPointer: sp, framePointer: chain, link: returned), wanted: wanted, count: count) then same = false
+			if codeKindAt(at) != codeOpaque or preemptibleAt(at) or stopAtReturn(context, g: g, instruction: at, stackPointer: sp, framePointer: chain, link: link) 'stops'
+				print("a stop is made at 0x{__Raw.wrappingSub(at, right: __Raw.codeStartAddress()):x}\n")
+				same = false
+			end 'stops'
+			if codeReturns(at) then return same
+			at = __Raw.wrappingAdd(at, right: instructionBytes(at))
+		end 'instructions'
+	end 'testRoutine'
+
+	// The functions that call the routines, whose code the test reads, and the one that a routine is said to return to. Nothing runs them.
+	function testRecord() returns Count
+		return __Raw.wrappingAdd(__Raw.runningStackRecord(), right: 1)
+	end 'testRecord'
+
+	function testLimit(limit Count) returns Count
+		return __Raw.wrappingAdd(__Raw.setStackLimit(limit), right: 1)
+	end 'testLimit'
+
+	function testUse(record Count) returns Count
+		return __Raw.wrappingAdd(__Raw.useStackRecord(record), right: 1)
+	end 'testUse'
+
+	function testWipe()
+		__Raw.wipeStack(__Raw.calleeStackDepth())
+	end 'testWipe'
+
+	function testSpins(n Count) returns Count
+		osyield()
+		return __Raw.wrappingAdd(n, right: 1)
+	end 'testSpins'
+#endif

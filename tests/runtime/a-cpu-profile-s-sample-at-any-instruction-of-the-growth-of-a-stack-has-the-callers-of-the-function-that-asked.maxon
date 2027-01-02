@@ -1,0 +1,263 @@
+// rt.moreStack runs between a function's entry and its body: the function has no frame record yet, and rt.moreStack makes two, its own and the
+// function's, one instruction after the other, and takes them away again. A walk by the records there would leave out the caller of the
+// function, or go on from a record that is half made. A sample there is of the instruction, the check that called, the function's caller and
+// the callers of that, each from the word that holds it at that instruction.
+//
+// The test follows each of its two entries, from the call that a check makes of it to the return into the function's body, and has a sample
+// taken at each instruction, by the thread itself and by another (sampledAs), since no signal is sure to land on one. It does
+// what each instruction does to the stack pointer, the frame pointer, the registers that hold a return, and the stack, so that a sample finds
+// what a thread stopped there has, and nothing where a word is not written yet. With a stack pointer, a frame pointer and a link that lead to
+// no memory, where any read by them would end the program, the place stands alone.
+// with: runtime/cpuprofiles
+// with: runtime/frames
+// with: runtime/instructions
+// with: runtime/looks
+// with: runtime/samplers
+// with: runtime/signals
+// with: runtime/stops
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// expect-scheduler: used
+//> a check by the stack pointer: the callers at each instruction, to the return past the move
+//> a check of a large frame: the callers at each instruction, to the return past the move
+
+let testWideBytes = 2048 as Count
+
+let testDepth = 3 as Count
+
+// testRoomBelow is how far below the frame record of the caller the stack pointer of the checking function lies: on the stack, whose room
+// stackStands took, and past what the calls of the test take of it.
+let testRoomBelow = 12288 as Count
+
+// testNowhere is an address in the first page, which no program has.
+let testNowhere = 64 as Count
+
+// testOffStacks is a stack pointer on no stack. On Windows no word says how low a thread's own stack goes, so there it is above every stack.
+#if os(Windows)
+	let testOffStacks = 0xFFFFFFFFFFFFFFF0 as Count
+#else
+	let testOffStacks = testNowhere
+#endif
+
+// What a sample reads of a thread, as words: its stack pointer, its frame pointer, and the register of the function's return and the one of
+// the return into the check on arm64, or the one that x64 moves a return by.
+let testSpOffset = 0 as Count
+
+let testFpOffset = 8 as Count
+
+let testLinkOffset = 16 as Count
+
+let testScratchOffset = 24 as Count
+
+let testStateBytes = 32 as Count
+
+// testUnderBytes is how much of the stack rt.moreStack takes.
+let testUnderBytes = 64 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		// A program with green threads is one whose entry checks the link keeps, and each function called here calls itself, so it keeps its own.
+		sleepMs(0)
+		if testNarrow(testDepth) != testDepth or testWide(testDepth) != testDepth then panic("a level of a descent is lost")
+		let sampler = samplerBegun()
+		print("a check by the stack pointer: {testCalled(sampler, entry: __Raw.codeAddress("testNarrow"))}\n")
+		print("a check of a large frame: {testCalled(sampler, entry: __Raw.codeAddress("testWide"))}\n")
+		samplerEnded(sampler)
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function testNarrow(n Count) returns Count
+		return 0 if n == 0 else __Raw.wrappingAdd(testNarrow(n - 1), right: 1)
+	end 'testNarrow'
+
+	function testWide(n Count) returns Count
+		if n == 0 then return 0
+		let room = __Raw.frameBuffer(testWideBytes)
+		__Raw.storeWord(room, offset: 0, value: testWide(n - 1))
+		return __Raw.wrappingAdd(__Raw.loadWord(room, offset: 0), right: 1)
+	end 'testWide'
+
+	// testCalled follows what the check of the function at entry calls, and is what its samples were.
+	function testCalled(sampler __Address, entry Count) returns String
+		let caller = callersFrame()
+		let growth = __Raw.wrappingSub(entry, right: 1)
+		let returned = __Raw.wrappingAdd(entry, right: 1)
+		let wanted = __Raw.frameBuffer(wantedBytes)
+		__Raw.storeWord(wanted, offset: wordBytes, value: growth)
+		__Raw.storeWord(wanted, offset: 2 * wordBytes, value: returned)
+		let count = callersTold(wanted, index: 3, frame: caller)
+		let state = __Raw.frameBuffer(testStateBytes)
+		testEntered(state, top: __Raw.wrappingSub(caller, right: testRoomBelow), caller: caller, growth: growth, returned: returned)
+		var at = growthCalled(entry)
+		var number = 0 as Count
+		var moves = false
+		while true 'instructions'
+			__Raw.storeWord(wanted, offset: 0, value: at)
+			if not sampledAs(sampler, registers: testRegisters(at, state: state), wanted: wanted, count: count) then return "not the callers at instruction {number}"
+			if not sampledAs(sampler, registers: stoppedWith(at, stackPointer: testOffStacks, framePointer: testNowhere, link: testNowhere), wanted: wanted, count: 1, flag: mxcpuSampleSystem) then return "not the place alone at instruction {number}, with registers that lead nowhere"
+			if codeReturns(at) then break 'instructions'
+			moves = moves or codeCalls(at)
+			testDone(state, at: at)
+			at = jumpTarget(at) if codeJumps(at) else __Raw.wrappingAdd(at, right: instructionBytes(at))
+			number = __Raw.wrappingAdd(number, right: 1)
+		end 'instructions'
+		return "the callers at each instruction, to the return {"past the move" if moves else "with no move"}"
+	end 'testCalled'
+
+	// testEntered is a thread that has come to rt.moreStack from the check of a function whose return is returned, called with the frame
+	// pointer caller and with the stack at top.
+	function testEntered(state Count, top Count, caller Count, growth Count, returned Count)
+		fillWords(__Raw.addressFromBits(__Raw.wrappingSub(top, right: testUnderBytes)), bytes: testUnderBytes, word: testNowhere)
+		__Raw.storeWord(state, offset: testFpOffset, value: caller)
+		#if arch(arm64)
+			__Raw.storeWord(state, offset: testSpOffset, value: top)
+			__Raw.storeWord(state, offset: testLinkOffset, value: growth)
+			__Raw.storeWord(state, offset: testScratchOffset, value: returned)
+		#else
+			__Raw.storeWord(top, offset: 0, value: returned)
+			__Raw.storeWord(__Raw.wrappingSub(top, right: wordBytes), offset: 0, value: growth)
+			__Raw.storeWord(state, offset: testSpOffset, value: __Raw.wrappingSub(top, right: wordBytes))
+			__Raw.storeWord(state, offset: testLinkOffset, value: testNowhere)
+			__Raw.storeWord(state, offset: testScratchOffset, value: testNowhere)
+		#endif
+	end 'testEntered'
+
+	function testRegisters(at Count, state Count) returns Count
+		let link = __Raw.loadWord(state, offset: testLinkOffset)
+		let registers = stoppedWith(at, stackPointer: __Raw.loadWord(state, offset: testSpOffset), framePointer: __Raw.loadWord(state, offset: testFpOffset), link: link)
+		#if arch(arm64)
+			__Raw.storeWord(__Raw.wrappingSub(signalLinkAddress(registers), right: (testLink - testScratch) * wordBytes), offset: 0, value: __Raw.loadWord(state, offset: testScratchOffset))
+		#endif
+		return registers
+	end 'testRegisters'
+
+	function testMoved(state Count, by Count)
+		__Raw.storeWord(state, offset: testSpOffset, value: __Raw.wrappingAdd(__Raw.loadWord(state, offset: testSpOffset), right: by))
+	end 'testMoved'
+
+	#if arch(arm64)
+		// The registers by number: x9, in which a check keeps its function's return, the frame pointer, the link register and the stack pointer.
+		let testScratch = 9 as Count
+
+		let testFrame = 29 as Count
+
+		let testLink = 30 as Count
+
+		let testStack = 31 as Count
+
+		// str, ldr, add and sub of a word with an offset that does not change with the instruction, under the mask of its registers and offset.
+		let testStore = 0xF9000000 as Count
+
+		let testLoad = 0xF9400000 as Count
+
+		let testAdd = 0x91000000 as Count
+
+		let testSub = 0xD1000000 as Count
+
+		let testFormMask = 0xFFC00000 as Count
+
+		// testVector is every load and store of a vector register, whose number is no general register's, under its mask.
+		let testVector = 0x0C000000 as Count
+
+		let testVectorMask = 0x0E000000 as Count
+
+		let testRegisterMask = 31 as Count
+
+		let testOffsetMask = 4095 as Count
+
+		// testPlace is where the state holds a register, or testStateBytes for one that no sample reads.
+		function testPlace(register Count) returns Count
+			if register == testScratch then return testScratchOffset
+			if register == testFrame then return testFpOffset
+			return testLinkOffset if register == testLink else testStateBytes
+		end 'testPlace'
+
+		// testDone does what the instruction at an address does to the state and to the stack.
+		function testDone(state Count, at Count)
+			let word = __Raw.loadWord32(at, offset: 0)
+			let form = word and testFormMask
+			let onto = word and testRegisterMask
+			let from = (word shr 5) and testRegisterMask
+			let offset = (word shr 10) and testOffsetMask
+			let sp = __Raw.loadWord(state, offset: testSpOffset)
+			let place = testPlace(onto)
+			if codeCalls(at) 'calls'
+				__Raw.storeWord(state, offset: testLinkOffset, value: __Raw.wrappingAdd(at, right: instructionBytes(at)))
+				return
+			end 'calls'
+			if form == testStore 'stores'
+				if from == testStack then __Raw.storeWord(__Raw.wrappingAdd(sp, right: frameWordsBytes(offset)), offset: 0, value: __Raw.loadWord(state, offset: place))
+				return
+			end 'stores'
+			if onto == testStack and from == testStack and form == testSub 'reserves'
+				testMoved(state, by: __Raw.wrappingSub(0, right: offset))
+				return
+			end 'reserves'
+			if onto == testStack and from == testStack and form == testAdd 'releases'
+				testMoved(state, by: offset)
+				return
+			end 'releases'
+			if place == testStateBytes or codeJumps(at) or (word and testVectorMask) == testVector then return
+			// A register that holds anything else from here on.
+			var value = testNowhere
+			if form == testLoad and from == testStack then value = __Raw.loadWord(__Raw.wrappingAdd(sp, right: frameWordsBytes(offset)), offset: 0)
+			if form == testAdd and from == testStack then value = __Raw.wrappingAdd(sp, right: offset)
+			__Raw.storeWord(state, offset: place, value: value)
+		end 'testDone'
+	#else
+		// The instructions of rt.moreStackBig that move a return, the frame pointer or the stack pointer, by their bytes, the low one first, up to
+		// a ModRM byte whose SIB byte is the stack pointer's: sub and add of the stack pointer, mov of r11 from the stack and to it, mov of rbp
+		// to it and from it, lea of rbp, and mov of rbp from the stack pointer.
+		let testReserves = 0xEC8348 as Count
+
+		let testReleases = 0xC48348 as Count
+
+		let testLoadsReturn = 0x1C8B4C as Count
+
+		let testStoresReturn = 0x1C894C as Count
+
+		let testStoresFrame = 0x2C8948 as Count
+
+		let testLoadsFrame = 0x2C8B48 as Count
+
+		let testPointsAbove = 0x2C8D48 as Count
+
+		let testPoints = 0xE58948 as Count
+
+		// testNear is the bits of a ModRM byte that say an offset of one byte follows, where an offset of 0 has none.
+		let testNear = 0x400000 as Count
+
+		let testStackBase = 0x24 as Byte
+
+		// testDone does what the instruction at an address does to the state and to the stack.
+		function testDone(state Count, at Count)
+			let bytes = __Raw.loadWord32(at, offset: 0)
+			let form = bytes and 0xFFFFFF
+			let sp = __Raw.loadWord(state, offset: testSpOffset)
+			if form == testReserves 'reserves'
+				testMoved(state, by: __Raw.wrappingSub(0, right: bytes shr 24))
+				return
+			end 'reserves'
+			if form == testReleases 'releases'
+				testMoved(state, by: bytes shr 24)
+				return
+			end 'releases'
+			if form == testPoints 'points'
+				__Raw.storeWord(state, offset: testFpOffset, value: sp)
+				return
+			end 'points'
+			if __Raw.loadByte(at, offset: 3) != testStackBase then return
+			let near = (form and testNear) != 0
+			let word = __Raw.wrappingAdd(sp, right: __Raw.loadByte(at, offset: 4) as Count if near else 0)
+			let kind = __Raw.wrappingSub(form, right: testNear) if near else form
+			if kind == testLoadsReturn then __Raw.storeWord(state, offset: testScratchOffset, value: __Raw.loadWord(word, offset: 0))
+			if kind == testStoresReturn then __Raw.storeWord(word, offset: 0, value: __Raw.loadWord(state, offset: testScratchOffset))
+			if kind == testStoresFrame then __Raw.storeWord(word, offset: 0, value: __Raw.loadWord(state, offset: testFpOffset))
+			if kind == testLoadsFrame then __Raw.storeWord(state, offset: testFpOffset, value: __Raw.loadWord(word, offset: 0))
+			if kind == testPointsAbove then __Raw.storeWord(state, offset: testFpOffset, value: word)
+		end 'testDone'
+	#endif
+#endif

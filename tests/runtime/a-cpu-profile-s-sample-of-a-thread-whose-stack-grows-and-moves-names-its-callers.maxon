@@ -1,8 +1,7 @@
 // A green thread whose stack goes over to another at each check of a function is sampled again and again, wherever SIGPROF finds it: before a
 // check, in the growth on the worker's stack, as the words of its stack are copied and changed, and in the callers that go on on the new one.
-// Every sample is of the place alone, with the runtime's flag, or ends with the callers that the thread had, and there are samples of both the
-// moves and the calls among them, and of rt.moreStack's own instructions, where the function that asks for the stack has no record yet: there
-// the place stands alone. A walk that took an address of the stack that a move leaves, whose memory is given back at once,
+// Every sample ends with the callers that the thread had, and there are samples of rt.moreStack's own instructions among them, where the
+// function that asks for the stack has no record yet. A walk that took an address of the stack that a move leaves, whose memory is given back at once,
 // would end the process.
 // with: runtime/cpuprofiles
 // with: runtime/frames
@@ -18,36 +17,30 @@
 // unsupported-targets: x64-windows, wasm32-wasi
 // expect-scheduler: used
 // deadline-ms: 60000
-//> every sample ends with the callers or is of the place alone: yes
-//> samples with the callers: yes
-//> samples of the place alone: yes
+//> every sample ends with the callers: yes
 //> samples stopped in rt.moreStack: yes
 //> no sample is lost: yes
 
-// testRounds is the fewest descents. The test goes on until there are samples of each kind, each time with a ring that the samples do not fill.
+// testRounds is the fewest descents. The test goes on until there is a sample in rt.moreStack, each time with a ring that the samples do not fill.
 let testRounds = 400 as Count
 
 let testDepth = 40 as Count
 
 let testMost = 32 as Count
 
-// The words of what the samples were: with the callers, of the place alone, the first of neither, and lost, then how many of those of the place
-// alone are in rt.moreStack, and where its code starts and ends.
-let testCalledOffset = 0 as Count
+// The words of what the samples were: the first without the callers, and how many are lost, then how many are in rt.moreStack, and where its
+// code starts and ends.
+let testOtherOffset = 0 as Count
 
-let testAloneOffset = 8 as Count
+let testLostOffset = 8 as Count
 
-let testOtherOffset = 16 as Count
+let testGrowingOffset = 16 as Count
 
-let testLostOffset = 24 as Count
+let testGrowthOffset = 24 as Count
 
-let testGrowingOffset = 32 as Count
+let testGrowthPastOffset = 32 as Count
 
-let testGrowthOffset = 40 as Count
-
-let testGrowthPastOffset = 48 as Count
-
-let testWordsBytes = 56 as Count
+let testWordsBytes = 40 as Count
 
 let testReturnsBytes = 256 as Count
 
@@ -83,7 +76,7 @@ end 'main'
 			var nanos = 0 as Count
 		#endif
 		var rounds = 0 as Count
-		while rounds < testRounds or __Raw.loadWordAt(words, offset: testCalledOffset) == 0 or __Raw.loadWordAt(words, offset: testGrowingOffset) == 0 'rounds'
+		while rounds < testRounds or __Raw.loadWordAt(words, offset: testGrowingOffset) == 0 'rounds'
 			#if os(Linux)
 				// It comes a step of the model's later in each descent, till one ends before it does. A native kernel looks at it at a tick alone,
 				// which finds the thread at any instruction. The sender's signals may find it only as it leaves the kernel, since each level of a
@@ -104,9 +97,7 @@ end 'main'
 		end 'rounds'
 		sendersStopped(senders)
 		ringProfileEnded(profile)
-		print("every sample ends with the callers or is of the place alone: {wrongSampleReport(words, offset: testOtherOffset)}\n")
-		report("samples with the callers", ok: __Raw.loadWordAt(words, offset: testCalledOffset) != 0)
-		report("samples of the place alone", ok: __Raw.loadWordAt(words, offset: testAloneOffset) != 0)
+		print("every sample ends with the callers: {wrongSampleReport(words, offset: testOtherOffset)}\n")
 		report("samples stopped in rt.moreStack", ok: __Raw.loadWordAt(words, offset: testGrowingOffset) != 0)
 		report("no sample is lost", ok: __Raw.loadWordAt(words, offset: testLostOffset) == 0)
 		return 0
@@ -125,25 +116,15 @@ end 'main'
 		let past = ringPast(profile)
 		while at < past 'samples'
 			let flags = sampleFlags(at)
-			var kind = testOtherOffset
-			if flags == 0 and testEnds(at, wanted: wanted, callers: callers) then kind = testCalledOffset
-			if flags == mxcpuSampleTruncated and sampleFrames(at) == mxcpuMostFrames then kind = testCalledOffset
-			if flags == mxcpuSampleSystem and sampleFrames(at) == 1 then kind = testAloneOffset
-			if kind == testOtherOffset 'other'
-				sampleKept(words, offset: kind, sample: at)
-			end 'other' else 'right'
-				testCounted(words, offset: kind)
-			end 'right'
+			let whole = flags == 0 and testEnds(at, wanted: wanted, callers: callers)
+			let cut = flags == mxcpuSampleTruncated and sampleFrames(at) == mxcpuMostFrames
+			if not whole and not cut then sampleKept(words, offset: testOtherOffset, sample: at)
 			let place = sampleFrame(at, index: 0)
-			if kind == testAloneOffset and place >= __Raw.loadWordAt(words, offset: testGrowthOffset) and place < __Raw.loadWordAt(words, offset: testGrowthPastOffset) then testCounted(words, offset: testGrowingOffset)
+			if place >= __Raw.loadWordAt(words, offset: testGrowthOffset) and place < __Raw.loadWordAt(words, offset: testGrowthPastOffset) then __Raw.storeWordAt(words, offset: testGrowingOffset, value: __Raw.wrappingAdd(__Raw.loadWordAt(words, offset: testGrowingOffset), right: 1))
 			at = profileRecordAfter(at)
 		end 'samples'
 		__Raw.storeWordAt(words, offset: testLostOffset, value: __Raw.wrappingAdd(__Raw.loadWordAt(words, offset: testLostOffset), right: __Raw.loadWord(profile, offset: cpuProfileLostOffset)))
 	end 'testRead'
-
-	function testCounted(words __Address, offset Count)
-		__Raw.storeWordAt(words, offset: offset, value: __Raw.wrappingAdd(__Raw.loadWordAt(words, offset: offset), right: 1))
-	end 'testCounted'
 
 	// testEnds is whether a sample ends with the return addresses at wanted.
 	function testEnds(sample __Address, wanted Count, callers Count) returns bool

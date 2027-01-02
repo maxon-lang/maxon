@@ -1071,42 +1071,47 @@
 	// A thread in rt.stackSwitch holds what a walk needs of the one stack that it stands on, by the rule that a trace shares (switchedOnto),
 	// where Go's unwinder gives up at a routine that writes the stack pointer. The switch of a stop (rt.asyncPreempt) is of the code that was
 	// stopped (inStop), and one onto a stack that has not run is of rt.greenStart, where it goes on, which starts a stack and has no caller.
+	// What the rest of the entry stub's code holds of its callers, the map of the code tells (rowTells), and a growth of the stack of it by its
+	// instruction (sampleOfGrowth).
 	//
 	// The thread's own words say where its stacks lie, and hold still, since only the stopped thread writes them. Which of the two the code
 	// stands on, the stack pointer says (stackHolds): the scheduler runs on the thread's own while the thread still names a green thread. While
-	// a move of the stack has its records go over, no word is sure.
+	// a move of the stack has its records go over, one word says which of the two stacks they are read for (sampleOfMove).
 	function sampleStack(context Count, registers Count, into Count) returns (Count, Count)
 		let stopped = stoppedRegister(registers, register: SignalRegister.pc)
 		let g = __Raw.loadWord(context, offset: contextGreenOffset)
-		if __Raw.loadAcquire(context, offset: contextMovingOffset) == stackChanges then return placeAlone(stopped, flag: mxcpuSampleSystem, into: into)
+		if __Raw.loadAcquire(context, offset: contextMovingOffset) == stackChanges then return sampleOfMove(context, g: g, stopped: stopped, into: into)
 		if recordedCall(__Raw.addressFromBits(context)) then return sampleOfCall(context, g: g, stopped: stopped, into: into)
 		var place = stoppedPlace(g, registers: registers)
 		var stackPointer = stoppedStackPointer(registers)
 		let map = __Raw.codeMapAddress()
 		var row = mapRowOf(map, address: place)
-		let kind = rowKind(mapRowFields(map, row: row))
-		if kind == codeOutside then return placeAlone(place, flag: mxcpuSampleExternal, into: into)
+		let fields = mapRowFields(map, row: row)
+		let tells = rowTells(fields)
+		if rowKind(fields) == codeOutside then return placeAlone(place, flag: mxcpuSampleExternal, into: into)
 		var (runs, low, high) = try stackHolds(context, g: g, live: stackPointer) otherwise return placeAlone(place, flag: mxcpuSampleSystem, into: into)
 		var frame = stoppedFramePointer(context, registers: registers)
 		var link = stoppedLink(registers, stackPointer: stackPointer)
-		var switches = inSwitch(place)
+		var stub = inSwitch(place)
 		if runs != noGreen and inStop(context, g: runs, registers: registers, place: place, low: low, high: high) 'saved'
 			if not stopPassed(place, frame: frame, low: low, high: high) then return placeAlone(stopped, flag: mxcpuSampleSystem, into: into)
 			stackPointer = low
 			link = stoppedLink(savedRegisters, stackPointer: stackPointer)
 			row = mapRowOf(map, address: place)
-			switches = false
-		end 'saved' else if kind == codeOpaque and not switches 'opaque'
-			let starts = inStub(place, start: traceFactsGreenStartOffset, past: traceFactsGreenEndOffset)
-			return placeAlone(place, flag: 0 if starts else mxcpuSampleSystem, into: into)
+			stub = false
+		end 'saved' else if rowKind(fields) == codeOpaque and not stub 'opaque'
+			if tells == codeTellsStart then return placeAlone(place, flag: 0, into: into)
+			if tells == codeTellsGrowthCalled or tells == codeTellsGrowth then return sampleOfGrowth(context, g: runs, place: place, start: mapRowStart(map, row: row), framed: tells == codeTellsGrowth, registers: registers, high: high, into: into)
+			if tells != codeTellsReturn then return placeAlone(place, flag: mxcpuSampleSystem, into: into)
+			stub = true
 		end 'opaque'
 		__Raw.storeWord(into, offset: 0, value: place)
 		var count = 1 as Count
 		// A return that was changed goes to code that has made the call it returns from, and so has its frame.
 		var own = noReturnSlot
-		if switches 'switching'
-			own = switchReturn(context, registers: registers, stackPointer: stackPointer)
-		end 'switching' else if not inReturnStub(stopped) 'called'
+		if stub 'stub'
+			own = stubReturn(context, registers: registers, stackPointer: stackPointer)
+		end 'stub' else if not inReturnStub(stopped) 'called'
 			own = stoppedReturn(row, instruction: place, stackPointer: stackPointer, link: link)
 		end 'called'
 		if own != noReturnSlot 'own'
@@ -1132,7 +1137,8 @@
 
 	// stackHolds is whose stack holds an address of live stack, that of the green thread g which the thread names, or the thread's own for
 	// noGreen, and the bounds of a walk there (greenStackHolds, threadStack). It throws where neither does. A stack pointer below the guard of
-	// the thread's own stack is on neither: the thread may have yet to switch off the stack of a green thread that it names no more. Go's
+	// the thread's own stack is on neither. No thread of a profile's has one: it names a green thread from before it switches to its stack until
+	// it has switched off it, and in any other code of the system's, whatever its stack, it has the record of a call. Go's
 	// sigprof (runtime/proc.go) has traceback begin so, on g0 or on the M's curg by the g whose stack the signal came on.
 	function stackHolds(context Count, g Count, live Count) returns (Count, Count, Count) throws Miss
 		if g != noGreen 'named'
@@ -1153,15 +1159,82 @@
 	function sampleOfCall(context Count, g Count, stopped Count, into Count) returns (Count, Count)
 		let record = __Raw.wrappingAdd(context, right: contextSystemRecordOffset)
 		let (caller, low, high) = try stackHolds(context, g: g, live: __Raw.loadWord(record, offset: systemRecordSpOffset)) otherwise return placeAlone(stopped, flag: mxcpuSampleSystem, into: into)
-		let callPlace = placeOfCall(returnHeld(caller, slot: __Raw.wrappingAdd(record, right: systemRecordPcOffset)))
+		return sampleBehind(context, g: caller, stopped: stopped, slot: __Raw.wrappingAdd(record, right: systemRecordPcOffset), frame: __Raw.loadWord(record, offset: systemRecordFpOffset), low: low, high: high, into: into)
+	end 'sampleOfCall'
+
+	// sampleOfMove is sampleOfCall while the words that name the green thread's stack go over to another (stackMoved): the record of the call
+	// tells of no place, and of the rest some words are of the old stack and some of the new. Both stacks hold all of the frames until the last
+	// of those stores, each with a chain of its own. So one word, the stack pointer of the record, picks the stack, and the frame record of the
+	// door that the green thread called, which lies right below it there, gives the place and the chain. The span of the stack is in two words of
+	// the green thread's, its record's and its own: the first goes over before the stack pointer does and the second after, so one of them is
+	// always of the stack picked.
+	function sampleOfMove(context Count, g Count, stopped Count, into Count) returns (Count, Count)
+		let left = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset)
+		let door = __Raw.wrappingSub(left, right: frameRecordBytes)
+		var span = switchedStackSpan(__Raw.addressFromBits(g))
+		if not spanHolds(span, address: left) then span = __Raw.loadWord(g, offset: greenStackOffset)
+		if not spanHolds(span, address: left) or not spanHolds(span, address: door) then return placeAlone(stopped, flag: mxcpuSampleSystem, into: into)
+		return sampleBehind(context, g: g, stopped: stopped, slot: __Raw.wrappingAdd(door, right: frameReturnOffset), frame: __Raw.loadWord(door, offset: 0), low: left, high: spanEnd(span), into: into)
+	end 'sampleOfMove'
+
+	// sampleBehind is the sample of a call that left a stack between low and high: the call whose return lies at slot, and its callers, by the
+	// frame records from frame.
+	function sampleBehind(context Count, g Count, stopped Count, slot Count, frame Count, low Count, high Count, into Count) returns (Count, Count)
+		let callPlace = placeOfCall(returnHeld(g, slot: slot))
 		#if os(Windows)
 			if not inCode(callPlace) then return placeAlone(stopped, flag: mxcpuSampleSystem, into: into)
 		#endif
 		__Raw.storeWord(into, offset: 0, value: callPlace)
 		var count = 1 as Count
-		let flags = sampleCallers(context, g: caller, frame: __Raw.loadWord(record, offset: systemRecordFpOffset), low: low, high: high, into: into, count: count)
+		let flags = sampleCallers(context, g: g, frame: frame, low: low, high: high, into: into, count: count)
 		return (flags, count)
-	end 'sampleOfCall'
+	end 'sampleBehind'
+
+	#if arch(arm64)
+		// arm64LeavesGrowth is br x9, by which rt.moreStackBig goes back into the check, its frame given back.
+		let arm64LeavesGrowth = 0xD61F0120 as Count
+	#endif
+
+	// sampleOfGrowth is sampleStack of a thread in rt.moreStack, or in rt.moreStackBig, which makes a frame (framed), the code of either from start: the place, the return into the
+	// check that called it, the return of the checking function, which has made no frame record, and its callers, whose records the frame pointer
+	// that the routine was called with leads to. rt.moreStackBig makes its two records one word after another, and gives its frame back
+	// before it returns, so each word is taken from where it is at every instruction that the thread may stand at: the returns from where the
+	// calls left them on x64, and on arm64 from their registers before the frame holds them and at the last instruction. The frame pointer
+	// leads into the frame only once that holds the one that it was called with. Go's traceback gives up in morestack, which writes the stack
+	// pointer.
+	function sampleOfGrowth(context Count, g Count, place Count, start Count, framed bool, registers Count, high Count, into Count) returns (Count, Count)
+		let stackPointer = stoppedRegister(registers, register: SignalRegister.sp)
+		#if arch(arm64)
+			let leaves = __Raw.loadWord32(place, offset: 0) == arm64LeavesGrowth
+		#else
+			let leaves = __Raw.loadByte(place, offset: 0) == x64Return
+		#endif
+		let reserved = framed and place != start and not leaves
+		var low = __Raw.wrappingAdd(stackPointer, right: moreStackFrameBytes) if reserved else stackPointer
+		#if arch(arm64)
+			let link = signalLinkAddress(registers)
+			let kept = __Raw.wrappingSub(link, right: moreStackArm64ReturnBelowLink)
+			var check = kept if leaves else link
+			var called = link if leaves else kept
+			if reserved and __Raw.wrappingSub(place, right: start) >= moreStackArm64PrologueBytes 'framed'
+				check = __Raw.wrappingAdd(stackPointer, right: moreStackCheckReturn)
+				called = __Raw.wrappingAdd(stackPointer, right: moreStackFunctionReturn)
+			end 'framed'
+		#else
+			let check = low
+			let called = __Raw.wrappingAdd(low, right: wordBytes)
+			low = __Raw.wrappingAdd(called, right: wordBytes)
+		#endif
+		if low > high then return placeAlone(place, flag: mxcpuSampleSystem, into: into)
+		var frame = stoppedRegister(registers, register: SignalRegister.fp)
+		if reserved and frame >= stackPointer and frame < low then frame = __Raw.loadWord(stackPointer, offset: moreStackCallerRecord)
+		__Raw.storeWord(into, offset: 0, value: place)
+		__Raw.storeWord(into, offset: wordBytes, value: returnHeld(g, slot: check))
+		__Raw.storeWord(into, offset: 2 * wordBytes, value: returnHeld(g, slot: called))
+		var count = 3 as Count
+		let flags = sampleCallers(context, g: g, frame: frame, low: low, high: high, into: into, count: count)
+		return (flags, count)
+	end 'sampleOfGrowth'
 
 	// sampleCallers adds the return address of each frame record of a stack, from the one at frame up, and gives the flag of a stack that has
 	// more than a sample keeps. The return to rt.greenStart is no call's (placeOfCall).

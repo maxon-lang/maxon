@@ -120,23 +120,25 @@
 				code = __Raw.loadByte(__Raw.wrappingAdd(at, right: before), offset: 0) as Count
 			end 'prefixes'
 			let opcode = __Raw.wrappingAdd(before, right: 1)
-			if code == 0xC3 then return opcode
-			if code == 0x72 or code == 0x76 or code == 0xEB then return __Raw.wrappingAdd(opcode, right: 1)
+			// ret, and push and pop of a register.
+			if code == 0xC3 or (code >= 0x50 and code <= 0x5F) then return opcode
+			if (code >= 0x70 and code <= 0x7F) or code == 0xEB then return __Raw.wrappingAdd(opcode, right: 1)
 			if code == 0xE8 or code == 0xE9 then return __Raw.wrappingAdd(before, right: codeBranchBytes)
 			// mov of a value of 32 bits into a register, or of 64 where REX says so.
 			if code >= 0xB8 and code <= 0xBF then return __Raw.wrappingAdd(opcode, right: 8 if wide else 4)
 			if code == 0x0F 'two'
-				// ud2, and movups to and from memory.
+				// ud2 and syscall, a branch by an offset of 32 bits, movups to and from memory, and pxor.
 				let second = __Raw.loadByte(__Raw.wrappingAdd(at, right: opcode), offset: 0) as Count
 				let past = __Raw.wrappingAdd(opcode, right: 1)
-				if second == 0x0B then return past
-				if second == 0x10 or second == 0x11 then return __Raw.wrappingAdd(past, right: modRmBytes(__Raw.wrappingAdd(at, right: past)))
+				if second == 0x0B or second == 0x05 then return past
+				if second >= 0x80 and second <= 0x8F then return __Raw.wrappingAdd(past, right: 4)
+				if second == 0x10 or second == 0x11 or second == 0xEF then return __Raw.wrappingAdd(past, right: modRmBytes(__Raw.wrappingAdd(at, right: past)))
 				panic("an instruction of an opcode of two bytes this test does not measure: {second:x}")
 			end 'two'
 			let rest = __Raw.wrappingAdd(opcode, right: modRmBytes(__Raw.wrappingAdd(at, right: opcode)))
-			if code == 0x01 or code == 0x29 or code == 0x2B or code == 0x31 or code == 0x39 or code == 0x3B or code == 0x89 or code == 0x8B or code == 0x8D then return rest
-			if code == 0x83 then return __Raw.wrappingAdd(rest, right: 1)
-			if code == 0x81 then return __Raw.wrappingAdd(rest, right: 4)
+			if code == 0x01 or code == 0x29 or code == 0x2B or code == 0x31 or code == 0x33 or code == 0x39 or code == 0x3B or code == 0x85 or code == 0x89 or code == 0x8B or code == 0x8D then return rest
+			if code == 0x83 or code == 0xC1 then return __Raw.wrappingAdd(rest, right: 1)
+			if code == 0x81 or code == 0xC7 then return __Raw.wrappingAdd(rest, right: 4)
 			panic("an instruction of an opcode this test does not measure: {code:x}")
 		end 'instructionBytes'
 	#endif
@@ -146,6 +148,16 @@
 		if not codeJumps(at) then panic("the code at {at:x} jumps nowhere")
 		return branchTarget(at)
 	end 'jumpTarget'
+
+	// stubRoutineCalled is the first routine of the entry stub's that the code of the function at entry calls or goes on to, from its entry on.
+	export function stubRoutineCalled(entry Count) returns Count
+		var at = entry
+		while not codeReturns(at) 'instructions'
+			if (codeCalls(at) or codeJumps(at)) and codeKindAt(branchTarget(at)) == codeOpaque then return branchTarget(at)
+			at = __Raw.wrappingAdd(at, right: instructionBytes(at))
+		end 'instructions'
+		panic("the function at {entry:x} calls no routine of the entry stub's")
+	end 'stubRoutineCalled'
 
 	// growthCalled is what the growth of a stack before a function's entry calls: rt.moreStack, or rt.moreStackBig for a frame that asks for
 	// more than each check leaves under its limit.

@@ -1,0 +1,132 @@
+// A sample of a CPU profile that a test takes of its own thread, with registers of its making, by each of the two that take one: the thread
+// itself, as a signal's handler does, and another thread while this one spins, as the ticker of Windows does.
+// with: runtime/frames
+// with: runtime/threads
+// with: runtime/watches
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// The words that the thread shares with the one that samples it: its context, the registers that it is to be taken for, which ask, the
+	// sample's flags and count, which answers, and the frames.
+	let samplerContextOffset = 0 as Count
+
+	let samplerRegistersOffset = 8 as Count
+
+	let samplerFlagsOffset = 16 as Count
+
+	let samplerFoundOffset = 24 as Count
+
+	let samplerFramesOffset = 32 as Count
+
+	let samplerBytes = samplerFramesOffset + mostFramesBytes
+
+	// samplerIdle stands for no ask, and samplerOver for the last.
+	let samplerIdle = 0 as Count
+
+	let samplerOver = 1 as Count
+
+	let noAnswer = 0 as Count
+
+	// samplerTurns is what a thread that spins waits between two looks.
+	let samplerTurns = 30 as Count
+
+	// samplerBegun starts the other thread for the green thread that calls, which has its thread and its stack to itself from here until
+	// samplerEnded, and gives the record that the two share.
+	export function samplerBegun() returns __Address
+		let scheduler = schedulerOfThread()
+		enterBlocking()
+		holdMonitor(scheduler)
+		exitBlocking()
+		_ = schedPin()
+		stackStands()
+		let sampler = keep(samplerBytes)
+		fillWords(sampler, bytes: samplerBytes, word: 0)
+		__Raw.storeAddress(sampler, offset: samplerContextOffset, value: __Raw.threadContextRecord())
+		_ = startTestThread(scheduler, code: __Raw.codeOf("samplerMain"), argument: sampler)
+		return sampler
+	end 'samplerBegun'
+
+	export function samplerEnded(sampler __Address)
+		__Raw.storeReleaseAt(sampler, offset: samplerRegistersOffset, value: samplerOver)
+		releaseMonitor(schedulerOfThread())
+	end 'samplerEnded'
+
+	// sampledAs is whether the sample of registers, taken by either thread, has the count places that lie at wanted, and the flag. It prints one
+	// that does not.
+	export function sampledAs(sampler __Address, registers Count, wanted Count, count Count, flag Count = 0) returns bool
+		if samplesAre(sampler, registers: registers, wanted: wanted, count: count, flag: flag) then return true
+		let frames = __Raw.frameBuffer(mostFramesBytes)
+		let (flags, found) = sampleStack(__Raw.threadContext(), registers: registers, into: frames)
+		print("{placesText("taken by itself", flags: flags, found: found, frames: frames)}{placesText(", by another", flags: __Raw.loadWordAt(sampler, offset: samplerFlagsOffset), found: __Raw.loadWordAt(sampler, offset: samplerFoundOffset), frames: __Raw.addressBits(__Raw.displace(sampler, bytes: samplerFramesOffset)))}\n")
+		return false
+	end 'sampledAs'
+
+	// samplesAre is sampledAs for a thread whose words stand as nothing that prints may find them.
+	export function samplesAre(sampler __Address, registers Count, wanted Count, count Count, flag Count) returns bool
+		let others = __Raw.addressBits(__Raw.displace(sampler, bytes: samplerFramesOffset))
+		__Raw.storeWordAt(sampler, offset: samplerFoundOffset, value: noAnswer)
+		__Raw.storeReleaseAt(sampler, offset: samplerRegistersOffset, value: registers)
+		while __Raw.loadAcquireAt(sampler, offset: samplerFoundOffset) == noAnswer 'spins'
+			procyield(samplerTurns)
+		end 'spins'
+		if __Raw.loadWordAt(sampler, offset: samplerFlagsOffset) != flag or not samePlaces(others, found: __Raw.loadWordAt(sampler, offset: samplerFoundOffset), wanted: wanted, count: count) then return false
+		let frames = __Raw.frameBuffer(mostFramesBytes)
+		let (flags, found) = sampleStack(__Raw.threadContext(), registers: registers, into: frames)
+		return flags == flag and samePlaces(frames, found: found, wanted: wanted, count: count)
+	end 'samplesAre'
+
+	// callersTold puts the returns that the chain of frame records from frame holds, as a sample has them, at an index of wanted and after, and
+	// gives how many places wanted has then. The room is one of wantedBytes.
+	export function callersTold(wanted Count, index Count, frame Count) returns Count
+		let found = __Raw.frameBuffer(wantedBytes)
+		let count = runningFrames(frame, into: found, most: mostWanted)
+		var at = index
+		for i in 0 upto count 'callers'
+			let returned = __Raw.loadWord(found, offset: frameWordsBytes(i))
+			if isStubStart(returned, start: traceFactsGreenStartOffset) then return at
+			if at == mostWanted then panic("a stack has more callers than the test has room for")
+			__Raw.storeWord(wanted, offset: frameWordsBytes(at), value: returned)
+			at = __Raw.wrappingAdd(at, right: 1)
+		end 'callers'
+		return at
+	end 'callersTold'
+
+	let mostWanted = 32 as Count
+
+	export let wantedBytes = mostWanted * wordBytes
+
+	function samePlaces(frames Count, found Count, wanted Count, count Count) returns bool
+		if found != count then return false
+		for i in 0 upto count 'frames'
+			if __Raw.loadWord(frames, offset: frameWordsBytes(i)) != __Raw.loadWord(wanted, offset: frameWordsBytes(i)) then return false
+		end 'frames'
+		return true
+	end 'samePlaces'
+
+	// placesText is a sample, its places as offsets in the code.
+	function placesText(taken String, flags Count, found Count, frames Count) returns String
+		var text = "{taken}: flags {flags}, at"
+		for i in 0 upto found 'frames'
+			let place = __Raw.loadWord(frames, offset: frameWordsBytes(i))
+			text = "{text} 0x{__Raw.wrappingSub(place, right: __Raw.codeStartAddress()):x}" if inCode(place) else "{text} outside"
+		end 'frames'
+		return text
+	end 'placesText'
+
+	// samplerMain is the code of the thread that samples the other.
+	function samplerMain(context __Address)
+		let sampler = testThreadArgument(context)
+		let sampled = __Raw.addressBits(__Raw.loadAddress(sampler, offset: samplerContextOffset))
+		while true 'asks'
+			let registers = __Raw.atomicExchangeAt(sampler, offset: samplerRegistersOffset, value: samplerIdle)
+			if registers == samplerOver then break 'asks'
+			if registers == samplerIdle 'none'
+				procyield(samplerTurns)
+				continue 'asks'
+			end 'none'
+			let (flags, count) = sampleStack(sampled, registers: registers, into: __Raw.addressBits(__Raw.displace(sampler, bytes: samplerFramesOffset)))
+			__Raw.storeWordAt(sampler, offset: samplerFlagsOffset, value: flags)
+			__Raw.storeReleaseAt(sampler, offset: samplerFoundOffset, value: count)
+		end 'asks'
+		endTestThread(context)
+	end 'samplerMain'
+#endif

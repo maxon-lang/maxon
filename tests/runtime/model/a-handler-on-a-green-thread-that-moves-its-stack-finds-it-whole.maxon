@@ -3,7 +3,8 @@
 // move that the run's random bytes pick, so that the seeds of a search go over every step. At that signal the handler takes a sample, as
 // the profiler's does, calls a door to the worker's stack, and asks the green thread to stop, as the monitor does. A sample that has
 // callers ends with those of the code that moves, the record of where the thread left its stack is of the stack that the green thread
-// has, the door stays on the stack it was called on, and every sum over a moved stack is right.
+// has, the door stays on the stack it was called on, and every sum over a moved stack is right. A sample taken while the words that name the
+// stack change has callers.
 // with: runtime/cpuprofiles
 // with: runtime/frames
 // with: runtime/looks
@@ -256,9 +257,11 @@ end 'main'
 	function testSamples(context __Address, g __Address, registers Count, room Count)
 		let frames = __Raw.wrappingAdd(room, right: testFramesOffset)
 		let (flags, count) = sampleStack(__Raw.addressBits(context), registers: registers, into: frames)
+		let changing = __Raw.loadAcquireAt(context, offset: contextMovingOffset) == stackChanges
+		if changing and flags != 0 then panic("a sample in a handler while the words of a stack change has no callers")
 		if flags != 0 or __Raw.loadAcquire(room, offset: testBelowOffset) != set then return
 		// The scheduler's calls are made while the thread names the green thread still, and a sample of one is of the scheduler's.
-		let ofGreen = leftGreenStack(context, g: g) if recordedCall(context) else onStackOf(g, address: __Raw.addressFromBits(stoppedStackPointer(registers)))
+		let ofGreen = changing or leftGreenStack(context, g: g) if changing or recordedCall(context) else onStackOf(g, address: __Raw.addressFromBits(stoppedStackPointer(registers)))
 		if not ofGreen then return
 		let wanted = __Raw.loadWord(room, offset: testWantedOffset)
 		if count <= wanted then panic("a sample's walk in a handler is torn: it has fewer calls than lie above the code that moves")

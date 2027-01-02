@@ -11716,7 +11716,7 @@ same routines and the same image.
 - **The stacks that move** ("The growth of a stack"). A green thread starts with the stack that it has natively, and a check at a function's
   entry compares as the native one does (`passesCheck`). One that fails makes the call of `rt.moreStack` or `rt.moreStackBig`, whose words and
   return addresses lie where the emitter puts them, since both read one set of constants (`moreStackFrameBytes` and its neighbours,
-  `backend/stackcheck.maxon`), and `rt.moveStack` calls the runtime's own `stackGrown`, or `stackShrunk` for a park, on the thread's stack.
+  `backend/abi.tsv`), and `rt.moveStack` calls the runtime's own `stackGrown`, or `stackShrunk` for a park, on the thread's stack.
   What the runtime moves lies in the model's memory: the words of the stack, the chain of frame records, the return that is held to a stop and
   the system record. What the model keeps outside of it goes along (`stackWent`): the stack pointer and the frame pointer of each frame of the
   IR, the returns that the stop oracle holds, the door's own frame, and the registers of the IR that hold an address into the stack.
@@ -14010,7 +14010,10 @@ bits, the count of the registers that a leaf pushes (up to five) in the next thr
 takes a single byte (rbx), from which the bytes of the prologue follow; on a row that is no leaf the low bit of the count says that
 the function asks for its whole depth. The high bit marks a function that says `__Raw.standsForC`. The kind says that the monitor may stop a green thread there (`codeProgram`), or where the
 function returns: through its frame record (`codeFramed`), above the registers it has pushed on x64 and in x30 on arm64
-(`codeLeaf`, so a leaf that pushes has a row of its own), or that nothing says it (`codeOpaque`, the stub's code). The encoder
+(`codeLeaf`, so a leaf that pushes has a row of its own), or that nothing says it (`codeOpaque`, the stub's code). The three
+further bits of such a row tell a sample of a CPU profile, and nothing that decides where a green thread may stop, what the code holds of its callers
+(`rowTells`): nothing, its return where the call left it (`codeTellsReturn`), that it starts a stack (`codeTellsStart`), or that it grows one
+(`codeTellsGrowthCalled`, `codeTellsGrowth`). The encoder
 gives a function its kind as it writes the prologue. An entry check that the link keeps (see "Entry checks") is a leaf that
 pushes nothing, a row of its own, except in a function with a frame where a green thread may be stopped, which is one row
 whole. A function where a green thread may be stopped that keeps no frame record and calls nothing has a row of
@@ -14982,7 +14985,7 @@ the scheduler), for the SIGQUIT dump and for the `freed at` and `allocated at` l
   is as certain as a frame record's, so the caller has no mark. A word that it answers is read only where it lies in the stack
   (`returnReadable`). A program without the scheduler does not ask the map (`traceLikely`, which the link puts in the place of `traceCaller`), and in one
   that does the map says nothing of the entry stub's routines and of the system's code. `rt.stackSwitch` has its return at the stack pointer
-  or, on arm64, in the link register (`switchReturn`), as certain as the map's. For the others the likely caller is written with `?`, on x64 the
+  or, on arm64, in the link register (`stubReturn`), as certain as the map's. For the others the likely caller is written with `?`, on x64 the
   first code address in the few words at the stack pointer and on arm64 the link register.
   By name it is left out where the stopped function has its frame record, which `nameFramed` reads from the sidecar and the
   code at the place. A routine that gives its frame back before it jumps to another counts as having it until the jump.
@@ -15179,8 +15182,12 @@ and `maxon profile run` and `maxon profile report` name its addresses by the pro
   the thread's own (`stackHolds`), so the scheduler's code beside a switch is sampled with its callers while the thread still names the green thread. A thread in
   `rt.stackSwitch` is sampled on the one stack that it stands on ("A stop inside the stack switch"): where `rt.asyncPreempt` called the switch, at the code that the monitor stopped, and else
   at the switch with its return and the callers behind it. A switch onto a stack that has not run is sampled at the first instruction of `rt.greenStart`, where it goes on; that
-  routine starts a stack, so it stands alone with no flag. While a move of the stack changes the thread's words, in the growth of a stack (`rt.moreStack`) and the other routines of the entry stub whose return the map does not
-  tell, and with a stack pointer on neither stack, the address stands alone, flagged as the runtime's, and an address
+  routine starts a stack, as `rt.entry` does, so it stands alone with no flag. What the other routines of the entry stub hold of their callers, the map of the code tells
+  (`rowTells`): `rt.runningStackRecord`, `rt.setStackLimit`, `rt.useStackRecord`, `rt.stackWipe` and, on Linux, `rt.threadStart` and `rt.threadEndWatch` leave the
+  return where their call put it. In the growth of a stack (`rt.moreStack`) the returns into the check and of the checking function are taken from the registers or the frame,
+  by the instruction, since the checking function has no frame record yet (`sampleOfGrowth`). While a move of the stack changes the thread's words, the stack pointer of the
+  system record picks the old stack or the new, each of which holds all of the frames, and the frame record of the door right below it there gives the callers (`sampleOfMove`).
+  In a routine of the stub's whose row tells nothing, and with a stack pointer on neither stack, the address stands alone, flagged as the runtime's, and an address
   outside the image with no record is flagged as external.
 - **What the handler may do.** Every handler of the runtime has SIGPROF wait for its end, and SIGPROF's own runs with every signal blocked. It reads
   registers, the code map, its own thread's context and stack, allocates nothing, and keeps `errno`. The one thing it waits for is the

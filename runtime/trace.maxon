@@ -199,7 +199,7 @@ end 'RunningStack'
 	// stack's too: on arm64 the stack pointer of a green thread that has yet to run stands there until its first function makes a frame.
 	function greenStackHolds(g Count, live Count) returns (Count, Count) throws Miss
 		let span = switchedStackSpan(__Raw.addressFromBits(g))
-		if live < spanLow(span) or live > spanEnd(span) then throw Miss.notFound
+		if not spanHolds(span, address: live) then throw Miss.notFound
 		return (live, spanEnd(span))
 	end 'greenStackHolds'
 
@@ -248,8 +248,7 @@ end 'leftGreenStack'
 
 // onStackOf is whether an address is of a green thread's stack.
 function onStackOf(g __Address, address __Address) returns bool
-	let span = switchedStackSpan(g)
-	return __Raw.addressBits(address) >= spanLow(span) and __Raw.addressBits(address) <= spanEnd(span)
+	return spanHolds(switchedStackSpan(g), address: __Raw.addressBits(address))
 end 'onStackOf'
 
 #if not os(Wasi)
@@ -456,7 +455,7 @@ let notPreempted = 0 as Count
 	// there (stoppedPlace), or in the rt.stackSwitch that it called, with a stack between low and high.
 	function inStop(context Count, g Count, registers Count, place Count, low Count, high Count) returns bool
 		if not inSwitch(place) then return inPreemptStub(place)
-		let slot = switchReturn(context, registers: registers, stackPointer: low)
+		let slot = stubReturn(context, registers: registers, stackPointer: low)
 		return returnReadable(slot, link: stoppedLink(registers, stackPointer: low), low: low, high: high) and inPreemptStub(returnHeld(g, slot: slot))
 	end 'inStop'
 
@@ -484,7 +483,7 @@ let notPreempted = 0 as Count
 		#endif
 	end 'stoppedLink'
 
-	// returnReadable is whether a word that stoppedReturn or switchReturn answers may be read: it keeps the link register, or lies in
+	// returnReadable is whether a word that stoppedReturn or stubReturn answers may be read: it keeps the link register, or lies in
 	// the stack between low and high.
 	function returnReadable(slot Count, link Count, low Count, high Count) returns bool
 		return slot == link or (slot >= low and __Raw.wrappingAdd(slot, right: wordBytes) <= high)
@@ -650,7 +649,7 @@ end 'traceLine'
 	// traceCaller puts in a line the caller of the function that was stopped at first, where registers say how it was stopped, and gives the
 	// place that the line goes on at. Its frame record holds that caller where it has one, and the list then has it from there. Else the map
 	// of the code tells where the return lies (stoppedReturn), as for a sample of a CPU profile, and the caller is as certain as
-	// the others, and so it is for rt.stackSwitch (switchReturn). The map says nothing of the rest of the entry stub's code and of the system's,
+	// the others, and so it is for rt.stackSwitch (stubReturn). The map says nothing of the rest of the entry stub's code and of the system's,
 	// so there a caller is only likely (traceLikely). Behind the stub's code, which may have been called by one that has no record, the list
 	// says that one may be missing. Behind the system's, outside the code, it says so where no likely caller is found, unless the records lead
 	// to the call by which the thread left for that code (leadsToRecordedCall): a thread that waits there says no such thing. Where no record
@@ -669,7 +668,7 @@ end 'traceLine'
 			var past = at
 			if high != noStackTop and (switches or (kind != codeOutside and kind != codeOpaque)) 'known'
 				let link = stoppedLink(registers, stackPointer: low)
-				let slot = switchReturn(__Raw.threadContext(), registers: registers, stackPointer: low) if switches else stoppedReturn(row, instruction: first, stackPointer: low, link: link)
+				let slot = stubReturn(__Raw.threadContext(), registers: registers, stackPointer: low) if switches else stoppedReturn(row, instruction: first, stackPointer: low, link: link)
 				if slot == noReturnSlot then return at
 				if returnReadable(slot, link: link, low: low, high: high) and (saved or isListedFrom(low, registers: registers)) then return traceCall(line, at: at, place: placeOfCall(returnHeld(g, slot: slot)))
 			end 'known' else if not saved 'likely'
@@ -711,15 +710,16 @@ end 'traceLine'
 		return false
 	end 'leadsToRecordedCall'
 
-	// switchReturn is the address of the word that holds the return of rt.stackSwitch at a stop in it: the one at the stack pointer, on x64 at
-	// each of its instructions and on arm64 between the load of the new stack's pointer and the pop (switchedOnto), and else the one that keeps
-	// arm64's link register, which the switch pushes and leaves as it is.
-	function switchReturn(context Count, registers Count, stackPointer Count) returns Count
+	// stubReturn is the address of the word that holds the return of a routine of the entry stub's at a stop in it, for rt.stackSwitch and the
+	// routines whose row tells codeTellsReturn: the one at the stack pointer on x64, and the one that keeps arm64's link register, which each of
+	// them leaves as it is. The switch pushes it, and between the load of the new stack's pointer and the pop (switchedOnto) the return is the one
+	// at the stack pointer.
+	function stubReturn(context Count, registers Count, stackPointer Count) returns Count
 		#if arch(arm64)
 			if switchedOnto(context, registers: registers) == noSwitch then return signalLinkAddress(registers)
 		#endif
 		return stackPointer
-	end 'switchReturn'
+	end 'stubReturn'
 
 	// likelyReturn is where a leaf that has made no frame returns to, which no record of its chain holds, as far as the registers of the
 	// stopped code tell, or noReturn. That is on arm64 the link register, Go's unwinder taking lr for a frameless function, and on x64 the

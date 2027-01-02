@@ -1,0 +1,157 @@
+// While the words that name a stack go over to another (stackMoved), some of them name the old stack and some the new one. Both hold all of the
+// green thread's frames then, so a sample takes one of the two by the one word that says where the thread left its stack, and has the
+// callers that it has before the move and after it.
+//
+// The test has the runtime move a stack once, and then puts the words back as each store of the move leaves them, in its order, for a
+// sample by the thread itself and by another (sampledAs), since no signal is sure to land between two of the stores.
+// with: runtime/cpuprofiles
+// with: runtime/frames
+// with: runtime/looks
+// with: runtime/samplers
+// with: runtime/signals
+// with: runtime/stops
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// expect-scheduler: used
+//> before the move: yes
+//> at each step of the move: yes
+//> after the move: yes
+
+// The words that a move changes, in the order of its stores, each as its address, what it holds before and what it holds after. The place
+// that the thread left its stack at, which is nothing from the first store to the last, has a row at both ends.
+let testPlaceOffset = 0 as Count
+
+let testBeforeOffset = 8 as Count
+
+let testAfterOffset = 16 as Count
+
+let testWordBytes = 24 as Count
+
+let testWords = 10 as Count
+
+// testLastStep is the sample after the last of their stores, which is the second one to the first word.
+let testLastStep = testWords + 1
+
+// What the test on the green thread's stack gives the one that runs off it: the sampler, and where what was found goes, a bit each.
+let testSamplerOffset = 0 as Count
+
+let testFoundOffset = 8 as Count
+
+let testFailedOffset = 16 as Count
+
+let testRoomBytes = 24 as Count
+
+let testFoundBefore = 1 as Count
+
+let testFoundSteps = 2 as Count
+
+let testFoundAfter = 4 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		sleepMs(0)
+		let sampler = samplerBegun()
+		let room = keep(testRoomBytes)
+		__Raw.storeAddress(room, offset: testSamplerOffset, value: sampler)
+		_ = __Raw.moveStack(__Raw.codeAddress("testMoves"), arg1: __Raw.addressBits(room))
+		samplerEnded(sampler)
+		let found = __Raw.loadWordAt(room, offset: testFoundOffset)
+		reportIs("before the move", ok: (found and testFoundBefore) != 0)
+		reportIs("at each step of the move", ok: (found and testFoundSteps) != 0)
+		if (found and testFoundSteps) == 0 then print("the first step with another sample is {__Raw.loadWordAt(room, offset: testFailedOffset)}\n")
+		reportIs("after the move", ok: (found and testFoundAfter) != 0)
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// testMoves runs on the thread's own stack, called from the green thread's, whose lowest address that holds anything is lowest. It leaves the
+	// green thread on the stack that it had. Nothing prints or allocates while the words are of two stacks.
+	function testMoves(room Count, lowest Count) returns Count
+		let context = __Raw.threadContext()
+		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+		let g = __Raw.loadWord(context, offset: contextGreenOffset)
+		let sampler = __Raw.loadAddress(__Raw.addressFromBits(room), offset: testSamplerOffset)
+		let registers = stoppedWith(__Raw.codeAddress("stackMoved"), stackPointer: 0, framePointer: 0, link: 0)
+		let system = __Raw.wrappingAdd(context, right: contextSystemRecordOffset)
+		let wanted = __Raw.frameBuffer(wantedBytes)
+		__Raw.storeWord(wanted, offset: 0, value: placeOfCall(__Raw.loadWord(system, offset: systemRecordPcOffset)))
+		let count = callersTold(wanted, index: 1, frame: __Raw.loadWord(system, offset: systemRecordFpOffset))
+		var found = testFoundBefore if samplesAre(sampler, registers: registers, wanted: wanted, count: count, flag: 0) else 0
+		let words = __Raw.addressBits(keep(testWords * testWordBytes))
+		testPlaces(words, system: system, g: g)
+		testRead(words, offset: testBeforeOffset)
+		let span = switchedStackSpan(__Raw.addressFromBits(g))
+		let onto = takeStack(context, scheduler: scheduler, class: __Raw.wrappingAdd(stackClass(span), right: 1))
+		_ = stackMoved(context, g: g, onto: onto, lowest: lowest)
+		testRead(words, offset: testAfterOffset)
+		if samplesAre(sampler, registers: registers, wanted: wanted, count: count, flag: 0) then found = found or testFoundAfter
+		__Raw.storeRelease(context, offset: contextMovingOffset, value: stackChanges)
+		testStored(words, index: 0, value: 0)
+		for i in 1 upto testWords 'before'
+			testStored(words, index: i, value: testWord(words, index: i, offset: testBeforeOffset))
+		end 'before'
+		// The first sample is of the time before the record stops telling of the place, and the last of the time once it tells of it again.
+		testStored(words, index: 0, value: testWord(words, index: 0, offset: testBeforeOffset))
+		var step = 0 as Count
+		while step <= testLastStep and samplesAre(sampler, registers: registers, wanted: wanted, count: count, flag: 0) 'steps'
+			if step == 0 then testStored(words, index: 0, value: 0)
+			if step != 0 and step < testWords then testStored(words, index: step, value: testWord(words, index: step, offset: testAfterOffset))
+			if step == testWords then testStored(words, index: 0, value: testWord(words, index: 0, offset: testAfterOffset))
+			step = __Raw.wrappingAdd(step, right: 1)
+		end 'steps'
+		if step > testLastStep then found = found or testFoundSteps
+		for i in 0 upto testWords 'back'
+			testStored(words, index: i, value: testWord(words, index: i, offset: testBeforeOffset))
+		end 'back'
+		__Raw.storeRelease(context, offset: contextMovingOffset, value: stackStays)
+		if stackMoves(scheduler) != 0 'moved'
+			retireStack(scheduler, span: onto)
+		end 'moved' else if not cacheStack(context, span: onto) 'given'
+			shareStack(context, scheduler: scheduler, span: onto)
+		end 'given'
+		__Raw.storeWord(room, offset: testFoundOffset, value: found)
+		__Raw.storeWord(room, offset: testFailedOffset, value: step)
+		return 0
+	end 'testMoves'
+
+	// testPlaces has the words be those that stackMoved stores to. Of the bounds the high one is stored twice, nothing first.
+	function testPlaces(words Count, system Count, g Count)
+		let record = greenArea(g)
+		testPlaced(words, index: 0, place: __Raw.wrappingAdd(system, right: systemRecordPcOffset))
+		testPlaced(words, index: 1, place: __Raw.wrappingAdd(g, right: greenReturnSlotOffset))
+		testPlaced(words, index: 2, place: __Raw.wrappingAdd(record, right: switchStackBaseOffset))
+		testPlaced(words, index: 3, place: __Raw.wrappingAdd(record, right: switchStackLowOffset))
+		testPlaced(words, index: 4, place: __Raw.wrappingAdd(record, right: switchStackBaseOffset))
+		testPlaced(words, index: 5, place: __Raw.wrappingAdd(record, right: stackRecordSpanOffset))
+		testPlaced(words, index: 6, place: __Raw.wrappingAdd(record, right: stackRecordLimitOffset))
+		testPlaced(words, index: 7, place: __Raw.wrappingAdd(system, right: systemRecordSpOffset))
+		testPlaced(words, index: 8, place: __Raw.wrappingAdd(g, right: greenStackOffset))
+		testPlaced(words, index: 9, place: __Raw.wrappingAdd(system, right: systemRecordFpOffset))
+	end 'testPlaces'
+
+	function testPlaced(words Count, index Count, place Count)
+		__Raw.storeWord(testRow(words, index: index), offset: testPlaceOffset, value: place)
+	end 'testPlaced'
+
+	function testRow(words Count, index Count) returns Count
+		return __Raw.wrappingAdd(words, right: try index * testWordBytes otherwise panic("a word past the test's"))
+	end 'testRow'
+
+	function testWord(words Count, index Count, offset Count) returns Count
+		return 0 if index == 2 and offset == testAfterOffset else __Raw.loadWord(testRow(words, index: index), offset: offset)
+	end 'testWord'
+
+	// testRead puts what each of the words holds now in its column.
+	function testRead(words Count, offset Count)
+		for i in 0 upto testWords 'words'
+			let row = testRow(words, index: i)
+			__Raw.storeWord(row, offset: offset, value: __Raw.loadWord(__Raw.loadWord(row, offset: testPlaceOffset), offset: 0))
+		end 'words'
+	end 'testRead'
+
+	function testStored(words Count, index Count, value Count)
+		__Raw.storeRelease(__Raw.loadWord(testRow(words, index: index), offset: testPlaceOffset), offset: 0, value: value)
+	end 'testStored'
+#endif

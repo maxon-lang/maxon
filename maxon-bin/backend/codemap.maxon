@@ -12,14 +12,15 @@ let rowStartBytes = 1 shl codeMapRowStartShift
 // frame record; leaf keeps none and calls nothing, and pushes pushes registers in its first prologue bytes, which only its epilogue
 // pops, on x64, and none on arm64, whose x30 holds its return throughout; programLeaf is program code that is such a leaf, and
 // framedLeaf a routine that the compiler writes with no frame record; and opaque says nothing. To a stop programLeaf is program
-// code and framedLeaf is framed code: who asks for the function's own return tells them apart.
+// code and framedLeaf is framed code: who asks for the function's own return tells them apart. What opaque code tells, one of codeTellsNothing
+// to codeTellsGrowth, is for a sample of a CPU profile alone: to a stop all of it is one kind.
 export union CodeWalk
 	program
 	programLeaf(pushes Count, prologue Count)
 	framed
 	framedLeaf
 	leaf(pushes Count, prologue Count)
-	opaque
+	opaque(tells Count)
 
 	// byte is the byte of a row of the map for code of this case, of a function that asks for its whole depth where asks says so. A kept
 	// unit holds the byte that says no asks.
@@ -30,7 +31,7 @@ export union CodeWalk
 			framed gives mapRowByte(codeFramed, pushes: 0, prologue: 0, asks: asks)
 			framedLeaf gives mapRowByte(codeFramedLeaf, pushes: 0, prologue: 0, asks: asks)
 			leaf(pushes, prologue) gives mapRowByte(codeLeaf, pushes: pushes, prologue: prologue, asks: asks)
-			opaque gives mapRowByte(codeOpaque, pushes: 0, prologue: 0, asks: asks)
+			opaque(tells) gives mapRowByte(codeOpaque, pushes: 0, prologue: 0, asks: asks) or tellsBits(tells)
 		end 'walk'
 	end 'byte'
 
@@ -39,7 +40,7 @@ export union CodeWalk
 		let kind = byte and codeRowKindMask
 		if kind == codeProgram then return (CodeWalk.program, (byte and codeRowAsks) != 0)
 		if kind == codeFramed then return (CodeWalk.framed, (byte and codeRowAsks) != 0)
-		if kind == codeOpaque then return (CodeWalk.opaque, (byte and codeRowAsks) != 0)
+		if kind == codeOpaque then return (CodeWalk.opaque((byte shr codeRowTellsShift) and codeRowTellsMask), (byte and codeRowAsks) != 0)
 		if kind == codeFramedLeaf then return (CodeWalk.framedLeaf, false)
 		let pushes = (byte shr codeRowPushesShift) and codeRowPushesMask
 		let short = 1 if (byte and codeRowShortPush) != 0 else 0
@@ -91,7 +92,14 @@ export union CodeWalk
 	// promisesRecord is whether a row of this case says that the code keeps a frame record, which a section must then keep
 	// (requireFrameRecords).
 	export function promisesRecord() returns bool
-		return not self.isLeaf() and not self.equals(CodeWalk.opaque)
+		return match self 'walk'
+			program or
+			framed gives true
+			programLeaf or
+			framedLeaf or
+			leaf or
+			opaque gives false
+		end 'walk'
 	end 'promisesRecord'
 
 	// Program code with a frame includes the check in its row. Other checks have a row of their own because the
@@ -124,6 +132,12 @@ function mapRowByte(kind Count, pushes Count, prologue Count, asks bool) returns
 	if prologue < longest then byte = byte or codeRowShortPush
 	return byte
 end 'mapRowByte'
+
+// tellsBits are the bits of the byte of a row of opaque code that say what it tells a sample.
+function tellsBits(tells Count) returns Count
+	if tells > codeTellsGrowth then panic("backend: opaque code that tells {tells}, which the map of the code has no bits for")
+	return tells shl codeRowTellsShift
+end 'tellsBits'
 
 // CodeMap is the map as the link lays it out: the live sections in the order of the code, neighbours of one kind as one row, and an
 // entry check that the link keeps as a row of its own where its function is no program code with a frame (CodeWalk.check). The link
@@ -173,7 +187,7 @@ export type CodeMap
 	// addIslands adds the rows of the islands of veneers from the end of one section to the start of the next.
 	function addIslands(mutates self, veneers Veneers, finish Count, start Count)
 		for i in veneers.between(finish, start: start) 'islands'
-			self.add(CodeWalk.opaque, at: table.itemAt(veneers.islands, at: i).at, asks: false)
+			self.add(CodeWalk.opaque(codeTellsNothing), at: table.itemAt(veneers.islands, at: i).at, asks: false)
 		end 'islands'
 	end 'addIslands'
 
