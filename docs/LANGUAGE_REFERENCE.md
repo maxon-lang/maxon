@@ -8598,6 +8598,13 @@ target is one thread with no scheduler: a `parallel` loop runs its iterations on
 is refused at compile time with `E3104`, naming the runtime entry the construct lowers to, and `sleep` blocks the whole program. It reads and writes what WASI's component
 interfaces give it (standard output and error, the arguments and the environment, the clocks and random numbers) and ends with its exit code.
 
+On `x64-windows`, a program that switches between green threads needs Windows' hardware-enforced stack protection (user shadow
+stacks) to be off for it. With the protection, the processor keeps a second copy of the return addresses of each thread of the
+system and ends the program at a return that the copy does not hold, and a switch returns on the stack of another green thread.
+Such a program, one that calls `sleep` or `async` or opens a foreign library among them, ends at its first switch with exit code
+`0xC0000409` and no message of its own. The executable does not ask for the protection, so Windows turns it on only where a setting
+or the program that starts it forces it: exempt the executable there. A program that never switches runs under it.
+
 ---
 
 ## Build System
