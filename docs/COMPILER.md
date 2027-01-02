@@ -6480,8 +6480,8 @@ what a later pass such as reference counting or an optimization changes.
   the arguments of the function's calls (of the program or of the runtime), never to another instruction or an edge. The
   proof is a scan of each slot's stores, reads and exits to a fixpoint over the edges, back edges among them, and any slot
   it cannot show renewed keeps the copy refused. The copy's slots are appended to the caller's frame (`ir.relocationInto`
-  shifts their numbers), a set for each call site copied, so a site in a loop reuses one set on every iteration, and the
-  frame grows by at most the slots of what `maxCopiedOps` (2000) lets a function copy. SHA-2's digest readout, which fills
+  shifts their numbers), a set for each call site copied, so a site in a loop reuses one set on every iteration.
+  SHA-2's digest readout, which fills
   a local through `appendOrderedWord`'s `mutates` parameter in a loop of words, is copied where its width is a constant, so
   the dispatch on the width folds away. Calling nothing, it is never recursive. Each function is decided once as the
   expansion and the fold left it, and again each time a copy into it changes it, in one unit: instructions, terminators and
@@ -6530,7 +6530,9 @@ what a later pass such as reference counting or an optimization changes.
   loop's own blocks make outside a cold block is of a leaf or of a body whose calls are in turn, down to the rounds that are
   left, the copies add at most `maxLoopOps` (1600), and nothing in it calls a runtime entry or drops (an allocation, whose
   box the copies leave to be made slots, aside), so the loop calls nothing and its values stay in
-  registers. The copies that flatten a loop bring each body whose copied tree is a loop nest into it at most once, counted
+  registers. Each loop pays for its own copies. The proof sums the hot cost of every call tree, counting a body
+  at each occurrence, including the calls that later rounds will expose. A call belongs to its innermost loop.
+  The copies that flatten a loop bring each body whose copied tree is a loop nest into it at most once, counted
   over every copy down every call the loop makes (`bringsLoopOnce`). A tree is as deep as the larger of its body's own
   nest (the loop forest of its blocks, `ir.GraphLoops`, built where a cycle of its blocks is real) and, for each call it
   copies, the loops of the body that hold the call plus that call's tree. A loop that the copy runs a known number of
@@ -6564,7 +6566,9 @@ what a later pass such as reference counting or an optimization changes.
   only fresh boxes (allocations, 0, or calls of bodies that return only boxes they allocate), none held where another is
   made, and be read only as a box, as boxes made slots requires, so a select of two factories' results is copied at both calls. A
   function is planned and copied into again after each fold while its copies bring calls, up to
-  `maxInlineRounds` (4) times, and its copies of bodies add at most `maxCopiedOps` (2000). A *thin* body is copied at every call
+  `maxInlineRounds` (4) times. Copies that flatten a loop spend none of the function's allowance.
+  Other copies of bodies share `maxCopiedOps` (2000) across rounds, with the higher limit for straight code below.
+  A *thin* body is copied at every call
   outside a cold block, in a loop or not and whatever the arguments: a body with at most `thinBodyOps` (24) on its hot path and
   `maxLeafColdOps` in its cold blocks, with no loop of its own, whose every call
   (of the program, a runtime entry, a drop) is the last thing on its path before it returns the call's result, so that it is a
@@ -6583,12 +6587,13 @@ what a later pass such as reference counting or an optimization changes.
   nothing, in a loop or not: a helper that returns a pair is as cheap to call as one that returns a word, though the
   fallback that boxes the pair, which a caller that lends no area (an `async` call) takes, counts as a call of its body.
   A call that passes a constant is also copied into a function with no loop that runs once per trip of a loop of its own
-  module (`isCalledFromLoop`): the loop calls it, or calls a function that calls it, at any depth, since how hot straight code
-  is follows from the loops above it, whether or not a loop names it. It is copied only where the copies leave nothing below the call: every call down the callee's tree is of a leaf or of
+  module (`isCalledFromLoop`). The loop calls it directly or through one other function (`maxLoopCallerDepth`).
+  It is copied only where the copies leave nothing below the call: every call down the callee's tree is of a leaf or of
   a body in turn, down to the rounds that are left (`copiedCost`, the test of a loop's flattening), so the function calls
   nothing out of what the call brings, no body whose copied tree is a loop nest is one that another tree the round copies
   into the function brings or one whose call an earlier round copied into it (`bringsLoopOnce`, the function counted as a
-  loop's flattening counts the loop, and kept over its rounds), and the copies into it add at most `maxStraightOps` (8000).
+  loop's flattening counts the loop, and kept over its rounds), and the charge to the function is at most `maxStraightOps`
+  (8000). A loop brought into the function pays for its own flattening in later rounds.
   Whether the function has no loop is decided on it as it entered inlining, and a call qualifies where no loop of the
   function holds its block: a loop that one round's copy brings leaves the code around it straight, so the three copies of
   a slot that a helper's copy brings after a product's copy are copied by the next round. The function runs once

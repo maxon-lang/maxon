@@ -4616,3 +4616,74 @@ pointers stay valid.
 With `--sanitize`, extra checks split blocks and add instructions. Most guarded user searches therefore
 keep a single body. A sanitized run alone would miss what the shipped loop executes. The generated
 searches run both plain and sanitized.
+
+### Result — 2027-01-01, each loop pays for the calls that flatten it (#1267)
+
+**Why keep partial copies?** The 40 calls that became 80 above are sites in the caller. Each of 20 loops calls
+`triple` twice per key. With `p = mix(a,b)` and `q = mix(b,p)`, `triple(a,b)` returns `mix(p,q) xor p xor q xor a`.
+Copying just the wrappers cuts eight calls per key to six. Six loops lost all their calls, one kept two calls of
+`mix` and thirteen kept six each. Refusing a whole tree whenever part would stay would give up the wrapper savings.
+
+Windows x64, Core i7-8700, base `36fbbb99`, `build --rebuild --no-debug-info --emit-ir`. Times are median wall
+milliseconds by PowerShell Stopwatch, startup included. In eight pairs alternating which ran first, 140,000 turns
+over four keys gave checksum 970967892. Against a control disabling only body copies for flattening, the base
+took 200.5 vs 212.5 ms for strings (120,320 vs 108,032 executable bytes) and 203 vs 213 ms for numbers
+(119,296 vs 105,984 bytes).
+
+**Ordering the loops.** Add a loop over the same keys repeated 1,024 times per turn, for 6,000 turns.
+Putting it last left six calls of `mix` in its inner loop. Reserving room for deeper loops' callees across
+rounds took all six out. Putting the nest first or in a function of its own already left none. The caller
+called the separate function once per turn. Twelve balanced rounds after warmup gave checksum 190084976 in every case.
+
+| Keys | Nest last, base → deepest first (ms) | Own function, ordered (ms) | First, ordered (ms) | Bytes, last / own / first, both builds |
+|---|---:|---:|---:|---:|
+| String | 441.48 → 429.805 (−2.64%) | 436.345 | 436.45 | 120,832 / 121,344 / 120,832 |
+| Number | 453.425 → 429.515 (−5.27%) | 430.50 | 430.265 | 119,808 / 120,320 / 119,296 |
+
+With just the last of the original 20 loops repeated 16 times (90,000 turns), the same six calls went away,
+225.97 → 222.84 ms at 120,320 bytes. The original loops took 201.08 → 200.23 ms for strings and
+202.88 → 203.05 ms for numbers. Two more checks on competition at one depth used strings.
+
+- Ten calls of `triple` in the first loop stayed. Of 20 loops calling it once, 17 lost all calls, one kept two
+  calls of `mix` and two kept three each. For 160,000 turns, 177.17 → 177.31 ms at 119,808 bytes.
+- Of 500 loops, 447 kept both calls of `triple`, one kept one and three calls of `mix`, and 52 kept six calls
+  of `mix` each (211,968 bytes). One build emitting IR took 1,184.97 → 1,206.1 ms. Six warm pairs without
+  `--emit-ir` took 123.57 → 115.315 ms. Cache reuse can hide compile work in the warm figures.
+
+At equal depth and with the nest first or in its own function, the IR matched and only the 12 bytes of
+the UTF-16 resource names for the two output files differed in the executables.
+
+**Independent loops.** Ordering solved the placement problem but left 320 calls per turn at equal depth.
+The next experiment compared that order with the function limit lifted, keeping the loop proof. Twelve paired
+rounds after warmup, same checksums. Calls count each execution of a wrapper and each mixer it runs.
+The string comparisons stayed at 80 per turn for equal loops and 4,176 with the nest last.
+
+| Case | Ordered → open (ms) | Calls per turn | Executable bytes |
+|---|---:|---:|---:|
+| 20 string loops | 202.280 → 197.435 | 320 → 0 | 120,320 → 123,904 |
+| 20 number loops | 203.715 → 196.215 | 320 → 0 | 119,296 → 123,904 |
+| String nest last | 430.775 → 433.575 | 352 → 0 | 120,832 → 124,416 |
+| Number nest last | 430.415 → 429.920 | 352 → 0 | 119,808 → 124,416 |
+
+Four alternating build pairs after warmup, emitting fresh IR, gave these medians. The peak is the compiler's
+working set sampled every 10 ms.
+
+| String loops | Ordered → open build (ms) | Peak (MiB) | Executable bytes |
+|---:|---:|---:|---:|
+| 50 | 1,002 → 1,022 | 162 → 162 | 125,440 → 139,264 |
+| 500 | 1,089 → 1,382 | 165 → 266 | 211,968 → 369,664 |
+| 1,000 | 1,208 → 1,804 | 189 → 400 | 308,224 → 625,664 |
+
+Growth tracked the number of loops in the source. At 1,000 loops, building took 49% longer and peak memory
+more than doubled. Four levels of loops with ten calls apiece gave identical IR with the base and open compilers.
+Only the bottom level copied its ten mixers. With one callee repeated per level, 2,610 source bytes gave 558
+instructions and terminators in the fixture and a 114,688-byte executable. With ten distinct callees shared by
+each layer, 19,434 source bytes gave 4,851 operations and a 126,464-byte executable.
+
+The base, ordered and open compilers built the same compiler sources byte for byte (25,665,024 bytes).
+No function reached or was refused at 2,000 on the base. Six exceeded it under the straight rule.
+Each loop's proof counts the full tree at every call site. Letting those copies through independently saves
+2.4% and 3.7% on the equal loops and needs no ordering. The other choices keep the function limit.
+
+On Desky, building `maxon-bin` with the base and the final rule took 248.65 → 248.86 billion instructions
+(+0.08%) and 460.52 → 460.15 billion with `--verify-ir` (−0.08%), medians of three builds each.

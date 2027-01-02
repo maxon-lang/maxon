@@ -51,7 +51,7 @@
 // Whether a function has no loop is decided on the function as it entered inlining, so a loop that one round's copy brings
 // leaves the code around it straight for the next, and a nest that a round copies into that code is counted there over every round. The copies
 // may hold calls, of bodies whose arguments are now constants or which are now in a loop, so a function is planned again
-// after its copies are folded, up to maxInlineRounds times, and copies at most maxCopiedOps in all. A leaf or a body that names
+// after its copies are folded, up to maxInlineRounds times. A leaf or a body that names
 // code of the program is copied by another module only where each function it names has its handle from declarations alone
 // (stableCallee), so that the IR that the build cache restores names the functions it named (driver, cache.maxon).
 // Every decision is the program's: the bodies, the arguments and the loops.
@@ -103,7 +103,7 @@ let thinMaskTestOps = 6 as Count
 let thinBodyOps = thinCalls * (callOps + 1) + (thinTests + thinCalls) + thinSizeTestOps + thinMaskTestOps
 
 // maxInlineRounds is how many times a function is planned and copied into, so that a body's copies of calls are
-// copied in turn, and maxCopiedOps the most the copies of bodies add to one function in all.
+// copied in turn. Copies outside loop flattening share maxCopiedOps, raised to maxStraightOps for straight code.
 let maxInlineRounds = 4 as Count
 
 let maxCopiedOps = 2000 as Count
@@ -117,7 +117,7 @@ let maxQuietOps = 256 as Count
 
 let keptCallOps = 20 as Count
 
-// maxStraightOps is the most the copies into one function that has no loop add to it, over all the rounds.
+// A loop brought into straight code pays for its own flattening in later rounds.
 let maxStraightOps = 8000 as Count
 
 // oneLoopDeep is how deep the loops of a copied tree nest when they are innermost: none holds another loop or a call of a
@@ -1060,8 +1060,8 @@ function usesDepth(f ir.IrFunction, depth ir.Reg) returns bool
 end 'usesDepth'
 
 // planInlining makes o.plan the copies into f in the round of that number: every call of a leaf outside a cold block, of one
-// that does nothing inside one too, and the calls of bodies that the call makes cheap (see the top of this file) while copied,
-// what the copies of bodies added to f so far, stays within maxCopiedOps. It gives whether the plan copies anything. Nothing is copied into a
+// that does nothing inside one too, and the calls of bodies that the call makes cheap (see the top of this file).
+// Only bodies outside loop flattening count towards copied. Nothing is copied into a
 // function that uses the depth of the stack its calls take (usesDepth): it clears what they left below its own frame, and a copy
 // would keep a callee's values in that frame.
 function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules, round Count, mutates copied Count) returns bool
@@ -1109,8 +1109,8 @@ function planInlining(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns i
 	return any
 end 'planInlining'
 
-// chooseBody plans the copy of callee, a body, at the call k of f where the call makes it cheap, adds what the copy adds to
-// copied, and gives whether it does: where the loop the call is in is flattened; and where a loop holds the call (looped),
+// chooseBody plans the copy of callee, a body, at the call k of f where the call makes it cheap:
+// where the loop the call is in is flattened; and where a loop holds the call (looped),
 // the call's constant arguments decide something in callee (passesConstant), so they decide on every iteration, and the
 // hot path they leave (prunedCost) is within siteOps and a leaf's size or a quarter smaller than the body, or, where they
 // decide at least minDispatchTests of its tests and the path is smaller than the body, within maxDispatchOps; and where the
@@ -1120,9 +1120,13 @@ end 'planInlining'
 // found before their own calls are copied, which may grow one past a body's size.
 function chooseBody(mutates o Optimizer, f ir.IrFunction, k Count, callee ir.IrFunction, looped bool, flattened bool, mutates copied Count, own Leaves, ownFns ir.IrFunctionList, named NamedModules) returns bool
 	o.plan.forwardable = false
-	if flattened then return takeWhole(o, k: k, callee: callee, limit: maxCopiedOps, copied: copied)
 	let (full, cold, calls, fits) = measure(callee)
 	if not fits then return false
+	// The loop's proof includes the hot cost of every descendant, even those exposed only in later rounds.
+	if flattened 'flattened'
+		markCopy(o.plan, k: k, calls: calls)
+		return true
+	end 'flattened'
 	if unboxesResult(o.plan, joins: o.joins, f: f, k: k, callee: callee, own: own, ownFns: ownFns, named: named) 'unboxes'
 		let cost = prunedCost(o.plan, f: f, call: f.instrAt(k), callee: callee)
 		if cost > siteOps then return false
@@ -1156,10 +1160,14 @@ function takeCopy(mutates o Optimizer, k Count, cost Count, limit Count, calls b
 	let total = sum(copied, b: cost)
 	if total > limit then return false
 	copied = total
-	table.setItemAt(o.plan.copies, at: k, value: true)
-	o.plan.copiesCalls = o.plan.copiesCalls or calls
+	markCopy(o.plan, k: k, calls: calls)
 	return true
 end 'takeCopy'
+
+function markCopy(mutates plan InlinePlan, k Count, calls bool)
+	table.setItemAt(plan.copies, at: k, value: true)
+	plan.copiesCalls = plan.copiesCalls or calls
+end 'markCopy'
 
 // takeWhole plans the copy of callee at the call k as takeCopy does, at the size of callee's hot path (measure).
 function takeWhole(mutates o Optimizer, k Count, callee ir.IrFunction, limit Count, mutates copied Count) returns bool
@@ -1237,7 +1245,7 @@ end 'bringsLoopOnce'
 // it straight, and its copy was counted in that round's tree. Where the call passes a constant, every call down the body's
 // tree is of a leaf or of a body in turn (copiedCost), so that the copies leave f calling nothing out of what this call
 // brings, no body whose copied tree is a loop nest that the tree brings is one that another tree of the round brings or that
-// an earlier round copied into f's straight code (bringsLoopOnce), and what the copies of f add stays within maxStraightOps. A function that calls the field
+// an earlier round copied into f's straight code (bringsLoopOnce), and the charge to f stays within maxStraightOps. A function that calls the field
 // operations of a curve a hundred times in a row is the case: each call's offsets are constants that fold once the call is
 // copied. It adds what the copy adds to copied and gives whether it plans the copy.
 function chooseStraight(mutates o Optimizer, f ir.IrFunction, k Count, callee ir.IrFunction, mutates copied Count, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count) returns bool
@@ -1245,8 +1253,7 @@ function chooseStraight(mutates o Optimizer, f ir.IrFunction, k Count, callee ir
 	let call = f.instrAt(k)
 	if not passesAnyConstant(o.plan, f: f, call: call) then return false
 	if not isCalledFromLoop(o, f: f, ownFns: ownFns) then return false
-	// The copies below the call are charged to copied where later rounds copy them, one call at a time, so what the whole
-	// tree adds (tree) is only held to copiedCost's own bound.
+	// Later rounds decide which descendants still belong to straight code, so only the root is charged here.
 	let planned = o.plan.loopBodies.count()
 	if let _ = try copiedCost(o.plan, x: call, f: f, callerBase: 0, current: f.decl, own: own, ownFns: ownFns, named: named, depth: depth, region: ir.noLoop) 'tree'
 		if takeWhole(o, k: k, callee: callee, limit: maxStraightOps, copied: copied) 'planned'
@@ -1598,7 +1605,7 @@ end 'findPlanFacts'
 // is as worth the copies as that of a number key, but a loop that keeps another call, or that is long, gains little by one call less
 // and pays for translating the copies. What the loop's own blocks hold and what their calls add are counted together, so that the next
 // round, whose copies are then part of it, takes the loop again. It may not where the fold made a copy longer than it was counted (a
-// division by what is now a constant) or where the copies of all of f's loops reach maxCopiedOps: the calls left then stay.
+// division by what is now a constant).
 function findQuietLoops(mutates o Optimizer, f ir.IrFunction, own Leaves, ownFns ir.IrFunctionList, named NamedModules, depth Count)
 	// The loops flattened above are decided, and what was recorded in the others is of no copy.
 	o.plan.forgetRound()

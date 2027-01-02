@@ -73,6 +73,14 @@ function spliceCalls(mutates f ir.IrFunction, callee ir.IrFunction)
 	inliner.splicer.finish(f)
 end 'spliceCalls'
 
+function finishCalls(consumes builder ir.Builder, body ir.BlockID, callees ast.FuncIDList, given ir.Reg, consumes after ir.Term, exit ir.BlockID) returns ir.IrFunction
+	var b = builder
+	emitCalls(b, block: body, callees: callees, given: given)
+	b.terminate(body, t: after)
+	b.terminate(exit, t: ir.newRet(given))
+	return b.finish()
+end 'finishCalls'
+
 // branchingCaller is the function of handle decl whose branch leads to a block that calls each of callees and then, where
 // loops says so, goes back to the branch, a loop, and otherwise ends in a trap, as the exit door calls its hooks before the
 // end of the process.
@@ -84,14 +92,7 @@ function branchingCaller(decl ast.FuncID, callees ast.FuncIDList, loops bool) re
 	let exit = b.newBlock()
 	b.terminate(entry, t: ir.newJump(header))
 	b.terminate(header, t: ir.newBranch(c, ifTrue: body, ifFalse: exit))
-	emitCalls(b, block: body, callees: callees, given: c)
-	if loops 'loops'
-		b.terminate(body, t: ir.newJump(header))
-	end 'loops' else 'traps'
-		b.terminate(body, t: ir.newTrap())
-	end 'traps'
-	b.terminate(exit, t: ir.newRet(c))
-	return b.finish()
+	return finishCalls(b, body: body, callees: callees, given: c, after: ir.newJump(header) if loops else ir.newTrap(), exit: exit)
 end 'branchingCaller'
 
 // straightBelowLoop is how many functions of a chain (chainOf) a loop calls through: the loop calls the last, so it is one
@@ -204,13 +205,18 @@ function emptyLeaf(decl ast.FuncID) returns ir.IrFunction
 	return b.f
 end 'emptyLeaf'
 
-// plansCopies is whether the plan that o makes for caller in a first round copies any of callees, each of the kind kind.
-function plansCopies(mutates o Optimizer, caller ir.IrFunction, callees ir.IrFunctionList, kind InlineKind) returns bool
+function classifiedCallees(callees ir.IrFunctionList, kind InlineKind) returns (Leaves, NamedModules)
 	var own = Leaves.of(0)
 	for i in 0 upto callees.count() 'callees'
 		own.classify(callees.get(i), place: i, kind: kind)
 	end 'callees'
 	let named = NamedModules.make(LoweredLists.create(0), leaves: LeavesList.create(0), places: ast.ModulePlaces.new())
+	return (own, named)
+end 'classifiedCallees'
+
+// plansCopies is whether the plan that o makes for caller in a first round copies any of callees, each of the kind kind.
+function plansCopies(mutates o Optimizer, caller ir.IrFunction, callees ir.IrFunctionList, kind InlineKind) returns bool
+	let (own, named) = classifiedCallees(callees, kind: kind)
 	var copied = 0 as Count
 	return planInlining(o, f: caller, own: own, ownFns: callees, named: named, round: 0, copied: copied)
 end 'plansCopies'
@@ -252,6 +258,13 @@ function readsForCall(decl ast.FuncID, callee ast.FuncID, ordered bool) returns 
 	return b.finish()
 end 'readsForCall'
 
+function expectCopies(mutates f ir.IrFunction, fns ir.IrFunctionList, kind InlineKind, label String)
+	let (own, named) = classifiedCallees(fns, kind: kind)
+	ir.markOrigins(f)
+	var o = Optimizer.new(false, arch: ast.TargetArch.x64)
+	if not inlineInto(o, f: f, own: own, ownFns: fns, named: named) then panic("{label}: nothing copied")
+end 'expectCopies'
+
 // A hook that is not on leaves nothing of what was read for its arguments, as if the source had no call there. An acquire orders the
 // thread's memory beside its read, so it stays.
 test 'what is read for the arguments of a call goes where the copy of the called reads none of them'
@@ -260,14 +273,9 @@ test 'what is read for the arguments of a call goes where the copy of the called
 	let zero = plain.constant(0)
 	plain.finish(ir.newRet(zero))
 	let fns = ir.oneFunction(plain.f)
-	var own = Leaves.of(0)
-	own.classify(fns.get(0), place: 0, kind: InlineKind.leaf)
-	let named = NamedModules.make(LoweredLists.create(0), leaves: LeavesList.create(0), places: ast.ModulePlaces.new())
 	for ordered in [false, true] 'orders'
 		var f = readsForCall(2 as ast.FuncID, callee: hook, ordered: ordered)
-		ir.markOrigins(f)
-		var o = Optimizer.new(false, arch: ast.TargetArch.x64)
-		if not inlineInto(o, f: f, own: own, ownFns: fns, named: named) then panic("ordered {ordered}: the hook is not copied")
+		expectCopies(f, fns: fns, kind: InlineKind.leaf, label: "ordered {ordered}")
 		expectOps(f, op: ir.Opcode.opLoadRaw, count: 0, label: "ordered {ordered}")
 		expectOps(f, op: ir.Opcode.opLoadAcquire, count: 1 if ordered else 0, label: "ordered {ordered}")
 		expectOps(f, op: ir.Opcode.opBin, count: 0, label: "ordered {ordered}")
@@ -314,3 +322,130 @@ test 'nothing is copied into a function that uses its calls stack depth, and wha
 		if not copiesInto(DepthRead.none, kind: kind) then panic("a function is not copied into one that reads the thread's context")
 	end 'kinds'
 end 'nothing is copied into a function that uses its calls stack depth, and what is cheap into one that only asks for it'
+
+let shallowWork = 1 as ast.FuncID
+
+let childWork = 2 as ast.FuncID
+
+let branchWork = 3 as ast.FuncID
+
+let workOps = 250 as Count
+
+function loopWork(decl ast.FuncID, ops Count = workOps) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "work{decl}", paramCount: 1)
+	let given = b.reg()
+	b.emit(ir.newLoadParam(given, param: 0))
+	var value = given
+	for _ in 1 upto ops 'adds'
+		let next = b.reg()
+		b.emit(ir.newBin(next, op: ir.BinOp.binAdd, left: value, right: given, unsigned: true, fail: ir.noBlock))
+		value = next
+	end 'adds'
+	b.finish(ir.newRet(value))
+	return b.f
+end 'loopWork'
+
+function branchOnLoopFlag(mutates b ir.Builder, block ir.BlockID, param Count, yes ir.BlockID, no ir.BlockID) returns ir.Reg
+	let given = b.f.newReg(ir.IrKind.kindScalar)
+	b.emit(block, i: ir.newLoadParam(given, param: param))
+	b.terminate(block, t: ir.newBranch(given, ifTrue: yes, ifFalse: no))
+	return given
+end 'branchOnLoopFlag'
+
+function workBranch() returns ir.IrFunction
+	var b = ir.Builder.new()
+	b.start(branchWork, name: "branch", paramCount: 1)
+	let entry = b.newBlock()
+	let body = b.newBlock()
+	let exit = b.newBlock()
+	let given = branchOnLoopFlag(b, block: entry, param: 0, yes: body, no: exit)
+	return finishCalls(b, body: body, callees: [childWork, childWork, childWork] as ast.FuncIDList, given: given, after: ir.newJump(exit), exit: exit)
+end 'workBranch'
+
+function competingLoops(early Count, nested bool, taken bool) returns ir.IrFunction
+	var b = ir.Builder.new()
+	b.start(4 as ast.FuncID, name: "loops", paramCount: 3)
+	let entry = b.newBlock()
+	let first = b.newBlock()
+	let body = b.newBlock()
+	let outer = b.newBlock()
+	let last = b.newBlock()
+	let call = b.newBlock()
+	let exit = b.newBlock()
+	let given = b.f.newReg(ir.IrKind.kindScalar)
+	b.emit(entry, i: ir.newConst(given, value: 1 if taken else 0))
+	b.terminate(entry, t: ir.newJump(first))
+	let more = branchOnLoopFlag(b, block: first, param: 0, yes: body, no: outer)
+	var calls = ast.FuncIDList.create(0)
+	for _ in 0 upto early 'calls'
+		calls.push(shallowWork)
+	end 'calls'
+	emitCalls(b, block: body, callees: calls, given: more)
+	b.terminate(body, t: ir.newJump(first))
+	_ = branchOnLoopFlag(b, block: outer, param: 1, yes: last, no: exit)
+	_ = branchOnLoopFlag(b, block: last, param: 2, yes: call, no: outer if nested else exit)
+	return finishCalls(b, body: call, callees: [branchWork] as ast.FuncIDList, given: given, after: ir.newJump(last), exit: exit)
+end 'competingLoops'
+
+function loopCallees(childOps Count) returns ir.IrFunctionList
+	var fns = ir.IrFunctionList.create(0)
+	fns.push(loopWork(shallowWork))
+	fns.push(loopWork(childWork, ops: childOps))
+	fns.push(workBranch())
+	return fns
+end 'loopCallees'
+
+function checkLoopCopies(early Count, nested bool, taken bool)
+	let fns = loopCallees(workOps)
+	var f = competingLoops(early, nested: nested, taken: taken)
+	expectCopies(f, fns: fns, kind: InlineKind.body, label: "competing loops")
+	expectOps(f, op: ir.Opcode.opCall, count: 0, label: "both loops")
+end 'checkLoopCopies'
+
+test 'loop copies take both the earlier calls and the children of a deeper call'
+	checkLoopCopies(6, nested: true, taken: true)
+end 'loop copies take both the earlier calls and the children of a deeper call'
+
+test 'loop copies take every call where a deeper branch folds away'
+	checkLoopCopies(6, nested: true, taken: false)
+end 'loop copies take every call where a deeper branch folds away'
+
+test 'loop copies at equal depth take both trees across rounds'
+	checkLoopCopies(6, nested: false, taken: true)
+end 'loop copies at equal depth take both trees across rounds'
+
+test 'loop copies at different depths take every call where all fit'
+	checkLoopCopies(4, nested: true, taken: true)
+end 'loop copies at different depths take every call where all fit'
+
+function checkLoopPlan(caller ir.IrFunction, fns ir.IrFunctionList, spent Count, expected Count, charged bool)
+	let (own, named) = classifiedCallees(fns, kind: InlineKind.body)
+	var o = Optimizer.new(false, arch: ast.TargetArch.x64)
+	var copied = spent
+	let any = planInlining(o, f: caller, own: own, ownFns: fns, named: named, round: 0, copied: copied)
+	var copies = 0 as Count
+	for k in 0 upto caller.instrs.count() 'sites'
+		if o.plan.copyAt(k) then copies = table.successor(copies)
+	end 'sites'
+	if copies != expected or any != (expected > 0) then panic("with {spent} spent the plan takes {copies} calls, expected {expected}")
+	if copied < spent or copied > maxCopiedOps or (copied > spent) != charged then panic("with {spent} spent the plan reaches {copied}, expected a charge: {charged}")
+end 'checkLoopPlan'
+
+test 'loop copies at the loop limit spend none of the ordinary budget even when it is empty'
+	let calls = [shallowWork, shallowWork, shallowWork, shallowWork, shallowWork, shallowWork, childWork] as ast.FuncIDList
+	let caller = branchingCaller(4 as ast.FuncID, callees: calls, loops: true)
+	let used = try table.predecessor(calls.count()) * workOps otherwise panic("loop copies: setup exceeds memory")
+	let remaining = try maxLoopOps - used otherwise panic("loop copies: preceding calls exceed the loop limit")
+	let over = loopCallees(table.successor(remaining))
+	checkLoopPlan(caller, fns: over, spent: 0, expected: 0, charged: false)
+	let fits = loopCallees(remaining)
+	checkLoopPlan(caller, fns: fits, spent: maxCopiedOps, expected: calls.count(), charged: false)
+	checkLoopPlan(caller, fns: fits, spent: 0, expected: calls.count(), charged: false)
+end 'loop copies at the loop limit spend none of the ordinary budget even when it is empty'
+
+test 'loop copies charge a constant argument choice where the children cannot be copied'
+	let caller = branchingCaller(4 as ast.FuncID, callees: [branchWork] as ast.FuncIDList, loops: true)
+	let fns = ir.oneFunction(workBranch())
+	checkLoopPlan(caller, fns: fns, spent: 0, expected: 1, charged: true)
+	checkLoopPlan(caller, fns: fns, spent: maxCopiedOps, expected: 0, charged: false)
+end 'loop copies charge a constant argument choice where the children cannot be copied'
