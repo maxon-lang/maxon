@@ -32,14 +32,29 @@ end 'ClashSide'
 // that names two types it holds against each other goes through it.
 function clashNames(mutates c Checker, p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID, aBrand ast.Branding = ast.Branding.unbranded, bBrand ast.Branding = ast.Branding.unbranded) returns ClashNames
 	if not aBrand.isBranded() and not bBrand.isBranded() and not (typeHasKind(p, ms: ms, t: a, kind: ast.TypeKind.funcTy) and typeHasKind(p, ms: ms, t: b, kind: ast.TypeKind.funcTy)) then return clashTypes(p, ms: ms, a: a, b: b)
-	let plain = ast.Qualifiers.none()
+	var plain = ast.Qualifiers.none()
+	openConflicts(c, p: p, ms: ms, a: aBrand, b: bBrand, q: plain)
 	let first = clashSpelling(c, p: p, ms: ms, t: a, other: b, brand: aBrand, q: plain)
 	let second = clashSpelling(c, p: p, ms: ms, t: b, other: a, brand: bBrand, q: plain)
-	var q = ast.Qualifiers.none()
+	var q = plain.clone()
 	tellApart(c, p: p, ms: ms, a: ClashSide.make(a, brand: aBrand), b: ClashSide.make(b, brand: bBrand), q: q)
 	if q.isEmpty() then return ClashNames.make(first, second: second, apart: false)
 	return ClashNames.make(clashSpelling(c, p: p, ms: ms, t: a, other: b, brand: aBrand, q: q), second: clashSpelling(c, p: p, ms: ms, t: b, other: a, brand: bBrand, q: q), apart: true)
 end 'clashNames'
+
+// openConflicts opens in q each composed brand of a and b whose parts are what conflicts, which a message then names by them: a
+// value that a typealias names says by it what its parts are only where they are those that the typealias writes.
+function openConflicts(c Checker, p ast.Project, ms ast.ModuleState, a ast.Branding, b ast.Branding, mutates q ast.Qualifiers)
+	let first = try a.brand() otherwise return
+	let second = try b.brand() otherwise return
+	if brandMeeting(p, ms: ms, expected: first, got: second) != BrandMeeting.byItems or not brandsConflict(c, p: p, ms: ms, expected: a, got: b) then return
+	if q.isOpened(first) and q.isOpened(second) then return
+	q.open(first)
+	q.open(second)
+	for i in 0 upto partCount(p, ms: ms, b: first) 'parts'
+		openConflicts(c, p: p, ms: ms, a: partBrandAt(c, p: p, ms: ms, b: a, index: i), b: partBrandAt(c, p: p, ms: ms, b: b, index: i), q: q)
+	end 'parts'
+end 'openConflicts'
 
 // clashTypes is clashNames of two types that carry no brand and are not both function types, as the types of two errors,
 // of a cast, or of the sides of an interface are.
@@ -93,10 +108,13 @@ end 'clashOfValues'
 
 // clashBrandColumns is clashNames of the function types a and b, whose positions carry the brands aBrands and bBrands.
 function clashBrandColumns(mutates c Checker, p ast.Project, ms ast.ModuleState, a ast.TypeID, aBrands ast.BrandColumn, b ast.TypeID, bBrands ast.BrandColumn) returns ClashNames
-	let plain = ast.Qualifiers.none()
+	var plain = ast.Qualifiers.none()
+	for (i, brand) in aBrands.enumerated() 'opened'
+		openConflicts(c, p: p, ms: ms, a: brand, b: table.itemAt(bBrands, at: i as Count), q: plain)
+	end 'opened'
 	let first = funcBrandsName(p, ms: ms, t: a, brands: aBrands, q: plain)
 	let second = funcBrandsName(p, ms: ms, t: b, brands: bBrands, q: plain)
-	var q = ast.Qualifiers.none()
+	var q = plain.clone()
 	for i in 0 upto table.successor(ast.funcParamCount(ms.types, reads: p.types, t: a)) 'positions'
 		let left = ClashSide.make(positionType(p, ms: ms, t: a, index: i), brand: try aBrands.get(i) otherwise panic("brands: index out of range"))
 		let right = ClashSide.make(positionType(p, ms: ms, t: b, index: i), brand: try bBrands.get(i) otherwise panic("brands: index out of range"))
@@ -151,7 +169,10 @@ function tellSides(c Checker, p ast.Project, ms ast.ModuleState, a ClashSide, b 
 		ast.tellTypes(p, ms: ms, a: a.t, b: b.t, q: q)
 		return
 	end 'views'
-	if (mergesByParts(p, ms: ms, b: first) or mergesByParts(p, ms: ms, b: second)) and hasParts(p, ms: ms, b: first) and hasParts(p, ms: ms, b: second) 'parts'
+	let name = nameBranding(p, ms: ms, b: first)
+	let other = nameBranding(p, ms: ms, b: second)
+	let byNames = name.isBranded() and other.isBranded() and not name.equals(other)
+	if not byNames and hasParts(p, ms: ms, b: first) and hasParts(p, ms: ms, b: second) 'parts'
 		let items = partTypeCount(p, ms: ms, t: a.t)
 		if items == partTypeCount(p, ms: ms, t: b.t) 'same'
 			for i in 0 upto items 'items'
@@ -163,11 +184,14 @@ function tellSides(c Checker, p ast.Project, ms ast.ModuleState, a ClashSide, b 
 		end 'same'
 	end 'parts'
 	// A brand of parts names no declaration to tell apart.
-	if ast.isPartsBrand(first) or ast.isPartsBrand(second) 'undeclared'
+	if mergesByParts(p, ms: ms, b: first) or mergesByParts(p, ms: ms, b: second) 'undeclared'
 		ast.tellTypes(p, ms: ms, a: a.t, b: b.t, q: q)
 		return
 	end 'undeclared'
-	if brandName(p, ms: ms, b: first, t: a.t) == brandName(p, ms: ms, b: second, t: b.t) and not ast.brandDecl(first).equals(ast.brandDecl(second)) 'alike'
-		ast.tellDeclarations(p, ms: ms, a: ast.brandDecl(first), b: ast.brandDecl(second), q: q)
+	// A member and a handle are told by the typealias of the instance, which each names.
+	let left = try ast.brandAlias(p, ms: ms, b: first) otherwise first
+	let right = try ast.brandAlias(p, ms: ms, b: second) otherwise second
+	if brandName(p, ms: ms, b: left, t: a.t) == brandName(p, ms: ms, b: right, t: b.t) and not ast.brandDecl(left).equals(ast.brandDecl(right)) 'alike'
+		ast.tellDeclarations(p, ms: ms, a: ast.brandDecl(left), b: ast.brandDecl(right), q: q)
 	end 'alike'
 end 'tellSides'

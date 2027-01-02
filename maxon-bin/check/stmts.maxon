@@ -1795,8 +1795,8 @@ function checkAssign(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		_ = checkExpr(c, p: p, ms: ms, e: valueNode, errs: errs)
 		return
 	end 'badTarget'
+	recordUseBrand(c, p: p, ms: ms, e: targetNode, t: target)
 	if k == ast.NodeKind.memberExpr 'field'
-		recordUseBrand(c, p: p, ms: ms, e: targetNode, t: target)
 		if refusesConstantTarget(c, p: p, ms: ms, s: s, targetNode: targetNode, errs: errs) then return
 		let memberName = ast.memberExprName(ms.tree(), id: targetNode)
 		if memberKindOf(c, node: targetNode) != ast.MemberKind.memberField 'notField'
@@ -2241,15 +2241,14 @@ end 'beginCatching'
 // endCatching gives the errors the try's handler takes. Where one error is certain, the others come only from accesses the
 // range analysis may prove, which cannot fail then: the handler takes the certain one, and the analysis refuses each access
 // it does not prove whose error is another (rangeFallible).
-function endCatching(mutates c Checker, p ast.Project, ms ast.ModuleState) returns Caught
+function endCatching(mutates c Checker, p ast.Project, mutates ms ast.ModuleState) returns Caught
 	let frame = try c.tries.pop() otherwise panic("a try ended that was never begun")
 	var caught = Caught.make()
 	var certain = Caught.make()
+	var joins = JoinedBrands.new()
 	for failure in frame.failures 'failures'
-		// Two brands of one error are two errors to a handler that names it, and a brand joins a failure of none.
-		let kept = failure.brand.clone() if failure.may else caughtBrand(c, p: p, ms: ms, caught: caught, e: failure.error, brand: failure.brand.clone())
-		caught.add(failure.error, source: failure.source, brand: kept)
-		if not failure.may then certain.add(failure.error, source: failure.source, brand: kept)
+		noteCaught(c, p: p, ms: ms, caught: caught, e: failure.error, source: failure.source, brand: failure.brand, joins: joins)
+		if not failure.may then noteCaught(c, p: p, ms: ms, caught: certain, e: failure.error, source: failure.source, brand: failure.brand, joins: joins)
 	end 'failures'
 	if caught.errors.count() > 1 and certain.errors.count() == 1 then caught = certain
 	caught.unknown = frame.unknown

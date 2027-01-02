@@ -1416,8 +1416,10 @@ value, and a function's parameters and result count only where no value brings o
 records them at the call). Its bounds are held at that brand and at each that its arguments bring it, also through their
 parts, a literal's entries and a function's parameters and result. A conformer brings a parameter that is bound to an
 interface the brand of its head, and a parameter that only a bound names takes that of the argument's conformance. A
-merge of two values of one type takes the brands of both part by part (`check.composedBrands`), each merge within it
-recording its own.
+merge of values of one type is the join of their brands (`check.joinBrands`), each merge within it recording its own. A brand
+is a name, the typealias of the instance or none, and a brand for each part (`ast.ComposedBrand`): the join keeps the name
+that either side carries and joins each part, and two sides conflict where both carry a name and the names differ, or where
+two parts do. So a merge is the same in every order, and goes to a place exactly where each of its values does.
 
 **A member seen through an instance.** What a use has of a member of a generic type through a value or a typealias of an
 instance (`XsBox` for `typealias XsBox = Box with Xs`) is decided in one place (`seenBrand`), for a field, a result, a
@@ -1441,7 +1443,8 @@ is written, takes and gives what that declares.
 **Errors.** An error that is an instance of a generic type (`union Fail uses T implements Error`) carries the brand that its
 `throws` writes, to the handler that names it, to the payloads it matches and to the await of a promise of it. `return` re-brands;
 `throw` does not, nor does a `try` that passes a failure on: an `XsFail` leaving a function that `throws OtherFail` is `E3005` at a
-`throw`, which `as` re-brands, and `E3059` at a `try`. A `try` block that names its error takes one brand of it (`E3991`), and a
+`throw`, which `as` re-brands, and `E3059` at a `try`. A `try` block that names its error takes one brand of it (`E3991`), the
+join of those of the errors it catches (`check.noteCaught`), and a
 method meets a requirement only where the two declare the same brand of the error (`E3016`).
 
 An array literal at a place of a brand (an argument, `Rows from [b]`) has each element judged against the brand of the place's

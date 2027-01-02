@@ -1,0 +1,73 @@
+// Two arguments that each bring a type parameter the brand of another part give it both, and a bound that neither meets is
+// one fault, of the brand that they join to: at a call and at a case of a generic union.
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+type Two uses A, B
+	export var a as A
+	export var b as B
+
+	static function make(consumes a A, consumes b B) returns Self
+		return Self{a: a, b: b}
+	end 'make'
+end 'Two'
+
+interface Source uses E
+	function next() returns Count
+end 'Source'
+
+type Box uses T implements Source with T
+	var v as T
+
+	static function make(consumes v T) returns Self
+		return Self{v: v}
+	end 'make'
+
+	function next() returns Count
+		return 1
+	end 'next'
+end 'Box'
+
+typealias LeftBox = Box with Two with (Xs, Array with Count)
+
+typealias RightBox = Box with Two with (Array with Count, Xs)
+
+union Held uses S where S implements Source with Two with (Ys, Ys)
+	both(a S, b S)
+	none
+end 'Held'
+
+function many(a S, b S) uses S returns Count where S implements Source with Two with (Ys, Ys)
+	print("{a.next()}\n")
+	return b.next()
+end 'many'
+
+function called(a Box with Two with (Xs, Array with Count), b Box with Two with (Array with Count, Xs)) returns Count
+	return many(a, b: b)
+end 'called'
+
+function built(consumes a Box with Two with (Xs, Array with Count), consumes b Box with Two with (Array with Count, Xs)) returns Count
+	let held = Held.both(a, b: b)
+	match held 'held'
+		both(x, y) then return x.next()
+		none then return 0
+	end 'held'
+end 'built'
+
+function met(consumes a Box with Two with (Ys, Array with Count), consumes b Box with Two with (Array with Count, Ys)) returns Count
+	print("{many(a, b: b)}\n")
+	let held = Held.both(a, b: b)
+	match held 'held'
+		both(x, y) then return y.next()
+		none then return 0
+	end 'held'
+end 'met'
+
+function main() returns ExitCode
+	print("{called(LeftBox.make(Two.make([1], b: [2])), b: RightBox.make(Two.make([1], b: [2])))}\n")
+	return 0
+end 'main'
+
+// expect-error: E3005 at 47:9 containing 'Box with (Two with (Xs, Xs))' implements 'Source with (Two with (Xs, Xs))', where 'Source with (Two with (Ys, Ys))' is wanted
+// expect-error: E3005 at 51:18 containing 'Box with (Two with (Xs, Xs))' implements 'Source with (Two with (Xs, Xs))', where 'Source with (Two with (Ys, Ys))' is wanted

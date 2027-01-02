@@ -1111,39 +1111,37 @@ function branchSite(site JoinSite) returns (Clash, diag.U32)
 end 'branchSite'
 
 // refusesJoinedBrands refuses, where judged, the first of the values of branches, which join at at, that carries another
-// brand than the ones before it (refuseJoinedBrand), and notes the brand that each that only implements at has there
-// (noteConformedBrand). It is judged against what those before join to and against each of them, since a join by parts names
-// no typealias of an instance that one of them was of. It is whether it refused one, at the site that joins it and the value that gave the brand.
+// brand than what those before it join to (refuseJoinedBrand), and notes the brand that each that only implements at has there
+// (noteConformedBrand). It is whether it refused one, at the site that joins it and the first value whose own brand it conflicts
+// with.
 function refusesJoinedBrands(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, branches BranchedValues, at ast.TypeID, judged bool, mutates errs diag.ErrorList) returns bool
-	var brand = ast.Branding.unbranded
-	var branded = 0 as ast.NodeID
-	var met = Brands.create(0)
+	var joined = ast.Branding.unbranded
 	var joins = JoinedBrands.new()
+	var before = EntryBrands.create(0)
 	for value in branches.nodes 'values'
 		if ast.nodeType(c.typing, node: value) == p.builtins.neverTy then continue 'values'
 		if judged 'judged'
-			try refuseMetBrands(c, p: p, ms: ms, joined: brand, met: met, value: value, at: at) otherwise (conflict) 'refused'
+			try refuseJoinedBrand(c, p: p, ms: ms, joined: joined, other: at, value: value, at: at) otherwise (conflict) 'refused'
 				let names = conflict.names()
-				let (clash, off) = branchSite(branches.place.site.clone() if not brand.isBranded() else branches.place.siteOf(value, b: branded, nodes: branches.nodes))
+				let other = conflictingValue(c, p: p, ms: ms, before: before, value: value, at: at)
+				let (clash, off) = branchSite(branches.place.siteOf(value, b: other, nodes: branches.nodes))
 				failJoined(c, off: off, clash: clash, first: names.first, second: names.second, errs: errs)
 				return true
 			end 'refused'
 		end 'judged'
 		noteConformedBrand(c, p: p, ms: ms, value: value, joined: at)
-		if isInertBrand(c, p: p, ms: ms, b: brand) then branded = value
 		let carried = brandAtPlace(c, p: p, ms: ms, e: value, place: at)
-		if let own = try carried.brand() 'carries'
-			if not met.contains(own) then met.push(own)
-		end 'carries'
-		brand = composedBrands(c, p: p, ms: ms, a: brand, b: carried, joins: joins)
+		if carried.isBranded() then before.push(EntryBrand.make(value, whole: carried.clone()))
+		joined = joinBrands(c, p: p, ms: ms, a: joined, b: carried, joins: joins)
 	end 'values'
 	return false
 end 'refusesJoinedBrands'
 
-// refuseMetBrands is refuseJoinedBrand of value against joined, what the brands met join to, and against each of them.
-function refuseMetBrands(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, joined ast.Branding, met Brands, value ast.NodeID, at ast.TypeID) throws BrandConflict
-	try refuseJoinedBrand(c, p: p, ms: ms, joined: joined, other: at, value: value, at: at)
-	for each in met 'met'
-		try refuseJoinedBrand(c, p: p, ms: ms, joined: ast.Branding.branded(each), other: at, value: value, at: at)
-	end 'met'
-end 'refuseMetBrands'
+// conflictingValue is the first of the values before, each with its brand at the type at of a merge, that the value conflicts with,
+// which conflicts with what they join to: a join carries nothing that none of them does.
+function conflictingValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, before EntryBrands, value ast.NodeID, at ast.TypeID) returns ast.NodeID
+	for each in before 'before'
+		try refuseJoinedBrand(c, p: p, ms: ms, joined: each.whole, other: at, value: value, at: at) otherwise return each.node
+	end 'before'
+	panic("check: a value conflicts with the join of values that it conflicts with none of")
+end 'conflictingValue'

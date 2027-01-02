@@ -134,9 +134,12 @@ release's version as its heading when the release is cut.
   Fix: re-brand the value with `as` (`keep(ys) as Xs`, `first(xs, y: ys as Xs)`), which `maxon fix` writes for most of
   these.
 - A merge of two values that each carry a part's brand that the other does not, as a conditional of `(xs, [1])` and
-  `([1], ys)`, carries both, in either order and within a merge that holds it, also where one is of a typealias that
-  brands only some arguments of an instance: a part of it where another typealias is wanted is `E3005`, and so are two
-  values whose brands differ at one part. 0.8.0 kept the brands of one side, and accepted the other's anywhere.
+  `([1], ys)` or the errors of one type that a `try` block catches, carries both, in either order and within a merge that
+  holds it, also where one is of a typealias that brands only some arguments of an instance, or none: the merge keeps that
+  typealias beside the brands of the parts. A part of it where another typealias is wanted is `E3005`, and so are two
+  values whose brands differ at one part. 0.8.0 kept the brands of one side, and accepted the other's anywhere: of `p if c
+  else Two.make([1], b: ys)` with `p` of `typealias Bare = Two with (Array with Count, Array with Count)`, `b` went where
+  a `Zs` is wanted.
   Fix: re-brand the part with `as`.
 - A `var` of no brand given to a `mutates` parameter takes the brand that the parameter has at that call, as an
   assignment to it does: `written(slot, v: ys)` into `mutates slot Ys`, or `exchange(slot, value: ys)`, makes `slot` a

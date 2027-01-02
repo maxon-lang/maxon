@@ -356,7 +356,7 @@ export type ModuleTables
 	// lent is whether these are the tables a project holds while a task of the module holds the module's own: no stage reads
 	// them, as the task reads its module's tables in its state.
 	var lent as bool
-	// composedAt finds the number of the composed parts that the module's own stages made (composeParts), by the hash of their
+	// composedAt finds the number of the composed parts that the module's own stages made (composeBrand), by the hash of their
 	// brands or the next one free. A view and a checked state hold none, as nothing composes in them.
 	var composedAt as table.IntMap with Count
 	// scratchCleared is whether this table's dead scratch maps were cleared before freezing into a shared prefix.
@@ -643,33 +643,37 @@ export type ModuleTables
 		written().memberDecls.insert(node as Count, value: d)
 	end 'bindMemberDecl'
 
-	// composeParts is the node number of the composed parts whose brands are given, adding them where the tables hold none
-	// alike (composedIndex).
-	export function composeParts(mutates self, consumes brands BrandColumn) returns NodeID
+	// composeBrand is the node number of the composed brand, adding it where the tables hold none alike (composedIndex).
+	export function composeBrand(mutates self, consumes brand ComposedBrand) returns NodeID
 		requireScratch("composedAt")
-		var hash = brandsHash(brands)
+		var hash = brand.hash()
 		while true 'probe'
 			let slot = try composedAt.find(hash) otherwise break 'probe'
 			let held = composedAt.valueAt(slot)
-			if sameBrandings(self.composedBrands(held), b: brands) then return composedNode(held)
+			if self.composedBrand(held).equals(brand) then return composedNode(held)
 			hash = table.successor(hash)
 		end 'probe'
-		let at = written().composedParts.count()
+		let at = written().composedBrands.count()
 		let number = composedNumber(phase, at: at)
-		written().composedParts.push(brands)
+		written().composedBrands.push(brand)
 		composedAt.insert(hash, value: number)
 		return composedNode(number)
-	end 'composeParts'
+	end 'composeBrand'
 
-	// composedBrands are the brands of the composed parts of number (composedNumber).
-	function composedBrands(number Count) returns borrowed BrandColumn
+	// composedBrand is the composed brand of number (composedNumber).
+	function composedBrand(number Count) returns borrowed ComposedBrand
 		if composedStage(number) >= partCount() then panic("ast: a read of the brands that a stage composes before it ran")
-		return table.itemAt(parts.part(composedStage(number)).composedParts, at: composedPlace(number))
-	end 'composedBrands'
+		return table.itemAt(parts.part(composedStage(number)).composedBrands, at: composedPlace(number))
+	end 'composedBrand'
+
+	// composedName is the brand of the typealias that names the composed brand of the number node (ComposedBrand).
+	export function composedName(node NodeID) returns Brand throws Miss
+		return try self.composedBrand(try composedIndex(node)).name.brand()
+	end 'composedName'
 
 	export function partBrand(node NodeID, index Count) returns Brand throws Miss
 		if let composed = try composedIndex(node) 'composed'
-			let held = try self.composedBrands(composed).get(index) otherwise throw Miss.notFound
+			let held = try self.composedBrand(composed).parts.get(index) otherwise throw Miss.notFound
 			return try held.brand()
 		end 'composed'
 		let key = nodeWideKey(node as Count, low: index)
@@ -921,9 +925,9 @@ type TablesPart
 	// and of the promises the module's sends and `async` calls make, by nodeWideKey of the node and the part's index: brands
 	// share the type as they share an instance.
 	var partBrands as OrdinalBrandMap
-	// composedParts are the brands of parts that the module's uses compose of a member's declaration and the brand of the
-	// instance it is seen through, each by its place (composedNumber).
-	var composedParts as BrandColumnList
+	// composedBrands are the brands that the module's uses compose of a member's declaration and the brand of the instance it
+	// is seen through, and its merges of those of their values, each by its place (composedNumber).
+	var composedBrands as ComposedBrands
 	// refusedDecls are the declarations, by their ordinal, whose type or value the stage refused, which reported why: a
 	// typealias left without a type, a constant without a value. A read of what such a declaration lacks is a consequence of
 	// that refusal, and a read of what one lacks that is not here is a read before the stage that declares it.
@@ -940,7 +944,7 @@ type TablesPart
 	var homes as ExtensionHomeList
 
 	static function new() returns Self
-		return Self{declTypes: TypeIDList.create(0), paramTypes: NodeTypeMap.new(), declFuncs: DeclaredFunctionList.create(0), nodeFuncs: NodeFuncMap.new(), declConsts: OrdinalConstMap.new(), constantGroups: ConstantGroups.create(0), rawTypes: TypeRawMap.new(), rawFolds: RawFoldMap.new(), localsAt: FuncLocalsMap.new(), funcLocals: FuncLocalsList.create(0), extMethods: ExtMethodList.create(0), extAliases: ExtAliasList.create(0), extConforms: ExtConformList.create(0), extGuards: ExtGuardList.create(0), membersNeedingWhere: OrdinalList.create(0), associatedBounds: AssociatedRegionBoundList.create(0), memberBounds: MethodBoundsMap.new(), heads: ConformanceHeadList.create(0), genericSends: GenericSends.new(), memberDecls: NodeDeclMap.new(), partBrands: OrdinalBrandMap.new(), composedParts: BrandColumnList.create(0), refusedDecls: OrdinalList.create(0), refusedRaws: TypeIDList.create(0), refusedMembers: NodeIDList.create(0), refusedExtensions: RefusedExtensionList.create(0), homes: ExtensionHomeList.create(0)}
+		return Self{declTypes: TypeIDList.create(0), paramTypes: NodeTypeMap.new(), declFuncs: DeclaredFunctionList.create(0), nodeFuncs: NodeFuncMap.new(), declConsts: OrdinalConstMap.new(), constantGroups: ConstantGroups.create(0), rawTypes: TypeRawMap.new(), rawFolds: RawFoldMap.new(), localsAt: FuncLocalsMap.new(), funcLocals: FuncLocalsList.create(0), extMethods: ExtMethodList.create(0), extAliases: ExtAliasList.create(0), extConforms: ExtConformList.create(0), extGuards: ExtGuardList.create(0), membersNeedingWhere: OrdinalList.create(0), associatedBounds: AssociatedRegionBoundList.create(0), memberBounds: MethodBoundsMap.new(), heads: ConformanceHeadList.create(0), genericSends: GenericSends.new(), memberDecls: NodeDeclMap.new(), partBrands: OrdinalBrandMap.new(), composedBrands: ComposedBrands.create(0), refusedDecls: OrdinalList.create(0), refusedRaws: TypeIDList.create(0), refusedMembers: NodeIDList.create(0), refusedExtensions: RefusedExtensionList.create(0), homes: ExtensionHomeList.create(0)}
 	end 'new'
 
 	function pushMemberBound(mutates self, consumes b MemberRegionBound)
@@ -1020,8 +1024,16 @@ end 'partBrandOf'
 
 // composedCountOf is how many brands the composed parts of number index of the tables of module hold.
 export function composedCountOf(p Project, ms ModuleState, module diag.ModuleID, index Count) returns Count
-	return tablesOf(p, ms: ms, module: module).composedBrands(index).count()
+	return tablesOf(p, ms: ms, module: module).composedBrand(index).parts.count()
 end 'composedCountOf'
+
+// brandAlias is the brand of the typealias that the brand b carries: b itself, or the name of a composed one. It misses for
+// what names none: parts alone, a view, a member and a handle.
+export function brandAlias(p Project, ms ModuleState, b Brand) returns Brand throws Miss
+	if isDeclBrand(b) then return b
+	if not isPartsBrand(b) then throw Miss.notFound
+	return try tablesOf(p, ms: ms, module: partsBrandModule(b)).composedName(partsBrandNode(b))
+end 'brandAlias'
 
 // recordedPartBrand is the brand that module recorded for the part at index at node (ModuleTables.partBrands).
 export function recordedPartBrand(p Project, ms ModuleState, module diag.ModuleID, node NodeID, index Count) returns Brand throws Miss

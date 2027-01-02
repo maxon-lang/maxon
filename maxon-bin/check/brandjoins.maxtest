@@ -1,0 +1,333 @@
+// The join of the brands of two values, checked by brute force over a small universe of branded instances of one type. The
+// model reads the leaves alone, the types that the merged values are written with: a merge is refused exactly where two of its
+// values conflict, at the first one that conflicts with one before it, and what it gives meets a place exactly where each
+// of its values does. No function of the checker says what is expected.
+
+// A Leaf is a type as a program writes it, and what it says of each thing that a brand may name: the typealias of the
+// instance and that of each part, each empty where it names none. Two leaves conflict where both name one thing differently.
+type Leaf
+	var written as String
+	var names as Strings
+
+	static function make(consumes written String, consumes names Strings) returns Self
+		return Self{written: written, names: names}
+	end 'make'
+
+	function conflicts(other Leaf) returns bool
+		for (i, name) in names.enumerated() 'names'
+			let beside = try other.names.get(i as Count) otherwise panic("brandjoins: two leaves of other instances")
+			if not name.isEmpty() and not beside.isEmpty() and name != beside then return true
+		end 'names'
+		return false
+	end 'conflicts'
+end 'Leaf'
+
+typealias Leaves = Array with Leaf
+
+// A LeafPlace is where the value of a merge goes: the function it is given to, which part of it, and what the place names.
+type LeafPlace
+	var takenBy as String
+	var part as String
+	var leaf as Leaf
+
+	static function make(consumes takenBy String, consumes part String, consumes leaf Leaf) returns Self
+		return Self{takenBy: takenBy, part: part, leaf: leaf}
+	end 'make'
+end 'LeafPlace'
+
+typealias LeafPlaces = Array with LeafPlace
+
+// A LeafUniverse is the values of one instance and the places that they are given to.
+type LeafUniverse
+	var leaves as Leaves
+	var places as LeafPlaces
+
+	static function make(consumes leaves Leaves, consumes places LeafPlaces) returns Self
+		return Self{leaves: leaves, places: places}
+	end 'make'
+end 'LeafUniverse'
+
+// PairDoor is each way in which a program brings two values to one, and TripleDoor three.
+enum PairDoor
+	conditional
+	matched
+	fallback
+	argument
+	entry
+	item
+	itemArgument
+end 'PairDoor'
+
+enum TripleDoor
+	firstTwoFirst
+	lastTwoFirst
+	matched
+	argument
+	nestedArgument
+	entry
+	bound
+end 'TripleDoor'
+
+// A LeafMerge is the statements that bind a merge, and the expression that reads the merged value. isTwice is whether a second
+// statement merges what the first gives with the third value.
+type LeafMerge
+	var lines as ProgramLines
+	var result as String
+	var isTwice as bool
+
+	static function bound(value String, result String = "r") returns Self
+		return Self{lines: ["\tlet r = {value}"], result: result.clone(), isTwice: false}
+	end 'bound'
+
+	static function twice(first String, second String) returns Self
+		return Self{lines: ["\tlet q = {first}", "\tlet r = {second}"], result: "r", isTwice: true}
+	end 'twice'
+
+	static function arms(values Count) returns Self
+		var lines = ProgramLines from ["\tlet r = match n 'n'"]
+		let last = table.predecessor(values)
+		for i in 0 upto last 'values'
+			lines.push("\t\t{i} gives x{i}")
+		end 'values'
+		lines.push("\t\tdefault gives x{last}")
+		lines.push("\tend 'n'")
+		return Self{lines: lines, result: "r", isTwice: false}
+	end 'arms'
+
+	// lineOf is the line that is refused where the value at conflicts with one before it: a match is refused at its head.
+	function lineOf(at Count) returns Count
+		return 1 if isTwice and at == 2 else 0
+	end 'lineOf'
+end 'LeafMerge'
+
+function pairMerge(door PairDoor) returns LeafMerge
+	return match door 'door'
+		conditional gives LeafMerge.bound("x0 if n == 0 else x1")
+		matched gives LeafMerge.arms(2 as Count)
+		fallback gives LeafMerge.bound("try fetched(x0, fails: n == 0) otherwise x1")
+		argument gives LeafMerge.bound("choose(x0, y: x1, first: n == 0)")
+		entry gives LeafMerge.bound("last([x0, x1])")
+		item gives LeafMerge.bound("(x0, 1) if n == 0 else (x1, 1)", result: "r.0")
+		itemArgument gives LeafMerge.bound("choose((x0, 1), y: (x1, 1), first: n == 0)", result: "r.0")
+	end 'door'
+end 'pairMerge'
+
+function tripleMerge(door TripleDoor) returns LeafMerge
+	return match door 'door'
+		firstTwoFirst gives LeafMerge.bound("(x0 if n == 0 else x1) if n == 1 else x2")
+		lastTwoFirst gives LeafMerge.bound("x0 if n == 0 else (x1 if n == 1 else x2)")
+		matched gives LeafMerge.arms(3 as Count)
+		argument gives LeafMerge.bound("chooseOfThree(x0, y: x1, z: x2, n: n)")
+		nestedArgument gives LeafMerge.bound("choose(choose(x0, y: x1, first: n == 0), y: x2, first: n == 1)")
+		entry gives LeafMerge.bound("last([x0, x1, x2])")
+		bound gives LeafMerge.twice("x0 if n == 0 else x1", second: "q if n == 1 else x2")
+	end 'door'
+end 'tripleMerge'
+
+let brandedHead = ProgramLines from ["typealias Xs = Array with Count", "", "typealias Ys = Array with Count", "", "type Two uses A, B", "\texport var a as A", "\texport var b as B", "end 'Two'", "", "typealias Spent = Two with (Xs, Array with Count)", "", "typealias Earned = Two with (Xs, Array with Count)", "", "typealias Bare = Two with (Array with Count, Array with Count)", "", "typealias OfBare = Two with (Bare, Array with Count)", "", "typealias OfSpent = Two with (Spent, Array with Count)", "", "enum Fault implements Error", "\tbad", "end 'Fault'", "", "function fetched(consumes v T, fails bool) uses T returns T throws Fault where T implements Droppable", "\tif fails then throw Fault.bad", "\treturn v", "end 'fetched'", "", "function choose(consumes x T, consumes y T, first bool) uses T returns T where T implements Droppable", "\tif first then return x", "\treturn y", "end 'choose'", "", "function chooseOfThree(consumes x T, consumes y T, consumes z T, n Count) uses T returns T where T implements Droppable", "\treturn match n 'n'", "\t\t0 gives x", "\t\t1 gives y", "\t\tdefault gives z", "\tend 'n'", "end 'chooseOfThree'", "", "function last(consumes values Array with T) uses T returns T where T implements Droppable", "\tvar held = values", "\treturn try held.pop() otherwise panic(\"none\")", "end 'last'", ""]
+
+let unbrandedPart = "Array with Count"
+
+let spentLeaf = Leaf.make("Spent", names: ["Spent", "Xs", ""])
+
+let earnedLeaf = Leaf.make("Earned", names: ["Earned", "Xs", ""])
+
+let bareLeaf = Leaf.make("Bare", names: ["Bare", "", ""])
+
+// partedLeaf is the instance of two parts written out, each a typealias or, empty, the type that it names.
+function partedLeaf(a String, b String) returns Leaf
+	let first = unbrandedPart.clone() if a.isEmpty() else a.clone()
+	let second = unbrandedPart.clone() if b.isEmpty() else b.clone()
+	return Leaf.make("Two with ({first}, {second})", names: ["", a.clone(), b.clone()])
+end 'partedLeaf'
+
+// flatUniverse is each instance whose parts are lists: two typealiases that say the same, one that brands no part, and every
+// pair of parts written out.
+function flatUniverse() returns LeafUniverse
+	var leaves = Leaves from [spentLeaf.clone(), earnedLeaf.clone(), bareLeaf.clone()]
+	for a in ["", "Xs", "Ys"] 'first'
+		for b in ["", "Xs", "Ys"] 'second'
+			leaves.push(partedLeaf(a, b: b))
+		end 'second'
+	end 'first'
+	var places = LeafPlaces.create(0)
+	for named in [spentLeaf, earnedLeaf, bareLeaf] 'named'
+		places.push(LeafPlace.make("takes{named.written}", part: "", leaf: named.clone()))
+	end 'named'
+	for part in ["Xs", "Ys"] 'parts'
+		places.push(LeafPlace.make("takes{part}", part: ".a", leaf: partedLeaf(part, b: "")))
+		places.push(LeafPlace.make("takes{part}", part: ".b", leaf: partedLeaf("", b: part)))
+	end 'parts'
+	places.push(LeafPlace.make("takesXsYs", part: "", leaf: partedLeaf("Xs", b: "Ys")))
+	return LeafUniverse.make(leaves, places: places)
+end 'flatUniverse'
+
+// withOuter is the leaf of an instance that holds flat as its first part, under the typealias outer.
+function withOuter(written String, outer String, flat Leaf) returns Leaf
+	var names = Strings from [outer.clone()]
+	names.append(flat.names.clone())
+	return Leaf.make(written.clone(), names: names)
+end 'withOuter'
+
+// nestedUniverse is each instance that holds one of flatUniverse as its first part, and two typealiases of it.
+function nestedUniverse() returns LeafUniverse
+	let flat = flatUniverse()
+	let ofBare = withOuter("OfBare", outer: "OfBare", flat: bareLeaf)
+	let ofSpent = withOuter("OfSpent", outer: "OfSpent", flat: spentLeaf)
+	var leaves = Leaves from [ofBare.clone(), ofSpent.clone()]
+	for inner in flat.leaves 'inner'
+		leaves.push(withOuter("Two with ({inner.written}, {unbrandedPart})", outer: "", flat: inner))
+	end 'inner'
+	var places = LeafPlaces from [LeafPlace.make("takesOfBare", part: "", leaf: ofBare), LeafPlace.make("takesOfSpent", part: "", leaf: ofSpent)]
+	for place in flat.places 'places'
+		places.push(LeafPlace.make(place.takenBy.clone(), part: ".a{place.part}", leaf: withOuter("", outer: "", flat: place.leaf)))
+	end 'places'
+	return LeafUniverse.make(leaves, places: places)
+end 'nestedUniverse'
+
+// A LeafProgram is the lines of a program, and whether the model refuses each.
+type LeafProgram
+	var lines as ProgramLines
+	var refused as Truths
+
+	static function make() returns Self
+		var program = Self{lines: ProgramLines.create(0), refused: Truths.create(0)}
+		program.addAll(brandedHead)
+		for taken in ["Xs", "Ys", "Spent", "Earned", "Bare", "OfBare", "OfSpent"] 'taken'
+			program.addTaker(taken, written: taken)
+		end 'taken'
+		program.addTaker("XsYs", written: "Two with (Xs, Ys)")
+		return program
+	end 'make'
+
+	function add(mutates self, consumes line String, isRefused bool = false)
+		lines.push(line)
+		refused.push(isRefused)
+	end 'add'
+
+	function addAll(mutates self, added ProgramLines)
+		for line in added 'added'
+			add(line.clone())
+		end 'added'
+	end 'addAll'
+
+	function addTaker(mutates self, name String, written String)
+		add("function takes{name}(taken {written}) returns bool")
+		let first = "taken" if name == "Xs" or name == "Ys" else "taken.b"
+		add("\treturn {first}.isEmpty()")
+		add("end 'takes{name}'")
+		add("")
+	end 'addTaker'
+
+	// addMerge adds a function that merges values and gives what it merged to each of places.
+	function addMerge(mutates self, name String, merge LeafMerge, values Leaves, places LeafPlaces)
+		var params = Strings.create(0)
+		for (i, value) in values.enumerated() 'params'
+			params.push("consumes x{i} {value.written}")
+		end 'params'
+		add("function {name}({params.joined(separator: ", ")}, n Count) returns Count")
+		var merges = true
+		var conflicting = 0 as Count
+		if let found = try firstConflict(values) 'conflict'
+			merges = false
+			conflicting = merge.lineOf(found)
+		end 'conflict'
+		for (i, line) in merge.lines.enumerated() 'merge'
+			add(line.clone(), isRefused: not merges and i == conflicting)
+		end 'merge'
+		for place in places 'places'
+			var meets = true
+			for value in values 'values'
+				if value.conflicts(place.leaf) then meets = false
+			end 'values'
+			add("\t_ = {place.takenBy}({merge.result}{place.part})", isRefused: merges and not meets)
+		end 'places'
+		add("\treturn n")
+		add("end '{name}'")
+		add("")
+	end 'addMerge'
+end 'LeafProgram'
+
+// firstConflict is which of values, as they are written, is the first to conflict with one before it.
+function firstConflict(values Leaves) returns Count throws ast.Miss
+	for (i, value) in values.enumerated() 'values'
+		for (j, before) in values.enumerated() 'before'
+			if j < i and value.conflicts(before) then return i as Count
+		end 'before'
+	end 'values'
+	throw ast.Miss.notFound
+end 'firstConflict'
+
+// mismatches are the codes of a value of another type: a fallback has one of its own.
+let mismatches = Strings from [diag.errTypeMismatch, diag.errMatchTypeMismatch, diag.errErrorTypeMismatch]
+
+// assertJudged holds the check of program to the model: one error on each line that the model refuses, of a type that is not
+// the one needed, and no other.
+function assertJudged(program LeafProgram)
+	var lines = program.lines.clone()
+	lines.append(neverMain.clone())
+	var errs = diag.ErrorList.create(0)
+	var p = ast.Project.new("", home: project.findHome(), target: ast.Target.linuxX64())
+	let order = orderedProgram(p, root: lines.joined(separator: "\n"), util: "", errs: errs)
+	checkModules(p, order: order, lints: false, errs: errs)
+	var found = ProgramLines.filled(program.lines.count(), value: "")
+	for e in errs 'errors'
+		let at = table.predecessor(e.line)
+		if not mismatches.contains(e.code) or at >= found.count() then panic("brandjoins: {e.format()}")
+		let before = found.get(at)
+		if not before.isEmpty() then panic("brandjoins: two errors on one line: {before}, and {e.format()}")
+		found.set(at, value: e.format())
+	end 'errors'
+	var wrong = ProgramLines.create(0)
+	var within = ""
+	for (i, line) in program.lines.enumerated() 'lines'
+		if line.startsWith("function ") then within = line.clone()
+		let refusal = try found.get(i as Count) otherwise panic("brandjoins: no line {i}")
+		let refused = try program.refused.get(i as Count) otherwise panic("brandjoins: no line {i}")
+		if refused and refusal.isEmpty() then wrong.push("accepted in `{within}`: `{line}`")
+		if not refused and not refusal.isEmpty() then wrong.push("refused in `{within}`: `{line}`: {refusal}")
+	end 'lines'
+	if wrong.isEmpty() then return
+	let shown = 12 as Count
+	let count = wrong.count()
+	wrong.truncate(shown)
+	panic("brandjoins: {count} lines judged otherwise than their values are, the first {shown}:\n{wrong.joined(separator: "\n")}")
+end 'assertJudged'
+
+function assertPairs(universe LeafUniverse)
+	var program = LeafProgram.make()
+	for door in PairDoor.allCases 'doors'
+		let merge = pairMerge(door)
+		for (i, first) in universe.leaves.enumerated() 'first'
+			for (j, second) in universe.leaves.enumerated() 'second'
+				program.addMerge("{door}{i}With{j}", merge: merge, values: [first.clone(), second.clone()], places: universe.places)
+			end 'second'
+		end 'first'
+	end 'doors'
+	assertJudged(program)
+end 'assertPairs'
+
+test 'a merge of two branded values is refused, and its value meets a place, as its values do'
+	assertPairs(flatUniverse())
+end 'a merge of two branded values is refused, and its value meets a place, as its values do'
+
+test 'a merge of two instances that hold branded ones is refused, and its value meets a place, as its values do'
+	assertPairs(nestedUniverse())
+end 'a merge of two instances that hold branded ones is refused, and its value meets a place, as its values do'
+
+test 'a merge of three branded values is judged alike in every order and grouping'
+	let leaves = Leaves from [spentLeaf.clone(), earnedLeaf.clone(), bareLeaf.clone(), partedLeaf("", b: "Ys"), partedLeaf("Xs", b: ""), partedLeaf("Ys", b: "")]
+	let flat = flatUniverse()
+	var program = LeafProgram.make()
+	for door in TripleDoor.allCases 'doors'
+		let merge = tripleMerge(door)
+		for (i, first) in leaves.enumerated() 'first'
+			for (j, second) in leaves.enumerated() 'second'
+				for (k, third) in leaves.enumerated() 'third'
+					program.addMerge("{door}{i}With{j}And{k}", merge: merge, values: [first.clone(), second.clone(), third.clone()], places: flat.places)
+				end 'third'
+			end 'second'
+		end 'first'
+	end 'doors'
+	assertJudged(program)
+end 'a merge of three branded values is judged alike in every order and grouping'

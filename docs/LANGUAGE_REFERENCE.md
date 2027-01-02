@@ -1408,10 +1408,12 @@ no cost, and `return` re-brands implicitly.
   parameter that only a bound names (`I` of `where S implements Source with I`) takes the brand of the argument's
   conformance. What a function given to the call writes of `T` counts only where no value brings a brand. A bound is held
   at the brand of the parameter and at each that the arguments bring it.
-- A merge of two values of one type, as a conditional, a `match` or one type parameter given both, takes the brands of
-  both part by part: `(xs, [1])` and `([1], ys)` give `(Xs, Ys)`, in either order, and so does a merge that holds
-  another. A typealias of an instance that brands only some of its arguments merges by them too, and its value still goes
-  where the typealias is wanted.
+- A merge of values of one type, as a conditional, a `match`, the fallback of a `try` or one type parameter given several,
+  takes the brands of all of them part by part: `(xs, [1])` and `([1], ys)` give `(Xs, Ys)`, in either order, and so does
+  a merge that holds another. A merge of a typealias of an instance keeps the typealias and takes both sides' brands part
+  by part: with `typealias Spent = Two with (Xs, Array with Count)`, `spent if c else Two.make([1], b: ys)` is a `Spent`
+  whose `b` is a `Ys`. It goes where a `Spent` or a `Two with (Xs, Ys)` is wanted, and where another typealias of that
+  instance is wanted it is **E3005**, as a `Spent` is. So is a merge of two values of two typealiases of one instance.
 - An `await` gives what the call would: the reply of a message carries the brand that its `returns` clause names,
   and the result of an [`async` call](#starting-a-coroutine) the brand of the call's. The promise keeps it in a local, a tuple,
   a collection, a field or a payload, so it does not go where a `Promise with Ys` of another brand is wanted without
@@ -1428,7 +1430,8 @@ no cost, and `return` re-brands implicitly.
   arguments, read at the instance. A function value's type gives no brand.
 - An error that is an instance of a generic type keeps the brand its `throws` writes. `throw` does not re-brand as
   `return` does: an error of another brand thrown is **E3005** until `as` re-brands it, one that a `try` would pass on is
-  **E3059**, and a `try` block that names its error takes one brand of it (**E3991**).
+  **E3059**, and a `try` block that names its error takes one brand of it (**E3991**): what the brands of the errors it
+  catches merge to, as those of the values of a conditional do.
 - A handle and an owner of a generic service that declares a typealias in its body are of the typealias it was spawned
   through (`IntPool`), so a [typealias of the service's body](#typealiases-in-generic-types) that a message gives or
   takes is `IntPool.Idx`, as a method's is. Those spawned through two typealiases of one instance do not merge: a
