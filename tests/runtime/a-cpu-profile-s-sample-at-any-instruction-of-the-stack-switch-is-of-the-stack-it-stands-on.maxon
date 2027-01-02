@@ -1,0 +1,360 @@
+// A thread stands in rt.stackSwitch each time it goes from one stack to another, and the switch keeps no frame record. A sample there is of the
+// stack that the stack pointer is on: where a stop made the switch, of the code that was stopped and its callers, and else of the switch and of
+// the callers of the stack gone off, or of the one gone on, whichever of that one's registers are loaded. A stack that has not run goes on in
+// rt.greenStart, and a sample on the way there, or in it, is of that routine alone, as the start of a stack and not as the runtime's.
+//
+// Each instruction of the switch is asked of, read from the program's own code, with registers that the test makes over real stacks: no signal
+// is sure to land on one. The samples are taken by the thread itself, as a signal's handler takes them, and by another thread while this one
+// spins, as the ticker of Windows does.
+// with: runtime/cpuprofiles
+// with: runtime/frames
+// with: runtime/instructions
+// with: runtime/looks
+// with: runtime/returns
+// with: runtime/signals
+// with: runtime/stops
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// expect-scheduler: used
+//> from a stopped green thread to the scheduler: yes
+//> from the scheduler to a stopped green thread: yes
+//> from a parked green thread to the scheduler: yes
+//> from the scheduler to a parked green thread: yes
+//> from the scheduler to a stack that has not run: yes
+//> at the start of a stack: yes
+
+let testMost = 32 as Count
+
+let testReturnsBytes = 264 as Count
+
+// testPastPrologue is how far into rt.asyncPreempt an address is that the switch may return to, past the prologue that makes the frame record.
+let testPastPrologue = 256 as Count
+
+// testRoomBelow is how far below the frame record of a stack's callers the top of what a test makes there lies: on the stack, whose room
+// stackStands took, and past what the calls of the test take of it. testStubBelow is how far below the stub's record its call's return lies.
+let testRoomBelow = 12288 as Count
+
+let testStubBelow = 512 as Count
+
+// A stack that the switch goes off or on, as the words of a record: where the return of the switch lies, its frame pointer, the place that a
+// sample there starts with, or testItself, and the count return addresses at the last word that follow it.
+let testSpOffset = 0 as Count
+
+let testFpOffset = 8 as Count
+
+let testFirstOffset = 16 as Count
+
+let testCountOffset = 24 as Count
+
+let testWantedOffset = 32 as Count
+
+let testStackBytes = 40 as Count
+
+// testItself stands for the instruction that the thread was stopped at.
+let testItself = 0 as Count
+
+// The words that the thread shares with the one that samples it: its context, the registers that it is to be taken for, which ask, the
+// sample's flags and count, which answers, and the frames.
+let testContextOffset = 0 as Count
+
+let testRegistersOffset = 8 as Count
+
+let testFlagsOffset = 16 as Count
+
+let testFoundOffset = 24 as Count
+
+let testFramesOffset = 32 as Count
+
+let testWordsBytes = testFramesOffset + mostFramesBytes
+
+// noRegistersYet stands for no ask, and testOver for the last.
+let noRegistersYet = 0 as Count
+
+let testOver = 1 as Count
+
+let noAnswer = 0 as Count
+
+// testTurns is what a thread that spins waits between two looks.
+let testTurns = 30 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		sleepMs(0)
+		let scheduler = schedulerOfThread()
+		enterBlocking()
+		holdMonitor(scheduler)
+		exitBlocking()
+		_ = schedPin()
+		stackStands()
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		__Raw.storeAddress(words, offset: testContextOffset, value: __Raw.threadContextRecord())
+		_ = startTestThread(scheduler, code: __Raw.codeOf("testSamples"), argument: words)
+		testSwitches(words)
+		__Raw.storeReleaseAt(words, offset: testRegistersOffset, value: testOver)
+		releaseMonitor(scheduler)
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function testSwitches(words __Address)
+		let own = callersFrame()
+		let thread = testStack(0, fp: 0, first: testItself)
+		testOnThread(thread)
+		let stopped = testStopped(own)
+		let parked = testParked(own)
+		let unrun = testStack(__Raw.wrappingSub(own, right: testRoomBelow + 3 * testStubBelow), fp: 0, first: __Raw.greenStartAddress())
+		__Raw.storeWord(__Raw.loadWordAt(unrun, offset: testSpOffset), offset: 0, value: __Raw.greenStartAddress())
+		let green = __Raw.displace(greenCurrent(), bytes: greenSwitchOffset)
+		let scheduling = threadSwitch(__Raw.threadContextRecord())
+		reportIs("from a stopped green thread to the scheduler", ok: testSwitched(words, from: stopped, onto: thread, record: scheduling))
+		testSeed(green, stack: stopped)
+		reportIs("from the scheduler to a stopped green thread", ok: testSwitched(words, from: thread, onto: stopped, record: green))
+		reportIs("from a parked green thread to the scheduler", ok: testSwitched(words, from: parked, onto: thread, record: scheduling))
+		testSeed(green, stack: parked)
+		reportIs("from the scheduler to a parked green thread", ok: testSwitched(words, from: thread, onto: parked, record: green))
+		testSeed(green, stack: unrun)
+		reportIs("from the scheduler to a stack that has not run", ok: testSwitched(words, from: thread, onto: unrun, record: green))
+		reportIs("at the start of a stack", ok: testStarts(words, unrun: unrun))
+	end 'testSwitches'
+
+	function testStack(sp Count, fp Count, first Count) returns __Address
+		let stack = keep(testStackBytes)
+		__Raw.storeWordAt(stack, offset: testSpOffset, value: sp)
+		__Raw.storeWordAt(stack, offset: testFpOffset, value: fp)
+		__Raw.storeWordAt(stack, offset: testFirstOffset, value: first)
+		__Raw.storeWordAt(stack, offset: testCountOffset, value: 0)
+		__Raw.storeAddress(stack, offset: testWantedOffset, value: keep(testReturnsBytes))
+		return stack
+	end 'testStack'
+
+	function testCalledFrom(stack __Address, returned Count)
+		let count = __Raw.loadWordAt(stack, offset: testCountOffset)
+		if count == testMost then panic("a stack has more callers than the test has room for")
+		__Raw.storeWordAt(__Raw.loadAddress(stack, offset: testWantedOffset), offset: frameWordsBytes(count), value: returned)
+		__Raw.storeWordAt(stack, offset: testCountOffset, value: __Raw.wrappingAdd(count, right: 1))
+	end 'testCalledFrom'
+
+	// testCallers has the callers of a stack of the running green thread's be those that the chain of frame records from frame holds.
+	function testCallers(stack __Address, frame Count)
+		let found = __Raw.frameBuffer(testReturnsBytes)
+		let count = runningFrames(frame, into: found, most: testMost)
+		for i in 0 upto count 'callers'
+			testCalledFrom(stack, returned: __Raw.loadWord(found, offset: frameWordsBytes(i)))
+		end 'callers'
+	end 'testCallers'
+
+	// testOnThread is the thread's own stack as its switch to main's green thread left it.
+	function testOnThread(stack __Address)
+		let context = __Raw.threadContext()
+		let kept = threadSwitch(__Raw.addressFromBits(context))
+		let sp = __Raw.loadWordAt(kept, offset: switchSpOffset)
+		let fp = __Raw.loadWordAt(kept, offset: switchRbpOffset)
+		__Raw.storeWordAt(stack, offset: testSpOffset, value: sp)
+		__Raw.storeWordAt(stack, offset: testFpOffset, value: fp)
+		testCalledFrom(stack, returned: __Raw.loadWord(sp, offset: 0))
+		var (_, low, high) = threadStack(context, live: sp)
+		var frame = fp
+		var slot = 0 as Count
+		while nextFrameRecord(context, g: noGreen, frame: frame, low: low, high: high, slot: slot) 'records'
+			let returned = returnHeld(noGreen, slot: slot)
+			if not inCode(placeOfCall(returned)) then break 'records'
+			testCalledFrom(stack, returned: returned)
+		end 'records'
+		if __Raw.loadWordAt(stack, offset: testCountOffset) < 2 then panic("the scheduler has no callers")
+	end 'testOnThread'
+
+	// testStopped is a green thread that the monitor stopped in code whose frame record is chain, in rt.asyncPreempt's call of the switch.
+	function testStopped(chain Count) returns __Address
+		let place = framedAt(__Raw.codeAddress("testSpins"))
+		let record = __Raw.wrappingSub(chain, right: testRoomBelow)
+		__Raw.storeWord(record, offset: 0, value: chain)
+		__Raw.storeWord(record, offset: frameReturnOffset, value: place)
+		let stack = testStack(__Raw.wrappingSub(record, right: testStubBelow), fp: record, first: place)
+		__Raw.storeWord(__Raw.loadWordAt(stack, offset: testSpOffset), offset: 0, value: __Raw.wrappingAdd(__Raw.asyncPreemptAddress(), right: testPastPrologue))
+		testCallers(stack, frame: chain)
+		return stack
+	end 'testStopped'
+
+	// testParked is a green thread that a function of the runtime's, whose frame record is chain, switched away.
+	function testParked(chain Count) returns __Address
+		let returned = framedAt(__Raw.codeAddress("leaveGreen"))
+		let stack = testStack(__Raw.wrappingSub(chain, right: testRoomBelow + 2 * testStubBelow), fp: chain, first: testItself)
+		__Raw.storeWord(__Raw.loadWordAt(stack, offset: testSpOffset), offset: 0, value: returned)
+		testCalledFrom(stack, returned: returned)
+		testCallers(stack, frame: chain)
+		return stack
+	end 'testParked'
+
+	// testSeed has a switch record go on on a stack.
+	function testSeed(record __Address, stack __Address)
+		__Raw.storeWordAt(record, offset: switchSpOffset, value: __Raw.loadWordAt(stack, offset: testSpOffset))
+		__Raw.storeWordAt(record, offset: switchRbpOffset, value: __Raw.loadWordAt(stack, offset: testFpOffset))
+	end 'testSeed'
+
+	// testSwitched is whether the sample at each instruction of the switch from one stack to another, whose record the thread's context names,
+	// is of the stack that the instruction stands on. Between the load of the stack pointer and the last of the registers it is asked for with
+	// the frame pointer of either.
+	function testSwitched(words __Address, from __Address, onto __Address, record __Address) returns bool
+		__Raw.storeAddress(__Raw.threadContextRecord(), offset: contextSwitchToOffset, value: record)
+		let left = __Raw.loadWordAt(from, offset: testSpOffset)
+		let gone = __Raw.loadWordAt(onto, offset: testSpOffset)
+		let leftFp = __Raw.loadWordAt(from, offset: testFpOffset)
+		let goneFp = __Raw.loadWordAt(onto, offset: testFpOffset)
+		var link = __Raw.loadWord(left, offset: 0)
+		var at = __Raw.stackSwitchAddress()
+		var stack = from
+		var sp = __Raw.wrappingAdd(left, right: testPushed)
+		var popped = false
+		var same = true
+		while true 'instructions'
+			let loaded = stack == onto
+			if not testIs(words, stack: stack, at: at, sp: sp, fp: goneFp if popped else leftFp, link: link) then same = false
+			if loaded and not popped and not testIs(words, stack: stack, at: at, sp: sp, fp: goneFp, link: link) then same = false
+			if codeReturns(at) then break 'instructions'
+			if testPushes(at) then sp = left
+			if testLoadsStack(at) 'loads'
+				stack = onto
+				sp = gone
+			end 'loads'
+			if testPops(at) 'pops'
+				popped = true
+				sp = __Raw.wrappingAdd(gone, right: testPushed)
+				link = __Raw.loadWord(gone, offset: 0)
+			end 'pops'
+			at = __Raw.wrappingAdd(at, right: instructionBytes(at))
+		end 'instructions'
+		if stack != onto then panic("the switch never loads the stack pointer")
+		if (testPushed != 0) != popped then panic("the switch does not pop its return")
+		return same
+	end 'testSwitched'
+
+	// testStarts is whether the sample at both instructions of rt.greenStart, the second the call that leaves it, is of the routine alone.
+	function testStarts(words __Address, unrun __Address) returns bool
+		let start = __Raw.greenStartAddress()
+		let call = __Raw.wrappingAdd(start, right: instructionBytes(start))
+		let sp = __Raw.wrappingAdd(__Raw.loadWordAt(unrun, offset: testSpOffset), right: testPushed if testPushed != 0 else wordBytes)
+		let first = testIs(words, stack: unrun, at: start, sp: sp, fp: 0, link: start)
+		__Raw.storeWordAt(unrun, offset: testFirstOffset, value: call)
+		return testIs(words, stack: unrun, at: call, sp: sp, fp: 0, link: start) and first
+	end 'testStarts'
+
+	#if arch(arm64)
+		// testPushed is what the switch pushes, its return with a zero.
+		let testPushed = 16 as Count
+
+		let testPush = 0xA9BF7FFE as Count
+
+		let testPop = 0xA8C17FFE as Count
+
+		// mov sp, xn, under its mask.
+		let testMove = 0x9100001F as Count
+
+		let testMoveMask = 0xFFFFFC1F as Count
+
+		function testPushes(at Count) returns bool
+			return __Raw.loadWord32(at, offset: 0) == testPush
+		end 'testPushes'
+
+		function testPops(at Count) returns bool
+			return __Raw.loadWord32(at, offset: 0) == testPop
+		end 'testPops'
+
+		function testLoadsStack(at Count) returns bool
+			return (__Raw.loadWord32(at, offset: 0) and testMoveMask) == testMove
+		end 'testLoadsStack'
+	#else
+		// testPushed is 0 since the call of the switch pushes its return.
+		let testPushed = 0 as Count
+
+		// mov rsp, [r+d] with the prefix of a base below or from r8 on, the opcode, and the ModRM byte under the mask of its register.
+		let testWide = 0x48 as Count
+
+		let testWideBase = 0x49 as Count
+
+		let testLoad = 0x8B as Count
+
+		let testRegisterMask = 0x38 as Count
+
+		let testStackPointer = 0x20 as Count
+
+		function testPushes(_ Count) returns bool
+			return false
+		end 'testPushes'
+
+		function testPops(_ Count) returns bool
+			return false
+		end 'testPops'
+
+		function testLoadsStack(at Count) returns bool
+			let prefix = __Raw.loadByte(at, offset: 0) as Count
+			if prefix != testWide and prefix != testWideBase then return false
+			return (__Raw.loadByte(at, offset: 1) as Count) == testLoad and ((__Raw.loadByte(at, offset: 2) as Count) and testRegisterMask) == testStackPointer
+		end 'testLoadsStack'
+	#endif
+
+	// testIs is whether a sample of the thread stopped at an instruction with these registers is of a stack, taken by either thread.
+	function testIs(words __Address, stack __Address, at Count, sp Count, fp Count, link Count) returns bool
+		let registers = stoppedWith(at, stackPointer: sp, framePointer: fp, link: link)
+		let frames = __Raw.frameBuffer(mostFramesBytes)
+		let (flags, count) = sampleStack(__Raw.threadContext(), registers: registers, into: frames)
+		if not testHolds(stack, at: at, flags: flags, count: count, frames: frames) then return testSays(at, flags: flags, count: count, frames: frames)
+		__Raw.storeWordAt(words, offset: testFoundOffset, value: noAnswer)
+		__Raw.storeReleaseAt(words, offset: testRegistersOffset, value: registers)
+		while __Raw.loadAcquireAt(words, offset: testFoundOffset) == noAnswer 'spins'
+			procyield(testTurns)
+		end 'spins'
+		let told = __Raw.loadWordAt(words, offset: testFlagsOffset)
+		let found = __Raw.loadWordAt(words, offset: testFoundOffset)
+		let others = __Raw.addressBits(__Raw.displace(words, bytes: testFramesOffset))
+		return true if testHolds(stack, at: at, flags: told, count: found, frames: others) else testSays(at, flags: told, count: found, frames: others)
+	end 'testIs'
+
+	function testHolds(stack __Address, at Count, flags Count, count Count, frames Count) returns bool
+		let first = __Raw.loadWordAt(stack, offset: testFirstOffset)
+		let callers = __Raw.loadWordAt(stack, offset: testCountOffset)
+		if flags != 0 or count != __Raw.wrappingAdd(callers, right: 1) or __Raw.loadWord(frames, offset: 0) != (at if first == testItself else first) then return false
+		let wanted = __Raw.loadAddress(stack, offset: testWantedOffset)
+		for i in 0 upto callers 'callers'
+			if __Raw.loadWord(frames, offset: frameWordsBytes(__Raw.wrappingAdd(i, right: 1))) != __Raw.loadWordAt(wanted, offset: frameWordsBytes(i)) then return false
+		end 'callers'
+		return true
+	end 'testHolds'
+
+	// testSays prints a sample that is of no stack it should be of.
+	function testSays(at Count, flags Count, count Count, frames Count) returns bool
+		var text = "0x{__Raw.wrappingSub(at, right: __Raw.codeStartAddress()):x}: flags {flags}, at"
+		for i in 0 upto count 'frames'
+			let place = __Raw.loadWord(frames, offset: frameWordsBytes(i))
+			text = "{text} 0x{__Raw.wrappingSub(place, right: __Raw.codeStartAddress()):x}" if inCode(place) else "{text} outside"
+		end 'frames'
+		print("{text}\n")
+		return false
+	end 'testSays'
+
+	// testSamples is the code of the thread that samples the other.
+	function testSamples(context __Address)
+		let words = testThreadArgument(context)
+		let sampled = __Raw.addressBits(__Raw.loadAddress(words, offset: testContextOffset))
+		while true 'asks'
+			let registers = __Raw.atomicExchangeAt(words, offset: testRegistersOffset, value: noRegistersYet)
+			if registers == testOver then break 'asks'
+			if registers == noRegistersYet 'none'
+				procyield(testTurns)
+				continue 'asks'
+			end 'none'
+			let (flags, count) = sampleStack(sampled, registers: registers, into: __Raw.addressBits(__Raw.displace(words, bytes: testFramesOffset)))
+			__Raw.storeWordAt(words, offset: testFlagsOffset, value: flags)
+			__Raw.storeReleaseAt(words, offset: testFoundOffset, value: count)
+		end 'asks'
+		endTestThread(context)
+	end 'testSamples'
+
+	// testSpins is the code that a stop is said to have been in. Nothing runs it.
+	function testSpins(n Count) returns Count
+		osyield()
+		return __Raw.wrappingAdd(n, right: 1)
+	end 'testSpins'
+#endif

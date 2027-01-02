@@ -359,8 +359,7 @@ end 'DoorStack'
 		let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
 		if registers == noRegisters then return (own, placeOfCall(returnHeld(g, slot: __Raw.wrappingAdd(own, right: frameReturnOffset))), __Raw.loadWord(own, offset: 0))
 		let first = stoppedPlace(g, registers: registers)
-		let onto = switchedOnto(registers)
-		let fp = stoppedRegister(registers, register: SignalRegister.fp) if onto == noSwitch else __Raw.loadWord(onto, offset: switchRbpOffset)
+		let fp = stoppedFramePointer(__Raw.threadContext(), registers: registers)
 		let sp = stoppedStackPointer(registers)
 		#if os(Windows)
 			if sp < own and (g == noGreen or not onStackOf(__Raw.addressFromBits(g), address: __Raw.addressFromBits(sp))) then return (own, first, fp)
@@ -374,13 +373,20 @@ end 'DoorStack'
 	// stack's, and at any other instruction the registers are of one stack. Go's unwinder stops at a routine that writes the stack pointer
 	// (FuncFlagSPWrite); here the record that the switch loads is at hand, as the one is that its traceback.go goes on from at systemstack.
 	// Every call of the runtime's passes the context's pair, which only the stopped thread writes, and no other thread runs on the record's
-	// stack or gives the record back, so what is read here holds still.
-	function switchedOnto(registers Count) returns Count
+	// stack or gives the record back, so what is read here holds still. The registers are those of context's thread, which on Windows a CPU
+	// profile's ticker asks of from a thread of its own.
+	function switchedOnto(context Count, registers Count) returns Count
 		if not inSwitch(stoppedRegister(registers, register: SignalRegister.pc)) then return noSwitch
-		let onto = __Raw.loadWord(__Raw.threadContext(), offset: contextSwitchToOffset)
+		let onto = __Raw.loadWord(context, offset: contextSwitchToOffset)
 		if onto == noSwitch or __Raw.loadWord(onto, offset: switchSpOffset) != stoppedRegister(registers, register: SignalRegister.sp) then return noSwitch
 		return onto
 	end 'switchedOnto'
+
+	// stoppedFramePointer is the frame pointer of the stack that the stopped code of context's thread stands on.
+	function stoppedFramePointer(context Count, registers Count) returns Count
+		let onto = switchedOnto(context, registers: registers)
+		return stoppedRegister(registers, register: SignalRegister.fp) if onto == noSwitch else __Raw.loadWord(onto, offset: switchRbpOffset)
+	end 'stoppedFramePointer'
 
 	// stoppedPlace is the place in the code that registers say was stopped on a green thread, or on a thread's own stack for noGreen: the
 	// program counter, but for the two of the entry stub's routines that go on at another. rt.returnPreempt goes on at the return that was
@@ -655,7 +661,7 @@ end 'traceLine'
 			var past = at
 			if high != noStackTop and (switches or (kind != codeOutside and kind != codeOpaque)) 'known'
 				let link = stoppedLink(registers, stackPointer: low)
-				let slot = switchReturn(registers, stackPointer: low) if switches else stoppedReturn(row, instruction: first, stackPointer: low, link: link)
+				let slot = switchReturn(__Raw.threadContext(), registers: registers, stackPointer: low) if switches else stoppedReturn(row, instruction: first, stackPointer: low, link: link)
 				if slot == noReturnSlot then return at
 				if returnReadable(slot, link: link, low: low, high: high) and (saved or isListedFrom(low, registers: registers)) then return traceCall(line, at: at, place: placeOfCall(returnHeld(g, slot: slot)))
 			end 'known' else if not saved 'likely'
@@ -700,9 +706,9 @@ end 'traceLine'
 	// switchReturn is the address of the word that holds the return of rt.stackSwitch at a stop in it: the one at the stack pointer, on x64 at
 	// each of its instructions and on arm64 between the load of the new stack's pointer and the pop (switchedOnto), and else the one that keeps
 	// arm64's link register, which the switch pushes and leaves as it is.
-	function switchReturn(registers Count, stackPointer Count) returns Count
+	function switchReturn(context Count, registers Count, stackPointer Count) returns Count
 		#if arch(arm64)
-			if switchedOnto(registers) == noSwitch then return signalLinkAddress(registers)
+			if switchedOnto(context, registers: registers) == noSwitch then return signalLinkAddress(registers)
 		#endif
 		return stackPointer
 	end 'switchReturn'

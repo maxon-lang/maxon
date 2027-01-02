@@ -14847,8 +14847,8 @@ the scheduler), for the SIGQUIT dump and for the `freed at` and `allocated at` l
 
 - **What the link tells it.** Where live code names `g.traceFacts`, the link writes it into the read-only data: how far below
   it the listing is, the build ID (the first eight bytes of the SHA-256 of the code, the sidecar's word), and how far below it
-  `rt.asyncPreempt`, `rt.returnPreempt`, `rt.stackSwitch` and the three doors of the worker's stack start and end and `rt.greenStart`
-  starts (0 in a link without them). A word of it makes no routine live, so the trace asks the record, never a routine's address: `rt.stackSwitch` is the
+  `rt.asyncPreempt`, `rt.returnPreempt`, `rt.stackSwitch`, `rt.greenStart` and the three doors of the worker's stack start and end
+  (0 in a link without them). A word of it makes no routine live, so the trace asks the record, never a routine's address: `rt.stackSwitch` is the
   link's witness that a program runs the scheduler. The door calls the listing through this record, not by
   name, so the stack depths that the link counts (`__Raw.calleeStackDepth`) hold nothing behind it, and the link reaches the
   listing the record stands for. `rt.fatalTraceback` is a row of `schedulerSwaps` (`maxon-bin/ir/linkswaps.maxon`), so a
@@ -14867,7 +14867,7 @@ the scheduler), for the SIGQUIT dump and for the `freed at` and `allocated at` l
   pointer and, on arm64, before its return address. Where the stopped code is in it and its stack pointer is the one of the
   switch record it goes on from (the context's `contextSwitchToOffset`), a walk takes that record's frame pointer, and the word at
   the stack pointer as the return address. Everywhere else in it the registers are of one stack. Two walkers apply the rule, from
-  the same rows of `abi.tsv`: the runtime's (`switchedOnto`, `runtime/trace.maxon`) and the debugger's (`onOneStack`,
+  the same rows of `abi.tsv`: the runtime's (`switchedOnto`, `runtime/trace.maxon`), for a trace, a dump and a sample of a CPU profile alike, and the debugger's (`onOneStack`,
   `maxon-bin/debugger/walk.maxon`), which reaches the context through the thread's base, a debug host's `threadBase`. `switches.maxtest` walks from every
   instruction of it, and of each routine of the entry stub that has a caller.
 - **A failure on the worker's stack.** Where the failing code runs there for a green thread ("The worker's stack"), its calls are listed as the
@@ -15116,8 +15116,11 @@ and `maxon profile run` and `maxon profile report` name its addresses by the pro
   the return of each frame record, 64 addresses at most. Returns are written as they lie on the stack, a changed one as the one it had. A thread
   in the system's code or on its own stack for a green thread is sampled by its system record, at the call. A stop in `rt.asyncPreempt` or
   `rt.returnPreempt` is of the code that they stopped, in the second at the call that it returns from. The stack pointer says which stack is walked, the green thread's or
-  the thread's own (`stackHolds`), so the scheduler's code beside a switch is sampled with its callers while the thread still names the green thread. In
-  `rt.stackSwitch`, while a move of the stack changes the thread's words, and with a stack pointer on neither stack, the address stands alone, flagged as the runtime's, and an address
+  the thread's own (`stackHolds`), so the scheduler's code beside a switch is sampled with its callers while the thread still names the green thread. A thread in
+  `rt.stackSwitch` is sampled on the one stack that it stands on ("A stop inside the stack switch"): where `rt.asyncPreempt` called the switch, at the code that the monitor stopped, and else
+  at the switch with its return and the callers behind it. A switch onto a stack that has not run is sampled at the first instruction of `rt.greenStart`, where it goes on; that
+  routine starts a stack, so it stands alone with no flag. While a move of the stack changes the thread's words, in the growth of a stack (`rt.moreStack`) and the other routines of the entry stub whose return the map does not
+  tell, and with a stack pointer on neither stack, the address stands alone, flagged as the runtime's, and an address
   outside the image with no record is flagged as external.
 - **What the handler may do.** Every handler of the runtime has SIGPROF wait for its end, and SIGPROF's own runs with every signal blocked. It reads
   registers, the code map, its own thread's context and stack, allocates nothing, and keeps `errno`. The one thing it waits for is the

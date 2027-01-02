@@ -579,7 +579,7 @@ of such a stack's frames say what the code is:
 | `rt.<name>` | a routine the compiler writes itself: where a stack starts (`rt.entry`, `rt.threadStart`, `rt.greenStart`) or a switch from one stack to another (`rt.stackSwitch`) |
 | `run <function>`, `async <function>`, `finish <routine>`, `captures <function>` | a routine the compiler writes around a function: to run it for a message or as a task, to finish such a call, to drop what a closure owns |
 | `[unnamed .text]` | code of the executable that its sidecar names no function for |
-| `[system 0x…]` | in a CPU profile, code of the system from which no walk led to the program's, by its address |
+| `[system 0x…]` | in a CPU profile, code of the runtime or of the system from which no walk led to the program's, by its address |
 | `[external code 0x…]` | in a CPU profile, code that is of no function of the program, by its address |
 | `[truncated]` | in a CPU profile, the outer end of a stack of more than 64 frames |
 | `[lost samples]` | in a CPU profile, the samples that were due and not taken: the CPU time was used, and where is not known. It stands for no code |

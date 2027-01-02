@@ -1068,6 +1068,10 @@
 	// the runtime's (mxcpuSampleSystem) or as code outside the image (mxcpuSampleExternal): Go's sigprof, which names _System or
 	// _ExternalCode there.
 	//
+	// A thread in rt.stackSwitch holds what a walk needs of the one stack that it stands on, by the rule that a trace shares (switchedOnto),
+	// where Go's unwinder gives up at a routine that writes the stack pointer. The switch of a stop (rt.asyncPreempt) is of the code that was
+	// stopped (inStop), and one onto a stack that has not run is of rt.greenStart, where it goes on, which starts a stack and has no caller.
+	//
 	// The thread's own words say where its stacks lie, and hold still, since only the stopped thread writes them. Which of the two the code
 	// stands on, the stack pointer says (stackHolds): the scheduler runs on the thread's own while the thread still names a green thread. While
 	// a move of the stack has its records go over, no word is sure.
@@ -1078,31 +1082,38 @@
 		if recordedCall(__Raw.addressFromBits(context)) then return sampleOfCall(context, g: g, stopped: stopped, into: into)
 		var place = stoppedPlace(g, registers: registers)
 		var stackPointer = stoppedStackPointer(registers)
-		var frame = stoppedRegister(registers, register: SignalRegister.fp)
-		var link = stoppedLink(registers, stackPointer: stackPointer)
-		if place == stopped and g != noGreen and inPreemptStub(stopped) 'saved'
-			let (saved, top) = try greenStackHolds(g, live: stackPointer) otherwise return placeAlone(stopped, flag: mxcpuSampleSystem, into: into)
-			var passed = saved
-			if not stopPassed(place, frame: frame, low: passed, high: top) then return placeAlone(stopped, flag: mxcpuSampleSystem, into: into)
-			stackPointer = passed
-			link = stoppedLink(savedRegisters, stackPointer: stackPointer)
-		end 'saved'
 		let map = __Raw.codeMapAddress()
-		let row = mapRowOf(map, address: place)
+		var row = mapRowOf(map, address: place)
 		let kind = rowKind(mapRowFields(map, row: row))
 		if kind == codeOutside then return placeAlone(place, flag: mxcpuSampleExternal, into: into)
-		if kind == codeOpaque then return placeAlone(place, flag: mxcpuSampleSystem, into: into)
 		var (runs, low, high) = try stackHolds(context, g: g, live: stackPointer) otherwise return placeAlone(place, flag: mxcpuSampleSystem, into: into)
+		var frame = stoppedFramePointer(context, registers: registers)
+		var link = stoppedLink(registers, stackPointer: stackPointer)
+		var switches = inSwitch(place)
+		if runs != noGreen and inStop(context, g: runs, registers: registers, place: place, low: low, high: high) 'saved'
+			if not stopPassed(place, frame: frame, low: low, high: high) then return placeAlone(stopped, flag: mxcpuSampleSystem, into: into)
+			stackPointer = low
+			link = stoppedLink(savedRegisters, stackPointer: stackPointer)
+			row = mapRowOf(map, address: place)
+			switches = false
+		end 'saved' else if kind == codeOpaque and not switches 'opaque'
+			let starts = inStub(place, start: traceFactsGreenStartOffset, past: traceFactsGreenEndOffset)
+			return placeAlone(place, flag: 0 if starts else mxcpuSampleSystem, into: into)
+		end 'opaque'
 		__Raw.storeWord(into, offset: 0, value: place)
 		var count = 1 as Count
 		// A return that was changed goes to code that has made the call it returns from, and so has its frame.
 		var own = noReturnSlot
-		if not inReturnStub(stopped) then own = stoppedReturn(row, instruction: place, stackPointer: stackPointer, link: link)
+		if switches 'switching'
+			own = switchReturn(context, registers: registers, stackPointer: stackPointer)
+		end 'switching' else if not inReturnStub(stopped) 'called'
+			own = stoppedReturn(row, instruction: place, stackPointer: stackPointer, link: link)
+		end 'called'
 		if own != noReturnSlot 'own'
 			if not returnReadable(own, link: link, low: low, high: high) then return (0, count)
 			if own != link then low = __Raw.wrappingAdd(own, right: wordBytes)
 			let returned = returnHeld(runs, slot: own)
-			if isStubStart(returned, start: traceFactsGreenStartOffset) then return (0, count)
+			if isStubStart(returned, start: traceFactsGreenStartOffset) then return placeAlone(returned, flag: 0, into: into)
 			#if os(Windows)
 				if not inCode(placeOfCall(returned)) then return (0, count)
 			#endif
