@@ -850,7 +850,8 @@ compiles first) records its C1's build, which then has the cache off, where `HEA
 inputs hold what `HEAD` gives them in the same way; any other build takes the cache and records nothing. A build whose checkout changed while it ran records nothing, and neither does one
 outside a git checkout, as in the copy that `driver tasks` runs in. The table is `maxon-gate/self-compile.txt` in the git common
 directory, which every worktree of a checkout shares and no clean of `bin/` reaches: a row is `<tree> <seed> <target> <machine>
-<ms> [throttled]`, the machine named as for `selftime` (below), one row for each tree of a seed, target and machine, the newest 64. Two figures
+<ms> [throttled]`, the machine named as for `selftime` (below), one row for each tree of a seed, target and machine, the newest 64. Under
+`MAXON_MAX_PROCS` the machine is named with the bound, as `desky-of-3-processors`, so such a figure is another machine's. Two figures
 are compared only where seed, target and machine agree and neither row is marked `throttled`. A line that is no row fails the command that reads the table, naming the
 file and the line: remove that line, or the file.
 
