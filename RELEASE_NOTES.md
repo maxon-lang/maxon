@@ -127,8 +127,10 @@ release's version as its heading when the release is cut.
   argument's conformance, and a type given where `T` is bound to an interface, alone, beside a value of the interface,
   or as an item of a tuple literal, brings the brand that its head writes of it. Such a result where an `Xs` is wanted
   is `E3005` (`E3059` for an error). Two arguments that bring one parameter two brands are `E3005` at the later written
-  one, also as entries of a literal at an `Array with T`, `exchange(ysVar, value: xs)` among them. 0.8.0 accepted all of
-  these, and that `exchange` put a value of one typealias into a place of the other.
+  one, also as entries of a literal at an `Array with T`, `exchange(ysVar, value: xs)` among them. A case of a generic
+  union, a message of a generic service among them, holds the union's bounds at those brands too: of a union
+  `where S implements Source with I`, `Hold.one(y, last: xs)`, `y` being a source of a `Ys`, is `E3005`. 0.8.0 accepted
+  all of these, and that `exchange` put a value of one typealias into a place of the other.
   Fix: re-brand the value with `as` (`keep(ys) as Xs`, `first(xs, y: ys as Xs)`), which `maxon fix` writes for most of
   these.
 - A merge of two values that each carry a part's brand that the other does not, as a conditional of `(xs, [1])` and

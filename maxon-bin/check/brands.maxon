@@ -1841,14 +1841,14 @@ type Brought
 	end 'enters'
 end 'Brought'
 
-// inferredBrands is what the values of ordered bring, each through its parameter in declared to the type of it in bound,
+// inferredBrands takes what the values of ordered bring, each through its parameter in declared to the type of it in bound,
 // and what the bounds of params say of them (bringBounds), to the type parameters params of
 // callee, which are bound to args: those from firstOpen on that the call infers, the ones before bound by receiver, the brand
 // of what the call is made through. It records with the call the brand that each inferred one is bound to (inferredPart),
-// and gives the brands of arguments at which the call's bounds are held: the one each parameter is bound to, and each other
-// brand brought to one beside the rest. It throws where two values bring one parameter brands that conflict, which it
-// refuses.
-function inferredBrands(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, params ast.TypeIDList, declared ast.ParamSpecList, bound ast.ParamSpecList, ordered ast.NodeIDList, args ast.TypeIDList, receiver ast.Branding, firstOpen Count, mutates errs diag.ErrorList) returns ast.BrandColumn throws ast.Miss
+// and queues the bounds of boundsOf, a method's or for noCall an instance's, at the brand each parameter is bound to and at
+// each other brand brought to one beside the rest. It throws where two values bring one parameter brands that conflict,
+// which it refuses.
+function inferredBrands(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, boundsOf ast.Callee, callee String, params ast.TypeIDList, declared ast.ParamSpecList, bound ast.ParamSpecList, ordered ast.NodeIDList, args ast.TypeIDList, receiver ast.Branding, firstOpen Count, mutates errs diag.ErrorList) throws ast.Miss
 	var brought = Brought.new()
 	if receiver.isBranded() 'receiver'
 		for i in 0 upto firstOpen 'bound'
@@ -1881,7 +1881,14 @@ function inferredBrands(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		try parts.set(other.place, value: brand) otherwise panic("check: no parameter {other.place} to bring a brand")
 		out.push(argumentsBrand(ms, parts: parts))
 	end 'others'
-	return out
+	let off = offsetOf(c, p: p, ms: ms, node: call)
+	for arguments in out 'checked'
+		queueInstanceChecks(c, p: p, ms: ms, off: off, callee: boundsOf.clone(), params: params, args: args, arguments: arguments)
+	end 'checked'
+	let method = try boundsOf.target() otherwise return
+	for arguments in out 'bounded'
+		queueMethodBounds(c, p: p, ms: ms, off: off, method: method, args: args, arguments: arguments)
+	end 'bounded'
 end 'inferredBrands'
 
 // bringArguments brings what each value of ordered carries to params through its parameter in declared, whose type in bound is

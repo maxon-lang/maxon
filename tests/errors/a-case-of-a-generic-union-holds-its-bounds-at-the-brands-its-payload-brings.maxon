@@ -1,0 +1,112 @@
+// A case of a generic union infers its type arguments from its payload, and holds the union's bounds at every brand that
+// the payload brings them, whatever instance its place states: the payload alone, one value beside what a bound says of
+// another, and a value nested in a generic or in another case.
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+function takesXs(xs Xs) returns Count
+	return xs.count()
+end 'takesXs'
+
+interface Source uses Item
+	function give() returns Item
+end 'Source'
+
+type YSrc implements Source with Ys
+	var n as Count
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+
+	function give() returns Ys
+		return [7, 8]
+	end 'give'
+end 'YSrc'
+
+type Box uses T implements Source with T where T implements Droppable, T implements Cloneable
+	export var held as T
+
+	static function make(consumes held T) returns Self
+		return Self{held: held}
+	end 'make'
+
+	function give() returns T
+		return self.held.clone()
+	end 'give'
+end 'Box'
+
+union Keep uses S where S implements Source with Xs, S implements Droppable
+	none
+	one(s S)
+end 'Keep'
+
+union Hold uses S, I where S implements Source with I, S implements Droppable, I implements Droppable, I implements Cloneable
+	none
+	one(s S, last I)
+	boxed(s S, last Box with I)
+
+	function get(consumes other I) returns I
+		return match self 'self'
+			none gives other
+			one(s, _) gives s.give()
+			boxed(s, _) gives s.give()
+		end 'self'
+	end 'get'
+end 'Hold'
+
+union Outer uses T where T implements Droppable
+	empty
+	full(held T)
+end 'Outer'
+
+// A function whose own values are refused is not judged for its bounds, so each case stands in a function of its own.
+function alone(consumes ys Ys)
+	let k = Keep.one(Box.make(ys))
+	match k 'k'
+		none then print("none\n")
+		one(_) then print("one\n")
+	end 'k'
+end 'alone'
+
+function oneOfSeveral(consumes y YSrc, consumes xs Xs) returns Count
+	let h = Hold.one(y, last: xs)
+	return takesXs(h.get([1]))
+end 'oneOfSeveral'
+
+function nestedInAPayload(consumes y YSrc, consumes xs Xs) returns Count
+	let h = Hold.boxed(y, last: Box.make(xs))
+	return takesXs(h.get([1]))
+end 'nestedInAPayload'
+
+function nestedInACase(consumes y YSrc, consumes xs Xs) returns Count
+	let o = Outer.full(Hold.one(y, last: xs))
+	return match o 'o'
+		empty gives 0
+		full(h) gives takesXs(h.get([1]))
+	end 'o'
+end 'nestedInACase'
+
+function reads(h Hold with (YSrc, Array with Count)) returns Count
+	return takesXs(h.get([1]))
+end 'reads'
+
+function atAGivenInstance(consumes y YSrc, consumes xs Xs) returns Count
+	return reads(Hold.one(y, last: xs))
+end 'atAGivenInstance'
+
+function main() returns ExitCode
+	alone([1])
+	print("{oneOfSeveral(YSrc.create(), xs: [1])}\n")
+	print("{nestedInAPayload(YSrc.create(), xs: [1])}\n")
+	print("{nestedInACase(YSrc.create(), xs: [1])}\n")
+	print("{atAGivenInstance(YSrc.create(), xs: [1])}\n")
+	return 0
+end 'main'
+
+// expect-error: E3005 at 66:15 containing 'Box with Ys' implements 'Source with Ys', where 'Source with Xs' is wanted
+// expect-error: E3005 at 74:15 containing 'YSrc' implements 'Source with Ys', where 'Source with Xs' is wanted
+// expect-error: E3005 at 79:15 containing 'YSrc' implements 'Source with Ys', where 'Source with Xs' is wanted
+// expect-error: E3005 at 84:26 containing 'YSrc' implements 'Source with Ys', where 'Source with Xs' is wanted
+// expect-error: E3005 at 96:20 containing 'YSrc' implements 'Source with Ys', where 'Source with Xs' is wanted
