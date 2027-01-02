@@ -173,6 +173,19 @@ export function addFailures(f IrFunction, b Count, from Count, mutates out Array
 	end 'instrs'
 end 'addFailures'
 
+// MovedEnd is the end of a local that a read moved out of: its entry of the debug list, and how many instructions the
+// function had then.
+type MovedEnd
+	export var entry as Count
+	export var later as Count
+
+	static function make(entry Count, later Count) returns Self
+		return Self{entry: entry, later: later}
+	end 'make'
+end 'MovedEnd'
+
+typealias MovedEndList = Array with MovedEnd
+
 // Builder makes the IR of one function at a time. Instructions go into the block that is named, in any order of blocks,
 // and finish gives the function with its blocks in the order they were made, one after another in a single list, minus
 // the blocks nothing reaches.
@@ -197,9 +210,11 @@ export type Builder
 	var placeIndex as PlaceIndex
 	// started is whether start has begun the one function that a builder makes.
 	var started as bool
+	// moved are the ends of locals that a read moved out of, which finish puts where the statement that read is over.
+	var moved as MovedEndList
 
 	export static function new() returns Builder
-		return Builder{f: IrFunction.new(ast.noFunc, name: "", paramCount: 0 as Count), instrBlock: Array.create(0), terms: TermList.create(0), paramRegs: RegList.create(0), paramBlock: Array.create(0), keepsSpans: false, pos: noSpan, spans: SpanList.create(0), blockSizes: Array.create(0), placeIndex: PlaceIndex.new(), started: false}
+		return Builder{f: IrFunction.new(ast.noFunc, name: "", paramCount: 0 as Count), instrBlock: Array.create(0), terms: TermList.create(0), paramRegs: RegList.create(0), paramBlock: Array.create(0), keepsSpans: false, pos: noSpan, spans: SpanList.create(0), blockSizes: Array.create(0), placeIndex: PlaceIndex.new(), started: false, moved: MovedEndList.create(0)}
 	end 'new'
 
 	// start begins the builder's function in the unused one that new leaves in f.
@@ -239,6 +254,29 @@ export type Builder
 		if not keepsSpans then panic("ir: the size of a block of a builder that keeps no spans")
 		return table.itemAt(blockSizes, at: blockIndex(block))
 	end 'sizeOf'
+
+	// endMovedLocal says, for the debug info, that the local binding, which block has just read to move it out, has no value
+	// once the statement is over, until something gives it one.
+	function endMovedLocal(mutates self, binding Count, block BlockID)
+		moved.push(MovedEnd.make(f.debug.count(), later: f.instrs.count()))
+		f.debug.push(DebugEntry.awaited(binding, block: blockIndex(block), offset: self.sizeOf(block)))
+	end 'endMovedLocal'
+
+	// forgetReturned takes back the ends of the locals that the return being lowered moved in block: a stop on the return
+	// reads them, and the function has nothing after it.
+	function forgetReturned(mutates self, block BlockID)
+		let at = blockIndex(block)
+		var i = f.debug.count()
+		var k = moved.count()
+		while k > 0 'backwards'
+			i = table.predecessor(i)
+			let here = f.debugAt(i).block == at
+			if here and f.debugAt(i).kind == DebugKind.debugStatement then return
+			if table.itemAt(moved, at: table.predecessor(k)).entry != i then continue 'backwards'
+			k = table.predecessor(k)
+			if here then (try f.debug.get(i) otherwise panic("ir: a moved local's end past the debug list")).block = noAnchor
+		end 'backwards'
+	end 'forgetReturned'
 
 	// emit adds an instruction to the end of a block.
 	export function emit(mutates self, block BlockID, consumes i Instr)
@@ -723,9 +761,67 @@ export type Builder
 	// and are numbered from 0.
 	export function finish(consumes self) returns IrFunction
 		var made = self
+		made.placeMovedEnds()
 		made.layBlocks()
 		return made.f
 	end 'finish'
+
+	// placeMovedEnds puts the end of each moved local before the next statement of its block, and on the edges out of the block
+	// where it has none, so a stop on the statement that moves it still reads it where the statement has code of its own. One
+	// with none shares its place with what follows, where the local is unsettled. An end never passes an instruction that
+	// gives the local's slot a value.
+	function placeMovedEnds(mutates self)
+		if moved.isEmpty() then return
+		var nextStatement = Array.filled(terms.count(), value: noAnchor)
+		var waiting = moved.count()
+		var i = f.debug.count()
+		while waiting > 0 'backwards'
+			i = table.predecessor(i)
+			if f.debugAt(i).kind == DebugKind.debugStatement then table.setItemAt(nextStatement, at: f.debugAt(i).block, value: f.debugAt(i).offset)
+			let last = table.predecessor(waiting)
+			let one = table.itemAt(moved, at: last).clone()
+			if one.entry != i then continue 'backwards'
+			waiting = last
+			let block = f.debugAt(i).block
+			if block != noAnchor then self.placeMovedEnd(one, statement: table.itemAt(nextStatement, at: block))
+		end 'backwards'
+		listEdgeEntries(f)
+	end 'placeMovedEnds'
+
+	// placeMovedEnd places one, statement being where the next statement of its block starts, or noAnchor.
+	function placeMovedEnd(mutates self, one MovedEnd, statement Count)
+		var ending = (try f.debug.get(one.entry) otherwise panic("ir: a moved local's end past the debug list")).clone()
+		let slot = f.debugAt(ending.binding).slot
+		let size = table.itemAt(blockSizes, at: ending.block)
+		let limit = size if statement == noAnchor else statement
+		var offset = ending.offset
+		var k = one.later
+		var given = false
+		while offset < limit and not given 'following'
+			if table.itemAt(instrBlock, at: k) == ending.block 'ofBlock'
+				let x = f.instrAt(k)
+				given = x.op == Opcode.opStoreSlot and instrSlot(x) == slot
+				if not given then offset = table.successor(offset)
+			end 'ofBlock'
+			k = table.successor(k)
+		end 'following'
+		ending.offset = offset
+		var edges = 0 as Count
+		if not given and statement == noAnchor 'out'
+			var next = SuccessorVisitor.new()
+			visitTerm(next, f: f, t: try terms.get(ending.block) otherwise panic("ir: a moved local's end in no block"))
+			edges = next.out.count()
+			// A block that nothing follows has no code past its statement: a stop on the statement reads the local.
+			if edges == 0 then ending.block = noAnchor
+			if edges > 0 then ending.edge = 0
+		end 'out'
+		try f.debug.set(one.entry, value: ending.clone()) otherwise panic("ir: a moved local's end past the debug list")
+		for edge in 1 upto edges 'others'
+			var other = ending.clone()
+			other.edge = edge
+			f.debug.push(other)
+		end 'others'
+	end 'placeMovedEnd'
 
 	// layBlocks does in f what finish does to the function.
 	function layBlocks(mutates self)

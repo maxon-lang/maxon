@@ -435,11 +435,14 @@ end 'JoinNames'
 // strays is whether the definition i of f's debug list names a register that some path to its anchor's block does not
 // define: what the register holds there is not the value the definition gave. A constant (constants, as
 // constantDefinitions) is known by value wherever the definition reaches, and a register that nothing defines names
-// nothing. flow is built of f.
+// nothing. The entry of what a parameter came in with stands at the function's start, and a parameter has its value before
+// the instruction that reads it, which may come after a check has ended the first block. flow is built of f.
 export function strays(f IrFunction, flow Flow, constants Array with Count, i Count) returns bool
 	if not f.debugAt(i).definesRegisterValue() then return false
 	let r = f.debugAt(i).reg
 	if table.itemAt(constants, at: regIndex(r)) != notConstant or not flow.defs.definedAt(regIndex(r)) then return false
+	let made = flow.defs.instrAt(regIndex(r))
+	if f.debugAt(i).param != noBinding and made != noDef and f.instrAt(made as Count).op == Opcode.opLoadParam then return false
 	let block = f.debugAt(i).block
 	let entered = flow.segBaseAt(block)
 	return flow.graph.reachedAt(entered) and flow.segBlockAt(flow.defs.segAt(regIndex(r))) != block and not flow.reaches(r, seg: entered, key: 0)
@@ -1960,6 +1963,7 @@ export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocati
 		if callee.debugAt(i).binding != noBinding then local.binding = carriedBinding(carried, binding: callee.debugAt(i).binding)
 		f.debug.push(local)
 	end 'locals'
+	let anchoredFirst = f.debug.count()
 	for i in 0 upto callee.debug.count() 'anchored'
 		if not callee.debugAt(i).anchored() then continue 'anchored'
 		var entry = callee.debugAt(i).clone()
@@ -1992,9 +1996,22 @@ export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocati
 		let local = callee.debugAt(i)
 		if local.kind != DebugKind.debugLocal or local.incomingPlace() == noBinding then continue 'params'
 		let argument = try arguments.get(local.incomingPlace()) otherwise panic("ir: a call that passes no argument for a parameter")
-		holdIn(f, binding: carriedBinding(carried, binding: i), r: argument, block: entryBlock, offset: 0)
+		let binding = carriedBinding(carried, binding: i)
+		// Entries at one place take effect in the order of the list, so the argument would outlast an end the callee has there.
+		if endsAt(f, first: anchoredFirst, binding: binding, block: entryBlock, offset: 0) then continue 'params'
+		holdIn(f, binding: binding, r: argument, block: entryBlock, offset: 0)
 	end 'params'
 end 'carryLocals'
+
+// endsAt is whether an entry of f from first on says that binding holds no value from before instruction offset of block
+// (DebugEntry.awaiting).
+function endsAt(f IrFunction, first Count, binding Count, block Count, offset Count) returns bool
+	for i in first upto f.debug.count() 'entries'
+		let entry = f.debugAt(i)
+		if entry.awaiting and entry.binding == binding and entry.block == block and entry.offset == offset and entry.edge == noAnchor then return true
+	end 'entries'
+	return false
+end 'endsAt'
 
 // shareWithLender says entry, of the parameter at param of a function copied into f, of each binding that the call lent it too. A
 // parameter that stays in a slot has it there, which is not the binding's.

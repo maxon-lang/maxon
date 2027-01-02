@@ -1,0 +1,167 @@
+// Exercises what a debugger reads of a local whose value was moved away: by a send to a service, a binding and a call that
+// consumes it, in one arm of an 'if', before a new value, and of a parameter by a callee that is copied into its caller; and
+// of a parameter of such a callee before the callee gives it a value.
+// tests/servers/cli/debug-a-local-that-was-moved-away-is-not-live.maxtest holds a session of it to what each stop reads.
+// unsupported-targets: wasm32-wasi
+typealias Flag = int(0 to 10)
+
+type Box
+	export var x as Flag
+
+	static function make() returns Self
+		return Self{x: 1}
+	end 'make'
+end 'Box'
+
+type Titled
+	export var x as Flag
+	export var title as String
+
+	static function make(x Flag) returns Self
+		return Self{x: x, title: "a title long enough to live in a buffer of its own {x}"}
+	end 'make'
+end 'Titled'
+
+service Keeper has stopPolicy Discard
+	var kept as Box
+
+	static function create() returns Self
+		return Self{kept: Box.make()}
+	end 'create'
+
+	export function take(mutates self, consumes box Box)
+		self.kept = box
+	end 'take'
+end 'Keeper'
+
+function probe(what String)
+	print("{what}\n")
+end 'probe'
+
+function consume(consumes box Box)
+	print("took {box.x}\n")
+end 'consume'
+
+typealias Flags = Array with Flag
+
+type Cell uses T
+	export var item as T
+
+	static function make(consumes item T) returns Self
+		let kept = item
+		probe("cell taken")
+		return Self{item: kept}
+	end 'make'
+end 'Cell'
+
+typealias TitledCell = Cell with Titled
+
+typealias TitledList = Array with Titled
+
+function takenBox(consumes box Titled) returns Flag
+	var mine = box
+	probe("parameter box taken")
+	mine.x = 5
+	return mine.x
+end 'takenBox'
+
+function takenList(consumes list Flags) returns Flag
+	var mine = list
+	probe("parameter list taken")
+	mine.push(2)
+	return mine.get(0)
+end 'takenList'
+
+function takenText(consumes text String) returns String
+	var mine = text
+	probe("parameter text taken")
+	mine = "{mine} and more"
+	return mine
+end 'takenText'
+
+function firstFlag(boxes TitledList, mutates flag Flag)
+	let first = try boxes.get(0) otherwise panic("a box to read")
+	flag = first.x // before it is given
+end 'firstFlag'
+
+function parameters()
+	print("{takenBox(Titled.make(1))}\n")
+	var list = Flags.create(0)
+	list.push(1)
+	print("{takenList(list)}\n")
+	print("{takenText("a text long enough to live in a buffer of its own")}\n")
+	let cell = TitledCell.make(Titled.make(1))
+	print("{cell.item.x}\n")
+	var boxes = TitledList.create(0)
+	boxes.push(Titled.make(7))
+	var flag = 3 as Flag
+	firstFlag(boxes, flag: flag)
+	print("{flag}\n")
+end 'parameters'
+
+function sent()
+	let keeper = spawn Keeper.create()
+	var box = Box.make()
+	try keeper.take(box) otherwise ignore
+	probe("sent")
+	keeper.stop()
+end 'sent'
+
+function bound()
+	var box = Box.make()
+	probe("before the binding")
+	var taker = box
+	probe("bound")
+	taker.x = 3
+	print("{taker.x}\n")
+end 'bound'
+
+function boundOnHeap()
+	var box = Titled.make(1)
+	probe("titled box made")
+	var taker = box
+	probe("titled box bound")
+	taker.x = 3
+	print("{taker.x} {taker.title}\n")
+end 'boundOnHeap'
+
+function arm(up bool)
+	var box = Box.make()
+	if up 'taken'
+		consume(box)
+		probe("arm taken")
+	end 'taken' else 'left'
+		probe("arm left")
+		print("{box.x}\n")
+	end 'left'
+	probe("arms joined")
+end 'arm'
+
+function again()
+	var box = Box.make()
+	consume(box) // a second time
+	probe("moved before the new value")
+	box = Box.make()
+	box.x = 2
+	probe("given a new value")
+	print("{box.x}\n")
+end 'again'
+
+function never()
+	var box = Box.make()
+	probe("never moved")
+	print("{box.x}\n")
+end 'never'
+
+function main() returns ExitCode
+	let one = CommandLine.args().count() == 1
+	sent()
+	bound()
+	boundOnHeap()
+	arm(one)
+	arm(not one)
+	again()
+	never()
+	parameters()
+	return 0
+end 'main'

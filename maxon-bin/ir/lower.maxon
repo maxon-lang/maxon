@@ -333,7 +333,10 @@ end 'adoptOwned'
 function adopt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Count, t ast.TypeID) returns Count
 	let form = formOf(l, p: p, ms: ms, t: t)
 	let v = paramReg(l, index: index, form: form)
-	return ownedSlot(l, p: p, ms: ms, v: v, t: t)
+	let slot = ownedSlot(l, p: p, ms: ms, v: v, t: t)
+	// The slot has the value from here on, and so what becomes of it there is what becomes of the parameter.
+	if l.b.keepsSpans then holdParamIn(l, param: index, slot: slot, entered: v)
+	return slot
 end 'adopt'
 
 // ownedSlot is a new slot that owns v, a word that keeps a value of the type t, and drops it when its scope ends.
@@ -384,15 +387,20 @@ function ownerOf(l Lowerer, id ast.LocalID, isSelf bool) returns Index
 	return noSlot
 end 'ownerOf'
 
-// ownedRead is the value of a slot that owns what it holds: a move out of it when the expression moves it out, and a
-// borrow otherwise.
+// ownedRead is the value of the slot that holds a local: a move out of it when the expression moves the local's value out,
+// and a borrow otherwise. A value held in place has a slot that owns nothing, and moves all the same.
 function ownedRead(mutates l Lowerer, p ast.Project, ms ast.ModuleState, slot Count, e ast.NodeID) returns Reg
-	if movesOut(p, ms: ms, module: l.module, node: e) and owning(slotKind(l, slot: slot)) 'move'
-		let d = newFormReg(l, form: slotForm(l, slot: slot))
+	if not movesOut(p, ms: ms, module: l.module, node: e) then return load(l, slot: slot)
+	var d = noReg
+	if owning(slotKind(l, slot: slot)) 'move'
+		d = newFormReg(l, form: slotForm(l, slot: slot))
 		emit(l, i: newMoveSlot(d, slot: slot, vacant: false))
-		return d
-	end 'move'
-	return load(l, slot: slot)
+	end 'move' else 'plain'
+		d = load(l, slot: slot)
+	end 'plain'
+	// movesOut holds of a value that consuming copies too, whose local keeps it.
+	if ast.isManagedType(ms.types, reads: p.types, t: exprType(p, module: l.module, node: e)) then endMoved(l, slot: slot)
+	return d
 end 'ownedRead'
 
 function pushJumps(mutates l Lowerer, node ast.NodeID, brk BlockID, cont BlockID)

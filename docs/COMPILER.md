@@ -5464,12 +5464,14 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   its register with a constant. A register of a value that a
   pass removes names nothing, but for one made from constants alone: a pass that takes such an instruction out of the blocks
   keeps it where a definition names its register, or names a tagged word made of it (`ir.keepConstants`, in
-  `IrFunction.removedConstants`, which inlining carries with the callee's locals). In an inlined copy each of the callee's parameters holds the argument the call passes
-  for it, whether the callee reads it or not. A `mutates` parameter of a copy is passed an address, and names what is
-  there before a pass takes the place out of memory and the address with it. Where the address is a slot's, the parameter becomes
-  another name of the slot (`ir.bindPlaces`, as the copy is spliced in; `ir.nameSlots`), by value, as the caller's variable
-  names it. A held word whose place becomes such a slot is from then on the word, or the payload, of the variables in it
-  (`ir.nameHeldSlots`). SSA construction defines the variable at each store, and each other name of the slot (`Namesakes`,
+  `IrFunction.removedConstants`, which inlining carries with the callee's locals). In an inlined copy each of the
+  callee's parameters holds the argument the call passes for it, whether the callee reads it or not; one that the callee
+  moves where the copy starts, as a `consumes` parameter that its first statement binds, is given none. A `mutates`
+  parameter of a copy is passed an address, and names what is there before a pass takes the place out of memory and the
+  address with it. Where the address is a slot's, the parameter becomes another name of the slot (`ir.bindPlaces`, as
+  the copy is spliced in; `ir.nameSlots`), by value, as the caller's variable names it. A held word whose place becomes
+  such a slot is from then on the word, or the payload, of the variables in it (`ir.nameHeldSlots`). SSA construction
+  defines the variable at each store, and each other name of the slot (`Namesakes`,
   `opt/namesakes.maxon`) only before code of the copy that declares it, where the slot holds another value than the name was
   last given; past a join that different values of the slot meet at and nothing reads it from, where no block parameter is
   placed, the slot's value is not known (`Ssa.staleJoins`). Where the address is a field's, the parameter gets a second name
@@ -5529,7 +5531,12 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   block that jumps takes effect once the jump's code has run, so a stop on a `break` still has the locals it leaves; it
   ends the locals of its own body alone, the function or the inlined callee, so the code of a caller that runs inside a copy,
   the argument of a lazy parameter, ends none of the copy's; and in a parallel loop's chunk no scope of the chunk ends a
-  local of the function around it). Entries that share a place in the machine code take effect in the order of the IR they
+  local of the function around it). A read that moves a local's value out (a send, a binding, a call that consumes it)
+  ends the local too, once the statement is over (`ir.Builder.endMovedLocal`): before the next statement of its block, or
+  on the edges out of it. A stop on a statement that has code of its own therefore still reads the local, which is not
+  live at the next statement, until it is given a value. A statement with none, as a binding, has the place of the code
+  that follows it (above), where the local's records say it is gone: the local is unsettled at that place, and reads as
+  optimized out. Entries that share a place in the machine code take effect in the order of the IR they
   were at, so the end of a scope ends no local declared after it, though that local takes the depth a local of the closed
   scope had. Each machine edge carries the definitions, scope ends and holds or releases of array elements that
   took effect by the point it leaves its block (`backend.BlockExits`). A check that branches to a handler in the

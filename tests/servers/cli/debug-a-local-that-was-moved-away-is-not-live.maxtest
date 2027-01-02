@@ -1,0 +1,147 @@
+let MovedCase = "cli-debug-moved-local"
+
+let MovedParameterCase = "cli-debug-moved-parameter"
+
+// MovedReading is what a stop of the case reads of its 'box'.
+union MovedReading
+	moved
+	holds(x String)
+
+	function isMoved() returns bool
+		return match self 'reading'
+			moved gives true
+			holds gives false
+		end 'reading'
+	end 'isMoved'
+end 'MovedReading'
+
+// MovedStop is a stop of the case: what its line has, the condition of its breakpoint, and what 'box' reads there.
+type MovedStop
+	export var line as String
+	export var condition as String
+	export var box as MovedReading
+
+	static function make(line String, condition String, box MovedReading) returns Self
+		return Self{line: line.clone(), condition: condition.clone(), box: box.clone()}
+	end 'make'
+
+	// probed is the stop at a probe. No value of 'box' meets the condition of one where it was moved, so a stop with it is one
+	// whose field cannot be read.
+	static function probed(probe String, box MovedReading) returns Self
+		let condition = " if box.x == 9" if box.isMoved() else ""
+		return Self{line: "probe(\"{probe}\")", condition: condition, box: box.clone()}
+	end 'probed'
+end 'MovedStop'
+
+// goneText is what the debugger says of a path whose value was moved away.
+function goneText(path String) returns String
+	return "\{\"name\":\"{path}\",\"type\":\"\",\"kind\":\"\",\"display\":\"\",\"unavailable\":\"not-live-here\"\}"
+end 'goneText'
+
+function movedFieldText(path String, reading MovedReading) returns String
+	return match reading 'reading'
+		moved gives goneText(path)
+		holds(x) gives "\{\"name\":\"{path}\",\"type\":\"Flag\",\"kind\":\"IntRanged\",\"display\":\"{x}\"\}"
+	end 'reading'
+end 'movedFieldText'
+
+function movedBoxText(reading MovedReading) returns String
+	return match reading 'reading'
+		moved gives goneText("box")
+		holds gives "\{\"name\":\"box\",\"type\":\"Box\",\"kind\":\"Struct\",\"display\":\"\{…\}\",\"children\":[{movedFieldText("x", reading: reading)}]\}"
+	end 'reading'
+end 'movedBoxText'
+
+test 'a local whose value was moved away is not live until it is given another'
+	if not (try harness.sessionsRun()) then return
+	let source = harness.checkoutDocumentText("tests/check/debug-info-moved.maxon")
+	let executable = harness.debuggeeIn(MovedCase, source: source, extraArguments: ["--verify-ir"])
+	let caseDir = harness.testScratchDir().join(MovedCase)
+	let stops = [MovedStop.probed("sent", box: MovedReading.moved), MovedStop.probed("before the binding", box: MovedReading.holds("1")), MovedStop.probed("bound", box: MovedReading.moved), MovedStop.probed("titled box bound", box: MovedReading.moved), MovedStop.make("consume(box)", condition: " if box.x == 1", box: MovedReading.holds("1")), MovedStop.probed("arm taken", box: MovedReading.moved), MovedStop.probed("arms joined", box: MovedReading.moved), MovedStop.probed("arm left", box: MovedReading.holds("1")), MovedStop.probed("arms joined", box: MovedReading.moved), MovedStop.probed("moved before the new value", box: MovedReading.moved), MovedStop.probed("given a new value", box: MovedReading.holds("2")), MovedStop.probed("never moved", box: MovedReading.holds("1"))]
+	var commands = StringArray.create(0)
+	var armed = StringArray.create(0)
+	for stop in stops 'breaks'
+		if armed.contains(stop.line) then continue 'breaks'
+		armed.push(stop.line.clone())
+		commands.push("break main.maxon:{sourceLineStarting(source, text: stop.line)}{stop.condition}")
+	end 'breaks'
+	// A line that moves 'box' and whose condition does not hold of the value it moves, so it stops nothing.
+	commands.push("break main.maxon:{sourceLineStarting(source, text: "consume(box) // a second time")} if box.x == 9")
+	commands.push("run")
+	for _ in 0 upto stops.count() 'reads'
+		commands.push("print box")
+		commands.push("print box.x")
+		commands.push("locals")
+		commands.push("continue")
+	end 'reads'
+	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands={commands.joined(separator: ";")}", executable.path.clone()], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
+	try Expect.isTrue(session.succeeded(), message: "the session {session.status.description()}. {said}")
+	let stopped = eventLines(session.stdout, start: "\{\"event\":\"stop\"")
+	let values = eventLines(session.stdout, start: "\{\"event\":\"value\"")
+	let listings = eventLines(session.stdout, start: "\{\"event\":\"locals\"")
+	try Expect.equal(stopped.count(), expected: stops.count(), message: "the session did not stop at each probe. {said}")
+	try Expect.equal(values.count(), expected: stops.count() * 2, message: "the session did not answer each print. {said}")
+	try Expect.equal(listings.count(), expected: stops.count(), message: "the session did not list locals at each stop. {said}")
+	for (at, stop) in stops.enumerated() 'stops'
+		let line = sourceLineStarting(source, text: stop.line)
+		let event = stopped.get(at as Count)
+		try Expect.isTrue(event.contains("\"line\":{line},"), message: "stop {at} is not at `{stop.line}`. {said}")
+		try Expect.equal(event.contains("\"condition\":\"unreadable\""), expected: stop.box.isMoved(), message: "what stop {at} says of its condition. {said}")
+		let box = movedBoxText(stop.box)
+		try Expect.equal(values.get((at * 2) as Count), expected: "\{\"event\":\"value\",\"value\":{box}\}", message: "`box` at `{stop.line}`. {said}")
+		try Expect.equal(values.get((at * 2 + 1) as Count), expected: "\{\"event\":\"value\",\"value\":{movedFieldText("box.x", reading: stop.box)}\}", message: "`box.x` at `{stop.line}`. {said}")
+		try Expect.contains(listings.get(at as Count), needle: box, message: "the locals at `{stop.line}`. {said}")
+	end 'stops'
+end 'a local whose value was moved away is not live until it is given another'
+
+// ParameterStop is a stop in a callee that is copied into its caller: what its line has, the condition of its breakpoint, the
+// parameter read there and what the debugger says of it, and whether the condition cannot be read.
+type ParameterStop
+	export var line as String
+	export var condition as String
+	export var name as String
+	export var value as String
+	export var unreadable as bool
+
+	static function make(line String, condition String, name String, value String, unreadable bool) returns Self
+		return Self{line: line.clone(), condition: condition.clone(), name: name.clone(), value: value.clone(), unreadable: unreadable}
+	end 'make'
+
+	// moved is the stop at a probe of a callee that has moved the parameter.
+	static function moved(probe String, condition String, name String, ty String) returns Self
+		let value = "\{\"name\":\"{name}\",\"type\":\"{ty}\",\"kind\":\"\",\"display\":\"\",\"unavailable\":\"optimized-out\"\}"
+		return Self.make("probe(\"{probe}\")", condition: condition, name: name, value: value, unreadable: not condition.isEmpty())
+	end 'moved'
+end 'ParameterStop'
+
+test 'a parameter of a copied callee reads its argument until the callee gives it a value, and nothing once moved first of all'
+	if not (try harness.sessionsRun()) then return
+	let source = harness.checkoutDocumentText("tests/check/debug-info-moved.maxon")
+	let executable = harness.debuggeeIn(MovedParameterCase, source: source, extraArguments: ["--verify-ir"])
+	let caseDir = harness.testScratchDir().join(MovedParameterCase)
+	let argument = ParameterStop.make("flag = first.x", condition: " if flag == 3", name: "flag", value: "\{\"name\":\"flag\",\"type\":\"Flag\",\"kind\":\"IntRanged\",\"display\":\"3\"\}", unreadable: false)
+	let stops = [ParameterStop.moved("parameter box taken", condition: " if box.x == 9", name: "box", ty: "Titled"), ParameterStop.moved("parameter list taken", condition: "", name: "list", ty: "Array with Flag"), ParameterStop.moved("parameter text taken", condition: "", name: "text", ty: "String"), ParameterStop.moved("cell taken", condition: " if item.x == 9", name: "item", ty: "Titled"), argument]
+	var commands = StringArray.create(0)
+	for stop in stops 'breaks'
+		commands.push("break main.maxon:{sourceLineStarting(source, text: stop.line)}{stop.condition}")
+	end 'breaks'
+	commands.push("run")
+	for stop in stops 'reads'
+		commands.push("print {stop.name}")
+		commands.push("continue")
+	end 'reads'
+	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands={commands.joined(separator: ";")}", executable.path.clone()], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
+	try Expect.isTrue(session.succeeded(), message: "the session {session.status.description()}. {said}")
+	let stopped = eventLines(session.stdout, start: "\{\"event\":\"stop\"")
+	let values = eventLines(session.stdout, start: "\{\"event\":\"value\"")
+	try Expect.equal(stopped.count(), expected: stops.count(), message: "the session did not stop at each line. {said}")
+	try Expect.equal(values.count(), expected: stops.count(), message: "the session did not answer each print. {said}")
+	for (at, stop) in stops.enumerated() 'stops'
+		try Expect.equal(stopped.get(at as Count).contains("\"condition\":\"unreadable\""), expected: stop.unreadable, message: "what stop {at} says of its condition. {said}")
+		try Expect.equal(values.get(at as Count), expected: "\{\"event\":\"value\",\"value\":{stop.value}\}", message: "{stop.name} at {stop.line}. {said}")
+	end 'stops'
+end 'a parameter of a copied callee reads its argument until the callee gives it a value, and nothing once moved first of all'
