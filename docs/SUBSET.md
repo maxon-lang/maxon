@@ -1377,11 +1377,13 @@ would be lent (a `let` or `mutates` parameter, a receiver, a call that lends a b
 that lends one, whichever way it takes `self`) and moves it only where the
 operand would move, so `String.from(u as ByteArray)` reads a borrowed `u`, and exclusivity (`E3186`) and moves (`E3102`) see
 through it. Every module's typealias and the
-library's are brands alike, whatever their visibility. A brand is compared only where the two typealiases name one instance.
-A value whose own typealias states a size (`typealias Three = FixedArray with 3 Amount`) has no brand of it where it joins one
-that states none (`typealias Sized = FixedArray with Amount`): `three() if c else sized()` is a `Sized` in either order,
-and so is what a call gives of the two at one type parameter (`check.brandOfType`). A value that states its count and was
-made through a typealias that states none (`Sized.create(2)`) keeps that typealias's brand.
+library's are brands alike, whatever their visibility. Two brands conflict by their names only where the two typealiases
+name one instance, and by their parts wherever both have parts (`check.brandMeeting`, a table over the kinds of brand):
+the parts of a handle or an owner are its service's arguments, those of a view its array's element, and that of a fixed
+array its element, whatever count it states. A merge keeps at each part what either side holds, and is named by the typealias
+of its own type (`check.mergeTypeName`): by the view's beside a slice, which keeps its array's, and by that of the fixed array
+that states no count beside one that states it (`three() if c else sized()` is a `Sized` in either order). A value that
+states its count and was made through a typealias that states none (`Sized.create(2)`) keeps that typealias's brand.
 What carries one: a parameter, a field, a payload and a result as declared (by a typealias, or by the arguments of an
 instance written out), a local, a variable declared without a value as its written type, a closure's written parameters and
 result, a field that writes no type as its default's value, a module-level `let` and a `static let` as its value, a match

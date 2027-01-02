@@ -1,0 +1,243 @@
+// Every pair of the kinds of brand that meet (check.brandMeeting), in the model of brandjoins: a value names what its type
+// and its construction write, a merge is refused where two of its values name one thing differently, and what it gives
+// meets a place exactly where each of its values does. The values of a universe are of one type, but for a fixed array,
+// which states a count or none.
+
+// A KindValue is a value of a kind of brand. It is a parameter of the type the leaf writes, or, where it is made, what the
+// lines of setup bind to `x@`, which takes a parameter `s@` of that type where they name one, and which teardown ends.
+type KindValue
+	var leaf as Leaf
+	var setup as ProgramLines
+	var teardown as ProgramLines
+	var isCounted as bool
+
+	static function make(consumes written String, consumes names Strings, consumes setup ProgramLines, consumes teardown ProgramLines, isCounted bool) returns Self
+		return Self{leaf: Leaf.make(written, names: names), setup: setup, teardown: teardown, isCounted: isCounted}
+	end 'make'
+
+	function parameter(at Count) returns String
+		if setup.isEmpty() then return "consumes x{at} {leaf.written}"
+		return "" if leaf.written.isEmpty() else "consumes s{at} {leaf.written}"
+	end 'parameter'
+end 'KindValue'
+
+typealias KindValues = Array with KindValue
+
+// A KindUniverse is the declarations of a kind's values, the values, the places they are given to, and the doors of a merge
+// that a value of the kind goes through.
+type KindUniverse
+	var head as ProgramLines
+	var values as KindValues
+	var places as KindValues
+	var doors as PairDoors
+
+	static function make(consumes head ProgramLines, consumes values KindValues, consumes places KindValues, consumes doors PairDoors) returns Self
+		return Self{head: head, values: values, places: places, doors: doors}
+	end 'make'
+end 'KindUniverse'
+
+typealias PairDoors = Array with PairDoor
+
+let allDoors = PairDoors from [PairDoor.conditional, PairDoor.matched, PairDoor.fallback, PairDoor.argument, PairDoor.entry, PairDoor.item, PairDoor.itemArgument]
+
+// A view borrows the array that it is of, so it goes to no function that takes its value and into no collection.
+let borrowedDoors = PairDoors from [PairDoor.conditional, PairDoor.matched]
+
+let mergeHelpers = ProgramLines from ["enum Fault implements Error", "\tbad", "end 'Fault'", "", "function fetched(consumes v T, fails bool) uses T returns T throws Fault where T implements Droppable", "\tif fails then throw Fault.bad", "\treturn v", "end 'fetched'", "", "function choose(consumes x T, consumes y T, first bool) uses T returns T where T implements Droppable", "\tif first then return x", "\treturn y", "end 'choose'", "", "function last(consumes values Array with T) uses T returns T where T implements Droppable", "\tvar held = values", "\treturn try held.pop() otherwise panic(\"none\")", "end 'last'", ""]
+
+let elementHead = ProgramLines from ["typealias Xs = Array with Count", "", "typealias Ys = Array with Count", "", "function mkXs() returns Xs", "\treturn Xs from [1]", "end 'mkXs'", "", "function mkYs() returns Ys", "\treturn Ys from [2]", "end 'mkYs'", ""]
+
+// keeperHead is the service of the handles and the owners, with the typealiases that it is spawned through.
+let keeperHead = ProgramLines from ["service Keeper uses T has stopPolicy Drain", "\tvar kept as T", "", "\tstatic function create(consumes kept T) returns Self", "\t\treturn Self\{kept: kept\}", "\tend 'create'", "", "\texport function get() returns T where T implements Copyable", "\t\treturn self.kept.clone()", "\tend 'get'", "end 'Keeper'", "", "typealias XsKeeper = Keeper with Xs", "", "typealias YsKeeper = Keeper with Ys", ""]
+
+// spawns are a spawn through each typealias of the service and one through its bare name, and what each is spawned from.
+let spawns = Strings from ["XsKeeper.create(mkXs())", "YsKeeper.create(mkYs())", "Keeper.create(mkYs())"]
+
+let spawnedElements = Strings from ["Xs", "Ys", "Ys"]
+
+// namesOf is the names that a value writes, listed with commas.
+function namesOf(written String) returns Strings
+	var names = Strings.create(0)
+	for name in written.split(",") 'names'
+		names.push(name.clone())
+	end 'names'
+	return names
+end 'namesOf'
+
+// valuesOf is a value of each type, with the names that each writes: a parameter of it, or what setup makes of one.
+function valuesOf(types Strings, names Strings, setup ProgramLines = ProgramLines.create(0), teardown ProgramLines = ProgramLines.create(0), isCounted bool = false) returns KindValues
+	var values = KindValues.create(0)
+	for (i, written) in types.enumerated() 'types'
+		let named = try names.get(i as Count) otherwise panic("brandkinds: no names for {written}")
+		values.push(KindValue.make(written.clone(), names: namesOf(named), setup: setup.clone(), teardown: teardown.clone(), isCounted: isCounted))
+	end 'types'
+	return values
+end 'valuesOf'
+
+// spawnedValues is what setup makes of each spawn, which it writes at `$`.
+function spawnedValues(setup ProgramLines, teardown ProgramLines) returns KindValues
+	var values = KindValues.create(0)
+	for (i, spawned) in spawns.enumerated() 'spawns'
+		let element = try spawnedElements.get(i as Count) otherwise panic("brandkinds: no element")
+		var lines = ProgramLines.create(0)
+		for line in setup 'lines'
+			lines.push(line.replace("$", with: spawned))
+		end 'lines'
+		values.push(KindValue.make("", names: ["", element.clone()], setup: lines, teardown: teardown.clone(), isCounted: false))
+	end 'spawns'
+	return values
+end 'spawnedValues'
+
+// ServiceWritten is the values and the places of what a service gives of itself, its handle or its owner, written out and by
+// typealiases, with the declarations of those.
+type ServiceWritten
+	var head as ProgramLines
+	var types as Strings
+	var names as Strings
+
+	static function of(given String, alias String) returns Self
+		var head = keeperHead.clone()
+		head.append(ProgramLines from ["typealias Xs{alias} = Keeper.{given} with Xs", "", "typealias Other{alias} = Keeper.{given} with Xs", "", "typealias Ys{alias} = Keeper.{given} with Ys", ""])
+		let types = Strings from ["Xs{alias}", "Other{alias}", "Ys{alias}", "Keeper.{given} with Xs", "Keeper.{given} with Ys", "Keeper.{given} with (Array with Count)"]
+		let names = Strings from ["Xs{alias},Xs", "Other{alias},Xs", "Ys{alias},Ys", ",Xs", ",Ys", ","]
+		return Self{head: head, types: types, names: names}
+	end 'of'
+end 'ServiceWritten'
+
+// assertWritten holds the parameters of types at places of types through every door.
+function assertWritten(consumes head ProgramLines, types Strings, names Strings)
+	assertKinds(KindUniverse.make(head, values: valuesOf(types, names: names), places: valuesOf(types, names: names), doors: allDoors.clone()))
+end 'assertWritten'
+
+// headedProgram is the declarations of a universe and a function for each place.
+function headedProgram(universe KindUniverse) returns LeafProgram
+	var program = LeafProgram.empty()
+	program.addAll(elementHead)
+	program.addAll(mergeHelpers)
+	program.addAll(universe.head)
+	for (i, place) in universe.places.enumerated() 'places'
+		program.add("function takes{i}(taken {place.leaf.written}) returns bool")
+		program.add("\treturn true")
+		program.add("end 'takes{i}'")
+		program.add("")
+	end 'places'
+	return program
+end 'headedProgram'
+
+// addKinds adds a function that binds values, merges them and gives what it merged to each place that takes its type.
+function addKinds(mutates program LeafProgram, name String, universe KindUniverse, merge LeafMerge, values KindValues)
+	var params = Strings.create(0)
+	for (i, value) in values.enumerated() 'params'
+		let parameter = value.parameter(i as Count)
+		if not parameter.isEmpty() then params.push(parameter)
+	end 'params'
+	params.push("n Count")
+	program.add("function {name}({params.joined(separator: ", ")}) returns Count")
+	for (i, value) in values.enumerated() 'setup'
+		for line in value.setup 'lines'
+			program.add("\t{line.replace("@", with: "{i}")}")
+		end 'lines'
+	end 'setup'
+	var leaves = Leaves.create(0)
+	var isCounted = true
+	for value in values 'values'
+		leaves.push(value.leaf.clone())
+		isCounted = isCounted and value.isCounted
+	end 'values'
+	let merges = program.addMergeLines(merge, values: leaves)
+	for (i, place) in universe.places.enumerated() 'places'
+		if place.isCounted and not isCounted then continue 'places'
+		program.addGiven("\t_ = takes{i}({merge.result})", values: leaves, place: place.leaf, merges: merges)
+	end 'places'
+	for (i, value) in values.enumerated() 'teardown'
+		for line in value.teardown 'lines'
+			program.add("\t{line.replace("@", with: "{i}")}")
+		end 'lines'
+	end 'teardown'
+	program.add("\treturn n")
+	program.add("end '{name}'")
+	program.add("")
+end 'addKinds'
+
+// assertKinds holds each value at each place, and each pair of values through each door.
+function assertKinds(universe KindUniverse)
+	var program = headedProgram(universe)
+	for (i, value) in universe.values.enumerated() 'alone'
+		addKinds(program, name: "alone{i}", universe: universe, merge: LeafMerge.bound("x0"), values: [value.clone()])
+	end 'alone'
+	for door in universe.doors 'doors'
+		let merge = pairMerge(door)
+		for (i, first) in universe.values.enumerated() 'first'
+			for (j, second) in universe.values.enumerated() 'second'
+				addKinds(program, name: "{door}{i}With{j}", universe: universe, merge: merge, values: [first.clone(), second.clone()])
+			end 'second'
+		end 'first'
+	end 'doors'
+	assertJudged(program)
+end 'assertKinds'
+
+test 'tuple typealiases and tuples written out meet by their items'
+	let head = ProgramLines from ["typealias XsCounted = (Xs, Count)", "", "typealias YsCounted = (Ys, Count)", ""]
+	let types = Strings from ["XsCounted", "YsCounted", "(Xs, Count)", "(Ys, Count)", "(Array with Count, Count)"]
+	assertWritten(head, types: types, names: ["Xs", "Ys", "Xs", "Ys", ""])
+end 'tuple typealiases and tuples written out meet by their items'
+
+test 'typealiases of an array and arrays written out meet by their names and elements'
+	let head = ProgramLines from ["typealias XsRows = Array with Xs", "", "typealias YsRows = Array with Ys", "", "typealias OtherRows = Array with Xs", ""]
+	let types = Strings from ["XsRows", "YsRows", "OtherRows", "Array with Xs", "Array with Ys", "Array with (Array with Count)"]
+	assertWritten(head, types: types, names: ["XsRows,Xs", "YsRows,Ys", "OtherRows,Xs", ",Xs", ",Ys", ","])
+end 'typealiases of an array and arrays written out meet by their names and elements'
+
+test 'fixed arrays that state a count and that state none meet by their elements, and by name where one instance'
+	let head = ProgramLines from ["typealias XsRun = FixedArray with Xs", "", "typealias YsRun = FixedArray with Ys", "", "typealias XsPair = FixedArray with 2 Xs", "", "typealias YsPair = FixedArray with 2 Ys", ""]
+	let runs = Strings from ["XsRun", "YsRun", "FixedArray with Xs", "FixedArray with Ys", "FixedArray with (Array with Count)"]
+	let runNames = Strings from ["XsRun,,Xs", "YsRun,,Ys", ",,Xs", ",,Ys", ",,"]
+	let pairs = Strings from ["XsPair", "YsPair", "FixedArray with 2 Xs", "FixedArray with 2 Ys", "FixedArray with 2 (Array with Count)"]
+	let pairNames = Strings from [",XsPair,Xs", ",YsPair,Ys", ",,Xs", ",,Ys", ",,"]
+	var values = valuesOf(runs, names: runNames)
+	values.append(valuesOf(pairs, names: pairNames, isCounted: true))
+	var places = values.clone()
+	// A count that `create` makes with a constant is of the type that states it, and keeps the brand of the typealias.
+	values.push(KindValue.make("", names: ["", "", "Ys"], setup: ["let x@ = FixedArray.create(2, value: mkYs())"], teardown: ProgramLines.create(0), isCounted: true))
+	values.push(KindValue.make("", names: ["XsRun", "", "Xs"], setup: ["let x@ = XsRun.create(2, value: mkXs())"], teardown: ProgramLines.create(0), isCounted: true))
+	assertKinds(KindUniverse.make(head, values: values, places: places, doors: allDoors.clone()))
+end 'fixed arrays that state a count and that state none meet by their elements, and by name where one instance'
+
+test 'handles spawned, of a typealias of a handle and written out meet by the arguments of their service'
+	let written = ServiceWritten.of("handle", alias: "Handle")
+	let places = valuesOf(written.types, names: written.names)
+	var values = places.clone()
+	values.append(spawnedValues(["let o@ = spawn $", "let x@ = o@.handle"], teardown: ["o@.stop()"]))
+	assertKinds(KindUniverse.make(written.head.clone(), values: values, places: places, doors: allDoors.clone()))
+end 'handles spawned, of a typealias of a handle and written out meet by the arguments of their service'
+
+test 'owners spawned, of a typealias of an owner and written out meet by the arguments of their service'
+	let written = ServiceWritten.of("owner", alias: "Owner")
+	var values = valuesOf(written.types, names: written.names, setup: ["let x@ = s@"], teardown: ["r.stop()"])
+	values.append(spawnedValues(["let x@ = spawn $"], teardown: ["r.stop()"]))
+	// An owner is stopped where it is, so it goes into no merge.
+	assertKinds(KindUniverse.make(written.head.clone(), values: values, places: valuesOf(written.types, names: written.names), doors: PairDoors.create(0)))
+end 'owners spawned, of a typealias of an owner and written out meet by the arguments of their service'
+
+test 'views of arrays and views written out meet by what they view'
+	let head = ProgramLines from ["typealias XsRows = Array with Xs", "", "typealias YsRows = Array with Ys", "", "typealias XsView = ArrayView with Xs", "", "typealias YsView = ArrayView with Ys", "", "typealias OtherView = ArrayView with Xs", ""]
+	let types = Strings from ["XsView", "YsView", "OtherView", "ArrayView with Xs", "ArrayView with Ys", "ArrayView with (Array with Count)"]
+	let names = Strings from [",XsView,Xs", ",YsView,Ys", ",OtherView,Xs", ",,Xs", ",,Ys", ",,"]
+	var values = valuesOf(types, names: names)
+	let places = values.clone()
+	let viewed = Strings from ["XsRows", "YsRows", "Array with Xs", "Array with (Array with Count)"]
+	let viewedNames = Strings from ["XsRows,,Xs", "YsRows,,Ys", ",,Xs", ",,"]
+	values.append(valuesOf(viewed, names: viewedNames, setup: ["let x@ = try s@.slice(0, endIndex: 1) otherwise panic(\"a row\")"]))
+	assertKinds(KindUniverse.make(head, values: values, places: places, doors: borrowedDoors.clone()))
+end 'views of arrays and views written out meet by what they view'
+
+test 'the members of two typealiases of an instance are two brands'
+	let head = ProgramLines from ["type Pool uses T", "\texport typealias Idx = int(0 to 15)", "", "\tvar held as T", "end 'Pool'", "", "typealias XsPool = Pool with Xs", "", "typealias YsPool = Pool with Ys", ""]
+	assertWritten(head, types: ["XsPool.Idx", "YsPool.Idx"], names: ["XsPool", "YsPool"])
+end 'the members of two typealiases of an instance are two brands'
+
+test 'typealiases of an interface and interfaces written out meet by their names and arguments'
+	let head = ProgramLines from ["interface Gives uses E", "\tfunction give() returns E", "end 'Gives'", "", "typealias XsGives = Gives with Xs", "", "typealias YsGives = Gives with Ys", "", "typealias OtherGives = Gives with Xs", ""]
+	let types = Strings from ["XsGives", "YsGives", "OtherGives", "Gives with Xs", "Gives with Ys", "Gives with (Array with Count)"]
+	assertWritten(head, types: types, names: ["XsGives,Xs", "YsGives,Ys", "OtherGives,Xs", ",Xs", ",Ys", ","])
+end 'typealiases of an interface and interfaces written out meet by their names and arguments'

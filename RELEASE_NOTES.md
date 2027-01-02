@@ -143,6 +143,13 @@ release's version as its heading when the release is cut.
   so it answers no value of another. A fixed array that `create` makes with a constant count through a typealias that
   states none keeps that typealias's brand: `takesXsRun(YsRun.create(2))` is `E3005`.
   Fix: make the value of the typealias that the place wants, or re-brand it with `as` (`thaw` a frozen value first).
+- A handle, a view and a fixed array are held to the brands of their parts wherever they go, not only where a typealias of
+  one instance meets another: a handle or an owner to its service's arguments, a view to its array's element, a fixed array
+  to its element whatever count it states. A handle spawned through `Keeper with Ys` where a `Keeper.handle with Xs` or a
+  typealias of one is wanted, a `FixedArray with 2 Ys` where a `FixedArray with Xs` is, and a slice of a `YsRows` where an
+  `ArrayView with Xs` is are `E3005`. A merge keeps what either side holds, so `counted if c else run` of two elements'
+  brands is refused too.
+  Fix: make the value with the element's typealias that the place wants, or re-brand it with `as`.
 - An instance written with a part of no typealias, `Hold with (YSrc, Array with Count)` under `where S implements Source with
   I`, has for that part the typealias that the bound gives it, `Ys` where `YSrc` implements `Source with Ys`, in a typealias,
   a parameter, a field, a result and wherever else a type is written. So its `I` where an `Xs` is wanted, and an `Xs` where

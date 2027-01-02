@@ -1,0 +1,114 @@
+// A handle is held to its service's arguments, a view to its array's element and a fixed array to its element, whatever
+// count it states: wherever one goes, and through a merge with one that brings no brand.
+typealias Count = int(0 to u64.max)
+
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+typealias YsRows = Array with Ys
+
+typealias XsRun = FixedArray with Xs
+
+typealias YsRun = FixedArray with Ys
+
+typealias XsFixed = FixedArray with 2 Xs
+
+typealias YsFixed = FixedArray with 2 Ys
+
+typealias XsView = ArrayView with Xs
+
+typealias YsView = ArrayView with Ys
+
+service Keeper uses T has stopPolicy Drain
+	export typealias Idx = int(0 to 15)
+	var kept as T
+
+	static function create(consumes kept T) returns Self
+		return Self{kept: kept}
+	end 'create'
+
+	export function get() returns T where T implements Copyable
+		return self.kept.clone()
+	end 'get'
+
+	export function pick() returns Idx
+		return 3
+	end 'pick'
+end 'Keeper'
+
+typealias YsKeeper = Keeper with Ys
+
+typealias XsHandle = Keeper.handle with Xs
+
+function takesHandle(h Keeper.handle with Xs) returns Count
+	let xs = try await h.get() otherwise panic("sent")
+	return xs.count()
+end 'takesHandle'
+
+function takesHandleAlias(h XsHandle) returns Count
+	return takesHandle(h)
+end 'takesHandleAlias'
+
+function takesView(v XsView) returns Count
+	return v.count()
+end 'takesView'
+
+function takesWrittenView(v ArrayView with Xs) returns Count
+	return v.count()
+end 'takesWrittenView'
+
+function takesRun(a XsRun) returns Count
+	return a.count()
+end 'takesRun'
+
+function spawnedToWritten() returns Count
+	let ys = spawn YsKeeper.create(Ys from [2])
+	return takesHandle(ys.handle)
+end 'spawnedToWritten'
+
+function spawnedToTypealias() returns Count
+	let ys = spawn YsKeeper.create(Ys from [2])
+	return takesHandleAlias(ys.handle)
+end 'spawnedToTypealias'
+
+function mergedHandle(n Count) returns Count
+	let plain = spawn Keeper.create([n])
+	let ys = spawn YsKeeper.create(Ys from [2])
+	let h = plain.handle if n == 0 else ys.handle
+	return takesHandle(h)
+end 'mergedHandle'
+
+function mergedCounted(n Count) returns Count
+	let a = YsFixed.create(value: Ys from [1]) if n == 0 else FixedArray.create(2, value: [n])
+	return takesRun(a)
+end 'mergedCounted'
+
+function countedToRun() returns Count
+	return takesRun(YsFixed.create(value: Ys from [1]))
+end 'countedToRun'
+
+function slicedToNamed() returns Count
+	let rows = YsRows from [Ys from [1]]
+	return takesView(try rows.slice(0, endIndex: 1) otherwise panic("a row"))
+end 'slicedToNamed'
+
+function slicedToWritten() returns Count
+	let rows = YsRows from [Ys from [1]]
+	return takesWrittenView(try rows.slice(0, endIndex: 1) otherwise panic("a row"))
+end 'slicedToWritten'
+
+function main() returns ExitCode
+	print("{spawnedToWritten()} {spawnedToTypealias()} {mergedHandle(0)} {mergedCounted(0)}\n")
+	print("{countedToRun()} {slicedToNamed()} {slicedToWritten()}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3005 at 67:9 containing argument type mismatch for 'h': expected 'Keeper.handle with Xs', got 'Keeper.handle with (Array with Count) (of YsKeeper)'
+// expect-error: E3005 at 72:9 containing argument type mismatch for 'h': expected 'XsHandle', got 'Keeper.handle with (Array with Count) (of YsKeeper)'
+// expect-error: E3005 at 79:9 containing argument type mismatch for 'h': expected 'Keeper.handle with Xs', got 'Keeper.handle with (Array with Count) (of YsKeeper)'
+// expect-error: E3005 at 84:9 containing argument type mismatch for 'a': expected 'XsRun', got 'YsFixed'
+// expect-error: E3005 at 88:9 containing argument type mismatch for 'a': expected 'XsRun', got 'YsFixed'
+// expect-error: E3005 at 93:9 containing argument type mismatch for 'v': expected 'XsView', got 'ArrayView with Ys'
+// expect-error: E3005 at 98:9 containing argument type mismatch for 'v': expected 'ArrayView with Xs', got 'ArrayView with Ys'

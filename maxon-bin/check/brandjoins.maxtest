@@ -190,8 +190,13 @@ type LeafProgram
 	var lines as ProgramLines
 	var refused as Truths
 
+	// empty is a program with no declarations yet, for a universe of other ones.
+	static function empty() returns Self
+		return Self{lines: ProgramLines.create(0), refused: Truths.create(0)}
+	end 'empty'
+
 	static function make() returns Self
-		var program = Self{lines: ProgramLines.create(0), refused: Truths.create(0)}
+		var program = Self.empty()
 		program.addAll(brandedHead)
 		for taken in ["Xs", "Ys", "Spent", "Earned", "Bare", "OfBare", "OfSpent"] 'taken'
 			program.addTaker(taken, written: taken)
@@ -226,6 +231,17 @@ type LeafProgram
 			params.push("consumes x{i} {value.written}")
 		end 'params'
 		add("function {name}({params.joined(separator: ", ")}, n Count) returns Count")
+		let merges = addMergeLines(merge, values: values)
+		for place in places 'places'
+			addGiven("\t_ = {place.takenBy}({merge.result}{place.part})", values: values, place: place.leaf, merges: merges)
+		end 'places'
+		add("\treturn n")
+		add("end '{name}'")
+		add("")
+	end 'addMerge'
+
+	// addMergeLines adds the lines of merge, refused where two of values conflict, and says whether they merge.
+	function addMergeLines(mutates self, merge LeafMerge, values Leaves) returns bool
 		var merges = true
 		var conflicting = 0 as Count
 		if let found = try firstConflict(values) 'conflict'
@@ -235,17 +251,17 @@ type LeafProgram
 		for (i, line) in merge.lines.enumerated() 'merge'
 			add(line.clone(), isRefused: not merges and i == conflicting)
 		end 'merge'
-		for place in places 'places'
-			var meets = true
-			for value in values 'values'
-				if value.conflicts(place.leaf) then meets = false
-			end 'values'
-			add("\t_ = {place.takenBy}({merge.result}{place.part})", isRefused: merges and not meets)
-		end 'places'
-		add("\treturn n")
-		add("end '{name}'")
-		add("")
-	end 'addMerge'
+		return merges
+	end 'addMergeLines'
+
+	// addGiven adds the line that gives a merge of values to place, refused where they merge and one of them conflicts with it.
+	function addGiven(mutates self, consumes line String, values Leaves, place Leaf, merges bool)
+		var meets = true
+		for value in values 'values'
+			if value.conflicts(place) then meets = false
+		end 'values'
+		add(line, isRefused: merges and not meets)
+	end 'addGiven'
 end 'LeafProgram'
 
 // firstConflict is which of values, as they are written, is the first to conflict with one before it.

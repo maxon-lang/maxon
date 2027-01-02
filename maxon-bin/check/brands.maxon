@@ -1072,7 +1072,7 @@ end 'mergedBrand'
 // carries what the join recorded of it (noteConformedBrand).
 function mergedValueBrand(c Checker, p ast.Project, ms ast.ModuleState, value ast.NodeID, at ast.TypeID) returns ast.Branding
 	if isConformerAt(p, ms: ms, place: at, valueType: ast.nodeType(c.typing, node: value)) then return recordedBranding(p, ms: ms, module: ms.module, node: value, index: conformedPart)
-	return brandOfType(p, ms: ms, b: brandOf(c, p: p, ms: ms, e: value), t: ast.nodeType(c.typing, node: value), at: at)
+	return brandOf(c, p: p, ms: ms, e: value)
 end 'mergedValueBrand'
 
 // noteJoinedConformer is noteConformedBrand of a value of a join, noted for a body whose late brands are settled.
@@ -1213,22 +1213,34 @@ function joinKept(c Checker, p ast.Project, mutates ms ast.ModuleState, a ast.Br
 		joined = b.clone()
 	end 'firstInert' else if isInertBrand(c, p: p, ms: ms, b: b) 'secondInert'
 		joined = a.clone()
-	end 'secondInert' else if hasParts(p, ms: ms, b: first) and hasParts(p, ms: ms, b: second) and partCount(p, ms: ms, b: first) == partCount(p, ms: ms, b: second) 'parted'
+	end 'secondInert' else if ast.isViewBrand(first) and ast.isViewBrand(second) 'views'
+		let viewed = joinKept(c, p: p, ms: ms, a: ast.Branding.branded(ast.viewedBrand(first)), b: ast.Branding.branded(ast.viewedBrand(second)), joins: joins)
+		joined = ast.Branding.branded(ast.viewBrand(try viewed.brand() otherwise panic("check: a join of two brands is none")))
+	end 'views' else if partsMeeting(p, ms: ms, a: first, b: second) == BrandMeeting.byParts 'parted'
 		joined = joinByParts(c, p: p, ms: ms, a: first, b: second, joins: joins)
 	end 'parted' else 'whole'
-		// A typealias says more than the instance a handle is of, or than parts.
-		let yields = (ast.isHandleBrand(first) and not ast.isHandleBrand(second)) or (ast.isPartsBrand(first) and ast.isDeclBrand(second))
-		joined = b.clone() if yields else a.clone()
+		// A typealias says more than parts.
+		joined = b.clone() if ast.isPartsBrand(first) and ast.isDeclBrand(second) else a.clone()
 	end 'whole'
 	joins.add(first, second: second, b: joined)
 	return joined
 end 'joinKept'
 
-// joinByParts is joinKept of two brands of as many parts.
+// joinByParts is joinKept of two brands of as many parts: the name that either has, the join of the parts, and of two
+// handles or of one beside parts, the handle where it writes them and neither side has a name.
 function joinByParts(c Checker, p ast.Project, mutates ms ast.ModuleState, a ast.Brand, b ast.Brand, mutates joins JoinedBrands) returns ast.Branding
 	let name = nameBranding(p, ms: ms, b: a)
 	let other = nameBranding(p, ms: ms, b: b)
-	if name.isBranded() and other.isBranded() and not name.equals(other) then return ast.Branding.branded(a)
+	var sides = Brands from [a, b]
+	var joinedName = other.adopted(name)
+	if name.isBranded() and other.isBranded() and not name.equals(other) 'two'
+		if namesOneTarget(p, ms: ms, a: a, b: b) then return ast.Branding.branded(a)
+		joinedName = mergeTypeName(p, ms: ms, a: a, b: b)
+		sides = Brands.create(0)
+		if let kept = try joinedName.brand() 'kept'
+			sides.push(kept)
+		end 'kept'
+	end 'two'
 	var parts = ast.BrandColumn.create(0)
 	for i in 0 upto partCount(p, ms: ms, b: a) 'parts'
 		let left = keptPartAt(c, p: p, ms: ms, b: a, index: i)
@@ -1236,12 +1248,37 @@ function joinByParts(c Checker, p ast.Project, mutates ms ast.ModuleState, a ast
 		parts.push(joinKept(c, p: p, ms: ms, a: left, b: right, joins: joins))
 	end 'parts'
 	// A typealias that writes these very parts is the brand of them, and so is one of a tuple, which is no name.
-	for side in Brands from [a, b] 'sides'
+	for side in sides 'sides'
 		let alias = try ast.brandAlias(p, ms: ms, b: side) otherwise continue 'sides'
 		if writesTheseParts(c, p: p, ms: ms, alias: alias, parts: parts) then return ast.Branding.branded(alias)
 	end 'sides'
-	return argumentsBrand(ms, parts: parts, name: other.adopted(name))
+	if not joinedName.isBranded() 'unnamed'
+		for side in sides 'handles'
+			if ast.isHandleBrand(side) and writesTheseParts(c, p: p, ms: ms, alias: side, parts: parts) then return ast.Branding.branded(side)
+		end 'handles'
+	end 'unnamed'
+	return argumentsBrand(ms, parts: parts, name: joinedName)
 end 'joinByParts'
+
+// mergeTypeName is the name, of those that a and b have for two instances, that is of the type of a merge of their values:
+// the slice of an array is a view that keeps the array's typealias, and the typealias of a view names the merge beside it;
+// a fixed array that states its count goes into one that states none, whose typealias names the merge.
+function mergeTypeName(p ast.Project, ms ast.ModuleState, a ast.Brand, b ast.Brand) returns ast.Branding
+	let view = namesView(p, ms: ms, b: a)
+	if view != namesView(p, ms: ms, b: b) then return nameBranding(p, ms: ms, b: a if view else b)
+	let counted = namesCounted(p, ms: ms, b: a)
+	if counted != namesCounted(p, ms: ms, b: b) then return nameBranding(p, ms: ms, b: b if counted else a)
+	return ast.Branding.unbranded
+end 'mergeTypeName'
+
+function namesView(p ast.Project, ms ast.ModuleState, b ast.Brand) returns bool
+	let target = try brandTarget(p, ms: ms, b: b) otherwise return false
+	return ast.originOf(ms.types, reads: p.types, t: target) == p.builtins.arrayViewOrigin
+end 'namesView'
+
+function namesCounted(p ast.Project, ms ast.ModuleState, b ast.Brand) returns bool
+	return ast.statesCount(ms.types, reads: p.types, t: try brandTarget(p, ms: ms, b: b) otherwise return false)
+end 'namesCounted'
 
 // nameBranding is the name that the brand b has (nameOfBrand).
 function nameBranding(p ast.Project, ms ast.ModuleState, b ast.Brand) returns ast.Branding
@@ -1531,7 +1568,7 @@ function brandsConflict(c Checker, p ast.Project, ms ast.ModuleState, expected a
 	match brandMeeting(p, ms: ms, expected: wanted, got: given) 'here'
 		agree then return false
 		conflict then return true
-		byItems then break
+		byParts then break
 	end 'here'
 	var agreed = Brands.create(0)
 	return itemBrandsConflict(c, p: p, ms: ms, expected: wanted, got: given, agreed: agreed)
@@ -1548,7 +1585,7 @@ function itemBrandsConflict(c Checker, p ast.Project, ms ast.ModuleState, expect
 		match brandMeeting(p, ms: ms, expected: want, got: given) 'here'
 			agree then continue 'items'
 			conflict then return true
-			byItems then break
+			byParts then break
 		end 'here'
 		if itemBrandsConflict(c, p: p, ms: ms, expected: want, got: given, agreed: agreed) then return true
 		agreed.push(want)
@@ -1573,39 +1610,175 @@ end 'holdsPair'
 enum BrandMeeting
 	agree
 	conflict
-	byItems
+	byParts
 end 'BrandMeeting'
 
+// BrandKind is what a brand says of its value, by which it meets another (brandMeeting).
+enum BrandKind
+	// `Self`, seen through nothing.
+	ownerSelf
+	view
+	member
+	handle
+	// A typealias of an instance, or parts that one names (nameOfBrand).
+	named
+	// Parts that no typealias of an instance names: written out, a tuple's or a tuple typealias's.
+	parted
+	// A function type, whose parts are its positions.
+	function
+end 'BrandKind'
+
+function brandKind(p ast.Project, ms ast.ModuleState, b ast.Brand) returns BrandKind
+	match ast.brandShape(b) 'shape'
+		ownerSelf then return BrandKind.ownerSelf
+		view then return BrandKind.view
+		member then return BrandKind.member
+		handle then return BrandKind.handle
+		declaration or
+		parts then break
+	end 'shape'
+	if namesFunction(p, ms: ms, b: b) then return BrandKind.function
+	_ = try nameOfBrand(p, ms: ms, b: b) otherwise return BrandKind.parted
+	return BrandKind.named
+end 'brandKind'
+
+function namesFunction(p ast.Project, ms ast.ModuleState, b ast.Brand) returns bool
+	return typeHasKind(p, ms: ms, t: try brandTarget(p, ms: ms, b: b) otherwise return false, kind: ast.TypeKind.funcTy)
+end 'namesFunction'
+
+// brandMeeting is judged by the kinds of the two, each pair of which either compares their names, compares their parts or
+// agrees for the reason at its arm. The join reads brands by the same pairs (joinKept).
 function brandMeeting(p ast.Project, ms ast.ModuleState, expected ast.Brand, got ast.Brand) returns BrandMeeting
 	if expected == got then return BrandMeeting.agree
-	// A `Self` seen through nothing says nothing.
-	if ast.isOwnerBrand(expected) or ast.isOwnerBrand(got) then return BrandMeeting.agree
-	// Two views meet as what they view does.
-	if ast.isViewBrand(expected) and ast.isViewBrand(got) then return brandMeeting(p, ms: ms, expected: ast.viewedBrand(expected), got: ast.viewedBrand(got))
-	if ast.isViewBrand(expected) or ast.isViewBrand(got) 'view'
-		// A view is another brand of the typealias it views, and of a written instance it names none to tell it by.
-		let viewed = try nameOfBrand(p, ms: ms, b: ast.viewedBrand(expected)) otherwise return BrandMeeting.agree
-		let other = try nameOfBrand(p, ms: ms, b: ast.viewedBrand(got)) otherwise return BrandMeeting.agree
-		return BrandMeeting.conflict if namesOneTarget(p, ms: ms, a: viewed, b: other) else BrandMeeting.agree
-	end 'view'
-	if ast.isMemberBrand(expected) or ast.isMemberBrand(got) then return BrandMeeting.conflict if ast.isMemberBrand(expected) and ast.isMemberBrand(got) else BrandMeeting.agree
-	// The instance a handle is of is told from that of another handle alone: no written type names it. A service that
-	// declares a typealias in its body tells its typealiases apart, and any other the brands that they write for its
-	// arguments, which are the handle's parts.
-	if ast.isHandleBrand(expected) or ast.isHandleBrand(got) 'handles'
-		let both = ast.isHandleBrand(expected) and ast.isHandleBrand(got)
-		if not both or not namesOneTarget(p, ms: ms, a: expected, b: got) then return BrandMeeting.agree
-		let target = try brandTarget(p, ms: ms, b: expected) otherwise return BrandMeeting.byItems
-		return BrandMeeting.conflict if declaresInstanceMember(p, ms: ms, t: target) else BrandMeeting.byItems
-	end 'handles'
-	// Two typealiases of one instance are two brands, whatever their parts carry.
-	if let wanted = try nameOfBrand(p, ms: ms, b: expected) 'named'
-		if let given = try nameOfBrand(p, ms: ms, b: got) 'both'
-			if wanted != given then return BrandMeeting.conflict if namesOneTarget(p, ms: ms, a: wanted, b: given) else BrandMeeting.agree
-		end 'both'
-	end 'named'
-	return BrandMeeting.byItems if hasParts(p, ms: ms, b: expected) and hasParts(p, ms: ms, b: got) else BrandMeeting.agree
+	let wanted = brandKind(p, ms: ms, b: expected)
+	let given = brandKind(p, ms: ms, b: got)
+	match wanted 'wanted'
+		// A `Self` seen through nothing says nothing.
+		ownerSelf then return BrandMeeting.agree
+		view then return viewMeeting(p, ms: ms, view: expected, other: got, kind: given)
+		member then return memberMeeting(given)
+		handle then return handleMeeting(p, ms: ms, handle: expected, other: got, kind: given)
+		named then return namedMeeting(p, ms: ms, named: expected, other: got, kind: given)
+		parted then return partedMeeting(p, ms: ms, parted: expected, other: got, kind: given)
+		function then return functionMeeting(given)
+	end 'wanted'
 end 'brandMeeting'
+
+// viewMeeting is brandMeeting of a view. Two views meet as what they view does.
+function viewMeeting(p ast.Project, ms ast.ModuleState, view ast.Brand, other ast.Brand, kind BrandKind) returns BrandMeeting
+	match kind 'kind'
+		ownerSelf then return BrandMeeting.agree
+		view then return brandMeeting(p, ms: ms, expected: ast.viewedBrand(view), got: ast.viewedBrand(other))
+		// A view is another brand of the typealias it views, and beside one of another instance it gives the parts of its array.
+		named then return viewBesideNamed(p, ms: ms, view: view, named: other)
+		parted then return partsMeeting(p, ms: ms, a: view, b: other)
+		// A view is no number, and no type is both a view's and a service's or a function's.
+		member or
+		handle or
+		function then return BrandMeeting.agree
+	end 'kind'
+end 'viewMeeting'
+
+// viewBesideNamed is viewMeeting of a view and a typealias of an instance.
+function viewBesideNamed(p ast.Project, ms ast.ModuleState, view ast.Brand, named ast.Brand) returns BrandMeeting
+	if namesOneTarget(p, ms: ms, a: ast.viewedBrand(view), b: named) then return BrandMeeting.conflict
+	return partsMeeting(p, ms: ms, a: view, b: named)
+end 'viewBesideNamed'
+
+// memberMeeting is brandMeeting of a value of a typealias that each instance has of its own, which is a number.
+function memberMeeting(kind BrandKind) returns BrandMeeting
+	match kind 'kind'
+		// The members of two typealiases are two brands.
+		member then return BrandMeeting.conflict
+		// No other brand is a number's.
+		ownerSelf or
+		view or
+		handle or
+		named or
+		parted or
+		function then return BrandMeeting.agree
+	end 'kind'
+end 'memberMeeting'
+
+// handleMeeting is brandMeeting of a handle or an owner, whose parts are its service's arguments.
+function handleMeeting(p ast.Project, ms ast.ModuleState, handle ast.Brand, other ast.Brand, kind BrandKind) returns BrandMeeting
+	match kind 'kind'
+		handle then return twoHandlesMeeting(p, ms: ms, a: handle, b: other)
+		// A typealias of a handle, or a handle type written out, which any spawned handle of those parts fits.
+		named or
+		parted then return partsMeeting(p, ms: ms, a: handle, b: other)
+		// A `Self` says nothing, and no type is both a service's and a view's, a number's or a function's.
+		ownerSelf or
+		view or
+		member or
+		function then return BrandMeeting.agree
+	end 'kind'
+end 'handleMeeting'
+
+// twoHandlesMeeting is handleMeeting of two handles. A service that declares a typealias in its body tells its typealiases
+// apart.
+function twoHandlesMeeting(p ast.Project, ms ast.ModuleState, a ast.Brand, b ast.Brand) returns BrandMeeting
+	if not namesOneTarget(p, ms: ms, a: a, b: b) then return partsMeeting(p, ms: ms, a: a, b: b)
+	let target = try brandTarget(p, ms: ms, b: a) otherwise return partsMeeting(p, ms: ms, a: a, b: b)
+	if declaresInstanceMember(p, ms: ms, t: target) then return BrandMeeting.conflict
+	return partsMeeting(p, ms: ms, a: a, b: b)
+end 'twoHandlesMeeting'
+
+// namedMeeting is brandMeeting of a typealias of an instance.
+function namedMeeting(p ast.Project, ms ast.ModuleState, named ast.Brand, other ast.Brand, kind BrandKind) returns BrandMeeting
+	match kind 'kind'
+		named then return twoNamedMeeting(p, ms: ms, a: named, b: other)
+		view then return viewMeeting(p, ms: ms, view: other, other: named, kind: BrandKind.named)
+		handle then return handleMeeting(p, ms: ms, handle: other, other: named, kind: BrandKind.named)
+		parted then return partsMeeting(p, ms: ms, a: named, b: other)
+		ownerSelf or
+		member or
+		function then return BrandMeeting.agree
+	end 'kind'
+end 'namedMeeting'
+
+// twoNamedMeeting is namedMeeting of two. Values of one instance that two typealiases name conflict, whatever their parts
+// carry.
+function twoNamedMeeting(p ast.Project, ms ast.ModuleState, a ast.Brand, b ast.Brand) returns BrandMeeting
+	let name = nameBranding(p, ms: ms, b: a)
+	if not name.equals(nameBranding(p, ms: ms, b: b)) and namesOneTarget(p, ms: ms, a: a, b: b) then return BrandMeeting.conflict
+	return partsMeeting(p, ms: ms, a: a, b: b)
+end 'twoNamedMeeting'
+
+// partedMeeting is brandMeeting of parts that no typealias names, which only their parts tell.
+function partedMeeting(p ast.Project, ms ast.ModuleState, parted ast.Brand, other ast.Brand, kind BrandKind) returns BrandMeeting
+	match kind 'kind'
+		view or
+		handle or
+		named or
+		parted then return partsMeeting(p, ms: ms, a: parted, b: other)
+		ownerSelf or
+		member or
+		function then return BrandMeeting.agree
+	end 'kind'
+end 'partedMeeting'
+
+// functionMeeting is brandMeeting of a function type.
+function functionMeeting(kind BrandKind) returns BrandMeeting
+	match kind 'kind'
+		// maxon#1298: a function's positions are not held to those of the function typealias that it goes to. Two function
+		// typealiases are two types.
+		function then return BrandMeeting.agree
+		// No type is both a function's and another's.
+		ownerSelf or
+		view or
+		member or
+		handle or
+		named or
+		parted then return BrandMeeting.agree
+	end 'kind'
+end 'functionMeeting'
+
+// partsMeeting is brandMeeting by the parts. Brands that have not as many are of two types, which no brand tells apart.
+function partsMeeting(p ast.Project, ms ast.ModuleState, a ast.Brand, b ast.Brand) returns BrandMeeting
+	if not hasParts(p, ms: ms, b: a) or not hasParts(p, ms: ms, b: b) then return BrandMeeting.agree
+	return BrandMeeting.byParts if partCount(p, ms: ms, b: a) == partCount(p, ms: ms, b: b) else BrandMeeting.agree
+end 'partsMeeting'
 
 // namesOneTarget is whether the typealiases of a and b name one instance, or neither names any.
 function namesOneTarget(p ast.Project, ms ast.ModuleState, a ast.Brand, b ast.Brand) returns bool
@@ -1642,10 +1815,12 @@ function mergesByParts(p ast.Project, ms ast.ModuleState, b ast.Brand) returns b
 end 'mergesByParts'
 
 // hasParts is whether b carries the brands of its parts: it is composed of them, or a typealias of a tuple or an instance.
+// A handle's are those of its service's arguments, and a view's those of its array.
 function hasParts(p ast.Project, ms ast.ModuleState, b ast.Brand) returns bool
-	if ast.isPartsBrand(b) then return true
-	if not ast.isDeclBrand(b) then return false
-	let target = try brandTarget(p, ms: ms, b: b) otherwise return false
+	let bare = ast.handleInstanceBrand(ast.viewedBrand(b))
+	if ast.isPartsBrand(bare) then return true
+	if not ast.isDeclBrand(bare) then return false
+	let target = try brandTarget(p, ms: ms, b: bare) otherwise return false
 	return isPartedType(p, ms: ms, t: ast.argumentsType(ms.types, reads: p.types, t: target))
 end 'hasParts'
 
@@ -1724,9 +1899,12 @@ function declaredPartBrand(p ast.Project, ms ast.ModuleState, b ast.Branding, in
 	return ast.Branding.unbranded
 end 'declaredPartBrand'
 
-// partTypeCount is the number of parts of the tuple or instance type t, its type arguments.
+// partTypeCount is the number of parts of the tuple or instance type t, its type arguments. The count that a fixed array
+// states is none of them.
 function partTypeCount(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Count
-	return ast.typeEntry(ms.types, reads: p.types, t: ast.argumentsType(ms.types, reads: p.types, t: t)).typeArgs.count()
+	let parted = ast.argumentsType(ms.types, reads: p.types, t: t)
+	if ast.statesCount(ms.types, reads: p.types, t: parted) then return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: parted)).typeParams.count()
+	return ast.typeEntry(ms.types, reads: p.types, t: parted).typeArgs.count()
 end 'partTypeCount'
 
 // partType is the type of the part at index of the tuple or instance type t.
@@ -1737,7 +1915,7 @@ end 'partType'
 // brandedTypeName is how nameOfType names the type t of a value or place of brand b: by the typealias the brand names, and
 // a tuple or an instance of no typealias by its parts, each by the brand its module records.
 function brandedTypeName(p ast.Project, ms ast.ModuleState, t ast.TypeID, b ast.Brand, q ast.Qualifiers) returns String
-	if let alone = try spelledWhole(p, ms: ms, b: b, q: q) 'whole'
+	if let alone = try spelledWhole(p, ms: ms, t: t, b: b, q: q) 'whole'
 		return brandName(p, ms: ms, b: alone, t: t, q: q)
 	end 'whole'
 	var words = ast.TypeWords.new()
@@ -1746,11 +1924,14 @@ function brandedTypeName(p ast.Project, ms ast.ModuleState, t ast.TypeID, b ast.
 end 'brandedTypeName'
 
 // spelledWhole is the brand by whose typealias a message names one of brand b, where it names it by one: a composed brand that
-// has a name (ast.ComposedBrand) is named by its parts where they are what conflicts (ast.Qualifiers.isOpened).
-function spelledWhole(p ast.Project, ms ast.ModuleState, b ast.Brand, q ast.Qualifiers) returns ast.Brand throws ast.Miss
-	if not ast.isPartsBrand(b) then return b
-	if q.isOpened(b) then throw ast.Miss.notFound
-	return try ast.brandAlias(p, ms: ms, b: b)
+// has a name (ast.ComposedBrand) is named by its parts where they are what conflicts (ast.Qualifiers.isOpened). A slice
+// keeps the typealias of its array, which does not name a view: the view is named by its parts.
+function spelledWhole(p ast.Project, ms ast.ModuleState, t ast.TypeID, b ast.Brand, q ast.Qualifiers) returns ast.Brand throws ast.Miss
+	if ast.isPartsBrand(b) and q.isOpened(b) then throw ast.Miss.notFound
+	let whole = try ast.brandAlias(p, ms: ms, b: b) otherwise b
+	if ast.isPartsBrand(whole) then throw ast.Miss.notFound
+	if ast.originOf(ms.types, reads: p.types, t: t) == p.builtins.arrayViewOrigin and not namesView(p, ms: ms, b: whole) then throw ast.Miss.notFound
+	return whole
 end 'spelledWhole'
 
 // namedTypePart is the type t of a value or place of brand b as a part of the words of a message, named as nameOfType names it.
@@ -1761,8 +1942,8 @@ end 'namedTypePart'
 
 // namedItemPart is namedTypePart of a part. known holds the places in words of the parts named.
 function namedItemPart(p ast.Project, ms ast.ModuleState, mutates words ast.TypeWords, t ast.TypeID, b ast.Branding, q ast.Qualifiers, mutates known NamedParts) returns Count
-	if let brand = try namingBrand(p, ms: ms, t: t, b: b) 'branded'
-		if let alone = try spelledWhole(p, ms: ms, b: brand, q: q) 'whole'
+	if let brand = try namingBrand(b) 'branded'
+		if let alone = try spelledWhole(p, ms: ms, t: t, b: brand, q: q) 'whole'
 			return words.words(brandName(p, ms: ms, b: alone, t: t, q: q))
 		end 'whole'
 		if isPartedType(p, ms: ms, t: t) 'parts'
@@ -2528,25 +2709,13 @@ function bringBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, params
 	end 'parts'
 end 'bringBrand'
 
-// brandOfType is the brand b of a value of the type t as one of the type at, which it goes into as it is: b, but none where t is
-// a fixed array that states its count, at one that states none and b is of a typealias that states it, which names no value
-// of at. A typealias that states no count keeps its brand, as on the counted value that its `create(n)` makes.
-function brandOfType(p ast.Project, ms ast.ModuleState, b ast.Branding, t ast.TypeID, at ast.TypeID) returns ast.Branding
-	if not typeHasKind(p, ms: ms, t: at, kind: ast.TypeKind.builtinArray) then return b.clone()
-	if not ast.statesCount(ms.types, reads: p.types, t: t) or ast.statesCount(ms.types, reads: p.types, t: at) then return b.clone()
-	let brand = try b.brand() otherwise return b.clone()
-	if not ast.isDeclBrand(brand) then return ast.Branding.unbranded
-	let named = try brandTarget(p, ms: ms, b: brand) otherwise return ast.Branding.unbranded
-	return ast.Branding.unbranded if ast.statesCount(ms.types, reads: p.types, t: named) else b.clone()
-end 'brandOfType'
-
 // brandAs is the brand that a value of the type t, of the brand own, has at a place of the type at, as what it goes in as
-// there (lentType): own (brandOfType), but at an interface that it only implements, the brand that its declaration or bound
+// there (lentType): own, but at an interface that it only implements, the brand that its declaration or bound
 // writes of it (implementedThrough), and none where that interface binds nothing.
 function brandAs(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, own ast.Branding, at ast.TypeID) returns ast.Branding
 	let lent = lentType(p, ms: ms, t: t, at: at)
 	let brand = heldBrand(p, ms: ms, b: own, t: t, held: lent)
-	if not isConformerAt(p, ms: ms, place: at, valueType: lent) then return brandOfType(p, ms: ms, b: brand, t: lent, at: at)
+	if not isConformerAt(p, ms: ms, place: at, valueType: lent) then return brand
 	let iface = ast.argumentsType(ms.types, reads: p.types, t: at)
 	if ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs.count() == 0 then return ast.Branding.unbranded
 	let seen = try implementedThrough(c, p: p, ms: ms, t: ast.argumentsType(ms.types, reads: p.types, t: lent), own: brand, want: iface) otherwise return ast.Branding.unbranded

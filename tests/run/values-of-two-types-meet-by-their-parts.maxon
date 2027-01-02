@@ -1,0 +1,112 @@
+// A handle, a view and a fixed array go where their parts have the brands that the place writes, and a merge of one that
+// brings a brand with one that brings none, or of a fixed array that states its count with one that states none, keeps it.
+typealias Count = int(0 to u64.max)
+
+typealias Xs = Array with Count
+
+typealias XsRows = Array with Xs
+
+typealias XsRun = FixedArray with Xs
+
+typealias XsFixed = FixedArray with 2 Xs
+
+typealias XsView = ArrayView with Xs
+
+typealias XsHandle = Keeper.handle with Xs
+
+service Keeper uses T has stopPolicy Drain
+	export typealias Idx = int(0 to 15)
+	var kept as T
+
+	static function create(consumes kept T) returns Self
+		return Self{kept: kept}
+	end 'create'
+
+	export function get() returns T where T implements Copyable
+		return self.kept.clone()
+	end 'get'
+
+	export function pick() returns Idx
+		return 3
+	end 'pick'
+end 'Keeper'
+
+typealias XsKeeper = Keeper with Xs
+
+function takesHandle(h Keeper.handle with Xs) returns Count
+	let xs = try await h.get() otherwise panic("sent")
+	return xs.count()
+end 'takesHandle'
+
+function takesRows(rows XsRows) returns Count
+	return rows.count()
+end 'takesRows'
+
+function takesView(v XsView) returns Count
+	return v.count()
+end 'takesView'
+
+function takesRun(a XsRun) returns Count
+	return a.count()
+end 'takesRun'
+
+function mkRun() returns XsRun
+	return XsRun.create(3, value: Xs from [1])
+end 'mkRun'
+
+function takesAlias(h XsHandle) returns Count
+	return takesHandle(h)
+end 'takesAlias'
+
+function takesAnyView(v ArrayView with (Array with Count)) returns Count
+	return v.count()
+end 'takesAnyView'
+
+function handles(n Count)
+	let plain = spawn Keeper.create([n])
+	let xs = spawn XsKeeper.create(Xs from [1, 2])
+	let first = xs.handle if n == 0 else plain.handle
+	var second = plain.handle
+	if n == 1 'one'
+		second = xs.handle
+	end 'one'
+	let third = match n 'n'
+		0 gives plain.handle
+		default gives xs.handle
+	end 'n'
+	print("{takesHandle(xs.handle)} {takesHandle(first)} {takesHandle(second)} {takesHandle(third)}\n")
+	print("{takesAlias(xs.handle)} {takesAlias(plain.handle)}\n")
+	plain.stop()
+	xs.stop()
+end 'handles'
+
+function runs(n Count)
+	let counted = XsFixed.create(value: Xs from [n])
+	let first = counted.clone() if n == 0 else mkRun()
+	let second = FixedArray.create(2, value: [n]) if n == 0 else mkRun()
+	print("{takesRun(counted)} {takesRun(first)} {takesRun(second)}\n")
+end 'runs'
+
+function views()
+	let rows = XsRows from [Xs from [1], Xs from [2]]
+	let view = try rows.slice(0, endIndex: 1) otherwise panic("two rows")
+	let narrower = try view.slice(0, endIndex: 1) otherwise panic("one row")
+	let back = narrower.toArray()
+	print("{takesView(view)} {takesView(narrower)} {takesAnyView(view)} {takesRows(back)}\n")
+end 'views'
+
+function main() returns ExitCode
+	handles(1)
+	runs(0)
+	runs(1)
+	views()
+	return 0
+end 'main'
+
+//> 2 1 2 2
+//> 2 1
+//> 2 2 2
+//> 2 3 3
+//> 1 1 1 1
+
+// unsupported-targets: wasm32-wasi

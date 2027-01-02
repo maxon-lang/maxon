@@ -403,6 +403,10 @@ no cost, and `return` re-brands implicitly.
   value. The arms of a merge holding two brands are refused.
 - A slice of an array carries the array's brand, and the array that `toArray` of a view gives is of it: a view made by
   slicing a `Ys` gives a `Ys`.
+- Values of two types meet by their parts: a handle or an owner by its service's arguments, a view by the element that it
+  holds and a fixed array by its element, whatever count it states. A handle spawned through `Keeper with Ys` does not go
+  where a `Keeper.handle with Xs` is wanted, a `FixedArray with 2 Ys` not where a `FixedArray with Xs` is, nor a slice of
+  an `Array with Ys` where an `ArrayView with Xs` is (**E3005**).
 - A literal passed to an array or map parameter has each element (each key and value of a map) held to the brand that the
   parameter's type writes for it, through a typealias or written out (`Array with Xs`, `Map with (String, Xs)`), or that
   the instance binds its type parameter to (`Array with Element`).
@@ -479,7 +483,7 @@ no cost, and `return` re-brands implicitly.
   type of neither. So are those of two typealiases that write different brands for an argument of the service
   (`Box with Xs`, `Box with Ys`). A service of which neither holds has nothing to tell apart, so its handles are one,
   whichever typealias they were spawned through. A typealias that names a handle (`typealias AHandle = Pool.handle with Count`) is a
-  brand like any other, which a spawned handle fits.
+  brand like any other, which a spawned handle fits where its service's arguments have the brands that the typealias writes.
 - A field read and a `match` payload binding wear the alias the field or payload was declared with, as its declaring file resolves it: with `held(v Xs)`, the
   binding `v` in `held(v) then …` is an `Xs`.
 - A bare reference that reaches two `export`ed declarations, with none in the reading file's directory or
