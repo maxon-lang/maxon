@@ -7,7 +7,7 @@
 // refuses a sound one. On half of the seeds the declarations stand in a module of their own, whose brands the cases read as its exports.
 //
 // Each case that breaks the rule has a calm form, where an `as` before that door gives the value the brand it wants, which the check
-// must accept. No program is run: a brand is nothing at run time.
+// must accept. No program is run: a brand is nothing at run time. The doors of the forms of type are written by brandforms.maxon.
 
 let brandsMinCases = 4 as Count
 
@@ -19,17 +19,22 @@ let brandsExtraDoors = 4 as Count
 
 let breaksPercent = 50 as Count
 
+// formPercent is how often a door of a case over arrays is one of a form of type.
+let formPercent = 30 as Count
+
 // nestedMinDepth and nestedExtraDepth bound how deep a type nests in both of its items: so deep that the check of one does not end
 // where it asks something at each place of a part and not once of each part.
 let nestedMinDepth = 2 as Count
 
 let nestedExtraDepth = 30 as Count
 
-// brandMarker and valuedMarker start the parts of the library that are written for each brand, the second for one whose value a
-// constant may hold.
+// brandMarker, valuedMarker and arrayMarker start the parts of the library that are written for each brand: the second for one
+// whose value a constant may hold, the third for the brands of the arrays.
 let brandMarker = "// ---- each brand\n"
 
 let valuedMarker = "// ---- each brand with a value\n"
+
+let arrayMarker = "// ---- each brand of arrays\n"
 
 // homeMark stands in the text of a type or a value for the module that declares its names, where the reader is in another.
 let homeMark = "~"
@@ -257,6 +262,17 @@ enum BrandDoor
 	mutatedVar
 	// linkedVar reads a `var` of no brand at the brand wanted before the store that brands it, or through another `var`.
 	linkedVar
+	// The doors from here on are of the forms of type, which only the arrays have (brandforms.maxon).
+	frozenRead
+	frozenLent
+	deferredAnswer
+	countedRun
+	selfHandle
+	namedCase
+	staticSelf
+	calledResult
+	calledArgument
+	viewCopied
 end 'BrandDoor'
 
 // LateRead is where the read of a `var` of no brand stands, which the store that brands it follows.
@@ -274,6 +290,8 @@ enum LateRead
 end 'LateRead'
 
 typealias BrandDoors = Array with BrandDoor
+
+let formDoors = [BrandDoor.frozenRead, BrandDoor.frozenLent, BrandDoor.deferredAnswer, BrandDoor.countedRun, BrandDoor.selfHandle, BrandDoor.namedCase, BrandDoor.staticSelf, BrandDoor.calledResult, BrandDoor.calledArgument, BrandDoor.viewCopied]
 
 // rebrands is whether the door takes a value of any brand.
 function rebrands(door BrandDoor) returns bool
@@ -293,7 +311,7 @@ end 'needsUnbranded'
 function doorsOf(matter Matter) returns BrandDoors
 	let nested = matter == Matter.nested
 	let arrays = matter == Matter.arrays
-	return BrandDoor.allCases.filter(function(door BrandDoor) gives passesNested(door) if nested else door != BrandDoor.nestedMember and (arrays or not needsUnbranded(door)))
+	return BrandDoor.allCases.filter(function(door BrandDoor) gives passesNested(door) if nested else door != BrandDoor.nestedMember and not formDoors.contains(door) and (arrays or not needsUnbranded(door)))
 end 'doorsOf'
 
 // BrandGiven is a value of the brand had as a door is given it: name is the place that holds it, owned a value of its own of it, and cast the
@@ -565,6 +583,16 @@ type CaseWriter
 			partMerged gives self.partMerged(wanted, made: made, owned: owned)
 			mutatedVar gives self.mutatedVar(wanted, given: given)
 			linkedVar gives self.linkedVar(wanted, given: given)
+			frozenRead or
+			frozenLent or
+			deferredAnswer or
+			countedRun or
+			selfHandle or
+			namedCase or
+			staticSelf or
+			calledResult or
+			calledArgument or
+			viewCopied gives self.formed(door, wanted: wanted, given: given)
 		end 'door'
 	end 'pass'
 
@@ -893,7 +921,7 @@ function writtenCase(consumes rng Rand, pair BrandPair, number Count, home Strin
 	for i in 0 to count 'doors'
 		var wants = second
 		var door = BrandDoor.call
-		if i < count then door = chosen(w.rng, from: doors)
+		if i < count then door = chosen(w.rng, from: formDoors) if pair.matter == Matter.arrays and w.rng.chance(formPercent) else chosen(w.rng, from: doors)
 		if not branded or rebrands(door) then wants = w.rng.chance(50)
 		let breaksHere = breaks and i == at and branded and not rebrands(door)
 		if breaksHere then wants = not second
@@ -931,11 +959,12 @@ end 'BrandProgram'
 export let brandsMain = "main.maxon"
 
 // brandText is what the library declares for the brand of the pair, both of whose parts are the texts after the markers.
-function brandText(pair BrandPair, other bool, each String, valued String) returns String
+function brandText(pair BrandPair, other bool, each String, valued String, formed String) returns String
 	let brand = pair.brand(other)
 	let declared = matterText(pair, brand: brand, other: other)
 	if pair.matter == Matter.nested then return declared
-	let parts = "{each}{valued}".replace("@type", with: brand.written).replace("@open", with: brand.open).replace("@value", with: brand.value).replace("@", with: brand.tag)
+	let ofArrays = formed.clone() if pair.matter == Matter.arrays else ""
+	let parts = "{each}{valued}{ofArrays}".replace("@type", with: brand.written).replace("@open", with: brand.open).replace("@value", with: brand.value).replace("@", with: brand.tag)
 	return "{declared}{parts.replace(homeMark, with: "")}\n"
 end 'brandText'
 
@@ -945,13 +974,15 @@ export function generateBrands(seed Count, library String) returns BrandProgram
 	let parts = library.split(brandMarker)
 	let templates = (try parts.get(1) otherwise panic("fuzz: a library of brands with no brand")).split(valuedMarker)
 	let each = try templates.get(0) otherwise panic("fuzz: a library of brands with no brand")
-	let valued = try templates.get(1) otherwise panic("fuzz: a library of brands with no value")
+	let rest = (try templates.get(1) otherwise panic("fuzz: a library of brands with no value")).split(arrayMarker)
+	let valued = try rest.get(0) otherwise panic("fuzz: a library of brands with no value")
+	let formed = try rest.get(1) otherwise panic("fuzz: a library of brands with no forms of arrays")
 	var declared = "{try parts.get(0) otherwise panic("fuzz: a library of brands of no text")}\n"
 	var pairs = BrandPairs.create(0)
 	let others = Matter.allCases.filter(function(matter Matter) gives matter != Matter.arrays)
 	for (i, matter) in [Matter.arrays, chosen(rng, from: others)].enumerated() 'pairs'
 		let pair = BrandPair.of(matter, number: i as Count, depth: rng.atLeast(nestedMinDepth, extra: nestedExtraDepth))
-		declared = "{declared}{brandText(pair, other: false, each: each, valued: valued)}{brandText(pair, other: true, each: each, valued: valued)}"
+		declared = "{declared}{brandText(pair, other: false, each: each, valued: valued, formed: formed)}{brandText(pair, other: true, each: each, valued: valued, formed: formed)}"
 		pairs.push(pair)
 	end 'pairs'
 	let apart = rng.chance(50)

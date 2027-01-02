@@ -1,0 +1,214 @@
+// The form doors of the brands generator: a value is wrapped in a form of type (frozen, a function type, a view, a counted
+// array, a member that is Self, a deferred Reply), put at a place that writes that type, and read out in one of the ways of
+// the form. Only the arrays have them. Each declares and builds its form of the brand that the value has, and a calm case of
+// the brand wanted, of the value cast to it.
+
+// WrittenPlace is the place that writes the type of a form, which the value goes through.
+enum WrittenPlace
+	// local is no written place: the form is read where it is made.
+	local
+	// passed is the parameter and the result of a function.
+	passed
+	field
+	element
+	returned
+end 'WrittenPlace'
+
+// FrozenWrap is what holds the value inside a frozen one.
+enum FrozenWrap
+	box
+	tuple
+	rows
+	cell
+end 'FrozenWrap'
+
+// ViewRead is how the array of a view is taken.
+enum ViewRead
+	copied
+	copiedClone
+	copiedSlice
+end 'ViewRead'
+
+typealias WrittenPlaces = Array with WrittenPlace
+
+let frozenPlaces = [WrittenPlace.local, WrittenPlace.passed, WrittenPlace.field, WrittenPlace.element]
+
+// A function type is read at a place that keeps no function known behind the value, which would bring its own brands.
+let functionPlaces = [WrittenPlace.passed, WrittenPlace.field, WrittenPlace.element, WrittenPlace.returned]
+
+extension CaseWriter
+	// formed writes the form door for the brand wanted, and gives a value of it.
+	function formed(mutates self, door BrandDoor, wanted Brand, given BrandGiven) returns String
+		let held = given.had.clone() if given.cast == "" else wanted.clone()
+		if door == BrandDoor.frozenRead 'read'
+			self.frozenRead(held, wanted: wanted, given: given)
+		end 'read' else if door == BrandDoor.frozenLent 'lent'
+			self.frozenLent(held, wanted: wanted, given: given)
+		end 'lent' else if door == BrandDoor.deferredAnswer 'deferred'
+			self.deferredAnswer(held, wanted: wanted, given: given)
+		end 'deferred' else if door == BrandDoor.countedRun 'counted'
+			self.countedRun(held, wanted: wanted)
+		end 'counted' else if door == BrandDoor.selfHandle 'handle'
+			self.selfHandle(held, wanted: wanted)
+		end 'handle' else if door == BrandDoor.namedCase 'case'
+			let made = self.bind("{kwTry} {self.kind(held, word: "Cell")}.fromName(\"empty\") {kwOtherwise} panic(\"a case\")")
+			self.use("cased", wanted: wanted, value: made)
+		end 'case' else if door == BrandDoor.staticSelf 'static'
+			self.use("originated", wanted: wanted, value: "{self.kind(held, word: "Origin")}.origin")
+		end 'static' else if door == BrandDoor.calledResult 'result'
+			let maker = self.placed(chosen(rng, from: functionPlaces), written: self.kind(held, word: "Maker"), value: self.named("made", brand: held))
+			self.use("taken", wanted: wanted, value: "{maker}()")
+		end 'result' else if door == BrandDoor.calledArgument 'argument'
+			let taker = self.placed(chosen(rng, from: functionPlaces), written: self.kind(wanted, word: "Taker"), value: self.named("taken", brand: wanted))
+			self.put("_ = {taker}({given.lent()})")
+		end 'argument' else if door == BrandDoor.viewCopied 'view'
+			self.viewCopied(wanted, given: given)
+		end 'view' else 'unformed'
+			panic("fuzz: a door of brands with no form")
+		end 'unformed'
+		return self.bind("{self.named("made", brand: wanted)}()")
+	end 'formed'
+
+	// use gives the value to the function that the library makes for the brand wanted under the word.
+	function use(mutates self, word String, wanted Brand, value String)
+		self.put("_ = {self.named(word, brand: wanted)}({value})")
+	end 'use'
+
+	// alias declares a typealias of the case for the type written.
+	function alias(mutates self, of String) returns String
+		let name = "Formed{number}{self.local()}"
+		declared = "{declared}{kwTypealias} {name} = {of}\n\n"
+		return name
+	end 'alias'
+
+	// placed puts the value at the place, which writes its type, and gives the local that reads it back.
+	function placed(mutates self, place WrittenPlace, written String, value String) returns String
+		let name = "formed{number}{self.local()}"
+		return match place 'place'
+			local gives self.bind(value)
+			passed gives self.passedThrough(name, written: written, value: value)
+			field gives self.storedIn(name, written: written, value: value)
+			element gives self.listedIn(written, value: value)
+			returned gives self.returnedBy(name, written: written, value: value)
+		end 'place'
+	end 'placed'
+
+	function passedThrough(mutates self, name String, written String, value String) returns String
+		declared = "{declared}{kwFunction} {name}({kwConsumes} y {written}) {kwReturns} {written}\n\t{kwReturn} y\n{kwEnd} '{name}'\n\n"
+		return self.bind("{name}({value})")
+	end 'passedThrough'
+
+	function storedIn(mutates self, name String, written String, value String) returns String
+		let kept = "Kept{name}"
+		let made = "\t{kwStatic} {kwFunction} create({kwConsumes} x {written}) {kwReturns} Self\n\t\t{kwReturn} Self{openBrace}held: x{closeBrace}\n\t{kwEnd} 'create'\n"
+		declared = "{declared}{kwType} {kept}\n\t{kwVar} held {kwAs} {written}\n\n{made}{kwEnd} '{kept}'\n\n"
+		return self.bind("{self.bind("{kept}.create({value})")}.held")
+	end 'storedIn'
+
+	function listedIn(mutates self, written String, value String) returns String
+		let rows = self.bind("{self.alias("Array {kwWith} {written}")}.create(0)", keyword: kwVar)
+		self.put("{rows}.push({value})")
+		return self.bind("{kwTry} {rows}.get(n) {kwOtherwise} panic(\"a row\")")
+	end 'listedIn'
+
+	// returnedBy gives what a function returns, whose value reads no local of the case.
+	function returnedBy(mutates self, name String, written String, value String) returns String
+		declared = "{declared}{kwFunction} {name}() {kwReturns} {written}\n\t{kwReturn} {value}\n{kwEnd} '{name}'\n\n"
+		return self.bind("{name}()")
+	end 'returnedBy'
+
+	// frozenRead reads the value out of a frozen one that wraps it.
+	function frozenRead(mutates self, held Brand, wanted Brand, given BrandGiven)
+		let wrap = chosen(rng, from: FrozenWrap.allCases)
+		let owned = given.owned()
+		let made = match wrap 'made'
+			box gives "{self.kind(held, word: "Box")}.create({owned})"
+			tuple gives "({owned}, n)"
+			rows gives self.rowsFrom(held, element: owned)
+			cell gives "{self.kind(held, word: "Cell")}.held({owned})"
+		end 'made'
+		let written = match wrap 'written'
+			box gives self.kind(held, word: "Box")
+			tuple gives self.alias("({self.typeOf(held)}, Count)")
+			rows gives self.kind(held, word: "Rows")
+			cell gives self.kind(held, word: "Cell")
+		end 'written'
+		let frozen = self.placed(chosen(rng, from: frozenPlaces), written: self.alias("frozen {kwWith} {written}"), value: self.bind("freeze({made})"))
+		// A share is held in a local: an element read from one that ends with its statement would outlive it.
+		let read = self.bind("share({frozen})") if rng.chance(25) else frozen.clone()
+		match wrap 'read'
+			box then self.use("taken", wanted: wanted, value: "{read}.held" if rng.chance(50) else "{read}.get()")
+			tuple then self.use("taken", wanted: wanted, value: "{read}.0")
+			rows then self.readRows(read, wanted: wanted)
+			cell then _ = self.chosenBy(read, arms: ["held(one) {kwGives} {self.named("taken", brand: wanted)}(one)", "empty {kwGives} 0"])
+		end 'read'
+	end 'frozenRead'
+
+	function readRows(mutates self, rows String, wanted Brand)
+		let row = self.loopOver(rows) if rng.chance(50) else self.bind("{kwTry} {rows}.get(n) {kwOtherwise} panic(\"a row\")")
+		self.use("taken", wanted: wanted, value: row)
+	end 'readRows'
+
+	// frozenLent lends a frozen value where what it holds is wanted.
+	function frozenLent(mutates self, held Brand, wanted Brand, given BrandGiven)
+		let written = self.alias("frozen {kwWith} {self.typeOf(held)}")
+		let frozen = self.placed(chosen(rng, from: frozenPlaces), written: written, value: self.bind("freeze({given.owned()})"))
+		let read = match rng.pick(3) 'way'
+			0 gives frozen.clone()
+			1 gives "{frozen}.clone()"
+			default gives "share({frozen})"
+		end 'way'
+		self.use("taken", wanted: wanted, value: read)
+	end 'frozenLent'
+
+	// deferredAnswer answers a `reply.later()` with the value, or gives the Reply to a function that takes one of the brand
+	// wanted.
+	function deferredAnswer(mutates self, held Brand, wanted Brand, given BrandGiven)
+		let service_ = "Answering{number}{self.local()}"
+		var takes = ""
+		var gives_ = wanted.clone()
+		var answers = ""
+		var sends = ""
+		if rng.chance(50) 'answered'
+			takes = "{kwConsumes} x {self.typeOf(given.had)}"
+			answers = "\t\t{kwLet} pending = reply.later()\n\t\tpending.answer(x{given.cast})\n"
+			sends = given.own.clone()
+		end 'answered' else 'given'
+			let answerer = "answers{number}{self.local()}"
+			declared = "{declared}{kwFunction} {answerer}({kwConsumes} r Reply {kwWith} {self.typeOf(wanted)})\n\tr.answer({self.named("made", brand: wanted)}())\n{kwEnd} '{answerer}'\n\n"
+			gives_ = held.clone()
+			answers = "\t\t{kwLet} pending = reply.later()\n\t\t{answerer}(pending)\n"
+		end 'given'
+		let created = "\t{kwStatic} {kwFunction} create() {kwReturns} Self\n\t\t{kwReturn} Self{openBrace}{closeBrace}\n\t{kwEnd} 'create'\n\n"
+		let gave = "\t{kwExport} {kwFunction} give({takes}) {kwReturns} {self.typeOf(gives_)} {kwThrows} ReplyStopped\n{answers}\t\t{kwReturn}\n\t{kwEnd} 'give'\n"
+		declared = "{declared}{kwService} {service_} {drainClause}\n{created}{gave}{kwEnd} '{service_}'\n\n"
+		let spawned = self.bind("{kwSpawn} {service_}.create()")
+		self.put("_ = {self.answered("{spawned}.give({sends})")}")
+		self.put("{spawned}.stop()")
+	end 'deferredAnswer'
+
+	// countedRun gives a counted array, made through a typealias that states no count, where one is wanted.
+	function countedRun(mutates self, held Brand, wanted Brand)
+		let made = "{self.kind(held, word: "Run")}.create(2)"
+		self.use("ran", wanted: wanted, value: made if rng.chance(50) else self.bind(made))
+	end 'countedRun'
+
+	// selfHandle reads a member of the handle that a message gives as `Self` under the service's name.
+	function selfHandle(mutates self, held Brand, wanted Brand)
+		let spawned = self.bind("{kwSpawn} {self.kind(held, word: "Hub")}.create()")
+		let handle_ = self.bind(self.answered("{spawned}.again()"))
+		let member = self.bind(self.answered("{handle_}.pick()"))
+		self.put("{spawned}.stop()")
+		self.use("hubbed", wanted: wanted, value: member)
+	end 'selfHandle'
+
+	// viewCopied takes the array of a view of the value.
+	function viewCopied(mutates self, wanted Brand, given BrandGiven)
+		let array = given.name.clone() if given.cast == "" else "({given.lent()})"
+		var view = self.bind("{kwTry} {array}.slice(0, endIndex: 1) {kwOtherwise} panic(\"a row\")")
+		let way = chosen(rng, from: ViewRead.allCases)
+		if way == ViewRead.copiedClone then view = self.bind("{view}.clone()")
+		if way == ViewRead.copiedSlice then view = self.bind("{kwTry} {view}.slice(0, endIndex: 1) {kwOtherwise} panic(\"a row\")")
+		self.use("taken", wanted: wanted, value: "{view}.toArray()")
+	end 'viewCopied'
+end 'CaseWriter'
