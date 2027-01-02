@@ -218,6 +218,52 @@ test 'states that fork, relate, move, drop and join answer as the model of each 
 	if joins < 5000 then panic("comparisons: the runs joined only {joins} times")
 end 'states that fork, relate, move, drop and join answer as the model of each does'
 
+typealias FarSlots = Array with Count
+
+// knowsApart panics unless the state s has each local of slots its number above the local 0, and knows none of unknown.
+function knowsApart(states States, s Count, slots FarSlots, unknown FarSlots)
+	for slot in slots 'known'
+		let above = try states.leastAt(s, hi: Place.local(slot), lo: Place.local(0 as Count)) otherwise panic("comparisons: the local {slot} is not known")
+		if not above.eq(ast.I128.fromCount(slot)) then panic("comparisons: the local {slot} lies at another gap")
+	end 'known'
+	for slot in unknown 'unknown'
+		if states.listAt(s).compared.isKnown(Place.local(slot), store: states.store) then panic("comparisons: the local {slot} is known")
+	end 'unknown'
+end 'knowsApart'
+
+// relateApart has each local of slots lie its number above the local 0.
+function relateApart(mutates states States, s Count, slots FarSlots)
+	for slot in slots 'each'
+		states.equate(s, v: Place.local(slot), w: Place.local(0 as Count), by: ast.I128.fromCount(slot))
+	end 'each'
+end 'relateApart'
+
+test 'locals in chunks far apart are found, and a join keeps what both states know of them'
+	var states = States.new()
+	// The spans of the locals, which forget reads.
+	let s = states.state(1024 as Count)
+	// Out of order, so that a chunk is listed before and between those that are.
+	let shared = [300 as Count, 5 as Count, 170 as Count, 33 as Count, 70 as Count]
+	relateApart(states, s: s, slots: shared)
+	// A slot past the last written of its chunk, one before it, chunks between the listed ones and one past them all.
+	knowsApart(states, s: s, slots: shared, unknown: [6 as Count, 32 as Count, 200 as Count, 319 as Count, 2000 as Count])
+	states.listAt(s).kept = true
+	let left = states.copyOf(s)
+	let right = states.copyOf(s)
+	states.forget(left, p: Place.local(170 as Count), compares: false)
+	// 200 lies in a chunk below the last of the right state, which lists none there, and 700 past all that it reaches.
+	relateApart(states, s: left, slots: [200 as Count, 700 as Count])
+	relateApart(states, s: right, slots: [100 as Count])
+	knowsApart(states, s: left, slots: [200 as Count, 700 as Count], unknown: [100 as Count, 170 as Count])
+	knowsApart(states, s: right, slots: [100 as Count, 170 as Count], unknown: [200 as Count, 700 as Count])
+	let both = [300 as Count, 5 as Count, 33 as Count, 70 as Count]
+	let neither = [100 as Count, 170 as Count, 200 as Count, 700 as Count]
+	let leftFirst = states.joined(left, b: right)
+	knowsApart(states, s: leftFirst, slots: both, unknown: neither)
+	let rightFirst = states.joined(right, b: left)
+	knowsApart(states, s: rightFirst, slots: both, unknown: neither)
+end 'locals in chunks far apart are found, and a join keeps what both states know of them'
+
 // ringGap is how far each place of a ring lies above the next: so far that a search which goes round until a gap is endless ends, after
 // thousands of rounds.
 let ringGap = ast.I128.make(0 as Count, hi: 67108864)

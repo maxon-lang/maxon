@@ -68,10 +68,12 @@ let chunkSpots = trieWidth
 type SpotChunk
 	// made is a number that no other chunk of the function has, so two states that hold it know the same of its locals.
 	export var made as Count
+	// number says which run: the locals from number * chunkSpots.
+	export var number as Count
 	export var spots as SlotList
 
-	static function make(made Count, consumes spots SlotList) returns SpotChunk
-		return SpotChunk{made: made, spots: spots}
+	static function make(made Count, number Count, consumes spots SlotList) returns SpotChunk
+		return SpotChunk{made: made, number: number, spots: spots}
 	end 'make'
 
 	function spotAt(at Count) returns Spot throws ast.Miss
@@ -81,7 +83,7 @@ type SpotChunk
 
 	function same(other SpotChunk) returns bool
 		if made == other.made then return true
-		if spots.count() != other.spots.count() then return false
+		if number != other.number or spots.count() != other.spots.count() then return false
 		for (i, spot) in spots.enumerated() 'spots'
 			if not spot.same(table.itemAt(other.spots, at: i as Count)) then return false
 		end 'spots'
@@ -893,9 +895,12 @@ end 'sameSpots'
 // that made it, hold it at one index, and mean one value by it. So what both hold as they had it before they parted needs no proof where
 // they meet, and a join looks only at what the two paths changed.
 type Comparisons
-	// locals is where the locals lie, in runs of chunkSpots slots, and others the root of the tree of where the other places
-	// do, in its States' SpotTree.
+	// locals is where the locals lie, in runs of chunkSpots slots: only the runs that were written, in the order of their
+	// numbers, so that a copy, a join and a walk cost nothing for the others. localReach is the number past the last run
+	// that the state reaches: a join reaches no farther than either side, and two states that reach differently are not the
+	// same. others is the root of the tree of where the other places lie, in its States' SpotTree.
 	export var locals as SpotChunks
+	export var localReach as Count
 	export var others as Count
 	// groups and relations are the runs that hold them, and pairs the tree of where each pair of groups has its relation, in
 	// its States' PlaceSet. A state holds groupCount groups and relationCount relations, and no group below gapFloor is
@@ -917,7 +922,7 @@ type Comparisons
 	export var steps as Count
 
 	static function none() returns Comparisons
-		return Comparisons{locals: SpotChunks.create(0), others: noFacts, groups: GroupRuns.new(), groupCount: 0 as Count, relations: RelationRuns.new(), relationCount: 0 as Count, pairs: noFacts, gapFloor: 0 as Count, working: false, openGroups: GroupList.create(0), openRelations: RelationList.create(0), tables: GapTables.create(0), next: 0 as Count, steps: 0 as Count}
+		return Comparisons{locals: SpotChunks.create(0), localReach: 0 as Count, others: noFacts, groups: GroupRuns.new(), groupCount: 0 as Count, relations: RelationRuns.new(), relationCount: 0 as Count, pairs: noFacts, gapFloor: 0 as Count, working: false, openGroups: GroupList.create(0), openRelations: RelationList.create(0), tables: GapTables.create(0), next: 0 as Count, steps: 0 as Count}
 	end 'none'
 
 	// fork gives the state numbers of its own from here on, those of the fork number, and starts its count of steps.
@@ -1041,8 +1046,9 @@ type Comparisons
 	// known is where the place p lies.
 	function known(p Place, store CompareStore) returns Spot throws ast.Miss
 		if p.isLocal() 'local'
-			let chunk = try locals.get(p.root / chunkSpots) otherwise throw ast.Miss.notFound
-			return try chunk.spotAt(p.root mod chunkSpots)
+			let (at, listed) = self.listing(p.root / chunkSpots)
+			if not listed then throw ast.Miss.notFound
+			return try table.itemAt(locals, at: at).spotAt(p.root mod chunkSpots)
 		end 'local'
 		let node = try store.spots.find(others, p: p)
 		return store.spots.valueOf(node).clone()
@@ -1083,18 +1089,32 @@ type Comparisons
 		self.addPlaces(was.group, added: false, store: store)
 	end 'leaves'
 
+	// listing is where in locals the run of the number lies, or would go, and whether it is there.
+	function listing(number Count) returns (Count, bool)
+		let listed = locals.count()
+		// A state that lists every run below this one has it at its own number.
+		if number < listed and table.itemAt(locals, at: number).number == number then return (number, true)
+		if listed == 0 or table.itemAt(locals, at: listed - 1).number < number then return (listed, false)
+		let (at, found) = locals.binarySearchBy(function(chunk frozen with SpotChunk) gives Ordering.lessThan if chunk.number < number else (Ordering.equalTo if chunk.number == number else Ordering.greaterThan))
+		return (at as Count, found)
+	end 'listing'
+
 	function putLocal(mutates self, slot Count, held SpotSlot)
 		let made = self.newId()
-		let at = slot / chunkSpots
-		while locals.count() <= at 'grow'
-			locals.push(freeze(SpotChunk.make(made, spots: SlotList.create(0))))
-		end 'grow'
-		var spots = table.itemAt(locals, at: at).spots.clone()
+		let number = slot / chunkSpots
+		let (at, listed) = self.listing(number)
+		var spots = table.itemAt(locals, at: at).spots.clone() if listed else SlotList.create(0)
 		while spots.count() <= slot mod chunkSpots 'reach'
 			spots.push(SpotSlot.none())
 		end 'reach'
 		table.setItemAt(spots, at: slot mod chunkSpots, value: held.clone())
-		locals.set(at, value: freeze(SpotChunk.make(made, spots: spots)))
+		let chunk = freeze(SpotChunk.make(made, number: number, spots: spots))
+		if listed 'rewritten'
+			table.setItemAt(locals, at: at, value: chunk)
+		end 'rewritten' else 'added'
+			locals.insert(at, value: chunk)
+		end 'added'
+		if number >= localReach then localReach = table.successor(number)
 	end 'putLocal'
 
 	function addPlaces(mutates self, group Count, added bool, mutates store CompareStore)
@@ -1535,10 +1555,10 @@ type Comparisons
 	// placesAt are the places that lie at the groups that at names.
 	function placesAt(at PlaceFlags, store CompareStore) returns PlaceList
 		var out = PlaceList.create(0)
-		for (c, chunk) in locals.enumerated() 'chunks'
+		for chunk in locals 'chunks'
 			for (i, slot) in chunk.spots.enumerated() 'spots'
 				let spot = try slot.spot() otherwise continue 'spots'
-				if table.itemAt(at, at: spot.group) then out.push(chunkedLocal(c as Count, at: i as Count))
+				if table.itemAt(at, at: spot.group) then out.push(chunkedLocal(chunk.number, at: i as Count))
 			end 'spots'
 		end 'chunks'
 		self.spotsAt(others, at: at, spots: store.spots, out: out)
@@ -1614,7 +1634,7 @@ type Comparisons
 	end 'keepThrough'
 
 	function same(other Comparisons, store CompareStore) returns bool
-		if locals.count() != other.locals.count() or relationCount != other.relationCount or groupCount != other.groupCount or not self.sharesTable(other) or not sameSpots(store.spots, a: others, b: other.others) then return false
+		if localReach != other.localReach or locals.count() != other.locals.count() or relationCount != other.relationCount or groupCount != other.groupCount or not self.sharesTable(other) or not sameSpots(store.spots, a: others, b: other.others) then return false
 		var first = 0 as Count
 		while first < groupCount 'groups'
 			if not (working or other.working) and groups.shares(other.groups, first: first) 'shared'
@@ -1637,7 +1657,7 @@ type Comparisons
 			first = table.successor(first)
 		end 'relations'
 		for (i, chunk) in locals.enumerated() 'locals'
-			if not chunk.same(try other.locals.get(i) otherwise panic("comparisons: no chunk {i}")) then return false
+			if not chunk.same(try other.locals.get(i) otherwise panic("comparisons: no chunk listed at {i}")) then return false
 		end 'locals'
 		return true
 	end 'same'
@@ -1686,14 +1706,17 @@ type Comparisons
 				out.pushGroup(Group.make(GroupName.gap, places: 0 as Count), store: store)
 			end 'moved'
 		end 'groups'
-		for (i, chunk) in a.locals.enumerated() 'locals'
-			let beside = try b.locals.get(i) otherwise 'alone'
+		out.localReach = a.localReach if a.localReach < b.localReach else b.localReach
+		for chunk in a.locals 'locals'
+			if chunk.number >= b.localReach 'alone'
 				for slot in chunk.spots 'places'
 					let spot = try slot.spot() otherwise continue 'places'
 					out.lose(met, spot: spot, store: store)
 				end 'places'
 				continue 'locals'
 			end 'alone'
+			let (at, listed) = b.listing(chunk.number)
+			let beside = share(table.itemAt(b.locals, at: at)) if listed else freeze(SpotChunk.make(out.newId(), number: chunk.number, spots: SlotList.create(0)))
 			out.joinChunk(met, a: chunk, b: beside, store: store)
 		end 'locals'
 		let joinedSpots = out.joinSpots(met, node: a.others, b: b.others, store: store)
@@ -1888,7 +1911,7 @@ type Comparisons
 			spots.push(both)
 		end 'spots'
 		let made = self.newId()
-		locals.push(share(a) if kept else freeze(SpotChunk.make(made, spots: spots)))
+		locals.push(share(a) if kept else freeze(SpotChunk.make(made, number: a.number, spots: spots)))
 	end 'joinChunk'
 
 	// recount counts the place that lay at the group was on a at the group now.
@@ -2006,7 +2029,7 @@ function namesAmong(relations RelationList, group Count, upper bool, lower bool)
 	return false
 end 'namesAmong'
 
-// chunkedLocal is the local at at in the chunk.
-function chunkedLocal(chunk Count, at Count) returns Place
-	return Place.local(try chunk * chunkSpots + at otherwise panic("comparisons: a slot past every local"))
+// chunkedLocal is the local at at in the chunk of the number.
+function chunkedLocal(number Count, at Count) returns Place
+	return Place.local(try number * chunkSpots + at otherwise panic("comparisons: a slot past every local"))
 end 'chunkedLocal'

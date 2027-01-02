@@ -63,6 +63,31 @@ test 'the range states of a function grow with the locals that change'
 	assertLinear(ifWork(growthLocals), large: ifWork(growthLocals * 2), sites: growthLocals, perSite: trieWidth * 3, what: "if/elses")
 end 'the range states of a function grow with the locals that change'
 
+// loopChunks is the chunks of locals that a state copy or a walk passes over, over a function of n loops, each of which
+// relates a local of its own that no code past the loop knows, in a chunk that no loop before it reached.
+function loopChunks(n GrowthSize) returns Count
+	var states = States.new()
+	let m = states.mark()
+	var st = states.state(1 as Count)
+	let outer = Place.local(0 as Count)
+	states.equate(st, v: Place.local(1 as Count), w: outer, by: ast.I128.one())
+	var passed = 0 as Count
+	for i in 1 upto n + 1 'loops'
+		states.listAt(st).kept = true
+		let body = states.copyOf(st)
+		states.equate(body, v: Place.local((i as Count) * chunkSpots), w: outer, by: ast.I128.zero())
+		passed = try passed + states.listAt(body).compared.locals.count() otherwise panic("growth: a count past memory")
+		st = states.joined(st, b: body)
+		passed = try passed + states.listAt(st).compared.locals.count() otherwise panic("growth: a count past memory")
+	end 'loops'
+	states.release(m)
+	return passed
+end 'loopChunks'
+
+test 'the locals that loops one after another relate cost the states past them nothing'
+	assertLinear(loopChunks(growthLocals), large: loopChunks(growthLocals * 2), sites: growthLocals, perSite: 3 as Count, what: "chunks of locals of loops one after another")
+end 'the locals that loops one after another relate cost the states past them nothing'
+
 // startSpan is the span a state starts slot at: by turns above 0, below 0, from 0, and around 0 without it, so that
 // every way a span can hold or exclude 0 meets the join.
 function startSpan(slot Count) returns Span
