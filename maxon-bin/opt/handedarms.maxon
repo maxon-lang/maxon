@@ -1,0 +1,99 @@
+// The arms of a value, by which each is made in the place that the whole is for (handed.maxon). A conditional, a match and a try with a value
+// pass the address of what each arm made to the block where they meet, whose parameter the words are then read through. Such a parameter is a
+// join here, and what each edge passes it is an arm: the area of a value made in the frame, the address of one that was there before, or
+// another join, where an arm is a choice itself.
+type Arms
+	var edges as EdgeArgs
+	// By register: whether it is a join; and the join that an edge passes it to, plus 1, or 0 for none, and the user that does (Ways). Where more
+	// than one does, that is one of them, and the register has another user.
+	var isJoin as Array with bool
+	var passedTo as PlaceList
+	var passedAt as PlaceList
+	// The joins, each behind the one that it is passed to.
+	var joins as PlaceList
+	var stamp as PlaceList
+
+	static function new() returns Arms
+		return Arms{edges: EdgeArgs.new(), isJoin: Array.create(0), passedTo: PlaceList.create(0), passedAt: PlaceList.create(0), joins: PlaceList.create(0), stamp: PlaceList.create(0)}
+	end 'new'
+
+	// find finds the joins of f, one of a block at most, going up the code, so that what a join is passed to has been found before it. usersOf is the
+	// users of each register, and isUnread says which of them do nothing.
+	function find(mutates self, f ir.IrFunction, ways Ways, usersOf table.Csr, isUnread Array with bool)
+		edges.find(f)
+		ir.resetFlags(isJoin, n: f.regs.count())
+		table.resetCounts(passedTo, n: f.regs.count())
+		table.resetCounts(passedAt, n: f.regs.count())
+		table.resetCounts(stamp, n: f.blocks.count())
+		joins.clear()
+		for i in 0 upto ways.flow.graph.order.count() 'upwards'
+			let s = fromEnd(ways.flow.graph.order, i: i)
+			let b = ways.flow.segBlockAt(s)
+			if ways.flow.segBaseAt(b) != s or f.blockAt(b).paramCount == 0 or not self.isEntered(ways, b: b) then continue 'upwards'
+			for place in 0 upto f.blockAt(b).paramCount 'params'
+				let r = ir.regIndex(f.blockParam(b, i: place))
+				if not self.isReadAlone(f, r: r, usersOf: usersOf, isUnread: isUnread) then continue 'params'
+				self.add(f, join: r, b: b)
+				break 'params'
+			end 'params'
+		end 'upwards'
+	end 'find'
+
+	// isEntered is whether each edge into the block b comes from a block of its own that runs before it, and so none round a loop.
+	function isEntered(mutates self, ways Ways, b Count) returns bool
+		let first = ways.flow.segBaseAt(b)
+		for at in edges.into.rowStart(b) upto edges.into.rowEnd(b) 'edges'
+			let before = edges.leftBy(edges.into.entryAt(at))
+			let last = table.predecessor(ways.flow.segBaseAt(table.successor(before)))
+			if not ways.flow.graph.reachedAt(last) or ways.flow.graph.rpoAt(last) >= ways.flow.graph.rpoAt(first) or table.itemAt(stamp, at: before) == table.successor(b) then return false
+			table.setItemAt(stamp, at: before, value: table.successor(b))
+		end 'edges'
+		return true
+	end 'isEntered'
+
+	// isReadAlone is whether the parameter r of a block is an address that nothing is done with but that words are loaded there, or that one edge
+	// passes it to a join.
+	function isReadAlone(f ir.IrFunction, r Count, usersOf table.Csr, isUnread Array with bool) returns bool
+		if f.kindAt(ir.regOf(r)) != ir.IrKind.kindScalar or f.holdsAt(ir.regOf(r)) != ir.Representation.dataAddress then return false
+		if self.isPassed(r) then return usersOf.rowLength(r) == 1
+		for at in usersOf.rowStart(r) upto usersOf.rowEnd(r) 'users'
+			let user = usersOf.entryAt(at)
+			if table.itemAt(isUnread, at: user) then continue 'users'
+			if user >= f.instrs.count() or f.instrAt(user).op != ir.Opcode.opLoadField or f.kindAt(f.instrAt(user).dst) != ir.IrKind.kindScalar then return false
+		end 'users'
+		return true
+	end 'isReadAlone'
+
+	function add(mutates self, f ir.IrFunction, join Count, b Count)
+		table.setItemAt(isJoin, at: join, value: true)
+		joins.push(join)
+		for at in edges.into.rowStart(b) upto edges.into.rowEnd(b) 'arms'
+			let arm = ir.regIndex(self.armAt(f, join: join, at: at))
+			table.setItemAt(passedTo, at: arm, value: table.successor(join))
+			table.setItemAt(passedAt, at: arm, value: sum(f.instrs.count(), b: self.leftAt(at)))
+		end 'arms'
+	end 'add'
+
+	// isPassed is whether an edge passes r to a join.
+	function isPassed(r Count) returns bool
+		return table.itemAt(passedTo, at: r) != 0
+	end 'isPassed'
+
+	// blockOf is the block whose parameter the join is, and placeOf its place among those.
+	function blockOf(join Count) returns Count
+		return table.predecessor(table.itemAt(edges.blockOf, at: join))
+	end 'blockOf'
+
+	function placeOf(join Count) returns Count
+		return table.itemAt(edges.placeOf, at: join)
+	end 'placeOf'
+
+	// armAt is what the edge at the place at of edges.into passes the join, and leftAt the block that it leaves.
+	function armAt(f ir.IrFunction, join Count, at Count) returns ir.Reg
+		return edges.given(f, edge: edges.into.entryAt(at), place: self.placeOf(join))
+	end 'armAt'
+
+	function leftAt(at Count) returns Count
+		return edges.leftBy(edges.into.entryAt(at))
+	end 'leftAt'
+end 'Arms'

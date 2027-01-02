@@ -29,8 +29,8 @@
 //   local N V [EDGE]                                 the local N of the program holds V from here on, or from the edge of the block's end on,
 //                                                    and where EDGE is `dropped`, from here on since a pass dropped its edge
 //   another N V DEPTH                                another local N, which is declared behind DEPTH others around it, and holds V from here on
-//   block N [V] | to N [V] | if N M                  the block N goes on, V its parameter; the block ends in a jump, which passes V, or a
-//                                                    branch
+//   block N [V] | to N [V] | if N M [V W]            the block N goes on, V its parameter; the block ends in a jump, which passes V, or a
+//                                                    branch, which passes V to N and W to M
 //   ret [A]                                          the block returns A, and where none is said the function's area
 
 // fieldsOf are the types of the fields of a type that a step names. A spots takes 5 bytes and 3 of padding, and a tuple has more numbers than
@@ -180,7 +180,7 @@ type HandedTrial
 			"another" then self.holdsAnother(first, r: second, depth: stepNumber(words, at: 3))
 			"block" then self.goesOnAt(stepNumber(words, at: 1), param: wordAt(words, at: 2, fallback: ""))
 			"to" then self.jumps(stepNumber(words, at: 1), passed: wordAt(words, at: 2, fallback: ""))
-			"if" then self.branches(stepNumber(words, at: 1), ifFalse: stepNumber(words, at: 2))
+			"if" then self.branches(stepNumber(words, at: 1), ifFalse: stepNumber(words, at: 2), passed: wordAt(words, at: 3, fallback: ""), otherwisePassed: wordAt(words, at: 4, fallback: ""))
 			"ret" then self.returns(wordAt(words, at: 1, fallback: ""))
 			default panic("opt: a step named {wordAt(words, at: 0)}")
 		end 'named'
@@ -387,11 +387,17 @@ type HandedTrial
 		fn.jumpTo(at, target: target, args: args)
 	end 'jumps'
 
-	function branches(mutates self, ifTrue Count, ifFalse Count)
+	function branches(mutates self, ifTrue Count, ifFalse Count, passed String, otherwisePassed String)
 		let cond = self.number("cond")
 		let left = self.reaches(ifTrue)
 		let right = self.reaches(ifFalse)
-		fn.b.terminate(at, t: ir.newBranch(cond, ifTrue: left, ifFalse: right))
+		if passed == "" 'alone'
+			fn.b.terminate(at, t: ir.newBranch(cond, ifTrue: left, ifFalse: right))
+			return
+		end 'alone'
+		let first = ir.regs1(self.named(passed))
+		let second = ir.regs1(self.named(otherwisePassed))
+		fn.branchWith(at, cond: cond, ifTrue: left, trueArgs: first, ifFalse: right, falseArgs: second)
 	end 'branches'
 
 	function returns(mutates self, name String)
@@ -525,7 +531,6 @@ test 'R1: an area that is no result of its call, or that something else names or
 	expectHanded("an area that a second call is given", steps: "area a 24; call v a; takes a; own o; copy a o; ret o", want: "call(area) {keptWhole}")
 	expectHanded("an area with two names", steps: "area a 24; call v a; again b; takes b; own o; copy a o; ret o", want: "call(area) {keptWhole}")
 	expectHanded("an area that nothing reads", steps: "area a 24; call v a; ret", want: "call(area)")
-	expectHanded("a result passed on", steps: "area a 24; call v a; to 1 v; block 1 p; own o; copy p o; ret o", want: keptWhole)
 end 'R1: an area that is no result of its call, or that something else names or reads, stays'
 
 test 'R2: a word that is copied to two places, borrowed, no scalar, moved in another width or read ahead of the call stays with the others'
@@ -714,6 +719,149 @@ end 'R6: an address read from memory, a parameter of a block, another one of the
 
 let heldWhole = "area a 24; call v a; local held v"
 
+// twoArms is the steps of a branch whose arms, in the blocks 1 and 2, pass block 3 the addresses v and w, each from an area that a call fills where
+// first and second say nothing else, with what comes before the branch and behind the join p.
+function twoArms(after String, before String = "", first String = "area a 24; call v a", second String = "area b 24; call w b") returns String
+	return "{before}if 1 2; block 1; {first}; to 3 v; block 2; {second}; to 3 w; block 3 p; {after}"
+end 'twoArms'
+
+let joinReturned = "own o; copy p o; ret o"
+
+// What is left where the two arms are calls and the copy stays.
+let keptArms = "call(area) call(area) field field field set0 set8 set16"
+
+test 'A1: each arm that is passed to a join writes the place that the words of the join are copied to'
+	expectHanded("a value passed on by one edge", steps: "area a 24; call v a; to 1 v; block 1 p; {joinReturned}", want: "call(own)")
+	expectHanded("two calls", steps: twoArms(joinReturned), want: "call(own) call(own)")
+	expectHanded("a call and stores", steps: twoArms(joinReturned, second: "area w 24; number n; store w 0 n; store w 8 n; store w 16 n"), want: "call(own) set0 set8 set16")
+	expectHanded("the field of a box", steps: twoArms("copy p d 8; drop d; ret", before: "box d; "), want: "call(box+8) call(box+8)")
+	expectHanded("an area made behind the join", steps: twoArms("area d 24; copy p d; takes d; ret"), want: "call(area) call(area) call(area)")
+	expectHanded("a value made in an arm", steps: twoArms(joinReturned, second: "area w 24; area c 24; call v c; copy v w"), want: "call(own) call(own)")
+	expectHanded("a value made in an arm before the area of that", steps: twoArms(joinReturned, second: "area c 24; call v c; area w 24; copy v w"), want: "call(own) call(own)")
+	expectHanded("a word of an arm that it reads again", steps: twoArms(joinReturned, second: "area b 24; call w b; load n w 8; store w 0 n"), want: "call(own) call(own) field set0")
+end 'A1: each arm that is passed to a join writes the place that the words of the join are copied to'
+
+test 'A1: a join that something else is done with, that an edge comes back to, or that one value is passed to twice keeps the copy'
+	expectHanded("a join that a call is given", steps: twoArms("own o; copy p o; takes p; ret o"), want: "{keptArms} call(word)")
+	expectHanded("a join that is the head of a loop", steps: "area a 24; call v a; to 1 v; block 1 p; area d 24; copy p d; takes d; area b 24; call w b; if 2 3; block 2; to 1 w; block 3; ret", want: "call(area) field field field set0 set8 set16 call(area) call(area)")
+	expectHanded("a loop of whose turns the last is copied", steps: "area a 24; call v a; to 1 v; block 1 p; if 2 3; block 2; area b 24; call w b; to 1 w; block 3; {joinReturned}", want: keptArms)
+	expectHanded("a loop of whose turns the last is copied, which goes on elsewhere", steps: "area a 24; call v a; to 1 v; block 1 p; if 3 2; block 2; area b 24; call w b; to 1 w; block 3; {joinReturned}", want: keptArms)
+	expectHanded("one area on both edges", steps: "area a 24; call v a; if 1 2; block 1; to 3 v; block 2; to 3 v; block 3 p; {joinReturned}", want: keptWhole)
+	expectHanded("two edges out of one block", steps: "area a 24; call v a; area b 24; call w b; if 1 1 v w; block 1 p; {joinReturned}", want: keptArms)
+	expectHanded("one area passed to two joins", steps: "area a 24; call v a; if 1 2 v v; block 1 p; own o; copy p o; ret o; block 2 q; own r; copy q r; ret r", want: "call(area) field field field set0 set8 set16 field field field set0 set8 set16")
+end 'A1: a join that something else is done with, that an edge comes back to, or that one value is passed to twice keeps the copy'
+
+test 'A1: an arm that is no area, or of another size, or that lacks a word of the copy, keeps that of its join'
+	expectHanded("an address that was there before", steps: twoArms(joinReturned, before: "param w 1; ", second: "number n"), want: keptWhole)
+	expectHanded("an area of another size", steps: twoArms(joinReturned, second: "area b 32; call w b"), want: keptArms)
+	expectHanded("a word that is never stored", steps: twoArms(joinReturned, second: "area w 24; number n; store w 0 n; store w 8 n"), want: "call(area) set0 set8 field field field set0 set8 set16")
+	expectHanded("a word that another arm stores before the ways part", steps: twoArms(joinReturned, before: "area v 24; number n; store v 0 n; store v 8 n; store v 16 n; ", first: "number m", second: "area w 24; store w 0 n; store w 8 n"), want: "set0 set8 set16 set0 set8 field field field set0 set8 set16")
+	expectHanded("a word that is stored on one way", steps: twoArms(joinReturned, second: "area w 24; number n; store w 0 n; store w 8 n; if 4 5; block 4; store w 16 n; to 5; block 5"), want: "call(area) set0 set8 field field field set0 set8 set16 set16")
+	expectHanded("a word that is stored in another width", steps: twoArms(joinReturned, second: "area b 24; call w b; number n; narrow w 8 n"), want: "call(area) call(area) set8 field field field set0 set8 set16")
+	expectHanded("an arm that is read behind the join", steps: twoArms("own o; copy p o; load n v 8; takes n; ret o", before: "area a 24; call v a; ", first: "number n"), want: "call(area) call(area) field field field set0 set8 set16 field call(word)")
+	expectHanded("an arm that is stored to behind the join", steps: twoArms("own o; copy p o; number n; store v 8 n; ret o", before: "area a 24; call v a; ", first: "number n"), want: "call(area) call(area) field field field set0 set8 set16 set8")
+end 'A1: an arm that is no area, or of another size, or that lacks a word of the copy, keeps that of its join'
+
+test 'A2: an arm that is a join itself has its own arms write the place'
+	let inner = "if 4 5; block 4; area b 24; call x b; to 6 x; block 5; area c 24; call y c; to 6 y; block 6 w"
+	expectHanded("two calls within", steps: twoArms(joinReturned, second: inner), want: "call(own) call(own) call(own)")
+	expectHanded("an arm within that is no area", steps: twoArms(joinReturned, before: "param x 1; ", second: "if 4 5; block 4; number n; to 6 x; block 5; area c 24; call y c; to 6 y; block 6 w"), want: "call(area) field field field set0 set8 set16 call(area)")
+	expectHanded("a join within that is read", steps: twoArms(joinReturned, second: "{inner}; load n w 8; takes n"), want: "call(area) field field field set0 set8 set16 call(area) call(area) field call(word)")
+end 'A2: an arm that is a join itself has its own arms write the place'
+
+test 'A3: an arm that is made before the ways part is written in the place from there, which an area is given its address for'
+	expectHanded("the own area", steps: twoArms(joinReturned, before: "area a 24; call v a; ", first: "number n"), want: "call(own) call(own)")
+	expectHanded("an area that an edge beside the join passes on", steps: "area c 24; call x c; area d 24; copy x d; if 1 2 d d; block 1 p; {joinReturned}; block 2 q; takes q; ret", want: "call(area) field field field set0 set8 set16 field field field set0 set8 set16 call(word)")
+	expectHanded("an area made behind the join", steps: twoArms("area d 24; copy p d; takes d; ret", before: "area a 24; call v a; ", first: "number n"), want: "call(area) call(area) call(area)")
+	expectHanded("a box made behind it", steps: twoArms("box d; copy p d 8; drop d; ret"), want: "call(area) call(area) field field field set8 set16 set24")
+	expectHanded("a box made between the two", steps: twoArms("copy p d 8; drop d; ret", before: "area a 24; call v a; box d; ", first: "number n"), want: "call(area) call(area) field field field set8 set16 set24")
+end 'A3: an arm that is made before the ways part is written in the place from there, which an area is given its address for'
+
+test 'A3: a place that is named or stored to where an arm is made, or behind the join, keeps the copy'
+	expectHanded("a byte stored in an arm", steps: twoArms(joinReturned, first: "area a 24; call v a; own q; number n; store q 8 n"), want: "call(area) set8 call(area) field field field set0 set8 set16")
+	expectHanded("a byte stored on one way in an arm", steps: twoArms(joinReturned, first: "area a 24; call v a; if 4 5; block 4; own q; number n; store q 8 n; to 5; block 5"), want: "call(area) call(area) field field field set0 set8 set16 set8")
+	expectHanded("a byte stored in an arm that leaves", steps: twoArms(joinReturned, first: "area a 24; call v a; if 4 5; block 4; own q; number n; store q 8 n; ret q; block 5"), want: "call(own) call(own) set8")
+	expectHanded("another byte stored in an arm", result: "holder", steps: twoArms("own o; copy p o 8; ret o", first: "area a 24; call v a; own q; number n; store q 0 n"), want: "call(own+8) set0 call(own+8)")
+	expectHanded("a box named in an arm", steps: twoArms("copy p d 8; drop d; ret", before: "box d; ", first: "area a 24; call v a; part e d 8; takes e"), want: "call(area) call(box+8) call(area) field field field set8 set16 set24")
+	expectHanded("a byte stored behind the join", steps: twoArms("own o; number n; store o 8 n; copy p o; ret o"), want: "call(area) call(area) set8 field field field set0 set8 set16")
+	expectHanded("a way from the join that comes back to it", steps: twoArms("own o; number n; if 4 5; block 4; store o 8 n; to 5; block 5; copy p o; ret o"), want: "call(area) call(area) set8 field field field set0 set8 set16")
+end 'A3: a place that is named or stored to where an arm is made, or behind the join, keeps the copy'
+
+test 'A3: of a join and another value that stand on one way, one is given the place that either may be for'
+	expectHanded("one made in an arm, which leaves", steps: twoArms(joinReturned, first: "area v 24; number n; store v 0 n; area c 24; call x c; if 4 5; block 4; own q; copy x q; ret q; block 5; store v 8 n; store v 16 n"), want: "set0 call(own) call(area) field field field set0 set8 set16 set8 set16")
+	expectHanded("one made before the ways part, which an arm leaves with", steps: twoArms(joinReturned, before: "area c 24; call x c; ", first: "if 4 5; block 4; own q; copy x q; ret q; block 5; area a 24; call v a"), want: "call(own) call(area) field field field set0 set8 set16 call(area)")
+	expectHanded("one made in an arm, which leaves before that is made", steps: twoArms(joinReturned, first: "if 4 5; block 4; area c 24; call x c; own q; copy x q; ret q; block 5; area a 24; call v a"), want: "call(own) call(own) call(own)")
+	expectHanded("one made in an arm in front of that, which leaves behind it", steps: twoArms(joinReturned, first: "area c 24; call x c; area a 24; call v a; if 4 5; block 4; own q; copy x q; ret q; block 5"), want: "call(own) {keptArms}")
+	expectHanded("one made behind the join", result: "double", steps: twoArms("own o; copy p o; area c 24; call x c; copy x o 24; ret o"), want: "call(own+0) call(own+0) call(own+24)")
+	expectHanded("one made before the ways part and a value made in an arm", result: "double", steps: twoArms("own o; copy p o; copy s o 24; ret o", before: "area c 24; call s c; ", second: "area w 24; area e 24; call v e; copy v w"), want: "call(own+24) call(own+0) call(own+0)")
+	expectHanded("two joins for the fields of one place", result: "double", steps: twoArms("if 4 5; block 4; area c 24; call x c; to 6 x; block 5; area e 24; call y e; to 6 y; block 6 q; own o; copy p o; copy q o 24; ret o"), want: "call(own+0) call(own+0) call(own+24) call(own+24)")
+end 'A3: of a join and another value that stand on one way, one is given the place that either may be for'
+
+// What is left where three arms are calls and the copy stays.
+let keptThree = "call(area) call(area) call(area) field field field set0 set8 set16"
+
+// twoJoins is the steps of a join within one: the blocks 1 and 2 are its arms, which pass block 3 the addresses w and x of areas that calls fill, and
+// of it, which is q, and the address v, behind a branch there, one is passed to the join p in block 6, by the blocks 4 and 5.
+function twoJoins(after String, before String = "", between String = "", first String = "number n", second String = "number m") returns String
+	let within = "{before}if 1 2; block 1; area b 24; call w b; to 3 w; block 2; area c 24; call x c; to 3 x; block 3 q"
+	return "{within}{between}; if 4 5; block 4; {first}; to 6 v; block 5; {second}; to 6 q; block 6 p; {after}"
+end 'twoJoins'
+
+test 'A2: an arm that is made before the ways part lies in the place up to its edge, and another that begins in front of that keeps the copy'
+	let early = "area a 24; call v a; "
+	expectHanded("another made before the ways part too", steps: twoArms(joinReturned, before: "{early}area b 24; call w b; ", first: "number n", second: "number m"), want: keptArms)
+	expectHanded("another made where the ways part, for an edge that only one of them takes", steps: twoArms(joinReturned, before: "{early}number n; takes n; ", first: "number m"), want: "call(own) call(word) call(own)")
+	expectHanded("another made on the way to its edge", steps: "{early}if 1 2; block 1; area b 24; call w b; if 4 5; block 4; to 3 w; block 5; to 3 v; block 2; area c 24; call x c; to 3 x; block 3 p; {joinReturned}", want: keptThree)
+	expectHanded("another made on the way to the edge of none but itself", steps: "{early}if 1 2; block 1; area b 24; call w b; if 4 5; block 4; to 3 w; block 5; area c 24; call x c; to 3 x; block 2; to 3 v; block 3 p; {joinReturned}", want: "call(own) call(own) call(own)")
+	expectHanded("another that stores begin in front of its edge and end behind that", steps: "area v 24; number n; store v 0 n; area w 24; store w 0 n; store w 8 n; store w 16 n; store v 8 n; store v 16 n; if 1 2; block 1; to 3 v; block 2; to 3 w; block 3 p; {joinReturned}", want: "set0 set0 set8 set16 set8 set16 field field field set0 set8 set16")
+	expectHanded("a copy of it that an arm makes", steps: twoArms(joinReturned, before: early, first: "number n", second: "area w 24; copy v w"), want: "call(area) field field field set0 set8 set16 field field field set0 set8 set16")
+	expectHanded("an arm of the last turn of a loop, where this one makes another", steps: "{early}to 1; block 1; if 2 3; block 2; to 4 v; block 3; area b 24; call w b; to 4 w; block 4 p; area d 24; copy p d; takes d; if 1 5; block 5; ret", want: "{keptArms} call(area)")
+end 'A2: an arm that is made before the ways part lies in the place up to its edge, and another that begins in front of that keeps the copy'
+
+test 'A2: an arm begins with what is made in it, so another that is made in front of its own first write keeps the copy'
+	expectHanded("a call for another behind that of what is copied to an arm", steps: twoArms(joinReturned, before: "area c 24; call x c; area a 24; call v a; ", first: "number n", second: "area w 24; copy x w"), want: keptArms)
+	expectHanded("one in front of it", steps: twoArms(joinReturned, before: "area a 24; call v a; area c 24; call x c; ", first: "number n", second: "area w 24; copy x w"), want: keptArms)
+	expectHanded("one in the arm that does not copy it", steps: twoArms(joinReturned, before: "area c 24; call x c; ", second: "area w 24; copy x w"), want: "call(own) call(own)")
+end 'A2: an arm begins with what is made in it, so another that is made in front of its own first write keeps the copy'
+
+test 'A2: a join that is an arm lies in the place from where its arms meet up to its edge, as those do up to theirs'
+	expectHanded("an arm made in front of a join that it is passed behind", steps: twoJoins(joinReturned, before: "area a 24; call v a; "), want: keptThree)
+	expectHanded("an arm made behind a join that is still to be passed on", steps: twoJoins(joinReturned, between: "; area a 24; call v a"), want: keptThree)
+	expectHanded("an arm made behind a join, on a way that does not pass it on", steps: twoJoins(joinReturned, first: "area a 24; call v a"), want: "call(own) call(own) call(own)")
+	expectHanded("an arm within one that another is made in front of", steps: "area a 24; call v a; area b 24; call w b; if 1 2; block 1; to 3 w; block 2; if 4 5; block 4; to 6 v; block 5; area c 24; call x c; to 6 x; block 6 q; to 3 q; block 3 p; {joinReturned}", want: "{keptArms} call(area)")
+	expectHanded("an arm within one, made before the ways part", steps: "area a 24; call v a; if 1 2; block 1; area b 24; call w b; to 3 w; block 2; if 4 5; block 4; to 6 v; block 5; area c 24; call x c; to 6 x; block 6 q; to 3 q; block 3 p; {joinReturned}", want: "call(own) call(own) call(own)")
+end 'A2: a join that is an arm lies in the place from where its arms meet up to its edge, as those do up to theirs'
+
+test 'A2: what holds a join that keeps its copy begins with that copy and not with the arms of the join'
+	let early = "area v 24; number n; store v 0 n; area b 24; call w b; store v 8 n; store v 16 n; "
+	let kept = "set0 call(area) set8 set16 field field field"
+	expectHanded("one for the own area, where a store begins the first arm", steps: twoArms("area d 24; copy p d; own o; copy d o; ret o", before: early, first: "number m", second: "number m"), want: "{kept} set0 set8 set16")
+	expectHanded("one for a box that is made behind the first arm", steps: twoArms("area d 24; copy p d; copy d x 8; drop x; ret", before: "{early}box x; ", first: "number m", second: "number m"), want: "{kept} set8 set16 set24")
+end 'A2: what holds a join that keeps its copy begins with that copy and not with the arms of the join'
+
+// besideTheWay is the steps of a value v that the block 1 stands beside the way of, where a second arm w is made that leaves for the join by block 4,
+// and by block 5 as on says. The place is an area that is made behind the join, and before makes v or a part of it, which block 6 ends.
+function besideTheWay(before String, on String, last String = "number n") returns String
+	return "{before}; if 1 2; block 1; area b 24; call w b; if 4 5; block 4; to 3 w; block 5; {on}; block 2; to 6; block 6; {last}; to 3 v; block 3 p; area d 24; copy p d; takes d; ret"
+end 'besideTheWay'
+
+// withinAnArm is the steps of a join p whose arms the block 1 and, by the block 4, the block 2 make, and which is copied to the arm e of the join q;
+// beside makes w as well, another arm of q, which block 3 passes.
+function withinAnArm(beside String) returns String
+	return "if 1 2; block 1; area a 24; call v a; to 5 v; block 2; {beside}; block 4; to 5 x; block 5 p; area e 24; copy p e; to 6 e; block 6 q; area d 24; copy q d; takes d; ret"
+end 'withinAnArm'
+
+test 'A2: an arm made on a way beside that of another, which comes back to it, keeps the copy, wherever the place of the whole is made'
+	let kept = "{keptArms} call(area)"
+	let given = "call(area) call(area) call(area)"
+	expectHanded("a way that comes back", steps: besideTheWay("area a 24; call v a", on: "to 6"), want: kept)
+	expectHanded("one that leaves", steps: besideTheWay("area a 24; call v a", on: "ret"), want: given)
+	expectHanded("a way that comes back to what an arm is made of, which is copied there then", steps: besideTheWay("area c 24; call x c", on: "to 6", last: "area v 24; copy x v"), want: "call(area) call(area) call(area) field field field set0 set8 set16")
+	expectHanded("one that leaves that", steps: besideTheWay("area c 24; call x c", on: "ret", last: "area v 24; copy x v"), want: given)
+	expectHanded("a way that comes back to a join that an arm holds, where that makes an arm of its own in front of its edge", steps: withinAnArm("area b 24; call w b; area c 24; call x c; if 3 4; block 3; to 6 w"), want: "{keptThree} call(area)")
+	expectHanded("one that leaves that join", steps: withinAnArm("area c 24; call x c; if 3 4; block 3; area b 24; call w b; to 6 w"), want: "{given} call(area)")
+end 'A2: an arm made on a way beside that of another, which comes back to it, keeps the copy, wherever the place of the whole is made'
+
 test 'a local that lay in the area of a call lies in the place, and a word of the copy and what the area held before the call nowhere'
 	expectHanded("the whole own area", steps: "own o; {heldWhole}; copy v o; ret o", want: "call(own) held=own")
 	expectHanded("the address of the area, for a part of a place", result: "holder", steps: "own o; area a 24; call v a; local held a; copy v o 8; ret o", want: "call(own+8) held=own+8")
@@ -742,6 +890,20 @@ test 'a local in a place has its value up to where something else may change it,
 	expectHanded("a name on one of two ways", steps: "area d 24; {heldWhole}; copy v d; if 1 2; block 1; takes d; to 3; block 2; to 3; block 3; local again v; ret", want: "call(area) held=area held=? call(area) again=?")
 	expectHanded("a local that holds something else by then", steps: "area d 24; {heldWhole}; copy v d; number n; local held n; takes d; ret", want: "call(area) held=area held=word call(area)")
 end 'a local in a place has its value up to where something else may change it, on each way from the call, and no further'
+
+test 'a local that holds a join has the place behind it, and one that holds an arm up to where another arm is made or the join is'
+	expectHanded("the join", steps: twoArms("local x p; own o; copy p o; ret o"), want: "call(own) call(own) x=own")
+	expectHanded("the join, for a field of an area made behind it", result: "holder", steps: twoArms("local x p; own o; copy p o 8; number n; store o 0 n; ret o"), want: "call(own+8) call(own+8) x=own+8 set0")
+	expectHanded("the join, where an arm stores beside it", result: "holder", steps: twoArms("local x p; own o; copy p o 8; ret o", first: "area a 24; call v a; own q; number n; store q 0 n"), want: "call(own+8) set0 call(own+8) x=own+8")
+	expectHanded("the join, where an arm was stored before the ways part", steps: twoArms("local x p; {joinReturned}", before: "area v 24; number n; store v 0 n; store v 8 n; store v 16 n; ", first: "number m"), want: "set0 set8 set16 call(own) x=own")
+	expectHanded("an arm that a way leaves with a byte changed", steps: twoArms(joinReturned, first: "area a 24; call v a; local x v; if 4 5; block 4; own q; number n; store q 8 n; ret q; block 5"), want: "call(own) x=own call(own) x=? set8")
+	expectHanded("an arm that a way leaves with another value", steps: twoArms(joinReturned, first: "area a 24; call v a; local x v; if 4 5; block 4; area c 24; call y c; own q; copy y q; ret q; block 5"), want: "call(own) x=own call(own) x=? call(own)")
+	expectHanded("an arm", steps: twoArms(joinReturned, first: "area a 24; call v a; local x v; number n; takes n"), want: "call(own) x=own call(word) call(own)")
+	expectHanded("an arm made before the ways part", steps: twoArms("number m; takes m; {joinReturned}", before: "area a 24; call v a; local x v; ", first: "number n"), want: "call(own) x=own x=? call(own) x=? call(word)")
+	expectHanded("one that is given the arm and then the join", steps: twoArms("local x p; number m; takes m; {joinReturned}", before: "area a 24; call v a; local x v; ", first: "number n"), want: "call(own) x=own x=? call(own) x=own call(word)")
+	expectHanded("an arm that a store changes within", steps: twoArms(joinReturned, second: "area w 24; area c 24; call v c; local x v; copy v w; local y w; number n; takes n; store w 8 n"), want: "call(own) call(own) x=own y=own call(word) x=? set8")
+	expectHanded("a join whose place is stored to behind the copy", steps: twoArms("local x p; own o; copy p o; number n; takes n; store o 8 n; ret o"), want: "call(own) call(own) x=own call(word) x=? set8")
+end 'a local that holds a join has the place behind it, and one that holds an arm up to where another arm is made or the join is'
 
 // expectLent holds the locals of the function that the steps build whose address the debugger may make again, once the pass ran, to want.
 function expectLent(label String, steps String, want String)
@@ -776,7 +938,7 @@ end 'a local that gets its value on an edge has it in the place where no other e
 typealias HandedCalls = int(0 to 1000)
 
 // handingWork is how many marks the pass makes and reads, how many uses of areas it looks at and how many segments between joins, of the
-// function that the steps build, of which it makes calls values in their places.
+// function that the steps build, of which it makes calls values in their places, those of joins not counted.
 function handingWork(steps String, calls HandedCalls) returns Count
 	var trial = HandedTrial.of("words", steps: steps)
 	var f = trial.fn.b.clone().finish()
@@ -785,7 +947,7 @@ function handingWork(steps String, calls HandedCalls) returns Count
 	if not pass.find(f, p: trial.p, ms: ms) then panic("opt: no call is found")
 	var given = 0 as Count
 	for found in pass.handed 'handed'
-		if found.stands then given = table.successor(given)
+		if found.stands and not found.isJoin then given = table.successor(given)
 	end 'handed'
 	if given != calls as Count then panic("opt: {given} calls of {calls} are given their places")
 	pass.give(f, p: trial.p, ms: ms)
@@ -804,6 +966,11 @@ function stepsOf(n HandedCalls, made StepsOfNumber) returns String
 	end 'steps'
 	return steps.joined(separator: "; ")
 end 'stepsOf'
+
+// stepsBack is stepsOf from the last number on.
+function stepsBack(n HandedCalls, made StepsOfNumber) returns String
+	return stepsOf(n, made: function(i) gives made(try (n - 1 - i) as HandedCalls otherwise panic("opt: a part past the last one")))
+end 'stepsBack'
 
 // expectSteady holds the work of the function that shaped makes of a number of calls to grow as that does.
 function expectSteady(label String, shaped StepsOfNumber)
@@ -841,12 +1008,8 @@ end 'callsOfOneArea'
 // joinsWithin are the steps of n calls whose copies each lie behind a join around the join of the next.
 function joinsWithin(n HandedCalls) returns String
 	let opened = stepsOf(n, made: function(i) gives "area d{i} 24; area a{i} 24; call v{i} a{i}; if {i * 3 + 1} {i * 3 + 2}; block {i * 3 + 1}")
-	var closed = ast.StringList.create(0)
-	for i in 0 upto n 'joins'
-		let at = try (n - 1 - i) as HandedCalls otherwise panic("opt: a join past those opened")
-		closed.push("to {at * 3 + 3}; block {at * 3 + 2}; to {at * 3 + 3}; block {at * 3 + 3}; copy v{at} d{at}; takes d{at}")
-	end 'joins'
-	return "{opened}; {closed.joined(separator: "; ")}; ret"
+	let closed = stepsBack(n, made: function(i) gives "to {i * 3 + 3}; block {i * 3 + 2}; to {i * 3 + 3}; block {i * 3 + 3}; copy v{i} d{i}; takes d{i}")
+	return "{opened}; {closed}; ret"
 end 'joinsWithin'
 
 // madeInEachOther are the steps of n areas each of which is copied to the next, the last to the function's own.
@@ -855,6 +1018,34 @@ function madeInEachOther(n HandedCalls) returns String
 	let areas = stepsOf(last, made: function(i) gives "area v{i + 1} 24; copy v{i} v{i + 1}; local held{i} v{i}")
 	return "area v0 24; number n; store v0 0 n; store v0 8 n; store v0 16 n; {areas}; own o; copy v{last} o; ret o"
 end 'madeInEachOther'
+
+// halfOf is half of n, an even number of calls.
+function halfOf(n HandedCalls) returns HandedCalls
+	return (n / 2) as HandedCalls
+end 'halfOf'
+
+// armsOfOneJoin are the steps of a choice of n calls by a chain of branches, the first as early as the chain where isFirstEarly.
+function armsOfOneJoin(n HandedCalls, isFirstEarly bool) returns String
+	let last = try (n - 1) as HandedCalls otherwise panic("opt: no call to choose")
+	let first = "area a 24; call v0 a; "
+	let others = stepsOf(last, made: function(i) gives "if {i * 2 + 1} {i * 2 + 2}; block {i * 2 + 1}; {"number m; " if isFirstEarly and i == 0 else "area a 24; call v{i} a; "}to {n * 2 - 1} v{i}; block {i * 2 + 2}")
+	return "{first if isFirstEarly else ""}number n; {others}; area e 24; call w e; to {n * 2 - 1} w; block {n * 2 - 1} p; {joinReturned}"
+end 'armsOfOneJoin'
+
+// armsWithin are the steps of a choice of n calls each of which but the last stands beside a choice of the others.
+function armsWithin(n HandedCalls) returns String
+	let last = try (n - 1) as HandedCalls otherwise panic("opt: no call to choose")
+	let opened = stepsOf(last, made: function(i) gives "if {i * 3 + 1} {i * 3 + 2}; block {i * 3 + 1}; area a 24; call v a; to {i * 3 + 3} v; block {i * 3 + 2}")
+	let closed = stepsBack(last, made: function(i) gives "block {i * 3 + 3} p{i}; {"own o; copy p0 o; ret o" if i == 0 else "to {i * 3} p{i}"}")
+	return "number n; {opened}; area e 24; call w e; to {last * 3} w; {closed}"
+end 'armsWithin'
+
+test 'the work for the arms of joins grows as their number, however many one join has and however deep they lie in one another'
+	expectSteady("many arms of one join", shaped: function(n) gives armsOfOneJoin(n, isFirstEarly: false))
+	expectSteady("many arms of one join, one of them made before the ways part", shaped: function(n) gives armsOfOneJoin(n, isFirstEarly: true))
+	expectSteady("arms in arms", shaped: armsWithin)
+	expectSteady("many joins, for the parts of one area", shaped: function(n) gives callsInTurn(halfOf(n), part: function(i) gives "if {i * 3 + 1} {i * 3 + 2}; block {i * 3 + 1}; area a 24; call v a; to {i * 3 + 3} v; block {i * 3 + 2}; area e 24; call w e; to {i * 3 + 3} w; block {i * 3 + 3} p; copy p d {i * 24}", before: "area d {n * 12}", after: "takes d; ret"))
+end 'the work for the arms of joins grows as their number, however many one join has and however deep they lie in one another'
 
 test 'the work for the calls of a function grows as their number, however many share a destination, a way or a chain of branches'
 	expectSteady("a return behind each of many branches", shaped: function(n) gives callsInTurn(n, part: function(i) gives "if {i * 2 + 1} {i * 2 + 2}; block {i * 2 + 1}; area a 24; call v a; local held v; own o; copy v o; ret o; block {i * 2 + 2}"))
