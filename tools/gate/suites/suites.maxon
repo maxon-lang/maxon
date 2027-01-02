@@ -622,6 +622,63 @@ union Work
 			archives gives compilers.Program.maxon
 		end 'work'
 	end 'program'
+
+	// takesTestArgs is whether the step gives the run's arguments for the corpus (Suite.withTestArgs) to a command.
+	function takesTestArgs() returns bool
+		return match self 'work'
+			benchmarksCompile or
+			corpus or
+			behaviours or
+			compilesFor or
+			corpusOn or
+			behavioursOn or
+			corpusOnWasm gives true
+			realGit or
+			selftest or
+			sameCompiler or
+			compilesTree or
+			lintsTree or
+			libraryTests or
+			libraryTestsCompile or
+			filesOfTests or
+			developmentBuild or
+			cliLint or
+			serverHarness or
+			manualList or
+			driverFiles or
+			lintsDriverFiles or
+			lintsSupportFiles or
+			driverTasks or
+			tmpdirUnset or
+			unwritableOutput or
+			layout or
+			samples or
+			canraSpecs or
+			singleLineIfs or
+			duplicationLedger or
+			waitsLedger or
+			growsLinearly or
+			workflowRules or
+			fuzzLane or
+			examples or
+			sitePages or
+			extensionTypes or
+			selfForArm64 or
+			cache or
+			cacheRerun or
+			debugInfo or
+			specs or
+			specsUnshared or
+			movedStacks or
+			crossDigests or
+			stdlibCompilesFor or
+			selftestOn or
+			specsOnWasm or
+			wasmRuns or
+			memcheck or
+			archives gives false
+		end 'work'
+	end 'takesTestArgs'
 end 'Work'
 
 // Step is a step, the lane it runs in and what it does.
@@ -731,7 +788,7 @@ export type Suite
 	export var root as String
 	export var host as Host
 	export var compiler as String
-	export var testArgs as StringArray
+	var testArgs as StringArray
 	// samples are the documents whose samples the step `samples` checks.
 	export var samples as Documents
 	// libraryModules are the modules of the library whose tests the step `stdlib's tests` runs.
@@ -1000,6 +1057,22 @@ export type Suite
 		let out = try compilers.checked(root, env: env, name: start.program, args: start.args)
 		return out.standardOutput.clone()
 	end 'output'
+
+	// takeTestArgs gives the run its arguments for `maxon-dev corpus`, and throws where none of its steps would use them.
+	export function takeTestArgs(mutates self, args StringArray) throws sys.Failure
+		if args.isEmpty() then return
+		let phases = self.phases()
+		for s in self.steps() 'steps'
+			if not s.work.takesTestArgs() then continue 'steps'
+			for lanes in phases 'phases'
+				if lanes.contains(s.lane) 'used'
+					testArgs = args.clone()
+					return
+				end 'used'
+			end 'phases'
+		end 'steps'
+		throw sys.fail("{args.joined(separator: " ")}: no flag of the gate, and this run has no step of the corpus to give it to")
+	end 'takeTestArgs'
 
 	// withTestArgs are the arguments followed by the run's arguments for `maxon-dev corpus`.
 	function withTestArgs(args StringArray) returns StringArray
@@ -1529,7 +1602,10 @@ export function run(root String, args StringArray, table hosts.Targets) returns 
 		return 1
 	end 'path'
 	var suite = Suite.make(root, host: Host.of(hosts.target(), table: table, hostOnly: o.hostOnly, part: checked), compiler: compiler)
-	suite.testArgs = o.testArgs.clone()
+	try suite.takeTestArgs(o.testArgs) otherwise (error) 'unused'
+		print("{error.text()}\n")
+		return 2
+	end 'unused'
 	var times = Times.create()
 	let verdict = failureOf(suite, times: times)
 	times.printTable(sys.since(started), budget: budgetOf(checked, cap: o.cap))
