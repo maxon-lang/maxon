@@ -2655,6 +2655,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-02 17:41:46 | cc7b09ec | The where of an interface holds what is written of it, and what it implies, by brand | 534824 | 10315 | 10624 | 7775 | 23283520 | 1534.8 | 1556.7 | eric-pc x64-windows | busy machine | 4817 | 129244 | 147.0 | 0.7 | 2.2 | 29034 | — | 258176645140 (index 89.349782, a6e5f010) |
 | 2027-01-02 18:31:33 | 23db9ba5 | Make missing IR and interpreter state explicit | 535530 | 9387 | 9433 | 7296 | 23283776 | 1546.6 | 1567.0 | eric-pc x64-windows | C2 +5.2% since c901a446, Cached +6.3% since 0a53bf7c, Lint +5.2% since 817e4670, Instructions +2.48% since a6e5f010 | 4770 | 129244 | 4.4 | 0.3 | 0.8 | 28302 | — | 257958437526 (index 89.630111, a6e5f010) |
 | 2027-01-02 18:59:07 | d28fdb8b | `fuzz --joins` draws brands, and `fuzz --brands` a named value beside a parted one | 535702 | 9384 | 8991 | 7672 | 23285120 | 1545.7 | 1567.3 | eric-pc x64-windows | busy machine | 4876 | 129244 | 5.4 | 7.2 | 0.0 | 28082 | — | 257458396831 (index 89.723987, a6e5f010) |
+| 2027-01-02 19:43:09 | 15892095 | All bounds of a type parameter count together, and two typealiases at one interface are E3995 | 536203 | 10210 | 11604 | 7408 | 23307584 | 1546.2 | 1569.2 | eric-pc x64-windows | C2 +6.8% since c901a446, Cached +7.1% since 0a53bf7c, Lint +7.3% since 817e4670, Instructions +2.22% since a6e5f010 | 4809 | 129244 | 1.7 | 1.0 | 0.4 | 28893 | — | 258292728365 (index 89.400195, a6e5f010) |
 
 ## Accepted rises
 
@@ -4512,6 +4513,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-02 17:41:46 | cc7b09ec | eric-pc x64-windows | 6 | 53150812 | 10717.4 | 20046 | 1317.2 | 1.997 | 2.71 | 1.90 | — | 36705149 | 1.999 |
 | 2027-01-02 18:31:33 | 23db9ba5 | eric-pc x64-windows | 6 | 54154133 | 10739.6 | 18718 | 1324.9 | 1.997 | 2.36 | 1.87 | — | 36731480 | 1.999 |
 | 2027-01-02 18:59:07 | d28fdb8b | eric-pc x64-windows | 6 | 54154133 | 10739.6 | 18578 | 1325.5 | 1.997 | 2.44 | 1.88 | — | 36731480 | 1.999 |
+| 2027-01-02 19:43:09 | 15892095 | eric-pc x64-windows | 6 | 54304738 | 10748.7 | 18781 | 1323.0 | 1.997 | 2.26 | 1.85 | — | 36840180 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
