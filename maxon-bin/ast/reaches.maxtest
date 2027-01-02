@@ -141,3 +141,47 @@ test 'what random generic types answer by their declarations is what a walk of t
 	end 'graphs'
 	if yes < 1000 then panic("only {yes} answers were yes")
 end 'what random generic types answer by their declarations is what a walk of their instances finds'
+
+// genericMeshOf is count generic records, each with a field of every other at a Count and one of its own type parameter.
+function genericMeshOf(mutates ms ModuleState, p Project, at Count, count Count) returns TypeIDList
+	let generics = Generics.declare(ms, at: at, count: count)
+	let counts = TypeIDList from [p.builtins.countTy, p.builtins.countTy]
+	for (i, origin) in generics.origins.enumerated() 'fill'
+		for (j, other) in generics.origins.enumerated() 'others'
+			if j == i then continue 'others'
+			let held = instantiateType(ms.types, reads: p.types, origin: other, args: counts.clone())
+			holdField(ms, record: origin, held: held)
+		end 'others'
+		let own = try generics.params.get(i) otherwise panic("reaches: a generic past the last")
+		holdField(ms, record: origin, held: table.itemAt(own, at: 0))
+	end 'fill'
+	return generics.origins
+end 'genericMeshOf'
+
+// expectSolvedByTheDeclaration holds the work of a mesh of twice the declarations to at most three times the work: a walk that
+// asks a declaration once for each answer it rests on, or more, takes four times as much or far past it.
+function expectSolvedByTheDeclaration(mutates ms ModuleState, p Project, question ReachQuestion, few TypeIDList, twice TypeIDList, what String)
+	var work = Array.create(0) as Array with Count
+	for mesh in [few.clone(), twice.clone()] 'meshes'
+		var walk = ReachWalk.make(question, asked: table.itemAt(mesh, at: 0))
+		walk.run(ms.types, reads: p.types)
+		work.push(walk.solved)
+	end 'meshes'
+	let less = try work.get(0) otherwise panic("reaches: no work of the smaller mesh")
+	let more = try work.get(1) otherwise panic("reaches: no work of the larger mesh")
+	let most = try less * 3 otherwise panic("reaches: a count past memory")
+	if more > most then panic("{what}: a mesh of {few.count()} declarations solved {less} times, and one of {twice.count()} {more} times")
+end 'expectSolvedByTheDeclaration'
+
+test 'a walk solves each declaration of a mesh a few times however many others hold it'
+	var p = moduleProject("walked")
+	var ms = lendProject(p)
+	let few = genericMeshOf(ms, p: p, at: 0, count: 8)
+	let twice = genericMeshOf(ms, p: p, at: 1, count: 16)
+	expectSolvedByTheDeclaration(ms, p: p, question: ReachQuestion.borrow, few: few, twice: twice, what: "generic records")
+	let cursor = p.builtins.stringCursorTy
+	let small = meshOf(ms, count: 8, leaf: cursor)
+	let large = meshOf(ms, count: 16, leaf: cursor)
+	expectSolvedByTheDeclaration(ms, p: p, question: ReachQuestion.borrow, few: small, twice: large, what: "records that hold a cursor")
+	giveBack(p, ms: ms)
+end 'a walk solves each declaration of a mesh a few times however many others hold it'

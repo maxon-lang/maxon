@@ -68,7 +68,11 @@ type PartsAnswer
 	end 'holdsMore'
 end 'PartsAnswer'
 
-typealias AskerPlaces = Array with Count
+typealias PlaceList = Array with Count
+
+typealias PartsAnswers = Array with PartsAnswer
+
+typealias WaitFlags = Array with bool
 
 typealias ReachMap = table.IntMap with PartsAnswer
 
@@ -76,63 +80,88 @@ typealias ReachMap = table.IntMap with PartsAnswer
 typealias ReachMaps = Array with ReachMap
 
 // ReachWalk answers a question of the type asked and of each declaration that the answer rests on. Each answer starts as none
-// and grows with those it rests on, whose askers are asked again, until none grows.
+// and grows with those it rests on, whose askers are asked again, until none grows. A declaration waits once however often an
+// answer it rests on grows, and is listed once as an asker of each: either one repeated repeats itself at every level of
+// declarations that hold each other, so the asks double with each declaration.
 type ReachWalk
 	var question as ReachQuestion
 	var questionPlace as Count
 	var asked as TypeID
-	var open as ReachMap
-	// order are the declarations of open in the order they were met.
+	// order are the declarations met, in the order they were met: a declaration's place in it names it in the lists below. The
+	// type asked stands first, as noType, which is no declaration.
 	var order as TypeIDList
-	// askers are the declarations whose answers rest on another's, chained by it: lastAsker is the place past its latest in
-	// askers, and askedBefore that past the one before each, 0 for none.
-	var askers as TypeIDList
-	var askedBefore as AskerPlaces
-	var lastAsker as table.IntMap with Count
-	var waiting as TypeIDList
+	var places as table.IntMap with Count
+	var answers as PartsAnswers
+	// askers are the places of the declarations whose answers rest on another's, chained by it: lastAsker is the place past
+	// its latest in askers, and askedBefore that past the one before each, 0 for none. paired holds each declaration and
+	// asker that is listed.
+	var askers as PlaceList
+	var askedBefore as PlaceList
+	var lastAsker as PlaceList
+	var paired as table.IntMap with bool
+	// waiting are the places asked of in the order they came to wait, of which next is the first not yet asked: a declaration
+	// asked after all that waited before it sees all that they found.
+	var waiting as PlaceList
+	var next as Count
+	var waits as WaitFlags
+	// solved is how many times the walk asked a declaration: its work, which a test holds to what the declarations name.
+	var solved as Count
 
 	static function make(question ReachQuestion, asked TypeID) returns Self
-		var walk = Self{question: question.clone(), questionPlace: question.place(), asked: asked, open: ReachMap.new(), order: TypeIDList.create(0), askers: TypeIDList.create(0), askedBefore: AskerPlaces.create(0), lastAsker: table.IntMap.new(), waiting: TypeIDList.create(0)}
-		walk.meet(noType)
+		var walk = Self{question: question.clone(), questionPlace: question.place(), asked: asked, order: TypeIDList.create(0), places: table.IntMap.new(), answers: PartsAnswers.create(0), askers: PlaceList.create(0), askedBefore: PlaceList.create(0), lastAsker: PlaceList.create(0), paired: table.IntMap.new(), waiting: PlaceList.create(0), next: 0, waits: WaitFlags.create(0), solved: 0}
+		_ = walk.meet(noType)
 		return walk
 	end 'make'
 
-	function meet(mutates self, origin TypeID)
-		open.insert(origin as Count, value: PartsAnswer.none())
-		lastAsker.insert(origin as Count, value: 0)
+	function meet(mutates self, origin TypeID) returns Count
+		let at = order.count()
+		places.insert(origin as Count, value: at)
 		order.push(origin)
-		waiting.push(origin)
+		answers.push(PartsAnswer.none())
+		lastAsker.push(0)
+		waits.push(false)
+		table.pushOnce(waiting, marked: waits, at: at)
+		return at
 	end 'meet'
 
-	// run settles every answer. The type asked stands as noType, which is no declaration.
+	// answer is what is known of the declaration at the place at.
+	function answer(at Count) returns PartsAnswer
+		return table.itemAt(answers, at: at).clone()
+	end 'answer'
+
+	// run settles every answer.
 	function run(mutates self, tt TypeSlot, reads TypeTable)
-		while true 'waiting'
-			let origin = try waiting.pop() otherwise break 'waiting'
+		while next < waiting.count() 'waiting'
+			let at = table.itemAt(waiting, at: next)
+			next = table.successor(next)
+			table.setItemAt(waits, at: at, value: false)
+			solved = table.successor(solved)
+			let origin = table.itemAt(order, at: at)
 			var made = PartsAnswer.none()
 			var entered = TypesWalked.new()
 			if origin == noType 'asked'
-				self.ask(tt, reads: reads, t: asked, asker: origin, entered: entered, made: made)
+				self.ask(tt, reads: reads, t: asked, asker: at, entered: entered, made: made)
 			end 'asked' else 'declared'
 				var group = 0 as Count
 				var index = 0 as Count
 				while not made.found 'parts'
 					let part = try nextPart(tt, reads: reads, t: origin, made: PartSource.declared, group: group, index: index) otherwise break 'parts'
-					self.ask(tt, reads: reads, t: part, asker: origin, entered: entered, made: made)
+					self.ask(tt, reads: reads, t: part, asker: at, entered: entered, made: made)
 				end 'parts'
 			end 'declared'
-			if not made.holdsMore(open.expect(origin as Count, what: "the answer of a declaration met")) then continue 'waiting'
-			open.insert(origin as Count, value: made)
-			var at = lastAsker.expect(origin as Count, what: "the askers of a declaration met")
-			while at > 0 'askers'
-				let place = table.predecessor(at)
-				waiting.push(table.itemAt(askers, at: place))
-				at = table.itemAt(askedBefore, at: place)
+			if not made.holdsMore(table.itemAt(answers, at: at)) then continue 'waiting'
+			table.setItemAt(answers, at: at, value: made)
+			var chain = table.itemAt(lastAsker, at: at)
+			while chain > 0 'askers'
+				let link = table.predecessor(chain)
+				table.pushOnce(waiting, marked: waits, at: table.itemAt(askers, at: link))
+				chain = table.itemAt(askedBefore, at: link)
 			end 'askers'
 		end 'waiting'
 	end 'run'
 
-	// ask adds to made what the type t, written in asker, answers by what is known so far.
-	function ask(mutates self, tt TypeSlot, reads TypeTable, t TypeID, asker TypeID, mutates entered TypesWalked, mutates made PartsAnswer)
+	// ask adds to made what the type t, written in the declaration at the place asker, answers by what is known so far.
+	function ask(mutates self, tt TypeSlot, reads TypeTable, t TypeID, asker Count, mutates entered TypesWalked, mutates made PartsAnswer)
 		if made.found or t == noType or not entered.enters(t) then return
 		// A declaration's answer covers only its parts. An instance's includes its own step and already binds its arguments.
 		if tt.keepsReaches and t != originOf(tt, reads: reads, t: t) 'instance'
@@ -154,7 +183,7 @@ type ReachWalk
 	end 'ask'
 
 	// askArguments is ask of each type argument of t.
-	function askArguments(mutates self, tt TypeSlot, reads TypeTable, t TypeID, asker TypeID, mutates entered TypesWalked, mutates made PartsAnswer)
+	function askArguments(mutates self, tt TypeSlot, reads TypeTable, t TypeID, asker Count, mutates entered TypesWalked, mutates made PartsAnswer)
 		for i in 0 upto typeArgCount(tt, reads: reads, t: t) 'each'
 			self.ask(tt, reads: reads, t: typeArgAt(tt, reads: reads, t: t, index: i), asker: asker, entered: entered, made: made)
 		end 'each'
@@ -162,7 +191,7 @@ type ReachWalk
 
 	// askDeclared is ask of a record or a union: what its declaration answers, and where that comes to a type parameter, the
 	// argument of t for it.
-	function askDeclared(mutates self, tt TypeSlot, reads TypeTable, t TypeID, asker TypeID, mutates entered TypesWalked, mutates made PartsAnswer)
+	function askDeclared(mutates self, tt TypeSlot, reads TypeTable, t TypeID, asker Count, mutates entered TypesWalked, mutates made PartsAnswer)
 		let origin = originOf(tt, reads: reads, t: t)
 		let answer = self.answerOf(tt, origin: origin, asker: asker)
 		if answer.found 'found'
@@ -176,18 +205,24 @@ type ReachWalk
 
 	// answerOf is what is known of the declaration origin: what the slot keeps, or what the walk found so far, which asker is asked
 	// again after.
-	function answerOf(mutates self, tt TypeSlot, origin TypeID, asker TypeID) returns PartsAnswer
+	function answerOf(mutates self, tt TypeSlot, origin TypeID, asker Count) returns PartsAnswer
 		if let kept = try tt.keptReach(questionPlace, t: origin) 'kept'
 			return kept
 		end 'kept'
-		if not open.has(origin as Count) then self.meet(origin)
-		let before = lastAsker.expect(origin as Count, what: "the askers of a declaration met")
-		if before == 0 or table.itemAt(askers, at: table.predecessor(before)) != asker 'another'
+		var at = 0 as Count
+		if let slot = try places.find(origin as Count) 'met'
+			at = places.valueAt(slot)
+		end 'met' else 'new'
+			at = self.meet(origin)
+		end 'new'
+		let pair = try at * typeStride + asker otherwise panic("ast: a declaration and its asker past every key")
+		if not paired.has(pair) 'another'
+			paired.insert(pair, value: true)
 			askers.push(asker)
-			askedBefore.push(before)
-			lastAsker.insert(origin as Count, value: askers.count())
+			askedBefore.push(table.itemAt(lastAsker, at: at))
+			table.setItemAt(lastAsker, at: at, value: askers.count())
 		end 'another'
-		return open.expect(origin as Count, what: "the answer of a declaration met").clone()
+		return self.answer(at)
 	end 'answerOf'
 end 'ReachWalk'
 
@@ -196,5 +231,5 @@ function answerOfParts(mutates tt TypeSlot, reads TypeTable, question ReachQuest
 	var walk = ReachWalk.make(question, asked: t)
 	walk.run(tt, reads: reads)
 	if tt.keepsReaches then tt.keepReaches(walk, types: reads)
-	return walk.open.expect(noType as Count, what: "the answer of the type asked").clone()
+	return walk.answer(0)
 end 'answerOfParts'
