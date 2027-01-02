@@ -1,0 +1,795 @@
+// The brands family of the joins lane: a seed draws values of one shape, whose instances and parts are named by typealiases or
+// left open, and writes them where values are brought together and where a `var` takes them, in every order. What each line comes
+// to is read from those names alone (joinsjudge.maxon), so no function of the checker says what is expected.
+
+// joinBrandsEvery is how many seeds of the lane hold one of this family; the others draw the families of values.
+let joinBrandsEvery = 7 as Count
+
+export let joinBrandsName = "brands"
+
+let brandCasesPerSeed = 3 as Count
+
+let brandPlacesPerCase = 4 as Count
+
+// brandShapeDepth is how deep a shape nests, and brandInnerPercent how often a node below the root holds others.
+let brandShapeDepth = 3 as Count
+
+let brandInnerPercent = 35 as Count
+
+let brandTuplePercent = 30 as Count
+
+// brandOpenPercent and brandFirstPartPercent are how often a part is left open, and how often it is named or else left for the
+// second typealias of parts: rarely enough that values often meet.
+let brandOpenPercent = 50 as Count
+
+let brandFirstPartPercent = 38 as Count
+
+let brandAliasPercent = 40 as Count
+
+// brandTwinPercent is how often a typealias of an instance declares the parts of one before it, and brandBarePercent no part.
+let brandTwinPercent = 30 as Count
+
+let brandBarePercent = 25 as Count
+
+let brandPairPercent = 45 as Count
+
+let brandRootPlacePercent = 40 as Count
+
+// brandUsePercent is how often a use stands between two statements of a `var`'s function.
+let brandUsePercent = 35 as Count
+
+// brandBareStartPercent is how often a `var` starts at a value that names nothing, and brandWholePercent how often a store into
+// an item is of the whole tuple.
+let brandBareStartPercent = 50 as Count
+
+let brandWholePercent = 30 as Count
+
+let firstPartName = "Xs"
+
+let secondPartName = "Ys"
+
+// A BrandNode is one node of the shape that the values of a case share: a part, an instance of two or a tuple of two.
+union BrandNode
+	part
+	instance(left Count, right Count)
+	tuple(left Count, right Count)
+end 'BrandNode'
+
+typealias BrandShape = Array with BrandNode
+
+// A value of a shape is its list of names: for each node, the typealias that names it, or nothing.
+typealias BrandValues = Array with StringList
+
+type BrandAlias
+	var node as Count
+	var name as String
+	var names as StringList
+
+	static function make(node Count, consumes name String, consumes names StringList) returns BrandAlias
+		return BrandAlias{node: node, name: name, names: names}
+	end 'make'
+end 'BrandAlias'
+
+typealias BrandAliases = Array with BrandAlias
+
+// A BrandPlace is a function that takes a value of the node as it names it.
+type BrandPlace
+	var node as Count
+	var names as StringList
+
+	static function make(node Count, consumes names StringList) returns BrandPlace
+		return BrandPlace{node: node, names: names}
+	end 'make'
+end 'BrandPlace'
+
+typealias BrandPlaces = Array with BrandPlace
+
+// drawnShape adds a node at depth, with what it holds, to the shape, and gives where it stands.
+function drawnShape(mutates rng Rand, mutates shape BrandShape, depth Count) returns Count
+	let at = shape.count()
+	shape.push(BrandNode.part)
+	if depth == brandShapeDepth or (depth > 0 and not rng.chance(brandInnerPercent)) then return at
+	let left = drawnShape(rng, shape: shape, depth: table.successor(depth))
+	let right = drawnShape(rng, shape: shape, depth: table.successor(depth))
+	let node = BrandNode.tuple(left, right: right) if rng.chance(brandTuplePercent) else BrandNode.instance(left, right: right)
+	try shape.set(at, value: node) otherwise panic("fuzz: no node {at} in a shape")
+	return at
+end 'drawnShape'
+
+function unnamed(count Count) returns StringList
+	var names = StringList.create(0)
+	for _ in 0 upto count 'nodes'
+		names.push("")
+	end 'nodes'
+	return names
+end 'unnamed'
+
+function drawnPartName(mutates rng Rand) returns String
+	let drawn = rng.pick(100)
+	if drawn < brandOpenPercent then return ""
+	return firstPartName.clone() if drawn < brandOpenPercent + brandFirstPartPercent else secondPartName.clone()
+end 'drawnPartName'
+
+// BrandUniverse is what one case's values and places are of: the shape, the typealiases of its instances, and its number,
+// which tells the declarations of one case from those of another.
+type BrandUniverse
+	var number as Count
+	var shape as BrandShape
+	var aliases as BrandAliases
+
+	static function drawn(mutates rng Rand, number Count) returns BrandUniverse
+		var shape = BrandShape.create(0)
+		_ = drawnShape(rng, shape: shape, depth: 0)
+		var universe = BrandUniverse{number: number, shape: shape, aliases: BrandAliases.create(0)}
+		// A node stands before those it holds, so a typealias is declared after those its parts may name.
+		var at = universe.shape.count()
+		while at > 0 'nodes'
+			at = at - 1
+			universe.declareAliases(rng, at: at)
+		end 'nodes'
+		return universe
+	end 'drawn'
+
+	function node(at Count) returns borrowed BrandNode
+		return table.itemAt(shape, at: at)
+	end 'node'
+
+	function size() returns Count
+		return shape.count()
+	end 'size'
+
+	function declareAliases(mutates self, mutates rng Rand, at Count)
+		match self.node(at).clone() 'node'
+			instance(left, right) then self.declareAliasesOf(rng, at: at, left: left, right: right)
+			part or
+			tuple then break
+		end 'node'
+	end 'declareAliases'
+
+	function declareAliasesOf(mutates self, mutates rng Rand, at Count, left Count, right Count)
+		var parts = unnamed(self.size())
+		for k in 0 upto rng.atLeast(1, extra: 3) 'aliases'
+			if k == 0 or not rng.chance(brandTwinPercent) 'own'
+				parts = unnamed(self.size())
+				if not rng.chance(brandBarePercent) 'branded'
+					self.drawNames(rng, at: left, names: parts)
+					self.drawNames(rng, at: right, names: parts)
+				end 'branded'
+			end 'own'
+			let name = "Brand{number}n{at}a{k}"
+			var names = parts.clone()
+			table.setItemAt(names, at: at, value: name.clone())
+			aliases.push(BrandAlias.make(at, name: name, names: names))
+		end 'aliases'
+	end 'declareAliasesOf'
+
+	// drawNames names the node at at and what it holds.
+	function drawNames(mutates rng Rand, at Count, mutates names StringList)
+		match self.node(at).clone() 'node'
+			part then table.setItemAt(names, at: at, value: drawnPartName(rng))
+			instance(left, right) then self.drawInstanceNames(rng, at: at, left: left, right: right, names: names)
+			tuple(left, right) then self.drawHeldNames(rng, left: left, right: right, names: names)
+		end 'node'
+	end 'drawNames'
+
+	// drawInstanceNames names an instance by one of its typealiases, or else by what it holds.
+	function drawInstanceNames(mutates rng Rand, at Count, left Count, right Count, mutates names StringList)
+		var here = project.CountList.create(0)
+		for (i, alias) in aliases.enumerated() 'aliases'
+			if alias.node == at then here.push(i as Count)
+		end 'aliases'
+		if here.count() == 0 or not rng.chance(brandAliasPercent) 'open'
+			self.drawHeldNames(rng, left: left, right: right, names: names)
+			return
+		end 'open'
+		let chosen_ = table.itemAt(aliases, at: table.itemAt(here, at: rng.pick(here.count())))
+		for (i, name) in chosen_.names.enumerated() 'names'
+			if not name.isEmpty() then table.setItemAt(names, at: i as Count, value: name.clone())
+		end 'names'
+	end 'drawInstanceNames'
+
+	function drawHeldNames(mutates rng Rand, left Count, right Count, mutates names StringList)
+		self.drawNames(rng, at: left, names: names)
+		self.drawNames(rng, at: right, names: names)
+	end 'drawHeldNames'
+
+	function drawnValue(mutates rng Rand) returns StringList
+		var names = unnamed(self.size())
+		self.drawNames(rng, at: 0, names: names)
+		return names
+	end 'drawnValue'
+
+	// written is the type of the node at at as a value of the names writes it.
+	function written(names StringList, at Count) returns String
+		let name = table.itemAt(names, at: at)
+		return match self.node(at) 'node'
+			part gives "Array {kwWith} Count" if name.isEmpty() else name.clone()
+			instance(left, right) gives self.writtenInstance(names, left: left, right: right) if name.isEmpty() else name.clone()
+			tuple(left, right) gives "({self.written(names, at: left)}, {self.written(names, at: right)})"
+		end 'node'
+	end 'written'
+
+	function writtenInstance(names StringList, left Count, right Count) returns String
+		return "Pair {kwWith} ({self.written(names, at: left)}, {self.written(names, at: right)})"
+	end 'writtenInstance'
+
+	// firstPartUnder is the first part at or under the node at at, and the path that reads it from a value of that node.
+	function firstPartUnder(at Count) returns (Count, String)
+		return match self.node(at) 'node'
+			part gives (at, "")
+			instance(left, _) gives self.partThrough(".a", to: left)
+			tuple(left, _) gives self.partThrough(".0", to: left)
+		end 'node'
+	end 'firstPartUnder'
+
+	function partThrough(step String, to Count) returns (Count, String)
+		let (found, rest) = self.firstPartUnder(to)
+		return (found, "{step}{rest}")
+	end 'partThrough'
+
+	// path reads the node at wanted from a value of the node at from, which holds it.
+	function path(from Count, wanted Count) returns String throws Miss
+		if from == wanted then return ""
+		return match self.node(from) 'node'
+			part throws Miss.notFound
+			instance(left, right) gives try self.pathThrough(".a", to: left, other: ".b", otherTo: right, wanted: wanted)
+			tuple(left, right) gives try self.pathThrough(".0", to: left, other: ".1", otherTo: right, wanted: wanted)
+		end 'node'
+	end 'path'
+
+	function pathThrough(step String, to Count, other String, otherTo Count, wanted Count) returns String throws Miss
+		if wanted < otherTo then return "{step}{try self.path(to, wanted: wanted)}"
+		return "{other}{try self.path(otherTo, wanted: wanted)}"
+	end 'pathThrough'
+
+	function drawnPlace(mutates rng Rand) returns BrandPlace
+		var at = 0 as Count
+		if not rng.chance(brandRootPlacePercent) then at = rng.pick(self.size())
+		var names = unnamed(self.size())
+		self.drawNames(rng, at: at, names: names)
+		// A place that names nothing takes every value.
+		if not names.containsWhere(function(name String) gives not name.isEmpty()) 'open'
+			let (found, _) = self.firstPartUnder(at)
+			table.setItemAt(names, at: found, value: firstPartName.clone() if rng.chance(50) else secondPartName.clone())
+		end 'open'
+		return BrandPlace.make(at, names: names)
+	end 'drawnPlace'
+
+	// declarations are the case's typealiases, the value of it that names nothing, and the functions of its places.
+	function declarations(places BrandPlaces) returns String
+		var text = ""
+		for alias in aliases 'aliases'
+			match self.node(alias.node) 'node'
+				instance(left, right) then text = "{text}{kwTypealias} {alias.name} = {self.writtenInstance(alias.names, left: left, right: right)}\n\n"
+				part or
+				tuple then panic("fuzz: a typealias of no instance")
+			end 'node'
+		end 'aliases'
+		text = "{text}{kwFunction} {self.bare()}() {kwReturns} {self.written(unnamed(self.size()), at: 0)}\n\tpanic({quoted("no program of the lane runs")})\n{kwEnd} '{self.bare()}'\n\n"
+		for (i, place) in places.enumerated() 'places'
+			let name = self.taker(i as Count)
+			let (_, part) = self.firstPartUnder(place.node)
+			text = "{text}{kwFunction} {name}(p {self.written(place.names, at: place.node)}) {kwReturns} Count\n\t{kwReturn} p{part}.count()\n{kwEnd} '{name}'\n\n"
+		end 'places'
+		return text
+	end 'declarations'
+
+	function bare() returns String
+		return "bare{number}"
+	end 'bare'
+
+	function taker(place Count) returns String
+		return "takes{number}p{place}"
+	end 'taker'
+end 'BrandUniverse'
+
+// BrandJoinDoor is a way in which the values of a case meet: in one merge, or in the stores into a `var`.
+enum BrandJoinDoor
+	conditional
+	matched
+	fallback
+	call
+	entry
+	boundMerge
+	tupled
+	tupledCall
+	stored
+	storedItem
+	storedNested
+	lent
+	lentItem
+	closureStore
+	closureRead
+	// The stores from here on are of `var`s that take a brand from another, which is branded after.
+	linked
+	linkedInto
+	linkedChain
+	// Those from here on are of `var`s that store each other, whole or an item of a tuple that each holds.
+	ring
+	ringItem
+end 'BrandJoinDoor'
+
+export typealias BrandRefusals = Array with bool
+
+// A BrandUse is a line that gives the `var` of the slot to a place, which the model judges once every store has been written.
+type BrandUse
+	var line as Count
+	var slot as Count
+	var place as Count
+
+	static function make(line Count, slot Count, place Count) returns BrandUse
+		return BrandUse{line: line, slot: slot, place: place}
+	end 'make'
+end 'BrandUse'
+
+typealias BrandUses = Array with BrandUse
+
+// BrandJoinFunction is one function of a program: its text, whether the model refuses each of its lines, and what it draws.
+export type BrandJoinFunction
+	export var text as String
+	export var refused as BrandRefusals
+	export var route as String
+
+	static function make(consumes text String, consumes refused BrandRefusals, consumes route String) returns BrandJoinFunction
+		return BrandJoinFunction{text: text, refused: refused, route: route}
+	end 'make'
+end 'BrandJoinFunction'
+
+export typealias BrandJoinFunctions = Array with BrandJoinFunction
+
+// A BrandWriting is the body of one function: its lines, which of them the model refuses, and the uses still to judge.
+type BrandWriting
+	var lines as StringList
+	var refused as BrandRefusals
+	var pending as BrandUses
+
+	static function new() returns BrandWriting
+		return BrandWriting{lines: StringList.create(0), refused: BrandRefusals.create(0), pending: BrandUses.create(0)}
+	end 'new'
+
+	function put(mutates self, text String, isRefused bool = false)
+		lines.push("\t{text}")
+		refused.push(isRefused)
+	end 'put'
+
+	// store writes a store of the value into what holds held, which the model refuses where the two conflict and else joins.
+	function store(mutates self, text String, mutates held StringList, value StringList)
+		let conflicting = brandNamesConflict(held, other: value)
+		self.put(text, isRefused: conflicting)
+		if not conflicting then held = brandNamesJoin(held, other: value)
+	end 'store'
+
+	function use(mutates self, universe BrandUniverse, places BrandPlaces, slot Count, expression String, place Count)
+		pending.push(BrandUse.make(lines.count(), slot: slot, place: place))
+		self.put("_ = {self.used(universe, places: places, expression: expression, place: place)}")
+	end 'use'
+
+	function used(universe BrandUniverse, places BrandPlaces, expression String, place Count) returns String
+		let wanted = table.itemAt(places, at: place).node
+		let read = try universe.path(0, wanted: wanted) otherwise panic("fuzz: a place of no node of its shape")
+		return "{universe.taker(place)}({expression}{read})"
+	end 'used'
+
+	function sometimesUse(mutates self, mutates rng Rand, universe BrandUniverse, places BrandPlaces, slot Count, expression String)
+		if not rng.chance(brandUsePercent) then return
+		self.use(universe, places: places, slot: slot, expression: expression, place: rng.pick(places.count()))
+	end 'sometimesUse'
+
+	// settle judges the uses of the slot, whose `var` holds held for its whole life, after giving it to every place.
+	function settle(mutates self, universe BrandUniverse, places BrandPlaces, slot Count, expression String, held StringList)
+		for place in 0 upto places.count() 'places'
+			self.use(universe, places: places, slot: slot, expression: expression, place: place)
+		end 'places'
+		for use in pending 'uses'
+			if use.slot == slot then table.setItemAt(refused, at: use.line, value: brandNamesConflict(held, other: table.itemAt(places, at: use.place).names))
+		end 'uses'
+	end 'settle'
+end 'BrandWriting'
+
+// A BrandMerge is the lines that bind the values brought together, the expression that reads what they give, and the line that
+// is refused for each value that conflicts with those before it.
+type BrandMerge
+	var lines as StringList
+	var result as String
+	// lastApart is whether the last of three values is brought to the others by the second line.
+	var lastApart as bool
+
+	static function make(consumes lines StringList, consumes result String, lastApart bool = false) returns BrandMerge
+		return BrandMerge{lines: lines, result: result, lastApart: lastApart}
+	end 'make'
+
+	static function bound(value String, result String = "r") returns BrandMerge
+		return BrandMerge{lines: ["{kwLet} r = {value}"], result: result.clone(), lastApart: false}
+	end 'bound'
+
+	function lineOf(value Count) returns Count
+		return 1 if lastApart and value == 2 else 0
+	end 'lineOf'
+end 'BrandMerge'
+
+// BrandChoice is how one of two or three values is chosen.
+enum BrandChoice
+	conditional
+	called
+
+	// of chooses x where the test holds, and else y.
+	function of(x String, y String, test String) returns String
+		return match self 'choice'
+			conditional gives "{x} {kwIf} {test} {kwElse} {y}"
+			called gives "choose({x}, y: {y}, first: {test})"
+		end 'choice'
+	end 'of'
+
+	// inner is the text of a choice that is a value of another.
+	function inner(text String) returns String
+		return match self 'choice'
+			conditional gives "({text})"
+			called gives text.clone()
+		end 'choice'
+	end 'inner'
+
+	// flat chooses among three values without grouping the first two.
+	function flat(x String, y String, z String) returns String
+		return match self 'choice'
+			conditional gives self.of(x, y: self.inner(self.of(y, y: z, test: "n == 1")), test: "n == 0")
+			called gives "chooseOfThree({x}, y: {y}, z: {z}, n: n)"
+		end 'choice'
+	end 'flat'
+end 'BrandChoice'
+
+// chosenOf chooses one of the two or three values, grouping three in one of the two ways.
+function chosenOf(mutates rng Rand, values StringList, choice BrandChoice) returns String
+	let first = table.itemAt(values, at: 0)
+	let second = table.itemAt(values, at: 1)
+	if values.count() == 2 then return choice.of(first, y: second, test: "n == 0")
+	let third = table.itemAt(values, at: 2)
+	if rng.chance(50) then return choice.flat(first, y: second, z: third)
+	return choice.of(choice.inner(choice.of(first, y: second, test: "n == 0")), y: third, test: "n == 1")
+end 'chosenOf'
+
+function matchedMerge(values StringList) returns BrandMerge
+	var lines = StringList from ["{kwLet} r = {kwMatch} n 'n'"]
+	for (i, value) in values.enumerated() 'values'
+		let pattern = "{kwDefault}" if table.successor(i as Count) == values.count() else "{i}"
+		lines.push("\t{pattern} {kwGives} {value}")
+	end 'values'
+	lines.push("{kwEnd} 'n'")
+	return BrandMerge.make(lines, result: "r")
+end 'matchedMerge'
+
+function fallbackMerge(values StringList) returns BrandMerge
+	let first = table.itemAt(values, at: 0)
+	var second = table.itemAt(values, at: 1).clone()
+	if values.count() == 3 then second = "({kwTry} fetched({second}, failing: n == 1) {kwOtherwise} {table.itemAt(values, at: 2)})"
+	return BrandMerge.bound("{kwTry} fetched({first}, failing: n == 0) {kwOtherwise} {second}")
+end 'fallbackMerge'
+
+function stagedMerge(values StringList) returns BrandMerge
+	let first = BrandChoice.conditional.of(table.itemAt(values, at: 0), y: table.itemAt(values, at: 1), test: "n == 0")
+	let second = BrandChoice.conditional.of("q", y: table.itemAt(values, at: 2), test: "n == 1") if values.count() == 3 else "q"
+	return BrandMerge.make(["{kwLet} q = {first}", "{kwLet} r = {second}"], result: "r", lastApart: true)
+end 'stagedMerge'
+
+// writeMerge writes the merge of the values, which are refused where one conflicts with those before it, and else gives what
+// they join to to every place.
+function writeMerge(merge BrandMerge, values BrandValues, universe BrandUniverse, places BrandPlaces, mutates writing BrandWriting)
+	var held = table.itemAt(values, at: 0).clone()
+	var merges = true
+	var refusedLine = 0 as Count
+	for (i, value) in values.enumerated() 'values'
+		if brandNamesConflict(held, other: value) 'conflicting'
+			merges = false
+			refusedLine = merge.lineOf(i as Count)
+			break 'values'
+		end 'conflicting'
+		held = brandNamesJoin(held, other: value)
+	end 'values'
+	for (i, line) in merge.lines.enumerated() 'lines'
+		writing.put(line.clone(), isRefused: not merges and i as Count == refusedLine)
+	end 'lines'
+	for (i, place) in places.enumerated() 'places'
+		writing.put("_ = {writing.used(universe, places: places, expression: merge.result, place: i as Count)}", isRefused: merges and brandNamesConflict(held, other: place.names))
+	end 'places'
+end 'writeMerge'
+
+// A BrandStores writes the function of one door of stores: xs are the parameters, in the order of the values that they hold.
+type BrandStores
+	var rng as Rand
+	var writing as BrandWriting
+	var values as BrandValues
+	var xs as StringList
+
+	static function make(consumes rng Rand, consumes values BrandValues, consumes xs StringList) returns BrandStores
+		return BrandStores{rng: rng, writing: BrandWriting.new(), values: values, xs: xs}
+	end 'make'
+
+	// whole writes stores into a `var`, or into the item of a tuple that it holds at path, which starts at the value at 0 or at
+	// one that names nothing. lends says whether the stores are made through a `mutates` parameter.
+	function whole(mutates self, universe BrandUniverse, places BrandPlaces, shell BrandShell, lends bool)
+		let name = shell.name()
+		let bareStart = self.rng.chance(brandBareStartPercent)
+		let start = "{universe.bare()}()" if bareStart else table.itemAt(xs, at: 0).clone()
+		var held = unnamed(universe.size()) if bareStart else table.itemAt(values, at: 0).clone()
+		writing.put("{kwVar} {name} = {shell.around(start)}")
+		let slot = shell.slotOf(name)
+		for at in (0 if bareStart else 1) upto values.count() 'stores'
+			writing.sometimesUse(self.rng, universe: universe, places: places, slot: 0, expression: slot)
+			let x = table.itemAt(xs, at: at)
+			var text = "{slot} = {x}"
+			if lends 'lent'
+				text = "refill({slot}, v: {x})" if self.rng.chance(50) else "_ = exchange({slot}, value: {x})"
+			end 'lent' else if shell != BrandShell.itself and self.rng.chance(brandWholePercent) 'tuple'
+				text = "{name} = {shell.around(x)}"
+			end 'tuple'
+			writing.store(text, held: held, value: table.itemAt(values, at: at))
+		end 'stores'
+		writing.settle(universe, places: places, slot: 0, expression: slot, held: held)
+	end 'whole'
+
+	// inClosure writes stores into a `var`, one of them in a closure that takes the `var` to change it.
+	function inClosure(mutates self, universe BrandUniverse, places BrandPlaces)
+		var held = unnamed(universe.size())
+		writing.put("{kwVar} r = {universe.bare()}()")
+		let closed = self.rng.pick(values.count())
+		for at in 0 upto values.count() 'stores'
+			writing.sometimesUse(self.rng, universe: universe, places: places, slot: 0, expression: "r")
+			if at != closed 'open'
+				writing.store("r = {table.itemAt(xs, at: at)}", held: held, value: table.itemAt(values, at: at))
+				continue 'stores'
+			end 'open'
+			writing.put("{kwIf} n == 0 'closed'")
+			writing.put("\t{kwVar} change = ({kwFunction}() {kwGives} {kwTry} fails() {kwOtherwise} (e) 'stored'")
+			writing.store("\t\tr = {table.itemAt(xs, at: at)}.clone()", held: held, value: table.itemAt(values, at: at))
+			writing.put("\t\tpanic({quoted("kept")})")
+			writing.put("\t{kwEnd} 'stored') {kwAs} Changing")
+			writing.put("\t_ = change()")
+			writing.put("{kwEnd} 'closed'")
+		end 'stores'
+		writing.settle(universe, places: places, slot: 0, expression: "r", held: held)
+	end 'inClosure'
+
+	// readInClosure writes a use of a `var` in a closure made above the stores into it.
+	function readInClosure(mutates self, universe BrandUniverse, places BrandPlaces)
+		var held = unnamed(universe.size())
+		writing.put("{kwVar} r = {universe.bare()}()")
+		let place = self.rng.pick(places.count())
+		writing.pending.push(BrandUse.make(writing.lines.count(), slot: 0, place: place))
+		writing.put("{kwLet} reads = {kwFunction}() {kwReturns} Count {kwGives} {writing.used(universe, places: places, expression: "r", place: place)}")
+		writing.put("_ = reads()")
+		for at in 0 upto values.count() 'stores'
+			writing.store("r = {table.itemAt(xs, at: at)}", held: held, value: table.itemAt(values, at: at))
+		end 'stores'
+		writing.settle(universe, places: places, slot: 0, expression: "r", held: held)
+	end 'readInClosure'
+
+	// later writes the stores of the values from first on into r, which holds held.
+	function later(mutates self, universe BrandUniverse, places BrandPlaces, first Count, mutates held StringList)
+		for at in first upto values.count() 'stores'
+			writing.sometimesUse(self.rng, universe: universe, places: places, slot: 0, expression: "r")
+			writing.store("r = {table.itemAt(xs, at: at)}", held: held, value: table.itemAt(values, at: at))
+		end 'stores'
+	end 'later'
+
+	// fromLater writes a `var` whose first store is of another that the value at 0 brands below.
+	function fromLater(mutates self, universe BrandUniverse, places BrandPlaces, chained bool)
+		var held = table.itemAt(values, at: 0).clone()
+		if chained then writing.put("{kwVar} p = {universe.bare()}()")
+		writing.put("{kwVar} q = {universe.bare()}()")
+		writing.put("{kwVar} r = q")
+		if chained then writing.put("q = p")
+		self.later(universe, places: places, first: 1, held: held)
+		let source = "p" if chained else "q"
+		writing.put("{source} = {table.itemAt(xs, at: 0)}")
+		self.settleLinked(universe, places: places, held: held, source: source, sourceHeld: table.itemAt(values, at: 0).clone())
+	end 'fromLater'
+
+	// ringed writes two or three `var`s that each store the next, the last the first, among the stores into them. They are
+	// a ring, which takes what those stores bring in the order that they are written.
+	function ringed(mutates self, universe BrandUniverse, places BrandPlaces, shell BrandShell)
+		let size = 2 as Count if self.rng.chance(brandPairPercent) else 3 as Count
+		var members = BrandMembers.create(0)
+		for i in 0 upto size 'members'
+			let name = "{shell.name()}{i}"
+			writing.put("{kwVar} {name} = {shell.around("{universe.bare()}()")}")
+			members.push(BrandMember.make(name.clone(), slot: shell.slotOf(name)))
+		end 'members'
+		// into is the member that each value is stored into. Each link is written before the first of those into its member,
+		// which therefore waits for the next one.
+		var into = project.CountList.create(0)
+		for _ in 0 upto values.count() 'stores'
+			into.push(self.rng.pick(size))
+		end 'stores'
+		var linksAt = project.CountList.create(0)
+		for i in 0 upto size 'links'
+			var first = 0 as Count
+			while first < into.count() and table.itemAt(into, at: first) != i as Count 'before'
+				first = table.successor(first)
+			end 'before'
+			linksAt.push(self.rng.pick(table.successor(first)))
+		end 'links'
+		var held = unnamed(universe.size())
+		for at in 0 upto table.successor(values.count()) 'stores'
+			for (i, before) in linksAt.enumerated() 'links'
+				if before != at then continue 'links'
+				let taker = table.itemAt(members, at: i as Count)
+				let source = table.itemAt(members, at: (table.successor(i as Count)) mod size)
+				writing.put("{taker.slot} = {source.slot}.clone()")
+			end 'links'
+			if at == values.count() then break 'stores'
+			let member = table.itemAt(into, at: at)
+			let slot = table.itemAt(members, at: member).slot.clone()
+			writing.sometimesUse(self.rng, universe: universe, places: places, slot: member, expression: slot)
+			writing.store("{slot} = {table.itemAt(xs, at: at)}", held: held, value: table.itemAt(values, at: at))
+		end 'stores'
+		for (i, member) in members.enumerated() 'settled'
+			writing.settle(universe, places: places, slot: i as Count, expression: member.slot, held: held)
+		end 'settled'
+	end 'ringed'
+
+	// intoLater writes a store into a `var` of a brand from another, which is branded below the store.
+	function intoLater(mutates self, universe BrandUniverse, places BrandPlaces)
+		var held = table.itemAt(values, at: 0).clone()
+		writing.put("{kwVar} r = {table.itemAt(xs, at: 0)}")
+		writing.put("{kwVar} q = {universe.bare()}()")
+		writing.store("r = q", held: held, value: table.itemAt(values, at: 1))
+		writing.put("q = {table.itemAt(xs, at: 1)}")
+		self.later(universe, places: places, first: 2, held: held)
+		self.settleLinked(universe, places: places, held: held, source: "q", sourceHeld: table.itemAt(values, at: 1).clone())
+	end 'intoLater'
+
+	// settleLinked judges the uses of r and of the `var` that it took its first brand from.
+	function settleLinked(mutates self, universe BrandUniverse, places BrandPlaces, held StringList, source String, sourceHeld StringList)
+		writing.settle(universe, places: places, slot: 0, expression: "r", held: held)
+		writing.settle(universe, places: places, slot: 1, expression: source, held: sourceHeld)
+	end 'settleLinked'
+end 'BrandStores'
+
+// A BrandMember is a `var` of a ring, and what holds its value.
+type BrandMember
+	var name as String
+	var slot as String
+
+	static function make(consumes name String, consumes slot String) returns BrandMember
+		return BrandMember{name: name, slot: slot}
+	end 'make'
+end 'BrandMember'
+
+typealias BrandMembers = Array with BrandMember
+
+// BrandShell is what a `var` of a door of stores holds the values in: itself, an item of a tuple, or an item of an item.
+enum BrandShell
+	itself
+	item
+	nestedItem
+
+	function name() returns String
+		return match self 'shell'
+			itself gives "r"
+			item or
+			nestedItem gives "t"
+		end 'shell'
+	end 'name'
+
+	// slotOf is what holds the value in the `var` of the name.
+	function slotOf(var_ String) returns String
+		return match self 'shell'
+			itself gives var_.clone()
+			item gives "{var_}.0"
+			nestedItem gives "{var_}.0.1"
+		end 'shell'
+	end 'slotOf'
+
+	function around(value String) returns String
+		return match self 'shell'
+			itself gives value.clone()
+			item gives "({value}, 1 {kwAs} Count)"
+			nestedItem gives "((1 {kwAs} Count, {value}), 1 {kwAs} Count)"
+		end 'shell'
+	end 'around'
+end 'BrandShell'
+
+// writtenDoor writes the function numbered number, which brings the values together through the door in the order they stand.
+function writtenDoor(mutates rng Rand, door BrandJoinDoor, universe BrandUniverse, places BrandPlaces, consumes values BrandValues, number Count, consumes route String) returns BrandJoinFunction
+	var xs = StringList.create(0)
+	var parameters = StringList.create(0)
+	for (i, value) in values.enumerated() 'parameters'
+		xs.push("x{i}")
+		parameters.push("{kwConsumes} x{i} {universe.written(value, at: 0)}")
+	end 'parameters'
+	let tupledXs = xs.map(function(x String) gives BrandShell.item.around(x))
+	var stores = BrandStores.make(Rand.new(rng.int31()), values: values.clone(), xs: xs.clone())
+	match door 'door'
+		conditional then writeMerge(BrandMerge.bound(chosenOf(rng, values: xs, choice: BrandChoice.conditional)), values: values, universe: universe, places: places, writing: stores.writing)
+		matched then writeMerge(matchedMerge(xs), values: values, universe: universe, places: places, writing: stores.writing)
+		fallback then writeMerge(fallbackMerge(xs), values: values, universe: universe, places: places, writing: stores.writing)
+		call then writeMerge(BrandMerge.bound(chosenOf(rng, values: xs, choice: BrandChoice.called)), values: values, universe: universe, places: places, writing: stores.writing)
+		entry then writeMerge(BrandMerge.bound("lastOf([{xs.joined(separator: ", ")}])"), values: values, universe: universe, places: places, writing: stores.writing)
+		boundMerge then writeMerge(stagedMerge(xs), values: values, universe: universe, places: places, writing: stores.writing)
+		tupled then writeMerge(BrandMerge.bound(chosenOf(rng, values: tupledXs, choice: BrandChoice.conditional), result: "r.0"), values: values, universe: universe, places: places, writing: stores.writing)
+		tupledCall then writeMerge(BrandMerge.bound(chosenOf(rng, values: tupledXs, choice: BrandChoice.called), result: "r.0"), values: values, universe: universe, places: places, writing: stores.writing)
+		stored then stores.whole(universe, places: places, shell: BrandShell.itself, lends: false)
+		storedItem then stores.whole(universe, places: places, shell: BrandShell.item, lends: false)
+		storedNested then stores.whole(universe, places: places, shell: BrandShell.nestedItem, lends: false)
+		lent then stores.whole(universe, places: places, shell: BrandShell.itself, lends: true)
+		lentItem then stores.whole(universe, places: places, shell: BrandShell.item, lends: true)
+		closureStore then stores.inClosure(universe, places: places)
+		closureRead then stores.readInClosure(universe, places: places)
+		linked then stores.fromLater(universe, places: places, chained: false)
+		linkedInto then stores.intoLater(universe, places: places)
+		linkedChain then stores.fromLater(universe, places: places, chained: true)
+		ring then stores.ringed(universe, places: places, shell: BrandShell.itself)
+		ringItem then stores.ringed(universe, places: places, shell: BrandShell.item)
+	end 'door'
+	let name = "p{number}"
+	var text = "{kwFunction} {name}({parameters.joined(separator: ", ")}, n Count) {kwReturns} Count\n"
+	var refused = BrandRefusals from [false]
+	for (i, line) in stores.writing.lines.enumerated() 'lines'
+		text = "{text}{line}\n"
+		refused.push(table.itemAt(stores.writing.refused, at: i as Count))
+	end 'lines'
+	refused.append([false, false, false])
+	return BrandJoinFunction.make("{text}\t{kwReturn} n\n{kwEnd} '{name}'\n\n", refused: refused, route: route)
+end 'writtenDoor'
+
+// BrandJoinProgram is the program of a brands seed: what it declares, and its functions.
+export type BrandJoinProgram
+	export var declared as String
+	export var functions as BrandJoinFunctions
+
+	static function make(consumes declared String, consumes functions BrandJoinFunctions) returns BrandJoinProgram
+		return BrandJoinProgram{declared: declared, functions: functions}
+	end 'make'
+
+	export function text() returns String
+		var out = declared.clone()
+		for function_ in functions 'functions'
+			out = "{out}{function_.text}"
+		end 'functions'
+		return "{out}{brandMain()}"
+	end 'text'
+
+	// alone is the program with the function at at and no other.
+	export function alone(at Count) returns String
+		return "{declared}{table.itemAt(functions, at: at).text}{brandMain()}"
+	end 'alone'
+end 'BrandJoinProgram'
+
+function brandMain() returns String
+	return "{kwFunction} main() {kwReturns} ExitCode\n\t{kwReturn} 0\n{kwEnd} 'main'\n"
+end 'brandMain'
+
+// generateBrandJoins writes the program of a brands seed over joins.txt, whose text library is.
+export function generateBrandJoins(seed Count, library String) returns BrandJoinProgram
+	var rng = Rand.new(seed)
+	var declared = "{joinDeclarations(library, family: joinBrandsName)}\n"
+	var functions = BrandJoinFunctions.create(0)
+	for number in 0 upto brandCasesPerSeed 'cases'
+		let universe = BrandUniverse.drawn(rng, number: number)
+		var values = BrandValues.create(0)
+		let size = 2 as Count if rng.chance(brandPairPercent) else 3 as Count
+		for _ in 0 upto size 'values'
+			values.push(universe.drawnValue(rng))
+		end 'values'
+		var places = BrandPlaces.create(0)
+		for _ in 0 upto brandPlacesPerCase 'places'
+			places.push(universe.drawnPlace(rng))
+		end 'places'
+		declared = "{declared}{universe.declarations(places)}"
+		for door in BrandJoinDoor.allCases 'doors'
+			for order in joinOrders(values.count()) 'orders'
+				var ordered = BrandValues.create(0)
+				for at in order 'places'
+					ordered.push(table.itemAt(values, at: at).clone())
+				end 'places'
+				let at = functions.count()
+				functions.push(writtenDoor(rng, door: door, universe: universe, places: places, values: ordered, number: at, route: "{door.name} of case {number}"))
+			end 'orders'
+		end 'doors'
+	end 'cases'
+	return BrandJoinProgram.make(declared, functions: functions)
+end 'generateBrandJoins'
+
+// isBrandJoinSeed is whether the seed is one of the brands family.
+export function isBrandJoinSeed(seed Count) returns bool
+	return (seed mod joinBrandsEvery) == joinBrandsEvery - 1
+end 'isBrandJoinSeed'

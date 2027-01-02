@@ -1,6 +1,7 @@
-// The judges of the joins generator's programs (joins.maxon). No judge knows what a place should say of its values: each holds
-// what it says to what it says of the same values in another order, or in a call, and what a run prints to what was drawn. A
-// closure that states no result is held to its twin (joinsreturned.maxon).
+// The judges of the joins generator's programs (joins.maxon). No judge of the families of values knows what a place should say
+// of its values: each holds what it says to what it says of the same values in another order, or in a call, and what a run
+// prints to what was drawn. A closure that states no result is held to its twin (joinsreturned.maxon). The brands family
+// (joinsbrands.maxon) is judged by a model of its own, at the end.
 
 // JoinVerdict is what the check said of a placement: the type of what its place holds, as it is and with its brands taken off,
 // or the codes and the messages of its refusal, each sorted.
@@ -313,3 +314,115 @@ function firstPlacementIn(placements JoinPlacements, container JoinContainer) re
 	end 'placements'
 	panic("fuzz: no placement in {container.name}")
 end 'firstPlacementIn'
+
+// brandNamesConflict is the model's one question: whether two values, each the names at every node of one shape, name some node
+// differently. A node that either leaves open tells them apart in nothing.
+function brandNamesConflict(one StringList, other StringList) returns bool
+	for (at, name) in one.enumerated() 'nodes'
+		let beside = table.itemAt(other, at: at as Count)
+		if not name.isEmpty() and not beside.isEmpty() and name != beside then return true
+	end 'nodes'
+	return false
+end 'brandNamesConflict'
+
+// brandNamesJoin is what two values that do not conflict name together: at each node, the name that either has.
+function brandNamesJoin(one StringList, other StringList) returns StringList
+	var joined = one.clone()
+	for (at, name) in other.enumerated() 'nodes'
+		if not name.isEmpty() then table.setItemAt(joined, at: at as Count, value: name.clone())
+	end 'nodes'
+	return joined
+end 'brandNamesJoin'
+
+// brandMismatches are the codes that refuse a value of another type: a branch and a fallback have their own.
+let brandMismatches = StringList from [diag.errTypeMismatch, diag.errMatchTypeMismatch, diag.errErrorTypeMismatch]
+
+// BrandApart is the first function that the check and the model differ in, and how.
+export type BrandApart
+	export var function_ as Count
+	export var report as String
+
+	static function make(function_ Count, consumes report String) returns BrandApart
+		return BrandApart{function_: function_, report: report}
+	end 'make'
+end 'BrandApart'
+
+// BrandDiffering is whether the two differ.
+union BrandDiffering
+	nowhere
+	in(apart BrandApart)
+end 'BrandDiffering'
+
+// BrandJudgement is what the check said of a brands program beside what its model says: accepted counts the functions that the
+// check says nothing of.
+export type BrandJudgement
+	export var accepted as Count
+	var differing as BrandDiffering
+
+	static function agreed(accepted Count) returns BrandJudgement
+		return BrandJudgement{accepted: accepted, differing: BrandDiffering.nowhere}
+	end 'agreed'
+
+	static function differs(accepted Count, consumes apart BrandApart) returns BrandJudgement
+		return BrandJudgement{accepted: accepted, differing: BrandDiffering.in(apart)}
+	end 'differs'
+
+	// apart is where the two differ. It misses where they agree.
+	export function apart() returns BrandApart throws ast.Miss
+		match differing 'differing'
+			in(apart) then return apart.clone()
+			nowhere then throw ast.Miss.notFound
+		end 'differing'
+	end 'apart'
+end 'BrandJudgement'
+
+// judgeBrandRefusals holds the errors of the check of program to its model: a mismatch of types on each line that the model
+// refuses, and no other error.
+export function judgeBrandRefusals(program BrandJoinProgram, errors diag.ErrorList) returns BrandJudgement
+	var accepted = 0 as Count
+	var wrong = 0 as Count
+	var report = ""
+	var first = 0 as Count
+	var line = lineBreaks(program.declared)
+	var covered = 0 as Count
+	for (at, function_) in program.functions.enumerated() 'functions'
+		let text = function_.text.split("\n")
+		var said = false
+		var faults = ""
+		for (i, refused) in function_.refused.enumerated() 'lines'
+			line = table.successor(line)
+			var mismatched = false
+			var other = ""
+			for error in errors 'errors'
+				if error.consequence or error.line != line then continue 'errors'
+				said = true
+				covered = table.successor(covered)
+				if refused and brandMismatches.contains(error.code) 'wanted'
+					mismatched = true
+					continue 'errors'
+				end 'wanted'
+				other = "{other} {error.code}: {error.message}"
+			end 'errors'
+			let written = try text.get(i as Count) otherwise panic("fuzz: no line {i} of a function")
+			if refused and not mismatched then faults = "{faults}accepted, where the model refuses it: `{written}`{other}\n"
+			if not refused and other != "" then faults = "{faults}refused, where the model accepts it: `{written}`{other}\n"
+		end 'lines'
+		if not said then accepted = table.successor(accepted)
+		if faults == "" then continue 'functions'
+		if wrong == 0 'first'
+			first = at as Count
+			report = "{function_.route}:\n{faults}{function_.text}"
+		end 'first'
+		wrong = table.successor(wrong)
+	end 'functions'
+	var spoken = 0 as Count
+	var said = ""
+	for error in errors 'spoken'
+		if error.consequence then continue 'spoken'
+		spoken = table.successor(spoken)
+		said = "{said}{error.code} at line {error.line}: {error.message}\n"
+	end 'spoken'
+	if spoken > covered and wrong == 0 then return BrandJudgement.differs(accepted, apart: BrandApart.make(0, report: "an error of no function's line:\n{said}"))
+	if wrong == 0 then return BrandJudgement.agreed(accepted)
+	return BrandJudgement.differs(accepted, apart: BrandApart.make(first, report: "{wrong} of {program.functions.count()} functions, the first {report}"))
+end 'judgeBrandRefusals'

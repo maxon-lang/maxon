@@ -1,7 +1,8 @@
 // The joins lane judges what the places where values meet make of one multiset (dev.fuzz.JoinCase) in every order: the check's verdict
 // on each placement, its refusal or the type it gives, and, for those it accepts, what they print under the interpreter and as an
 // executable. A failing case is made smaller, a value or a wrap at a time, while the same judge still finds the same place at
-// fault, and the program of the orders it tells apart is what the seed keeps.
+// fault, and the program of the orders it tells apart is what the seed keeps. A seed of the brands family is judged by its model
+// instead (dev.fuzz.BrandJoinProgram).
 
 // A run of the lane accepts at least 1 in joinAcceptedDivisor of its placements, and some of each family's, or its generator no
 // longer follows the language.
@@ -18,7 +19,7 @@ let joinTallySeparator = ","
 let joinTallyWords = 3 as Count
 
 // JoinTally is how many placements the multisets of each family had, and how many of those the check accepted, by the family's
-// place among them.
+// place among joinTallyFamilies.
 type JoinTally
 	var drawn as project.CountList
 	var accepted as project.CountList
@@ -26,15 +27,16 @@ type JoinTally
 	static function new() returns JoinTally
 		var drawn = project.CountList.create(0)
 		var accepted = project.CountList.create(0)
-		for _ in 0 upto dev.fuzz.JoinFamily.allCases.count() 'families'
+		for _ in 0 upto joinTallyFamilies().count() 'families'
 			drawn.push(0)
 			accepted.push(0)
 		end 'families'
 		return JoinTally{drawn: drawn, accepted: accepted}
 	end 'new'
 
-	function count(mutates self, family dev.fuzz.JoinFamily, placements Count, taken Count)
-		for (at, each) in dev.fuzz.JoinFamily.allCases.enumerated() 'families'
+	// count adds the placements of one seed to those of the family of the name.
+	function count(mutates self, family String, placements Count, taken Count)
+		for (at, each) in joinTallyFamilies().enumerated() 'families'
 			if each == family then self.addAt(at as Count, placements: placements, taken: taken)
 		end 'families'
 	end 'count'
@@ -49,9 +51,9 @@ type JoinTally
 	// words are the counts as the line of a worker's tally holds them.
 	function words() returns String
 		var text = ""
-		for (at, family) in dev.fuzz.JoinFamily.allCases.enumerated() 'families'
+		for (at, family) in joinTallyFamilies().enumerated() 'families'
 			let placements = familyCount(drawn, at: at as Count)
-			if placements > 0 then text = "{text} {joinTallyStart}{family.name}{joinTallySeparator}{placements}{joinTallySeparator}{familyCount(accepted, at: at as Count)}"
+			if placements > 0 then text = "{text} {joinTallyStart}{family}{joinTallySeparator}{placements}{joinTallySeparator}{familyCount(accepted, at: at as Count)}"
 		end 'families'
 		return text
 	end 'words'
@@ -63,10 +65,7 @@ type JoinTally
 		if parts.count() != joinTallyWords then return false
 		let had = try parseSeed(parts.get(1)) otherwise return false
 		let took = try parseSeed(parts.get(2)) otherwise return false
-		let name = parts.get(0)
-		for (at, family) in dev.fuzz.JoinFamily.allCases.enumerated() 'families'
-			if family.name == name then self.addAt(at as Count, placements: had, taken: took)
-		end 'families'
+		self.count(parts.get(0).clone(), placements: had, taken: took)
 		return true
 	end 'take'
 
@@ -80,6 +79,16 @@ type JoinTally
 		return (placements, taken)
 	end 'totals'
 end 'JoinTally'
+
+// joinTallyFamilies are the names of the families that the lane's seeds draw: those of values, and brands.
+function joinTallyFamilies() returns dev.fuzz.StringList
+	var names = dev.fuzz.StringList.create(0)
+	for family in dev.fuzz.JoinFamily.allCases 'families'
+		names.push(family.name.clone())
+	end 'families'
+	names.push(dev.fuzz.joinBrandsName.clone())
+	return names
+end 'joinTallyFamilies'
 
 // familyCount is the count of the family at at.
 function familyCount(counts project.CountList, at Count) returns Count
@@ -520,6 +529,7 @@ end 'wrappedText'
 
 // joinsGenerated is the program of a seed of the joins generator with every placement, as --dump prints it.
 function joinsGenerated(seed Count, library String) returns dev.fuzz.GeneratedProgram
+	if dev.fuzz.isBrandJoinSeed(seed) then return dev.fuzz.GeneratedProgram.oneFile(dev.fuzz.generateBrandJoins(seed, library: library).text())
 	let c = dev.fuzz.drawJoinCase(seed)
 	let placements = dev.fuzz.joinPlacements(c, containers: dev.fuzz.joinContainers(c))
 	return dev.fuzz.GeneratedProgram.oneFile(dev.fuzz.joinProgram(c, library: library, placements: placements, probes: false).text.clone())
@@ -543,12 +553,33 @@ function joinsFault(run JoinRun, c dev.fuzz.JoinCase, judged JoinJudged, mutates
 	throw JudgeFault.failed(report)
 end 'joinsFault'
 
+// judgeBrandJoins judges the program of a seed of the brands family by its model, and adds what it came to to the tally. A
+// brand is nothing at run time, so the program is not run, and the seed keeps the first function that the two differ in.
+function judgeBrandJoins(options FuzzOptions, seed Count, library String, libraries driver.FixLibraries, mutates tally FuzzTally)
+	let program = dev.fuzz.generateBrandJoins(seed, library: library)
+	let generated = dev.fuzz.GeneratedProgram.oneFile(program.text())
+	keepProgram(options.record, stem: recordedStem, program: generated)
+	let (errs, _) = checkedOnLibrary(options, program: generated, libraries: libraries)
+	let judged = dev.fuzz.judgeBrandRefusals(program, errors: errs)
+	var faults = ast.StringList.create(0)
+	if let apart = try judged.apart() 'apart'
+		keepProgram(options.record, stem: recordedStem, program: dev.fuzz.GeneratedProgram.oneFile(program.alone(apart.function_)))
+		faults.push(apart.report.clone())
+	end 'apart'
+	tally.joins.count(dev.fuzz.joinBrandsName, placements: program.functions.count(), taken: judged.accepted)
+	judgedSeed(options, seed: seed, faults: faults, tally: tally)
+end 'judgeBrandJoins'
+
 // judgeJoins judges the case of a seed of the joins generator and adds what it came to to the tally.
 function judgeJoins(options FuzzOptions, seed Count, library String, libraries driver.FixLibraries, shared driver.SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
+	if dev.fuzz.isBrandJoinSeed(seed) 'brands'
+		judgeBrandJoins(options, seed: seed, library: library, libraries: libraries, tally: tally)
+		return
+	end 'brands'
 	let run = JoinRun.make(options.clone(), library: library.clone(), libraries: libraries.clone(), shared: shared.clone())
 	let c = dev.fuzz.drawJoinCase(seed)
 	let judged = try judgedJoins(run, c: c, containers: dev.fuzz.JoinContainer.allCases, runs: true, tally: tally)
-	tally.joins.count(c.family, placements: judged.placements.count(), taken: judged.acceptedIndices().count())
+	tally.joins.count(c.family.name.clone(), placements: judged.placements.count(), taken: judged.acceptedIndices().count())
 	var faults = ast.StringList.create(0)
 	try joinsFault(run, c: c, judged: judged, tally: tally) otherwise (fault) 'failed'
 		try pushJudged(fault, faults: faults)
@@ -566,9 +597,9 @@ function joinsShareFailed(tally JoinTally, options FuzzOptions) returns bool
 		print("the checker accepted {taken} of {placements} placements, fewer than 1 in {joinAcceptedDivisor}: the generator draws too many values that do not meet, or no longer follows the language\n")
 		failed = true
 	end 'few'
-	for (at, family) in dev.fuzz.JoinFamily.allCases.enumerated() 'families'
+	for (at, family) in joinTallyFamilies().enumerated() 'families'
 		if familyCount(tally.accepted, at: at as Count) > 0 then continue 'families'
-		print("the checker accepted no placement of the family {family.name}: the generator no longer follows the language there\n")
+		print("the checker accepted no placement of the family {family}: the generator no longer follows the language there\n")
 		failed = true
 	end 'families'
 	return failed
@@ -578,10 +609,10 @@ end 'joinsShareFailed'
 function joinsSummary(tally FuzzTally, options FuzzOptions) returns String
 	let (placements, taken) = tally.joins.totals()
 	var families = ast.StringList.create(0)
-	for (at, family) in dev.fuzz.JoinFamily.allCases.enumerated() 'families'
-		families.push("{family.name} {familyCount(tally.joins.accepted, at: at as Count)}/{familyCount(tally.joins.drawn, at: at as Count)}")
+	for (at, family) in joinTallyFamilies().enumerated() 'families'
+		families.push("{family} {familyCount(tally.joins.accepted, at: at as Count)}/{familyCount(tally.joins.drawn, at: at as Count)}")
 	end 'families'
-	var text = "{placements} placements of multisets in every container and order, {taken} accepted and printed as drawn unless a seed failed: {families.joined(separator: ", ")}\n"
+	var text = "{placements} placements of multisets in every container and order, {taken} accepted, and those of values printed as drawn unless a seed failed: {families.joined(separator: ", ")}\n"
 	if tally.failures > 0 then text = "{text}a failed seed N runs alone with {fuzzJoinsFlag} {fuzzSeedFlag}N {fuzzCountFlag}1, and {fuzzDumpFlag} prints its program\n"
 	return text
 end 'joinsSummary'
