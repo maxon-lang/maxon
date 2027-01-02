@@ -3,7 +3,7 @@
 // mutation of the array or of the index between the fact and its use, a closure that changes either, a call or a record's method
 // that changes the array, an assignment of the array, an early exit). Each access is written with its own handler, as
 // `try xs.get(i) otherwise 7`, or bare, with no try, under a guard that its index lies inside, so that a program the analysis
-// cannot prove runs checked and never panics, but at the bare access a few programs end with (proofTrapPercent); the
+// cannot prove runs checked and never panics, except at the failing access a few programs end with. The
 // compiler's own `fix` pass then removes the handler where the analysis proves the access (E3944) and gives a bare access it
 // does not prove a try that panics, so the generator never needs to know what the analysis proves. What is left runs under the interpreter, where an access that was proven and lies outside
 // its array is a violation, and natively, where the output must be the interpreter's.
@@ -65,6 +65,10 @@ let proofBarePercent = 15 as Count
 // that the panic of an unproven access is run natively and under the interpreter; it is the last thing the program does,
 // so nothing goes untested after it.
 let proofTrapPercent = 3 as Count
+
+let proofStoreTrapPercent = 5 as Count
+
+let proofEndingChoices = 100 as Count
 
 // proofClampedPercent is how often a loop over a stepping index runs below a var bound that the body may move and that only
 // the loop's invariant keeps at most the array's count.
@@ -181,7 +185,7 @@ type ProofGen
 	end 'new'
 
 	function arrayAt(at Count) returns borrowed ProofArray
-		return try arrays.get(at) otherwise panic("ProofGen.arrays: an index past the end")
+		return table.itemAt(arrays, at: at)
 	end 'arrayAt'
 
 	function pick(mutates self, n Count) returns Count
@@ -1450,8 +1454,53 @@ type ProofGen
 		self.line("")
 	end 'updatesFunction'
 
+	// Keep the handler out of the loop. Moving the invariant check ahead of the loop must preserve what the call sees.
+	function storeTrapFunction(mutates self, read bool)
+		let result = " {kwReturns} Count" if read else ""
+		self.line("{kwFunction} observeStore(xs Counts){result}")
+		self.indentMore()
+		self.line("{kwLet} first = {kwTry} xs.get(0) {kwOtherwise} panic(\"first\")")
+		self.line("{kwLet} second = {kwTry} xs.get(1) {kwOtherwise} panic(\"second\")")
+		self.line(printed("first"))
+		self.line(printed("second"))
+		self.line("panic(\"past the end\")")
+		self.indentLess()
+		self.line("{kwEnd} 'observeStore'")
+		self.line("")
+		let target = "target Counts, " if read else ""
+		self.line("{kwFunction} afterStore({target}at Count) {kwReturns} Count")
+		self.indentMore()
+		if read 'get'
+			self.line("{kwVar} answer = 0 {kwAs} Count")
+		end 'get' else 'set'
+			self.line("{kwVar} target = [3] {kwAs} Counts")
+		end 'set'
+		self.line("{kwVar} xs = [1, 2] {kwAs} Counts")
+		let before = self.pickFrom(4, n: 16)
+		let stored = self.pickFrom(20, n: 16)
+		self.line("{kwTry} xs.set(1, value: {before}) {kwOtherwise} panic(\"before\")")
+		self.line("{kwFor} i {kwIn} 0 {kwUpto} xs.count() 'writes'")
+		self.indentMore()
+		self.line("xs.set(i, value: {stored})")
+		let access = "answer = {kwTry} target.get(at)" if read else "{kwTry} target.set(at, value: 9)"
+		self.line("{access} {kwOtherwise} observeStore(xs)")
+		self.indentLess()
+		self.line("{kwEnd} 'writes'")
+		let answer = "answer" if read else "{kwTry} target.get(0) {kwOtherwise} panic(\"missing\")"
+		self.line("{kwReturn} {answer}")
+		self.indentLess()
+		self.line("{kwEnd} 'afterStore'")
+		self.line("")
+	end 'storeTrapFunction'
+
 	// mainFunction prints each scenario's checksum, then the checksum of them all.
 	function mainFunction(mutates self, scenarios Count, hasTexts bool)
+		let ending = self.pick(proofEndingChoices)
+		let trap = ending < proofTrapPercent
+		let storeEnd = proofTrapPercent + 2 * proofStoreTrapPercent
+		let storeTrap = not trap and ending < storeEnd
+		let readStore = ending mod 2 == 0
+		if storeTrap then self.storeTrapFunction(readStore)
 		self.line("{kwFunction} main() {kwReturns} ExitCode")
 		self.indentMore()
 		self.line("{kwVar} total = 1 {kwAs} Count")
@@ -1478,11 +1527,15 @@ type ProofGen
 		self.indentLess()
 		self.line("{kwEnd} 'given'")
 		self.line(printed("total"))
-		if self.chance(proofTrapPercent) 'trap'
+		if trap 'trap'
 			self.line("{kwLet} past = fresh(idx(2), salt: 1)")
 			let read = "nestedRead(past, at: idx(1000000000000), rounds: idx(2))" if self.chance(50) else "past.get(idx(2))"
 			self.line(printed(read))
-		end 'trap'
+		end 'trap' else if storeTrap 'afterStore'
+			let past = self.pickFrom(1, n: 32)
+			let args = "[3] {kwAs} Counts, at: {past}" if readStore else "{past}"
+			self.line(printed("afterStore({args})"))
+		end 'afterStore'
 		self.line("{kwReturn} 0")
 		self.indentLess()
 		self.line("{kwEnd} 'main'")

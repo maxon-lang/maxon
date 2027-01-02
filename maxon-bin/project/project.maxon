@@ -16,18 +16,6 @@ type DiscoveredDir
 	static function make(consumes modPath String, consumes dir String) returns DiscoveredDir
 		return DiscoveredDir{modPath: modPath, dir: dir, filePaths: ast.StringList.create(0), testPaths: ast.StringList.create(0), projectFiles: ast.StringList.create(0), subNames: ast.StringList.create(0), children: CountList.create(0)}
 	end 'make'
-
-	function childrenAt(at Count) returns borrowed Count
-		return try children.get(at) otherwise panic("DiscoveredDir.children: an index past the end")
-	end 'childrenAt'
-
-	function projectFileAt(at Count) returns borrowed String
-		return try projectFiles.get(at) otherwise panic("DiscoveredDir.projectFiles: an index past the end")
-	end 'projectFileAt'
-
-	function subNameAt(at Count) returns borrowed String
-		return try subNames.get(at) otherwise panic("DiscoveredDir.subNames: an index past the end")
-	end 'subNameAt'
 end 'DiscoveredDir'
 
 // Not String.endsWith alone: a file whose whole name is the extension is no source file.
@@ -2046,23 +2034,25 @@ end 'reportNestedBelow'
 // the project of another project file: projects do not nest, whichever of the two is built.
 function reportNestedProject(nodes DiscDirList, mutates walk Walk, mutates errs diag.ErrorList)
 	for i in 0 upto nodes.count() 'each'
-		if nodes.get(i).projectFiles.count() > 0 and reportNestedBelow(nodes.get(i).projectFileAt(0), dir: nodes.get(i).dir, walk: walk, errs: errs) 'reported'
+		let node = nodes.get(i)
+		if node.projectFiles.count() > 0 and reportNestedBelow(node.projectFiles.get(0), dir: node.dir, walk: walk, errs: errs) 'reported'
 			return
 		end 'reported'
 	end 'each'
 end 'reportNestedProject'
 
 function collectModuleTree(nodes DiscDirList, nodeIdx Count, mutates p ast.Project) returns diag.ModuleID
-	var m = ast.Module.new(0 as diag.ModuleID, path: (try nodes.get(nodeIdx) otherwise panic("nodes: index out of range")).modPath.clone(), files: ast.FileSpanList.create(0))
-	m.dir = (try nodes.get(nodeIdx) otherwise panic("nodes: index out of range")).dir.clone()
-	for filePath in (try nodes.get(nodeIdx) otherwise panic("nodes: index out of range")).filePaths 'fp'
+	let node = table.itemAt(nodes, at: nodeIdx)
+	var m = ast.Module.new(0 as diag.ModuleID, path: node.modPath.clone(), files: ast.FileSpanList.create(0))
+	m.dir = node.dir.clone()
+	for filePath in node.filePaths 'fp'
 		m.filePaths.push(filePath.clone())
 	end 'fp'
-	m.testPaths = (try nodes.get(nodeIdx) otherwise panic("nodes: index out of range")).testPaths.clone()
+	m.testPaths = node.testPaths.clone()
 	let mid = ast.addModule(p, m: m)
-	for i in 0 upto (try nodes.get(nodeIdx) otherwise panic("nodes: index out of range")).children.count() 'ch'
-		let subIdx = (try nodes.get(nodeIdx) otherwise panic("nodes: index out of range")).childrenAt(i)
-		let subName = (try nodes.get(nodeIdx) otherwise panic("nodes: index out of range")).subNameAt(i).clone()
+	for i in 0 upto node.children.count() 'ch'
+		let subIdx = node.children.get(i)
+		let subName = table.itemAt(node.subNames, at: i).clone()
 		let childMid = collectModuleTree(nodes, nodeIdx: subIdx, p: p)
 		let mIdx = ast.modIndex(mid)
 		p.moduleToChange(mIdx).childNames.push(subName)

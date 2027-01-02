@@ -48,30 +48,12 @@ typealias GoldenLines = Array with GoldenLine
 
 // goldenValue is the value of a parameter, which the key holds.
 function goldenValue(vals GoldenValues, at Count) returns FullRangeInt
-	return try vals.get(at) otherwise panic("golden: a key with no value for parameter {at}")
+	return table.itemAt(vals, at: at)
 end 'goldenValue'
 
 // goldenCondition is the condition of a number: MCond's cases are in the order of the tables' conditions.
 function goldenCondition(vals GoldenValues, at Count) returns MCond
-	return match goldenValue(vals, at: at) 'cond'
-		0 gives MCond.overflow
-		1 gives MCond.noOverflow
-		2 gives MCond.below
-		3 gives MCond.aboveEqual
-		4 gives MCond.equal
-		5 gives MCond.notEqual
-		6 gives MCond.belowEqual
-		7 gives MCond.above
-		8 gives MCond.sign
-		9 gives MCond.noSign
-		10 gives MCond.parity
-		11 gives MCond.noParity
-		12 gives MCond.less
-		13 gives MCond.greaterEqual
-		14 gives MCond.lessEqual
-		15 gives MCond.greater
-		default panic("golden: a condition past MCond's")
-	end 'cond'
+	return try MCond.fromRawValue(goldenValue(vals, at: at)) otherwise panic("golden: a condition past MCond's")
 end 'goldenCondition'
 
 function x64GoldenRegister(vals GoldenValues, at Count) returns target.X64Register
@@ -288,6 +270,15 @@ function checkGoldenFiles(arch ast.TargetArch, golden String, literal String, le
 	end 'forms'
 end 'checkGoldenFiles'
 
+test 'golden conditions and register classes follow their table numbers'
+	let values = [0, 15] as GoldenValues
+	if goldenCondition(values, at: 0) != MCond.overflow or goldenCondition(values, at: 1) != MCond.greater then panic("wrong condition at an end of the golden table")
+	if RegClass.allCases.count() != classCount then panic("the register pools do not cover all classes")
+	for (index, class) in RegClass.allCases.enumerated() 'classes'
+		if classIndex(class) != index or classAt(index as Count) != class then panic("wrong register class at {index}")
+	end 'classes'
+end 'golden conditions and register classes follow their table numbers'
+
 test 'the x64 encoders write the bytes of the Go assembler, the Intel manual and LLVM'
 	// Exempt: TableEntry is no instruction but a successor of an indexed jump, which the encoder writes as a doubleword
 	// of the table after the jump, relative to a place it chooses, so no assembler has an encoding of it to compare.
@@ -452,7 +443,7 @@ type VexFields
 end 'VexFields'
 
 function goldenByte(code ByteArray, at Count) returns Byte
-	return try code.get(at) otherwise panic("golden: {Hex.encode(code)} ends before byte {at}")
+	return table.itemAt(code, at: at)
 end 'goldenByte'
 
 // goldenRest is the bytes of an encoding from a place on, in hex.

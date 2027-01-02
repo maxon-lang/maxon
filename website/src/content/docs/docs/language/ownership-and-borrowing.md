@@ -210,8 +210,10 @@ literal is made.
 Every `return` names a place rooted in a `let` or `mutates` parameter or in `self`: a field or an element at any
 depth, or the result of another such call. A place in a value that the function owns, one made in it or a `consumes`
 parameter itself, is **E3926**, and so is a place in a local but where the local stands for a place the caller lent
-(below). A place in a `lazy` parameter is **E3986**. A method with a read-only receiver lends a place the caller may
-change only if the caller may change the receiver and no `return` of the method reaches its place through a `let` field. It
+(below). A place in a `lazy` parameter is **E3986**. A method written with a read-only receiver can lend a place
+to be changed only on a record. An `extension Array` method that returns what `self.get(at)` lends needs `mutates self`
+to let its caller change the element. For a record method with a read-only receiver, the caller must be able to
+change the receiver and no `return` of the method may reach its place through a `let` field. It
 lends a `String` field so as it lends any other, in a generic type and in one that is not: `change(h.name())` changes the
 field that `name()` returns. A frozen value in a `var` field is such a place too: it is replaced whole through a lend, and
 what lies inside it is never changed. A `mutates self` method whose every `return` lies in `self` lends a place to be changed. A place in any other parameter is
@@ -270,7 +272,7 @@ lent:
 - a scalar (a number, a `bool` or an enum case), which borrows nothing, so it may be made in the function or held in any
   local, and is given as its value.
 
-A method whose every `return` names a place in `self` lends that place itself, a view or a scalar among them.
+A method that lends a place in `self` to be changed lends that place itself, a view or a scalar among them.
 
 What an argument borrows is the caller's however the parameter takes it, and only the parameter's own place is the
 function's. So of a `consumes` or `destructs` parameter a function that lends no place to be changed returns a view that

@@ -85,47 +85,27 @@ type LogSinks
 
 	// drop counts a write the sink of the row dropped.
 	function drop(mutates self, row Count)
-		try dropped.set(row, value: table.successor(droppedAt(row))) otherwise panic("interp: a log sink's row past the table")
+		table.setItemAt(dropped, at: row, value: table.successor(table.itemAt(dropped, at: row)))
 	end 'drop'
 
 	function kindAt(row Count) returns Count
-		return try kinds.get(row) otherwise panic("interp: a log sink's row past the table")
+		return table.itemAt(kinds, at: row)
 	end 'kindAt'
 
 	function nodeAt(row Count) returns Count
-		return try nodes.get(row) otherwise panic("interp: a log sink's row past the table")
+		return table.itemAt(nodes, at: row)
 	end 'nodeAt'
 
 	function hasEnded(row Count) returns bool
-		return stateAt(row) != logSinkLive
+		return table.itemAt(states, at: row) != logSinkLive
 	end 'hasEnded'
 
-	function stateAt(row Count) returns Count
-		return try states.get(row) otherwise panic("interp: a log sink's row past the table")
-	end 'stateAt'
-
-	function droppedAt(row Count) returns Count
-		return try dropped.get(row) otherwise panic("interp: a log sink's row past the table")
-	end 'droppedAt'
-
-	function writerAt(row Count) returns Count
-		return try writers.get(row) otherwise panic("interp: a log sink's row past the table")
-	end 'writerAt'
-
-	function setWriter(mutates self, row Count, o Count)
-		try writers.set(row, value: o) otherwise panic("interp: a log sink's row past the table")
-	end 'setWriter'
-
 	function holderAt(row Count) returns Count
-		return try holders.get(row) otherwise panic("interp: a log sink's row past the table")
+		return table.itemAt(holders, at: row)
 	end 'holderAt'
 
-	function setHolder(mutates self, row Count, thread Count)
-		try holders.set(row, value: thread) otherwise panic("interp: a log sink's row past the table")
-	end 'setHolder'
-
 	function setState(mutates self, row Count, state Count)
-		try states.set(row, value: state) otherwise panic("interp: a log sink's row past the table")
+		table.setItemAt(states, at: row, value: state)
 	end 'setState'
 
 	// addTurn gives the row of a new turn.
@@ -134,14 +114,6 @@ type LogSinks
 		turns.push(logTurnPending)
 		return turn
 	end 'addTurn'
-
-	function turnStateAt(turn Count) returns Count
-		return try turns.get(turn) otherwise panic("interp: a log turn's row past the table")
-	end 'turnStateAt'
-
-	function setTurnState(mutates self, turn Count, state Count)
-		try turns.set(turn, value: state) otherwise panic("interp: a log turn's row past the table")
-	end 'setTurnState'
 end 'LogSinks'
 
 // logSinkRow is the row of the sink whose id is the call's argument at index, which a holder of the sink lent to the call.
@@ -152,7 +124,7 @@ end 'logSinkRow'
 // liveSinkRow is a sink's row, which a use of the sink after its last holder's drop breaks the run at.
 function liveSinkRow(mutates vm Vm, row Count) returns Count throws Halt
 	if row == 0 or row >= vm.logSinks.kinds.count() then panic("interp: a log sink's id that no open gave")
-	if vm.logSinks.stateAt(row) == logSinkGivenBack then throw violation(vm, kind: useAfterFree, message: "log sink {row} is used after its last holder's drop gave it back")
+	if table.itemAt(vm.logSinks.states, at: row) == logSinkGivenBack then throw violation(vm, kind: useAfterFree, message: "log sink {row} is used after its last holder's drop gave it back")
 	return row
 end 'liveSinkRow'
 
@@ -211,7 +183,7 @@ end 'entryLogWrite'
 
 function entryLogDropped(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let row = try logSinkRow(vm, f: f, x: x, index: 0)
-	giveCount(vm, x: x, n: vm.logSinks.droppedAt(row))
+	giveCount(vm, x: x, n: table.itemAt(vm.logSinks.dropped, at: row))
 end 'entryLogDropped'
 
 // entryLogEnd ends a sink that logOpenRootFile opened, whose file has nothing left to close; an ended one is left as it is.
@@ -232,7 +204,7 @@ end 'entryLogEnd'
 function entryLogOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let o = argRef(vm, f: f, x: x, i: 0)
 	let row = vm.logSinks.add(logKindCustom, node: 0)
-	vm.logSinks.setWriter(row, o: o)
+	table.setItemAt(vm.logSinks.writers, at: row, value: o)
 	keepInRuntime(vm, o: o)
 	giveCount(vm, x: x, n: row)
 end 'entryLogOpen'
@@ -246,9 +218,9 @@ function entryLogTake(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	end 'held'
 	if vm.logSinks.hasEnded(row) or vm.logSinks.kindAt(row) != logKindCustom then throw runtimeFatalExit(vm, message: "a take of a log sink that is no live custom writer's")
 	vm.logSinks.setState(row, state: logSinkEnded)
-	let o = vm.logSinks.writerAt(row)
+	let o = table.itemAt(vm.logSinks.writers, at: row)
 	raceTake(vm, kind: PointKind.logLock, id: row, t: vm.cur)
-	vm.logSinks.setWriter(row, o: 0)
+	table.setItemAt(vm.logSinks.writers, at: row, value: 0)
 	giveRef(vm, x: x, o: o)
 end 'entryLogTake'
 
@@ -267,13 +239,13 @@ end 'entryLogTurn'
 function logTurnRow(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Count throws Halt
 	let turn = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))
 	if turn == 0 or turn >= vm.logSinks.turns.count() then panic("interp: a log turn that no rt.log.turn gave")
-	if vm.logSinks.turnStateAt(turn) == logTurnFreed then throw violation(vm, kind: useAfterFree, message: "log turn {turn} is used after its waiter freed it")
+	if table.itemAt(vm.logSinks.turns, at: turn) == logTurnFreed then throw violation(vm, kind: useAfterFree, message: "log turn {turn} is used after its waiter freed it")
 	return turn
 end 'logTurnRow'
 
 function entryLogWritten(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let turn = try logTurnRow(vm, f: f, x: x)
-	vm.logSinks.setTurnState(turn, state: logTurnGiven)
+	table.setItemAt(vm.logSinks.turns, at: turn, value: logTurnGiven)
 	raceRelease(vm, kind: PointKind.logRecord, id: turn)
 	readyHeldWaiters(vm, kind: ParkKind.logRecord, key: turn)
 end 'entryLogWritten'
@@ -282,12 +254,12 @@ end 'entryLogWritten'
 function entryLogAwaitWritten(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	if messageOf(vm, t: vm.cur) != 0 then throw runtimeFatalExit(vm, message: "a service's code waits for the turn of a log record")
 	let turn = try logTurnRow(vm, f: f, x: x)
-	if vm.logSinks.turnStateAt(turn) == logTurnPending 'pending'
+	if table.itemAt(vm.logSinks.turns, at: turn) == logTurnPending 'pending'
 		parkOnHeld(vm, kind: ParkKind.logRecord, key: turn)
 		return
 	end 'pending'
 	raceTake(vm, kind: PointKind.logRecord, id: turn, t: vm.cur)
-	vm.logSinks.setTurnState(turn, state: logTurnFreed)
+	table.setItemAt(vm.logSinks.turns, at: turn, value: logTurnFreed)
 end 'entryLogAwaitWritten'
 
 // dropLogSink is the drop of the sink's last holder: a sink of a root's gives its row back, and one that never ends stays.
@@ -321,10 +293,10 @@ function entryLogEnter(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		giveRef(vm, x: x, o: 0)
 		return
 	end 'ended'
-	vm.logSinks.setHolder(row, thread: vm.cur)
+	table.setItemAt(vm.logSinks.holders, at: row, value: vm.cur)
 	raceAcquire(vm, kind: PointKind.logLock, id: row, t: vm.cur)
 	// The writer it lends stays the sink's.
-	let writer = vm.logSinks.writerAt(row)
+	let writer = table.itemAt(vm.logSinks.writers, at: row)
 	keepInRuntime(vm, o: writer)
 	giveRef(vm, x: x, o: writer)
 end 'entryLogEnter'
@@ -333,6 +305,6 @@ end 'entryLogEnter'
 function entryLogLeave(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let row = try logSinkRow(vm, f: f, x: x, index: 0)
 	raceRelease(vm, kind: PointKind.logLock, id: row)
-	vm.logSinks.setHolder(row, thread: 0)
+	table.setItemAt(vm.logSinks.holders, at: row, value: 0)
 	readyHeldWaiters(vm, kind: ParkKind.logSink, key: row)
 end 'entryLogLeave'

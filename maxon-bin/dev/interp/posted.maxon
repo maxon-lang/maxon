@@ -83,7 +83,7 @@ type PostedRecords
 	end 'isPosted'
 
 	function mark(b Count) returns Count
-		return try marks.get(b) otherwise panic("interp: no posted record {b}")
+		return table.itemAt(marks, at: b)
 	end 'mark'
 
 	function has(b Count, bit Count) returns bool
@@ -101,32 +101,20 @@ type PostedRecords
 	end 'clear'
 
 	function svc(b Count) returns Count
-		return try services.get(b) otherwise panic("interp: no posted record {b}")
+		return table.itemAt(services, at: b)
 	end 'svc'
 
 	function timer(b Count) returns Count
-		return try timers.get(b) otherwise panic("interp: no posted record {b}")
+		return table.itemAt(timers, at: b)
 	end 'timer'
 
-	function setTimer(mutates self, b Count, timer Count)
-		try timers.set(b, value: timer) otherwise panic("interp: no posted record {b}")
-	end 'setTimer'
-
 	function socket(b Count) returns Count
-		return try sockets.get(b) otherwise panic("interp: no posted record {b}")
+		return table.itemAt(sockets, at: b)
 	end 'socket'
 
-	function setSocket(mutates self, b Count, s Count)
-		try sockets.set(b, value: s) otherwise panic("interp: no posted record {b}")
-	end 'setSocket'
-
 	function watch(b Count) returns Count
-		return try watches.get(b) otherwise panic("interp: no posted record {b}")
+		return table.itemAt(watches, at: b)
 	end 'watch'
-
-	function setWatch(mutates self, b Count, w Count)
-		try watches.set(b, value: w) otherwise panic("interp: no posted record {b}")
-	end 'setWatch'
 end 'PostedRecords'
 
 // PostedWatches are the watches of a stop that post a message (`h.notifyStopped(w.post(m))`), in the order they were made:
@@ -190,11 +178,11 @@ type Timers
 	end 'giveBack'
 
 	function hasEnded(t Count) returns bool
-		return try ended.get(t) otherwise panic("interp: no timer {t}")
+		return table.itemAt(ended, at: t)
 	end 'hasEnded'
 
 	function when(t Count) returns Count
-		return try whens.get(t) otherwise panic("interp: no timer {t}")
+		return table.itemAt(whens, at: t)
 	end 'when'
 
 	// setWhen arms timer t anew at at: it takes the last place in the order of the arms, and moves on the heap while it is on it.
@@ -207,24 +195,16 @@ type Timers
 		if place != 0 then self.reseat(place)
 	end 'setWhen'
 
-	function period(t Count) returns Count
-		return try periods.get(t) otherwise panic("interp: no timer {t}")
-	end 'period'
-
-	function setPeriod(mutates self, t Count, period Count)
-		try periods.set(t, value: period) otherwise panic("interp: no timer {t}")
-	end 'setPeriod'
-
 	function armed(t Count) returns Count
-		return try armedRecords.get(t) otherwise panic("interp: no timer {t}")
+		return table.itemAt(armedRecords, at: t)
 	end 'armed'
 
 	function inFlight(t Count) returns Count
-		return try inFlights.get(t) otherwise panic("interp: no timer {t}")
+		return table.itemAt(inFlights, at: t)
 	end 'inFlight'
 
 	function setInFlight(mutates self, t Count, record Count)
-		try inFlights.set(t, value: record) otherwise panic("interp: no timer {t}")
+		table.setItemAt(inFlights, at: t, value: record)
 	end 'setInFlight'
 
 	// lowerNext makes next no later than at.
@@ -275,12 +255,12 @@ type Timers
 
 	// heapPlace is where timer t is on the heap, from 1, or 0 while it is not on it.
 	function heapPlace(t Count) returns Count
-		return try heapPlaces.get(t) otherwise panic("interp: no timer {t}")
+		return table.itemAt(heapPlaces, at: t)
 	end 'heapPlace'
 
 	// heapAt is the timer at a place of the heap.
 	function heapAt(place Count) returns Count
-		return try heap.get(place) otherwise panic("interp: a place {place} past the heap of timers")
+		return table.itemAt(heap, at: place)
 	end 'heapAt'
 
 	// dueBefore is whether timer a is due before timer b: by when, and at one time in the order of their arms.
@@ -601,10 +581,10 @@ end 'listArmed'
 // ticker has one message outstanding at most (runtime/timers.maxon's timerArm).
 function timerArm(mutates vm Vm, t Count, record Count, due Count, period Count, onGrid bool)
 	vm.posted.set(record, bit: postedOnTimerBit)
-	vm.posted.setTimer(record, timer: t)
+	table.setItemAt(vm.posted.timers, at: record, value: t)
 	if not listArmed(vm, record: record) 'ended'
 		vm.posted.clear(record, bit: postedOnTimerBit)
-		vm.posted.setTimer(record, timer: 0)
+		table.setItemAt(vm.posted.timers, at: record, value: 0)
 		postedQueue(vm, record: record)
 		return
 	end 'ended'
@@ -616,9 +596,9 @@ function timerArm(mutates vm Vm, t Count, record Count, due Count, period Count,
 		dropped = vm.timers.armed(t)
 		var at = due
 		if onGrid 'grid'
-			at = timerGrid(vm.timers.when(t), period: vm.timers.period(t), now: due)
+			at = timerGrid(vm.timers.when(t), period: table.itemAt(vm.timers.periods, at: t), now: due)
 		end 'grid' else 'period'
-			vm.timers.setPeriod(t, period: period)
+			table.setItemAt(vm.timers.periods, at: t, value: period)
 		end 'period'
 		vm.timers.arm(t, record: record, at: at)
 	end 'arm'

@@ -62,7 +62,7 @@ function dirtied(mutates h Heap, m Made)
 	for c in [h.cellIn(m.box, i: 0), h.cellIn(m.closure, i: 0), h.cellIn(m.frozen, i: 0), h.cellIn(m.svc, i: 0)] 'cells'
 		dirtiedCell(h, c: c)
 	end 'cells'
-	h.stamps.noteStore(h.oStampsAt(m.box), version: dirtyValue)
+	table.setItemAt(h.stamps.written, at: h.oStampsAt(m.box), value: dirtyValue)
 	let byteCell = h.newCell(m.bytes)
 	dirtiedCell(h, c: byteCell)
 	h.byteCellAt(h.oDataAt(m.bytes)).push(byteCell)
@@ -92,7 +92,7 @@ end 'columnLengths'
 
 // requireNewRow fails unless the row o holds what a new object's does, with a version drawn after before.
 function requireNewRow(h Heap, o Count, before Count)
-	if h.oFreedFlagAt(o) or h.oImmortalAt(o) or h.oFrameAreaAt(o) or h.oTrapsCopyAt(o) then panic("row {o}: a flag is set")
+	if h.oFreedFlagAt(o) or h.oImmortalAt(o) or h.oFrameAreaAt(o) or table.itemAt(h.oTrapsCopy, at: o) then panic("row {o}: a flag is set")
 	if h.oTypeAt(o) != untyped or h.oOwnerAt(o) != 0 or h.oLenderAt(o) != 0 or h.oLentVersionAt(o) != 0 then panic("row {o}: a column is not a new object's")
 	if h.oFreedAtAt(o) != 0 or h.oAllocAt(o) != reclaimSite or h.oVersionAt(o) <= before then panic("row {o}: a column is not a new object's")
 end 'requireNewRow'
@@ -101,6 +101,15 @@ function requireNewCell(h Heap, c Count, holder Count)
 	if h.cellHolderAt(c) != holder or h.cellFrameAt(c) != 0 or h.cellIndexAt(c) != 0 then panic("cell {c}: a column is not a new cell's")
 	if h.cellWords.rAt(c) != 0 or h.cellWords.lentAt(c) or h.cellWords.takenAt(c) or h.cellWords.unwrittenAt(c) then panic("cell {c} holds something")
 end 'requireNewCell'
+
+test 'the packed array shape keeps the element kind separate from its width'
+	var h = Heap.new()
+	let a = h.newArray(reclaimSite)
+	for held in ElementHeld.allCases 'kinds'
+		h.noteElements(a, given: ast.wordBytes, holds: held)
+		if h.elementHeld(a) != held or h.elementBytes(a) != ast.wordBytes then panic("wrong shape for {held.name}")
+	end 'kinds'
+end 'the packed array shape keeps the element kind separate from its width'
 
 test 'a reclaimed row, its cells and its contents are taken again as new ones'
 	var h = Heap.new()
@@ -127,7 +136,7 @@ test 'a reclaimed row, its cells and its contents are taken again as new ones'
 	for i in 0 upto boxWords 'words'
 		requireNewCell(h, c: h.cellIn(second.box, i: i), holder: second.box)
 		let at = h.oStampsAt(second.box) + i
-		if h.stamps.writtenAt(at) != 0 or h.stamps.sinceAt(at) != 0 or h.stamps.siteAt(at) != 0 then panic("a stamp is set")
+		if h.stamps.writtenAt(at) != 0 or table.itemAt(h.stamps.since, at: at) != 0 or table.itemAt(h.stamps.site, at: at) != 0 then panic("a stamp is set")
 	end 'words'
 	requireNewCell(h, c: h.cellIn(second.closure, i: 0), holder: second.closure)
 	requireNewCell(h, c: h.cellIn(second.frozen, i: 0), holder: second.frozen)

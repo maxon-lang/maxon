@@ -25,8 +25,8 @@
 //   stores of elements: it fails or faults in the preheader exactly when it would have at the start of the first
 //   iteration, with the same message. A check also needs its failure block outside the loop, and everything that block
 //   reaches (at most maxFailReachSegments segments) to read only values defined outside the loop, since it is then
-//   entered from the preheader; after a store of an element, its failure must also only fail (onlyFails), since a store
-//   is seen by no read once the program has stopped.
+//   entered from the preheader. After an element store, a check or guard may only trap with constant text (onlyFails),
+//   since a handler can read the element before it stops.
 // - A guard, a branch in the prefix on a condition the loop does not change whose other edge only fails, as the check of
 //   an index of `try a.get(i) otherwise panic(...)` with i a constant: it moves to the end of a block of the preheader
 //   chain, and the loop goes on by a jump. What moved before it in the prefix goes to the block before it, and what moved
@@ -261,7 +261,7 @@ export type Licm
 				end 'instrs'
 			end 'segs'
 			if not prefix then break 'walk'
-			let next = self.prefixNext(f, b: b, l: l, analysis: analysis, facts: facts)
+			let next = self.prefixNext(f, b: b, l: l, stored: stored, analysis: analysis, facts: facts)
 			if next == ir.noBlock 'last'
 				walking = false
 			end 'last' else 'on'
@@ -314,7 +314,7 @@ export type Licm
 	// only fails (onlyFails). The prefix runs on every iteration, so the guard is asked on each with the same answer, and
 	// the first time after nothing but what has no effect a failure lets a program see (fromLoop): asked once before the
 	// loop, it fails exactly when the first iteration would have, with the same message.
-	function prefixNext(mutates self, f ir.IrFunction, b Count, l Count, analysis Analysis, facts LoopFacts) returns ir.BlockID
+	function prefixNext(mutates self, f ir.IrFunction, b Count, l Count, stored bool, analysis Analysis, facts LoopFacts) returns ir.BlockID
 		let t = f.blockAt(b).term.clone()
 		if t.kind == ir.TermKind.termJump 'jump'
 			let to = ir.jumpTarget(t)
@@ -327,9 +327,9 @@ export type Licm
 		let ifTrue = ir.branchIfTrue(t)
 		let ifFalse = ir.branchIfFalse(t)
 		var contTrue = true
-		if ir.branchFalseArgsCount(t) == 0 and self.prefixGoesTo(ifTrue, l: l, analysis: analysis, facts: facts) and self.onlyFails(f, b: ifFalse, l: l, analysis: analysis, facts: facts) 'onTrue'
+		if ir.branchFalseArgsCount(t) == 0 and self.prefixGoesTo(ifTrue, l: l, analysis: analysis, facts: facts) and self.onlyFails(f, b: ifFalse, l: l, stored: stored, analysis: analysis, facts: facts) 'onTrue'
 			contTrue = true
-		end 'onTrue' else if ir.branchTrueArgsCount(t) == 0 and self.prefixGoesTo(ifFalse, l: l, analysis: analysis, facts: facts) and self.onlyFails(f, b: ifTrue, l: l, analysis: analysis, facts: facts) 'onFalse'
+		end 'onTrue' else if ir.branchTrueArgsCount(t) == 0 and self.prefixGoesTo(ifFalse, l: l, analysis: analysis, facts: facts) and self.onlyFails(f, b: ifTrue, l: l, stored: stored, analysis: analysis, facts: facts) 'onFalse'
 			contTrue = false
 		end 'onFalse' else 'notGuard'
 			return ir.noBlock
@@ -363,9 +363,8 @@ export type Licm
 
 	// onlyFails is whether block b is outside loop l and only fails: it and the blocks it jumps on to, at most
 	// maxFailPathSegments of them, hold no instruction that can fail and end in a trap, and read only values defined outside
-	// l, since the preheader then goes to it. A store the loop made before is seen by no read once the program has stopped. It
-	// leaves the segments of those blocks in stack.
-	function onlyFails(mutates self, f ir.IrFunction, b ir.BlockID, l Count, analysis Analysis, facts LoopFacts) returns bool
+	// l, since the preheader then goes to it. It leaves the segments of those blocks in stack.
+	function onlyFails(mutates self, f ir.IrFunction, b ir.BlockID, l Count, stored bool, analysis Analysis, facts LoopFacts) returns bool
 		var at = ir.blockIndex(b)
 		stack.clear()
 		for _ in 0 upto maxFailPathSegments 'path'
@@ -375,6 +374,7 @@ export type Licm
 				if ir.failTarget(f.instrAt(k)) != ir.noBlock then return false
 				regs.clear()
 				ir.instrReads(f, x: f.instrAt(k), out: regs)
+				if stored and not self.literalTrapPart(f, x: f.instrAt(k), defs: analysis.flow.defs) then return false
 				if not self.readsOutside(l, analysis: analysis, facts: facts) then return false
 			end 'instrs'
 			let t = f.blockAt(at).term.clone()
@@ -387,6 +387,19 @@ export type Licm
 		end 'path'
 		return false
 	end 'onlyFails'
+
+	// A value defined outside the loop can still name the buffer the loop writes. Check the definitions of
+	// the trap's arguments in regs even when the call is the only instruction on the failure path.
+	function literalTrapPart(f ir.IrFunction, x ir.Instr, defs ir.Defs) returns bool
+		if x.op == ir.Opcode.opStr then return true
+		if x.op != ir.Opcode.opCallRuntime then return false
+		let symbol = ir.callRuntimeSymbol(x)
+		if symbol != ir.Rt.rtPanicAt and symbol != ir.Rt.rtPanic then return false
+		for r in regs 'args'
+			if not definedBy(f, defs: defs, r: r, op: ir.Opcode.opStr) then return false
+		end 'args'
+		return true
+	end 'literalTrapPart'
 
 	// findMustSeg finds mustSeg for loop l (mustRunSeg), where the edge of a guard that moved to the preheader is never
 	// taken in the loop, so it is no way out.
@@ -403,7 +416,7 @@ export type Licm
 			address gives false
 			pure gives true
 			divides gives inPrefix
-			check gives inPrefix and self.failStaysOut(f, x: x, l: l, analysis: analysis, facts: facts) and (not stored or self.onlyFails(f, b: ir.failTarget(x), l: l, analysis: analysis, facts: facts))
+			check gives inPrefix and self.failStaysOut(f, x: x, l: l, analysis: analysis, facts: facts) and (not stored or self.onlyFails(f, b: ir.failTarget(x), l: l, stored: true, analysis: analysis, facts: facts))
 			read gives ((movesPastAppends and x.op == ir.Opcode.opBuffer and self.writesByAppends(f, l: l, analysis: analysis, facts: facts)) or not facts.clobbersFor(l, f: f, defs: analysis.flow.defs, x: x)) and (inPrefix or analysis.flow.graph.dominates(try runsAt.get(k) otherwise panic("runsAt: index out of range"), b: mustSeg) or self.witnessed(x, l: l) or x.op == ir.Opcode.opLoadSlot or readsLentPlace(f, defs: analysis.flow.defs, x: x))
 			sharedRead or
 			quiet or

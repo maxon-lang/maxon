@@ -48,7 +48,7 @@ function sidecarBytes(p ast.Project, modules ast.ModuleIndexes, shells ShellSour
 		name = shown.nameOf(try described.siteCallees.get(s) otherwise panic("siteCallees: index out of range"))
 	end 'names'
 	for s in 0 upto calleeNames.count() 'sites'
-		let call = described.siteCallAt(s)
+		let call = table.itemAt(described.siteCalls, at: s)
 		let place = callPlaces.placeAt(s)
 		w.addInlineSite(calleeNames.get(s), parent: sidecarSite(ir.spanSite(described.origins, s: call)), callFileId: place.file, callLine: place.line, callColumn: place.column, origin: sidecarOriginOf(p, origins: described.origins, span: try siteSpans.get(s) otherwise panic("siteSpans: index out of range")))
 	end 'sites'
@@ -114,7 +114,7 @@ type FunctionShare
 			let name = table.itemAt(lines.functions, at: f)
 			if ir.isCallbackThunkSymbol(name) then origin = mxdbg.MxdbgOrigin.callback
 			w.addFunction(name, displayName: shown.nameOf(name), origin: origin, codeStart: mxdbg.mxdbgWord(lines.startAt(f)), codeEnd: mxdbg.mxdbgWord(lines.endAt(f)), prologueOffset: mxdbg.mxdbgWord(lines.frameAt(f).prologue), frameSize: mxdbg.mxdbgWord(lines.frameAt(f).size), paramCount: mxdbg.mxdbgWord(lines.frameAt(f).params), areaBase: lines.frameAt(f).areaBase)
-			while local < lines.locals.count() and lines.localFunctionAt(local) == f 'locals'
+			while local < lines.locals.count() and table.itemAt(lines.localFunctions, at: local) == f 'locals'
 				writeLocal(w, types: lines.types.types, ids: ids, local: lines.locals.get(local))
 				local = local + 1
 			end 'locals'
@@ -271,7 +271,7 @@ type SourcePlace
 		if p.moduleAt(m).files.count() == 0 'shell'
 			let slot = try shells.slotOf(m) otherwise return SourcePlace.none()
 			let first = try firstFile.get(m) otherwise panic("firstFile: index out of range")
-			return SourcePlace.inText(shells.linesAt(slot), files: shells.filesAt(slot), first: first, offset: ir.spanPlace(p, origins: origins, s: span))
+			return SourcePlace.inText(table.itemAt(shells.lines, at: slot), files: shells.filesAt(slot), first: first, offset: ir.spanPlace(p, origins: origins, s: span))
 		end 'shell'
 		return SourcePlace.at(p, shells: shells, m: m, offset: ir.spanPlace(p, origins: origins, s: span), firstFile: firstFile)
 	end 'of'
@@ -280,7 +280,7 @@ type SourcePlace
 	static function at(p ast.Project, shells ShellSources, m Count, offset diag.U32, firstFile project.CountList) returns SourcePlace
 		let first = try firstFile.get(m) otherwise panic("firstFile: index out of range")
 		if let slot = try shells.slotOf(m) 'shell'
-			return SourcePlace.inText(shells.linesAt(slot), files: shells.filesAt(slot), first: first, offset: offset)
+			return SourcePlace.inText(table.itemAt(shells.lines, at: slot), files: shells.filesAt(slot), first: first, offset: offset)
 		end 'shell'
 		if p.moduleAt(m).files.count() == 0 then return SourcePlace.none()
 		return SourcePlace.inText(p.moduleAt(m).tree.lineTable, files: p.moduleAt(m).files, first: first, offset: offset)
@@ -400,12 +400,8 @@ type ShellSources
 		throw Miss.notFound
 	end 'slotOf'
 
-	function linesAt(slot Count) returns borrowed ast.LineTable
-		return try lines.get(slot) otherwise panic("ShellSources.lines: an index past the end")
-	end 'linesAt'
-
 	function filesAt(slot Count) returns borrowed ast.FileSpanList
-		return try files.get(slot) otherwise panic("ShellSources.files: an index past the end")
+		return table.itemAt(files, at: slot)
 	end 'filesAt'
 end 'ShellSources'
 
@@ -449,13 +445,13 @@ function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, lines CodeLines, 
 		end 'statement'
 		for i in 0 upto callEntries.opened.count() 'calls'
 			let site = table.itemAt(callEntries.opened, at: i)
-			let call = lines.siteCallAt(site)
+			let call = table.itemAt(lines.siteCalls, at: site)
 			let at = callPlaces.placeAt(site)
 			if at.file == mxdbg.MxdbgNoSourceFile 'unplaced'
 				w.addLine(mxdbg.mxdbgWord(offset), fileId: at.file, line: 0, column: 0, flags: mxdbg.MxdbgLineFlagStatement or mxdbg.MxdbgLineFlagCallEntry)
 				continue 'calls'
 			end 'unplaced'
-			let flags = rule.flagsOf(at, span: call, isCallEntry: true, arrival: RowArrival.resumes if lines.siteResumedAt(site) else RowArrival.starts)
+			let flags = rule.flagsOf(at, span: call, isCallEntry: true, arrival: RowArrival.resumes if table.itemAt(lines.siteResumed, at: site) else RowArrival.starts)
 			writePlacedLine(w, offset: offset, place: at, flags: flags or mxdbg.MxdbgLineFlagCallEntry)
 		end 'calls'
 		let place = rowPlaces.placeAt(r)
@@ -474,7 +470,7 @@ function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, lines CodeLines, 
 			writePlacedLine(w, offset: offset, place: place, flags: coverageBit)
 			continue 'rows'
 		end 'moved'
-		let flags = rule.flagsOf(place, span: span, arrival: lines.rowArrivalAt(r))
+		let flags = rule.flagsOf(place, span: span, arrival: table.itemAt(lines.rowArrivals, at: r))
 		writePlacedLine(w, offset: offset, place: place, flags: flags or coverageBit)
 	end 'rows'
 end 'writeRows'

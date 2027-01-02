@@ -3827,3 +3827,48 @@ end 'main'
 ```exitcode
 42
 ```
+
+<!-- test: otherwise-diverging-call-in-generic-lend -->
+A call that never returns gives the handler no temporary to drop. The element needs no Droppable bound.
+
+```maxon
+function missing(at Count)
+	panic("no element at {at}")
+end 'missing'
+
+function element(list Array with T, at Count) uses T returns borrowed T
+	return try list.get(at) otherwise missing(at)
+end 'element'
+
+function main() returns ExitCode
+	let list = [42] as Array with ExitCode
+	return element(list, at: 0)
+end 'main'
+```
+```exitcode
+42
+```
+
+<!-- test: otherwise-returning-call-in-generic-lend -->
+A fallback that returns a fresh element needs a local that can drop it.
+
+```maxon
+function take(mutates spare Array with T) uses T returns T
+	return try spare.pop() otherwise panic("no spare")
+end 'take'
+
+function read(list Array with T, mutates spare Array with T) uses T
+	let value = try list.get(0) otherwise take(spare)
+	inspect(value)
+end 'read'
+
+function inspect(value T) uses T
+end 'inspect'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/error-handling/otherwise-returning-call-in-generic-lend.maxon:7:40: this value is dropped when the statement ends, because nothing takes it, but 'T' cannot be dropped (the type parameter 'T' is not known to be Droppable); add the bound 'where T implements Droppable', or move it on
+```

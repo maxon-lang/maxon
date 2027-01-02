@@ -1751,7 +1751,7 @@ function holdFallback(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	let inner = ast.through(ms.tree(), e: ast.tryExprE(ms.tree(), id: e))
 	if ast.lendingCall(ms.tree(), typing: c.typing, e: inner) == 0 or not ast.lendsPlace(ms.types, reads: p.types, t: t) then return
 	c.typing.lentTries.insert(e as Count, value: true)
-	if not impliesFallbackLocal(c, ms: ms, fallback: fallback) then return
+	if not impliesFallbackLocal(c, p: p, ms: ms, fallback: fallback) then return
 	let local = declareHidden(c, name: writtenText(ms.tree(), e: fallback), t: t, definedAt: e)
 	c.typing.fallbackHolds.insert(e as Count, value: local)
 end 'holdFallback'
@@ -1759,12 +1759,12 @@ end 'holdFallback'
 // impliesFallbackLocal is whether a fallback is a value made where the try is, which a local must hold for the try to lend
 // it: not a place (a name, a field, the place a call lends, or a try that lends one, checked before the try it falls back
 // from), whose own owner it borrows, nor a String literal with no parts, which is static.
-function impliesFallbackLocal(c Checker, ms ast.ModuleState, fallback ast.NodeID) returns bool
+function impliesFallbackLocal(c Checker, p ast.Project, ms ast.ModuleState, fallback ast.NodeID) returns bool
 	let n = ast.through(ms.tree(), e: fallback)
 	let k = ms.tree().kindOf(n)
 	// A constant built again is a value of its own, not the place its name reads.
 	if ast.isNameRead(ms.tree(), typing: c.typing, e: n) then return nameInfoOf(c.typing, node: n).refit != 0
-	if k == ast.NodeKind.memberExpr or k == ast.NodeKind.panicExpr then return false
+	if k == ast.NodeKind.memberExpr or fallbackDiverges(c, p: p, ms: ms, node: n, t: ast.nodeType(c.typing, node: n)) then return false
 	if ast.lendingCall(ms.tree(), typing: c.typing, e: n) != 0 or ast.isLentTry(c.typing, e: n) then return false
 	return not (k == ast.NodeKind.strLit and ms.tree().strIsPlain(ast.strLitPartsRef(ms.tree(), id: n)))
 end 'impliesFallbackLocal'
@@ -1833,11 +1833,15 @@ function refusesFallbackOfNone(c Checker, p ast.Project, ms ast.ModuleState, tri
 	return true
 end 'refusesFallbackOfNone'
 
+// A fallback that never returns contributes neither a type to the join nor a value for the try to hold.
+function fallbackDiverges(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, t ast.TypeID) returns bool
+	return t == p.builtins.neverTy or t == p.builtins.voidTy and callNeverReturns(c, p: p, ms: ms, call: node)
+end 'fallbackDiverges'
+
 // fallbackGiven is the type of the value node, of type t, that a fallback of tried gives, which is never where it does not
 // come, or failedType after it was refused beside the call's result.
 function fallbackGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tried TriedCall, node ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	// A call that never comes back gives no value, as a panic gives none, so it stands for a value of any type.
-	if t == p.builtins.neverTy or t == p.builtins.voidTy and callNeverReturns(c, p: p, ms: ms, call: node) then return p.builtins.neverTy
+	if fallbackDiverges(c, p: p, ms: ms, node: node, t: t) then return p.builtins.neverTy
 	if refusesFallbackOfNone(c, p: p, ms: ms, tried: tried, errs: errs) then return ast.failedType
 	// The call's value is made already, so a constant is built as that.
 	let given = constantGiven(c, p: p, ms: ms, node: node, t: t, expect: tried.result, errs: errs)

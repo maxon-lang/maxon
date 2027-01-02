@@ -387,7 +387,7 @@ export type NamedModules
 
 	// leavesAt are the leaves of the module at a place.
 	function leavesAt(at Count) returns borrowed Leaves
-		return try leaves.get(at) otherwise panic("opt: a module past the lowered ones")
+		return table.itemAt(leaves, at: at)
 	end 'leavesAt'
 end 'NamedModules'
 
@@ -975,48 +975,36 @@ type InlinePlan
 		reaches = other.reaches.clone()
 	end 'beside'
 
-	function addrObjAt(at Count) returns borrowed Count
-		return try addrObj.get(at) otherwise panic("InlinePlan.addrObj: an index past the end")
-	end 'addrObjAt'
-
-	function constAtAt(at Count) returns borrowed Count
-		return try constAt.get(at) otherwise panic("InlinePlan.constAt: an index past the end")
-	end 'constAtAt'
-
 	function copyAt(at Count) returns borrowed bool
-		return try copies.get(at) otherwise panic("InlinePlan.copies: an index past the end")
+		return table.itemAt(copies, at: at)
 	end 'copyAt'
 
 	function flattenAt(at Count) returns borrowed bool
-		return try flattens.get(at) otherwise panic("InlinePlan.flattens: an index past the end")
+		return table.itemAt(flattens, at: at)
 	end 'flattenAt'
 
 	function knownAt(at Count) returns borrowed bool
-		return try walked.known.get(at) otherwise panic("InlinePlan.known: an index past the end")
+		return table.itemAt(walked.known, at: at)
 	end 'knownAt'
 
 	function loopOfAt(at Count) returns borrowed ir.Index
-		return try loopOf.get(at) otherwise panic("InlinePlan.loopOf: an index past the end")
+		return table.itemAt(loopOf, at: at)
 	end 'loopOfAt'
 
 	function loopOpAt(at Count) returns borrowed Count
-		return try loopOps.get(at) otherwise panic("InlinePlan.loopOps: an index past the end")
+		return table.itemAt(loopOps, at: at)
 	end 'loopOpAt'
 
 	function reachedAt(at Count) returns borrowed bool
-		return try reached.get(at) otherwise panic("InlinePlan.reached: an index past the end")
+		return table.itemAt(reached, at: at)
 	end 'reachedAt'
 
 	function readStateAt(at Count) returns borrowed Count
-		return try readState.get(at) otherwise panic("InlinePlan.readState: an index past the end")
+		return table.itemAt(readState, at: at)
 	end 'readStateAt'
 
-	function scratchAt(at Count) returns borrowed ir.Reg
-		return try scratch.get(at) otherwise panic("InlinePlan.scratch: an index past the end")
-	end 'scratchAt'
-
 	function valueAt(at Count) returns borrowed ir.Word
-		return try walked.values.get(at) otherwise panic("InlinePlan.values: an index past the end")
+		return table.itemAt(walked.values, at: at)
 	end 'valueAt'
 
 	// forgetLoopBodies drops what bringsLoopOnce recorded from the planned'th body on: a tree that is not copied brings none.
@@ -1358,7 +1346,7 @@ function findResultReads(mutates plan InlinePlan, mutates joins BoxJoins, f ir.I
 			continue 'instrs'
 		end 'own'
 		if let moved = try ir.movedOutOf(x) 'moves'
-			if plan.addrObjAt(ir.regIndex(moved)) != noAddr 'known'
+			if table.itemAt(plan.addrObj, at: ir.regIndex(moved)) != noAddr 'known'
 				if x.op == ir.Opcode.opTakeAt then readAs(plan, r: ir.regIndex(ir.takeAtSrc(x)), how: readOtherwise)
 				continue 'instrs'
 			end 'known'
@@ -1367,7 +1355,7 @@ function findResultReads(mutates plan InlinePlan, mutates joins BoxJoins, f ir.I
 		ir.instrReads(f, x: x, out: plan.scratch)
 		let how = readByCopy if plan.copyAt(j) else readOtherwise
 		for i in 0 upto plan.scratch.count() 'reads'
-			readAs(plan, r: ir.regIndex(plan.scratchAt(i)), how: how)
+			readAs(plan, r: ir.regIndex(table.itemAt(plan.scratch, at: i)), how: how)
 		end 'reads'
 	end 'instrs'
 	for b in 0 upto f.blocks.count() 'terms'
@@ -1380,7 +1368,7 @@ function findResultReads(mutates plan InlinePlan, mutates joins BoxJoins, f ir.I
 			plan.scratch.clear()
 			ir.termReads(f, t: f.blocks.get(b).term, out: plan.scratch)
 			for i in 0 upto plan.scratch.count() 'reads'
-				readAs(plan, r: ir.regIndex(plan.scratchAt(i)), how: readOtherwise)
+				readAs(plan, r: ir.regIndex(table.itemAt(plan.scratch, at: i)), how: readOtherwise)
 			end 'reads'
 		end 'leaves'
 	end 'terms'
@@ -1403,7 +1391,7 @@ end 'makesFresh'
 // readAs records that the register r is read as how, and so is the box whose field's address it is.
 function readAs(mutates plan InlinePlan, r Count, how Count)
 	if plan.readStateAt(r) < how then try plan.readState.set(r, value: how) otherwise panic("InlinePlan.readState: an index past the end")
-	let obj = plan.addrObjAt(r)
+	let obj = table.itemAt(plan.addrObj, at: r)
 	if obj != noAddr and plan.readStateAt(obj - 1) < how then try plan.readState.set(obj - 1, value: how) otherwise panic("InlinePlan.readState: an index past the end")
 end 'readAs'
 
@@ -1837,7 +1825,7 @@ end 'passesAnyConstant'
 function passesConstant(plan InlinePlan, f ir.IrFunction, call ir.Instr, callee ir.IrFunction) returns bool
 	for k in 0 upto callee.instrs.count() 'params'
 		if callee.instrs.get(k).op == ir.Opcode.opLoadParam 'param'
-			if plan.constAtAt(ir.regIndex(paramArg(f, call: call, callee: callee, k: k))) != noPlace and decides(callee, r: callee.instrs.get(k).dst) then return true
+			if table.itemAt(plan.constAt, at: ir.regIndex(paramArg(f, call: call, callee: callee, k: k))) != noPlace and decides(callee, r: callee.instrs.get(k).dst) then return true
 		end 'param'
 	end 'params'
 	return false

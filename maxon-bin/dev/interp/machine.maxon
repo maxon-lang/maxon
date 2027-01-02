@@ -832,7 +832,7 @@ function enterFrame(mutates vm Vm, fn Count, consumes dst ReturnTarget, consumes
 	if vm.frames.count() >= maxCallDepth then throw faultExit(vm, fault: target.Fault.stackOverflow)
 	keepPosition(vm)
 	let params = vm.argN.count()
-	let regs = vm.prog.fnRegAt(fn)
+	let regs = table.itemAt(vm.prog.fnRegs, at: fn)
 	let base = vm.stackTop
 	let first = try base + params otherwise panic("interp: a frame past memory")
 	let top = try first + regs otherwise panic("interp: a frame past memory")
@@ -848,11 +848,11 @@ function enterFrame(mutates vm Vm, fn Count, consumes dst ReturnTarget, consumes
 		vm.setWordsAt(try first + i otherwise panic("interp: a register past memory"), n: 0, w: 0, lent: false)
 	end 'regs'
 	vm.calls = table.successor(vm.calls)
-	if vm.prog.fnHookAt(fn) then countHook(vm, fn: fn)
+	if table.itemAt(vm.prog.fnHook, at: fn) then countHook(vm, fn: fn)
 	if vm.prog.fnHolderAt(fn) == ast.HeldRoot.unrun then noteUnrunRuns(vm)
 	let slots = takeSlots(vm, fn: fn)
 	let hold = holdOfCall(vm, fn: fn)
-	let serial = vm.fr.push(fn, onThread: vm.cur, params: base, regs: first, slots: slots, frameBoxes: vm.prog.fnFrameBoxAt(fn), dst: dst, err: err, call: vm.calls, holdRow: hold)
+	let serial = vm.fr.push(fn, onThread: vm.cur, params: base, regs: first, slots: slots, frameBoxes: table.itemAt(vm.prog.fnFrameBoxes, at: fn), dst: dst, err: err, call: vm.calls, holdRow: hold)
 	for i in 0 upto vm.prog.fnSlotAt(fn) 'slots'
 		let c = try slots + i otherwise panic("interp: a slot past memory")
 		vm.h.clearCell(c)
@@ -875,7 +875,7 @@ function enterFrame(mutates vm Vm, fn Count, consumes dst ReturnTarget, consumes
 end 'enterFrame'
 
 function countHook(mutates vm Vm, fn Count)
-	let key = vm.prog.fnHookKeyAt(fn)
+	let key = table.itemAt(vm.prog.fnHookKey, at: fn)
 	for i in 0 upto vm.hookNames.count() 'hooks'
 		if vm.hookNames.get(i) == key 'known'
 			try vm.hookRuns.set(i, value: table.successor(vm.hookRuns.get(i))) otherwise panic("Vm.hookRuns: an index past the end")
@@ -923,7 +923,7 @@ function giveSlotsBack(mutates vm Vm, serial Count)
 	for i in 0 upto vm.prog.fnSlotAt(fn) 'slots'
 		try vm.h.cellFrame.set(try first + i otherwise panic("interp: a slot past memory"), value: returned) otherwise panic("Heap.cellFrame: an index past the end")
 	end 'slots'
-	if vm.prog.fnSlotAt(fn) > 0 then vm.slotBlockAt(fn).push(first)
+	if vm.prog.fnSlotAt(fn) > 0 then try vm.slotBlocks.get(fn).push(first) otherwise panic("table: index out of bounds")
 end 'giveSlotsBack'
 
 // loadTop makes the frame at the top of the thread's stack the one that runs.
@@ -931,12 +931,12 @@ function loadTop(mutates vm Vm)
 	let top = vm.top
 	vm.curFn = vm.fr.fnAt(top)
 	vm.curBlock = vm.fr.blockAt(top)
-	vm.curPc = vm.fr.pcAt(top)
-	vm.curIdx = vm.fr.idxAt(top)
-	vm.paramBase = vm.fr.paramBaseAt(top)
-	vm.regBase = vm.fr.regBaseAt(top)
+	vm.curPc = table.itemAt(vm.fr.pc, at: top)
+	vm.curIdx = table.itemAt(vm.fr.idx, at: top)
+	vm.paramBase = table.itemAt(vm.fr.paramBase, at: top)
+	vm.regBase = table.itemAt(vm.fr.regBase, at: top)
 	vm.slotBase = vm.fr.slotBaseAt(top)
-	vm.post = vm.fr.postAt(top)
+	vm.post = table.itemAt(vm.fr.post, at: top)
 end 'loadTop'
 
 // leaveFrame ends the frame that runs, giving the value n and r to its caller, and the error: its number err and, for an
@@ -944,7 +944,7 @@ end 'loadTop'
 function leaveFrame(mutates vm Vm, n ir.Word, r ir.Word, err ir.Word, errRef ir.Word)
 	let serial = vm.top
 	endFrameBoxes(vm, serial: serial)
-	vm.stackTop = vm.fr.paramBaseAt(serial)
+	vm.stackTop = table.itemAt(vm.fr.paramBase, at: serial)
 	giveSlotsBack(vm, serial: serial)
 	let (dst, errReg) = vm.fr.returned(serial)
 	try vm.frames.pop() otherwise ignore
@@ -998,7 +998,7 @@ function finishInstruction(mutates m Executor, info Count, f ir.IrFunction)
 	var link = m.vm.prog.infoAt(info).headAt(m.vm.curIdx)
 	while link != 0 'windows'
 		let entry = link - 1
-		let call = m.vm.prog.infoAt(info).callAt(entry)
+		let call = table.itemAt(m.vm.prog.infoAt(info).calls, at: entry)
 		let callBlock = m.vm.prog.infoAt(info).blockAt(entry)
 		let idx = m.vm.curIdx
 		let def = m.vm.curBlock
@@ -1014,7 +1014,7 @@ end 'finishInstruction'
 // the thread gives the turn back when its burst is used.
 function runFrame(mutates m Executor, f ir.IrFunction)
 	let fi = m.vm.curFn
-	if not m.vm.prog.infoBuiltAt(fi) then buildInfo(m.vm, f: f, fi: fi)
+	if not table.itemAt(m.vm.prog.infoBuilt, at: fi) then buildInfo(m.vm, f: f, fi: fi)
 	m.vm.switched = false
 	var block = m.vm.curBlock
 	var first = f.blockAt(block).first

@@ -256,8 +256,8 @@ type BlockScan
 			let r = ops.writeAt(d)
 			self.clearLive(fn, lv: lv, r: r)
 		end 'writes'
-		if x.kind == MKind.spill and self.closesDead(vregIndex(x.a)) 'opensDead'
-			self.markDead(vregIndex(x.a), open: false)
+		if x.kind == MKind.spill and table.itemAt(dead, at: vregIndex(x.a)) 'opensDead'
+			table.setItemAt(dead, at: vregIndex(x.a), value: false)
 			deadOpen = table.predecessor(deadOpen)
 			deadCode.push(addCounts(first, b: i))
 			return
@@ -268,8 +268,8 @@ type BlockScan
 		end 'reads'
 		if x.kind == MKind.restore and not self.isLive(lv, r: x.a) 'deadRestore'
 			let v = vregIndex(x.a)
-			if self.closesDead(v) then panic("backend: a value restored twice in one bracket")
-			self.markDead(v, open: true)
+			if table.itemAt(dead, at: v) then panic("backend: a value restored twice in one bracket")
+			table.setItemAt(dead, at: v, value: true)
 			deadOpen = table.successor(deadOpen)
 			deadCode.push(addCounts(first, b: i))
 			deadValues.push(v)
@@ -283,21 +283,12 @@ type BlockScan
 		end 'opens'
 	end 'step'
 
-	// closesDead is whether a restore of v further down the block, which the walk has passed, closes a dead bracket.
-	function closesDead(v Count) returns bool
-		return try dead.get(v) otherwise panic("backend: a value past the scan's registers")
-	end 'closesDead'
-
-	function markDead(mutates self, v Count, open bool)
-		try dead.set(v, value: open) otherwise panic("backend: a value past the scan's registers")
-	end 'markDead'
-
 	function demandAt(i Count, c Count) returns Count
-		return try demand.get(addCounts(pointSlots(i), b: c)) otherwise panic("demand: index out of range")
+		return table.itemAt(demand, at: addCounts(pointSlots(i), b: c))
 	end 'demandAt'
 
 	function keptAt(i Count, c Count) returns Count
-		return try kept.get(addCounts(pointSlots(i), b: c)) otherwise panic("kept: index out of range")
+		return table.itemAt(kept, at: addCounts(pointSlots(i), b: c))
 	end 'keptAt'
 
 	// freeAt is how many registers of class c no fixed value holds around the i-th instruction, and freeAcrossAt how
@@ -326,44 +317,16 @@ type BlockScan
 		return true
 	end 'fitsAt'
 
-	function logBlockAt(at Count) returns borrowed Count
-		return try logBlock.get(at) otherwise panic("BlockScan.logBlock: an index past the end")
-	end 'logBlockAt'
-
 	function logClassAt(at Count) returns borrowed Count
-		return try logClass.get(at) otherwise panic("BlockScan.logClass: an index past the end")
+		return table.itemAt(logClass, at: at)
 	end 'logClassAt'
 
-	function logDAt(at Count) returns borrowed Count
-		return try logD.get(at) otherwise panic("BlockScan.logD: an index past the end")
-	end 'logDAt'
-
-	function logFAt(at Count) returns borrowed Count
-		return try logF.get(at) otherwise panic("BlockScan.logF: an index past the end")
-	end 'logFAt'
-
-	function logTAt(at Count) returns borrowed Count
-		return try logT.get(at) otherwise panic("BlockScan.logT: an index past the end")
-	end 'logTAt'
-
-	function mostAt(at Count) returns borrowed Count
-		return try most.get(at) otherwise panic("BlockScan.most: an index past the end")
-	end 'mostAt'
-
 	function openAt(at Count) returns borrowed bool
-		return try opens.get(at) otherwise panic("BlockScan.opens: an index past the end")
+		return table.itemAt(opens, at: at)
 	end 'openAt'
 
-	function physAfterAt(at Count) returns borrowed RegMask
-		return try physAfter.get(at) otherwise panic("BlockScan.physAfter: an index past the end")
-	end 'physAfterAt'
-
-	function physBeforeAt(at Count) returns borrowed RegMask
-		return try physBefore.get(at) otherwise panic("BlockScan.physBefore: an index past the end")
-	end 'physBeforeAt'
-
 	function poolAt(at Count) returns borrowed Count
-		return try pools.get(at) otherwise panic("BlockScan.pools: an index past the end")
+		return table.itemAt(pools, at: at)
 	end 'poolAt'
 end 'BlockScan'
 
@@ -763,7 +726,7 @@ function refuseHotLoops(fn MirFunction, g MirGraph, lv Liveness, mutates scan Bl
 	for p in 0 upto points 'points'
 		let at = table.itemAt(scan.logAt, at: p)
 		if not isProgramWork(fn.instrAt(at)) then continue 'points'
-		let b = scan.logBlockAt(p)
+		let b = table.itemAt(scan.logBlock, at: p)
 		if rule.traces() 'traced'
 			if let block = try originAt(fn, b: b, k: at) 'origin'
 				found.add(block, c: scan.logClassAt(p))
@@ -819,12 +782,12 @@ function refusalOf(fn MirFunction, g MirGraph, scan BlockScan, group project.Cou
 	var worst = first
 	var held = 0 as Count
 	for p in group 'points'
-		let need = addCounts(scan.logTAt(p), b: maxOf(scan.logDAt(p), b: scan.logFAt(p)))
+		let need = addCounts(table.itemAt(scan.logT, at: p), b: maxOf(table.itemAt(scan.logD, at: p), b: table.itemAt(scan.logF, at: p)))
 		if need > held 'worse'
 			held = need
 			worst = p
 		end 'worse'
 	end 'points'
-	let header = g.loops.headerAt(countOfIndex(g.loops.loopOfAt(scan.logBlockAt(worst))))
+	let header = g.loops.headerAt(countOfIndex(g.loops.loopOfAt(table.itemAt(scan.logBlock, at: worst))))
 	return PressureRefusal.make(blockIdOf(header), class: class, held: held, available: fullPool(fn.arch, class: class))
 end 'refusalOf'

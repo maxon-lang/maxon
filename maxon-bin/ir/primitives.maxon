@@ -71,7 +71,7 @@ end 'recordWords'
 
 // argAt is the register of the argument of an intrinsic's call at index, which its row says it has.
 function argAt(args RegList, index Count) returns Reg
-	return try args.get(index) otherwise panic("lower: an intrinsic has fewer arguments than its row says")
+	return table.itemAt(args, at: index)
 end 'argAt'
 
 // elementEntry calls an entry that reads or addresses one element, proven where the index is proved inside the collection
@@ -213,9 +213,11 @@ end 'noteEntry'
 // refuse notes a place that cannot be compiled yet, once for each site.
 function refuse(mutates l Lowerer, site diag.Site, consumes code String, consumes message String)
 	let n = l.b.f.refusals.count()
-	if n == 0 or l.b.f.refusalAt(n - 1).module != site.module or l.b.f.refusalAt(n - 1).offset as diag.U32 != site.offset 'new'
-		l.b.f.refusals.push(Refusal.make(site.module, offset: site.offset, code: code, message: message))
-	end 'new'
+	if n != 0 'previous'
+		let last = table.itemAt(l.b.f.refusals, at: n - 1)
+		if last.module == site.module and last.offset as diag.U32 == site.offset then return
+	end 'previous'
+	l.b.f.refusals.push(Refusal.make(site.module, offset: site.offset, code: code, message: message))
 end 'refuse'
 
 // requireOrTrap continues only when cond holds, and panics with the message otherwise.
@@ -767,7 +769,7 @@ function lowerArraySet(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 			tookFailure(l)
 			return konst(l, value: 0 as Word)
 		end 'failing'
-		let ok = arrayBoundsBegin(l, p: p, ms: ms, box: a, arr: recv, index: argAt(args, index: 0))
+		let ok = arrayBoundsBegin(l, p: p, ms: ms, box: a, arr: recv, index: argAt(args, index: 0), element: true)
 		dropValue(l, p: p, ms: ms, v: argAt(args, index: 1), t: arrayElem(p, ms: ms, box: a))
 		failUnlessEnd(l, p: p, ms: ms, errorCase: ast.errorIndexOutOfBounds, ok: ok, raised: callRaises(p, ms: ms, c: c))
 	end 'checked'
@@ -800,8 +802,9 @@ function elementLendAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		return lent
 	end 'failing'
 	let raised = callRaises(p, ms: ms, c: c)
-	if not lendsElementPlace(l, p: p, ms: ms, c: c) then return arrayLendAt(l, p: p, ms: ms, box: box, arr: arr, index: index, raised: raised)
-	arrayInBounds(l, p: p, ms: ms, box: box, arr: arr, index: index, raised: raised)
+	let ok = arrayBoundsBegin(l, p: p, ms: ms, box: box, arr: arr, index: index, element: true)
+	failUnlessEnd(l, p: p, ms: ms, errorCase: ast.errorIndexOutOfBounds, ok: ok, raised: raised)
+	if not lendsElementPlace(l, p: p, ms: ms, c: c) then return arrayRead(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false, read: SlotRead.slotFailing(raised))
 	if slotsMayBeEmpty(p, ms: ms, box: box) then _ = arrayRead(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false, read: SlotRead.slotFailing(raised))
 	return arrayLend(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
 end 'elementLendAt'

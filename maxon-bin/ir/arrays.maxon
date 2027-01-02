@@ -933,9 +933,18 @@ end 'bytesOfText'
 // arrayBoundsBegin fails with indexOutOfBounds unless index is below the length; the block it gives is where the operation
 // goes on, and the one being lowered is where it fails, which failUnlessEnd ends after the code between them has dropped
 // what the operation was given.
-function arrayBoundsBegin(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, index Reg) returns BlockID
+function arrayBoundsBegin(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, element bool = false) returns BlockID
 	countBoundsTest(l, p: p)
 	let n = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
+	let depth = l.handlers.count()
+	if element and depth > 0 and l.handlers.get(depth - 1).diverges 'bounds'
+		// Each bounds instruction owns its failure block, even when the handler is shared.
+		let bad = l.b.newBlock()
+		emit(l, i: newBounds(index, length: n, fail: bad))
+		let ok = l.cur
+		l.cur = bad
+		return ok
+	end 'bounds'
 	let below = compare(l, op: CmpOp.cmpLt, a: index, b: n, unsigned: true)
 	return failUnlessBegin(l, cond: below)
 end 'arrayBoundsBegin'
@@ -1100,13 +1109,6 @@ function arraySlice(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let span = checkedArrayRun(l, p: p, ms: ms, box: box, arr: arr, start: start, endIndex: endIndex, raised: raised)
 	return copyRun(l, p: p, ms: ms, box: box, arr: arr, start: start, count: span)
 end 'arraySlice'
-
-// arrayLendAt lends the element at index, which fails with indexOutOfBounds past the end, and with emptySlot at an empty
-// slot, as maxon's get does.
-function arrayLendAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, raised Raised) returns Reg
-	arrayInBounds(l, p: p, ms: ms, box: box, arr: arr, index: index, raised: raised)
-	return arrayRead(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false, read: SlotRead.slotFailing(raised.clone()))
-end 'arrayLendAt'
 
 // arrayPushCopies pushes n copies of value, which the call only reads: a scalar's in one fill (fillsInOneCall).
 function arrayPushCopies(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, n Reg, value Reg)

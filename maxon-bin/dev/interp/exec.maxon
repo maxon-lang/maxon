@@ -717,7 +717,7 @@ function execCallValue(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	end 'notClosure'
 	let callee = try vm.h.cellWords.nAt(vm.h.cellIn(o, i: closureFnCell)) as Count otherwise panic("interp: a closure that calls no function")
 	var first = 1 as Count
-	if vm.prog.fnTakesClosureAt(callee) then first = 0
+	if table.itemAt(vm.prog.fnTakesClosure, at: callee) then first = 0
 	clearArguments(vm)
 	requireCallOwnership(vm, f: f, x: x, callee: callee, start: start, from: first, unpassed: first, count: count)
 	try enterCall(vm, f: f, callee: callee, start: start, from: first, count: count, dst: ReturnTarget.result(x), err: ReturnTarget.discard)
@@ -755,9 +755,9 @@ end 'execEndClosure'
 // makeClosure makes the closure of execClosure, or of execFrameClosure, from the count captures that start in the pool.
 function makeClosure(mutates vm Vm, f ir.IrFunction, x ir.Instr, start Count, count Count) throws Halt
 	let body = madeBodyOf(vm, f: f, x: x)
-	let owned = vm.prog.fnCaptureOwnedAt(body).clone()
+	let owned = table.itemAt(vm.prog.fnCaptureOwned, at: body).clone()
 	let site = vm.site()
-	let m = vm.prog.fnCaptureMapAt(body)
+	let m = table.itemAt(vm.prog.fnCaptureMap, at: body)
 	let o = vm.h.newClosure(body, bytes: vm.prog.places.sizeAt(m), shape: vm.prog.places.shapeAt(m), owned: owned.clone(), site: site)
 	vm.h.setType(o, m: m)
 	for i in 0 upto count 'captures'
@@ -936,7 +936,7 @@ function execCallWitness(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let o = try live(vm, o: vm.ref(f.argAt(start)), what: what)
 	var through = vm.num(f.argAt(start))
 	let index = try tableOf(vm, o: o, through: through, what: what)
-	let callee = try vm.prog.tableMethodAt(index).get(ir.callWitnessSlot(x)) otherwise panic("tableMethodAt: index out of range")
+	let callee = table.itemAt(table.itemAt(vm.prog.tableMethods, at: index), at: ir.callWitnessSlot(x))
 	var c = boxedValue(vm, o: o)
 	let conv = ir.callWitnessRecv(x)
 	// A box that owns a frozen value (ir.witnessTable) lends the method its contents, read as rt.frozen.get reads them, and
@@ -950,7 +950,7 @@ function execCallWitness(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	requireReceiverStated(vm, f: f, x: x, callee: callee, moved: conv == ir.ReceiverConv.receiverMoved, object: vm.h.refOf(c) != 0)
 	requireCallOwnership(vm, f: f, x: x, callee: callee, start: start, from: 1 as Count, unpassed: 0 as Count, count: count)
 	clearArguments(vm)
-	if vm.prog.fnSelfByAddressAt(callee) 'place'
+	if table.itemAt(vm.prog.fnSelfByAddress, at: callee) 'place'
 		try requirePlaceHeld(vm, c: c, what: what)
 		raceCell(vm, c: c, write: conv == ir.ReceiverConv.receiverMoved)
 		try requireAddressed(vm, c: c, what: what)
@@ -976,7 +976,7 @@ function execIsType(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let what = "a cast of an interface value"
 	let o = try live(vm, o: vm.ref(ir.isTypeSrc(x)), what: what)
 	let index = try tableOf(vm, o: o, through: vm.num(ir.isTypeSrc(x)), what: what)
-	if vm.prog.tableTypeAt(index) == vm.prog.typeWordAt(ir.isTypeTy(f, x: x)) 'same'
+	if table.itemAt(vm.prog.tableTypes, at: index) == vm.prog.typeWordAt(ir.isTypeTy(f, x: x)) 'same'
 		vm.setNum(x.dst, n: 1)
 	end 'same' else 'other'
 		vm.setNum(x.dst, n: 0)

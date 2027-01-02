@@ -49,18 +49,13 @@ end 'blockIdOf'
 
 // classIndex is a register class's place in the per-class counts, which have classCount places.
 function classIndex(class RegClass) returns Count
-	return match class 'class'
-		gpr gives 0
-		xmm gives 1
-	end 'class'
+	return class.rawValue as Count
 end 'classIndex'
 
 let classCount = 2
 
 function classAt(index Count) returns RegClass
-	if index == 0 then return RegClass.gpr
-	if index == 1 then return RegClass.xmm
-	panic("backend: a register class past the classes")
+	return try RegClass.fromRawValue(index) otherwise panic("backend: a register class past the classes")
 end 'classAt'
 
 // maskCount is how many registers a mask holds.
@@ -197,14 +192,14 @@ type Operands
 	function load(mutates self, lv Liveness, k Count)
 		readLen = 0
 		writeLen = 0
-		for rec in lv.readFromAt(k) upto lv.readToAt(k) 'reads'
+		for rec in table.itemAt(lv.readFrom, at: k) upto table.itemAt(lv.readTo, at: k) 'reads'
 			self.addRead(lv.recordRegAt(rec), slot: lv.recordSlotAt(rec))
 		end 'reads'
-		for d in lv.writeFromAt(k) upto lv.writeToAt(k) 'writes'
-			self.addWrite(lv.writeListAt(d))
+		for d in table.itemAt(lv.writeFrom, at: k) upto table.itemAt(lv.writeTo, at: k) 'writes'
+			self.addWrite(table.itemAt(lv.writeList, at: d))
 		end 'writes'
-		physReads = lv.physInAt(k)
-		physWrites = lv.physOutAt(k)
+		physReads = table.itemAt(lv.physIn, at: k)
+		physWrites = table.itemAt(lv.physOut, at: k)
 	end 'load'
 
 	// isRead and isWritten are whether the instruction reads or defines the virtual register r.
@@ -223,15 +218,11 @@ type Operands
 	end 'isWritten'
 
 	function readAt(at Count) returns borrowed MReg
-		return try reads.get(at) otherwise panic("Operands.reads: an index past the end")
+		return table.itemAt(reads, at: at)
 	end 'readAt'
 
-	function slotAt(at Count) returns borrowed Count
-		return try slots.get(at) otherwise panic("Operands.slots: an index past the end")
-	end 'slotAt'
-
 	function writeAt(at Count) returns borrowed MReg
-		return try writes.get(at) otherwise panic("Operands.writes: an index past the end")
+		return table.itemAt(writes, at: at)
 	end 'writeAt'
 end 'Operands'
 
@@ -381,20 +372,16 @@ type MirGraph
 	end 'isHot'
 
 	function blockAtAt(at Count) returns borrowed Count
-		return try blockAt.get(at) otherwise panic("MirGraph.blockAt: an index past the end")
+		return table.itemAt(blockAt, at: at)
 	end 'blockAtAt'
 
 	function coldAt(at Count) returns borrowed bool
-		return try cold.get(at) otherwise panic("MirGraph.cold: an index past the end")
+		return table.itemAt(cold, at: at)
 	end 'coldAt'
 
 	function comesBackAt(at Count) returns borrowed bool
-		return try back.get(at) otherwise panic("MirGraph.back: an index past the end")
+		return table.itemAt(back, at: at)
 	end 'comesBackAt'
-
-	function preheaderAt(at Count) returns borrowed Count
-		return try preheader.get(at) otherwise panic("MirGraph.preheader: an index past the end")
-	end 'preheaderAt'
 end 'MirGraph'
 
 // newEdgeBlock adds a block that only jumps along a new edge to target with the arguments of the edge `from`, and makes
@@ -590,7 +577,7 @@ function addPreheaders(mutates fn MirFunction, g MirGraph) returns bool
 	var any = false
 	for l in 0 upto g.loops.loopCount() 'loops'
 		let head = g.loops.headerAt(l)
-		if g.preheaderAt(l) != head then continue 'loops'
+		if table.itemAt(g.preheader, at: l) != head then continue 'loops'
 		if head == 0 then panic("backend: the entry block is the header of a loop")
 		any = true
 		let id = blockIdOf(fn.blocks.count())
@@ -812,7 +799,7 @@ type Liveness
 		try readFrom.set(k, value: recordAt.count()) otherwise panic("readFrom: index out of range")
 		for u in 0 upto ops.readLen 'uses'
 			let r = ops.readAt(u)
-			let slot = ops.slotAt(u)
+			let slot = table.itemAt(ops.slots, at: u)
 			self.takeUse(fn, r: r, slot: slot, b: b, k: k)
 		end 'uses'
 		try readTo.set(k, value: recordAt.count()) otherwise panic("readTo: index out of range")
@@ -1039,52 +1026,24 @@ type Liveness
 	end 'define'
 
 	function defAtAt(at Count) returns borrowed ir.Index
-		return try defAt.get(at) otherwise panic("Liveness.defAt: an index past the end")
+		return table.itemAt(defAt, at: at)
 	end 'defAtAt'
 
 	function defBlockAt(at Count) returns borrowed ir.Index
-		return try defBlock.get(at) otherwise panic("Liveness.defBlock: an index past the end")
+		return table.itemAt(defBlock, at: at)
 	end 'defBlockAt'
 
-	function physInAt(at Count) returns borrowed RegMask
-		return try physIn.get(at) otherwise panic("Liveness.physIn: an index past the end")
-	end 'physInAt'
-
-	function physOutAt(at Count) returns borrowed RegMask
-		return try physOut.get(at) otherwise panic("Liveness.physOut: an index past the end")
-	end 'physOutAt'
-
-	function readFromAt(at Count) returns borrowed Count
-		return try readFrom.get(at) otherwise panic("Liveness.readFrom: an index past the end")
-	end 'readFromAt'
-
-	function readToAt(at Count) returns borrowed Count
-		return try readTo.get(at) otherwise panic("Liveness.readTo: an index past the end")
-	end 'readToAt'
-
 	function recordAtAt(at Count) returns borrowed Count
-		return try recordAt.get(at) otherwise panic("Liveness.recordAt: an index past the end")
+		return table.itemAt(recordAt, at: at)
 	end 'recordAtAt'
 
 	function recordRegAt(at Count) returns borrowed MReg
-		return try recordReg.get(at) otherwise panic("Liveness.recordReg: an index past the end")
+		return table.itemAt(recordReg, at: at)
 	end 'recordRegAt'
 
 	function recordSlotAt(at Count) returns borrowed Count
-		return try recordSlot.get(at) otherwise panic("Liveness.recordSlot: an index past the end")
+		return table.itemAt(recordSlot, at: at)
 	end 'recordSlotAt'
-
-	function writeFromAt(at Count) returns borrowed Count
-		return try writeFrom.get(at) otherwise panic("Liveness.writeFrom: an index past the end")
-	end 'writeFromAt'
-
-	function writeListAt(at Count) returns borrowed MReg
-		return try writeList.get(at) otherwise panic("Liveness.writeList: an index past the end")
-	end 'writeListAt'
-
-	function writeToAt(at Count) returns borrowed Count
-		return try writeTo.get(at) otherwise panic("Liveness.writeTo: an index past the end")
-	end 'writeToAt'
 end 'Liveness'
 
 // LiveWalk finds the blocks that one value is live where they start (blocks), for a caller that asks of some values only:

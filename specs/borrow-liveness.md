@@ -3952,6 +3952,58 @@ end 'main'
 error E3197: specs/borrow-liveness/a-read-only-list-element-returned-through-a-cursor-into-a-var-then-written-is-refused.maxon:23:12: the consumes parameter 'value' of '(List with Element).append' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
+<!-- test: error.a-read-only-array-extension-lends-its-element-to-read -->
+A method of an array extension with a read-only receiver lends the element to read, even on a variable.
+
+```maxon
+extension Array
+	function checkedAt(at Count) returns borrowed Element
+		return try self.get(at) otherwise panic("index out of range")
+	end 'checkedAt'
+end 'Array'
+
+function main() returns ExitCode
+	var lists = [[1] as Array with Count] as Array with (Array with Count)
+	lists.checkedAt(0).push(2)
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: <fragment>:10:8: 'checkedAt' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'self'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = checkedAt(...).clone()'
+```
+
+<!-- test: a-read-only-record-method-lends-its-element-to-change -->
+The record method lends a place in its variable field. A panic gives no other result.
+
+```maxon
+typealias Counts = Array with Count
+
+type Rows
+	var lists as Array with Counts
+
+	static function create() returns Self
+		return Self{lists: [[1] as Counts]}
+	end 'create'
+
+	function checkedAt(at Count) returns borrowed Counts
+		return try lists.get(at) otherwise panic("index out of range")
+	end 'checkedAt'
+end 'Rows'
+
+function main() returns ExitCode
+	var rows = Rows.create()
+	rows.checkedAt(0).push(2)
+	print("{rows.checkedAt(0).count()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+2
+```
+
 <!-- test: error.a-write-through-an-element-of-an-array-of-frozen-elements-is-refused -->
 ### A write through an element of an array of frozen elements is refused
 `head` lends an element of the array, and the element is frozen, so the `var` that binds it may not write it (`E3197`); `thaw` gives an owned copy.

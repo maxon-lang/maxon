@@ -584,7 +584,7 @@ type Spiller
 			try stale.set(b, value: false) otherwise panic("stale: index out of range")
 			scan.scan(fn, g: graph, lv: lv, b: b)
 			for c in 0 upto classCount 'classes'
-				try blockMost.set(addCounts(pointSlots(b), b: c), value: scan.mostAt(c)) otherwise panic("blockMost: index out of range")
+				try blockMost.set(addCounts(pointSlots(b), b: c), value: table.itemAt(scan.most, at: c)) otherwise panic("blockMost: index out of range")
 			end 'classes'
 			try blockFits.set(b, value: scan.fits) otherwise panic("blockFits: index out of range")
 		end 'blocks'
@@ -602,7 +602,7 @@ type Spiller
 
 	// mostIn is the most that class c needs at one instruction of block b.
 	function mostIn(b Count, c Count) returns Count
-		return try blockMost.get(addCounts(pointSlots(b), b: c)) otherwise panic("blockMost: index out of range")
+		return table.itemAt(blockMost, at: addCounts(pointSlots(b), b: c))
 	end 'mostIn'
 
 	// overPool is whether some instruction of block b needs more registers of a class than the class has.
@@ -1014,7 +1014,7 @@ type Spiller
 
 	// settleReads makes the instruction at k, which the sweep has come to, name the pieces it reads.
 	function settleReads(mutates self, mutates fn MirFunction, k Count)
-		for rec in lv.readFromAt(k) upto lv.readToAt(k) 'reads'
+		for rec in table.itemAt(lv.readFrom, at: k) upto table.itemAt(lv.readTo, at: k) 'reads'
 			let r = lv.recordRegAt(rec)
 			if not self.isMade(r) then continue 'reads'
 			let taker = self.takerOf(r)
@@ -1039,7 +1039,7 @@ type Spiller
 		var l = graph.loops.loopOfAt(x)
 		while l != ir.noLoop 'hoist'
 			let loop = countOfIndex(l)
-			let pre = graph.preheaderAt(loop)
+			let pre = table.itemAt(graph.preheader, at: loop)
 			if self.holdsCut(loop, cutBlock: cutBlock, region: region) or graph.loops.holds(loop, node: defBlock) or pre == graph.loops.headerAt(loop) 'stays'
 				break 'hoist'
 			end 'stays'
@@ -1271,7 +1271,7 @@ type Spiller
 	function noteSwept(mutates self, b Count)
 		self.openLeft(b)
 		for j in 0 upto sReg.count() 'members'
-			if not self.isMade(sReg.get(j)) and self.sOutAt(j) then left.push(vregIndex(sReg.get(j)))
+			if not self.isMade(sReg.get(j)) and table.itemAt(sOut, at: j) then left.push(vregIndex(sReg.get(j)))
 		end 'members'
 		table.setItemAt(leftTo, at: b, value: left.count())
 	end 'noteSwept'
@@ -1432,15 +1432,15 @@ type Spiller
 			return false
 		end 'params'
 		let before = table.predecessor(at)
-		for d in lv.writeFromAt(before) upto lv.writeToAt(before) 'defs'
-			if self.mayStore(lv.writeListAt(d)) then return true
+		for d in table.itemAt(lv.writeFrom, at: before) upto table.itemAt(lv.writeTo, at: before) 'defs'
+			if self.mayStore(table.itemAt(lv.writeList, at: d)) then return true
 		end 'defs'
 		return false
 	end 'dropsBeforeStore'
 
 	// mayStore is whether a split may store r after its definition for a loop that holds it idle.
 	function mayStore(r MReg) returns bool
-		return isVirtual(r) and not self.isConstant(r) and lv.numberAt(vregIndex(r)) != noDef and not self.storedAt(vregIndex(r))
+		return isVirtual(r) and not self.isConstant(r) and lv.numberAt(vregIndex(r)) != noDef and not table.itemAt(stored, at: vregIndex(r))
 	end 'mayStore'
 
 	// liveTouched is whether an edit of the round touched a value live into block b. A split that passed b with a value live
@@ -1474,7 +1474,7 @@ type Spiller
 			let innermost = graph.loops.loopOfAt(b)
 			for c in 0 upto classCount 'classes'
 				var next = noDistance as Count
-				if innermost != ir.noLoop then next = self.callSeenAt(addCounts(pointSlots(countOfIndex(innermost)), b: c))
+				if innermost != ir.noLoop then next = table.itemAt(callSeen, at: addCounts(pointSlots(countOfIndex(innermost)), b: c))
 				try loopCallAfter.set(addCounts(pointSlots(b), b: c), value: next) otherwise panic("Spiller.loopCallAfter: an index past the end")
 				var own = noDistance as Count
 				var k = fn.blockAt(b).endAt
@@ -1499,117 +1499,33 @@ type Spiller
 		end 'blocks'
 	end 'findCalls'
 
-	function blockFitAt(at Count) returns borrowed bool
-		return try blockFits.get(at) otherwise panic("Spiller.blockFits: an index past the end")
-	end 'blockFitAt'
-
-	function callFromAt(at Count) returns borrowed Count
-		return try callFrom.get(at) otherwise panic("Spiller.callFrom: an index past the end")
-	end 'callFromAt'
-
-	function callSeenAt(at Count) returns borrowed Count
-		return try callSeen.get(at) otherwise panic("Spiller.callSeen: an index past the end")
-	end 'callSeenAt'
-
-	function deadListAt(at Count) returns borrowed MReg
-		return try deadList.get(at) otherwise panic("Spiller.deadList: an index past the end")
-	end 'deadListAt'
-
 	function deletedAt(at Count) returns bool
 		return table.itemAt(deletedTurn, at: at) > 0
 	end 'deletedAt'
 
-	function dirtyAt(at Count) returns borrowed bool
-		return try dirty.get(at) otherwise panic("Spiller.dirty: an index past the end")
-	end 'dirtyAt'
-
-	function dyingCountAt(at Count) returns borrowed Count
-		return try dyingCount.get(at) otherwise panic("Spiller.dyingCount: an index past the end")
-	end 'dyingCountAt'
-
-	function fwdOutAt(at Count) returns borrowed bool
-		return try fwdOut.get(at) otherwise panic("Spiller.fwdOut: an index past the end")
-	end 'fwdOutAt'
-
 	function inSAt(at Count) returns borrowed ir.Index
-		return try inS.get(at) otherwise panic("Spiller.inS: an index past the end")
+		return table.itemAt(inS, at: at)
 	end 'inSAt'
 
 	function loopEndAt(at Count) returns borrowed Count
-		return try loopEnd.get(at) otherwise panic("Spiller.loopEnd: an index past the end")
+		return table.itemAt(loopEnd, at: at)
 	end 'loopEndAt'
 
-	function loopCallAfterAt(at Count) returns borrowed Count
-		return try loopCallAfter.get(at) otherwise panic("Spiller.loopCallAfter: an index past the end")
-	end 'loopCallAfterAt'
-
 	function loopMaxAt(at Count) returns borrowed Count
-		return try loopMax.get(at) otherwise panic("Spiller.loopMax: an index past the end")
+		return table.itemAt(loopMax, at: at)
 	end 'loopMaxAt'
 
-	function madeOutAt(at Count) returns borrowed bool
-		return try madeOut.get(at) otherwise panic("Spiller.madeOut: an index past the end")
-	end 'madeOutAt'
-
-	function outCountAt(at Count) returns borrowed Count
-		return try outCount.get(at) otherwise panic("Spiller.outCount: an index past the end")
-	end 'outCountAt'
-
-	function plainFromAt(at Count) returns borrowed Count
-		return try plainFrom.get(at) otherwise panic("Spiller.plainFrom: an index past the end")
-	end 'plainFromAt'
-
-	function pendCursorAt(at Count) returns borrowed Count
-		return try pendCursor.get(at) otherwise panic("Spiller.pendCursor: an index past the end")
-	end 'pendCursorAt'
-
-	function pendOutAt(at Count) returns borrowed bool
-		return try pendOut.get(at) otherwise panic("Spiller.pendOut: an index past the end")
-	end 'pendOutAt'
-
-	function pendOwnerAt(at Count) returns borrowed Count
-		return try pendOwner.get(at) otherwise panic("Spiller.pendOwner: an index past the end")
-	end 'pendOwnerAt'
-
-	function pendRegAt(at Count) returns borrowed MReg
-		return try pendReg.get(at) otherwise panic("Spiller.pendReg: an index past the end")
-	end 'pendRegAt'
-
-	function readStampAt(at Count) returns borrowed Count
-		return try readStamp.get(at) otherwise panic("Spiller.readStamp: an index past the end")
-	end 'readStampAt'
-
 	function rootAt(at Count) returns borrowed MReg
-		return try root.get(at) otherwise panic("Spiller.root: an index past the end")
+		return table.itemAt(root, at: at)
 	end 'rootAt'
 
 	function sCountAt(at Count) returns borrowed Count
-		return try sCount.get(at) otherwise panic("Spiller.sCount: an index past the end")
+		return table.itemAt(sCount, at: at)
 	end 'sCountAt'
 
-	function sCursorAt(at Count) returns borrowed Count
-		return try sCursor.get(at) otherwise panic("Spiller.sCursor: an index past the end")
-	end 'sCursorAt'
-
-	function sOutAt(at Count) returns borrowed bool
-		return try sOut.get(at) otherwise panic("Spiller.sOut: an index past the end")
-	end 'sOutAt'
-
-	function sOwnerAt(at Count) returns borrowed Count
-		return try sOwner.get(at) otherwise panic("Spiller.sOwner: an index past the end")
-	end 'sOwnerAt'
-
 	function sRegAt(at Count) returns borrowed MReg
-		return try sReg.get(at) otherwise panic("Spiller.sReg: an index past the end")
+		return table.itemAt(sReg, at: at)
 	end 'sRegAt'
-
-	function storedAt(at Count) returns borrowed bool
-		return try stored.get(at) otherwise panic("Spiller.stored: an index past the end")
-	end 'storedAt'
-
-	function writeCountAt(at Count) returns borrowed Count
-		return try writeCount.get(at) otherwise panic("Spiller.writeCount: an index past the end")
-	end 'writeCountAt'
 end 'Spiller'
 
 // The ranks of the insertions before one instruction: a bracket's spill and restore go first, so that a bracket about a
@@ -1687,7 +1603,7 @@ function spillFunction(mutates fn MirFunction, mutates s Spiller, rule HotLoops)
 	s.shaped = true
 	for i in 0 upto moved.values.count() 'stored'
 		let v = vregIndex(moved.values.get(i))
-		try s.slotOf.set(v, value: indexOfCount(moved.slotAt(i))) otherwise panic("Spiller.slotOf: an index past the end")
+		try s.slotOf.set(v, value: indexOfCount(table.itemAt(moved.slots, at: i))) otherwise panic("Spiller.slotOf: an index past the end")
 		try s.stored.set(v, value: true) otherwise panic("Spiller.stored: an index past the end")
 	end 'stored'
 	if s.graph.loops.loopCount() > 0 then loopTier(fn, s: s)
@@ -1758,7 +1674,7 @@ end 'sweepRounds'
 function sweepBlocks(mutates fn MirFunction, mutates s Spiller, relief Relief, seldom bool)
 	for o in 0 upto fn.order.count() 'blocks'
 		let b = fn.orderAt(o) as Count
-		if (fn.blockLikelihood(b) == Likelihood.seldom) != seldom or s.dirtyAt(b) then continue 'blocks'
+		if (fn.blockLikelihood(b) == Likelihood.seldom) != seldom or table.itemAt(s.dirty, at: b) then continue 'blocks'
 		// A block that comes back and has a value live into it that the round has split waits for the next round's
 		// liveness, since a bracket of it there would read a value that the split took out of its register.
 		if relief == Relief.all and s.graph.comesBackAt(b) and s.liveTouched(b) then continue 'blocks'
@@ -1767,8 +1683,8 @@ function sweepBlocks(mutates fn MirFunction, mutates s Spiller, relief Relief, s
 			lengthened or
 			stacked or
 			round gives s.graph.isHot(b) and s.overPool(b)
-			calls gives s.graph.isHot(b) and not s.blockFitAt(b)
-			all gives not s.blockFitAt(b)
+			calls gives s.graph.isHot(b) and not table.itemAt(s.blockFits, at: b)
+			all gives not table.itemAt(s.blockFits, at: b)
 		end 'relief'
 		if needs then relieveBlock(fn, s: s, b: b, relief: relief)
 	end 'blocks'
@@ -1969,10 +1885,10 @@ function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief
 		while not s.pendHeap.isEmpty() and s.pendHeap.leastMajor() <= k 'pending'
 			let next = s.pendHeap.leastMinor()
 			if s.pendHeap.leastMajor() < k then panic("backend: a reload placed before the point the sweep is at")
-			let r = s.pendRegAt(next)
-			let owner = s.pendOwnerAt(next)
-			let cursor = s.pendCursorAt(next)
-			let out = s.pendOutAt(next)
+			let r = table.itemAt(s.pendReg, at: next)
+			let owner = table.itemAt(s.pendOwner, at: next)
+			let cursor = table.itemAt(s.pendCursor, at: next)
+			let out = table.itemAt(s.pendOut, at: next)
 			s.pendHeap.pop()
 			s.readMark = table.successor(s.readMark)
 			readsOf(fn, s: s, k: k)
@@ -1989,7 +1905,7 @@ function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief
 		for u in 0 upto s.ops.readLen 'reads'
 			let r = s.ops.readAt(u)
 			let v = vregIndex(r)
-			if s.readStampAt(v) == s.readMark then continue 'reads'
+			if table.itemAt(s.readStamp, at: v) == s.readMark then continue 'reads'
 			try s.readStamp.set(v, value: s.readMark) otherwise panic("Spiller.readStamp: an index past the end")
 			if s.inSAt(v) == noDef then listCounted(fn, s: s, r: r, b: b, k: k)
 			if s.inSAt(v) == noDef and s.deletedAt(k) then continue 'reads'
@@ -1997,8 +1913,8 @@ function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief
 				panic("backend: virtual register {r} is read in block {b} at instruction {k} where it is in no register")
 			end 'missing'
 			let at = countOfIndex(s.inSAt(v))
-			var cursor = s.sCursorAt(at)
-			let owner = s.sOwnerAt(at)
+			var cursor = table.itemAt(s.sCursor, at: at)
+			let owner = table.itemAt(s.sOwner, at: at)
 			while cursor < s.lv.usesOf.rowEnd(owner) and s.entryAt(cursor) <= k 'past'
 				cursor = cursor + 1
 			end 'past'
@@ -2008,25 +1924,25 @@ function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief
 			end 'again'
 			if not readsOn(s, j: at, endAt: endAt) 'dies'
 				let c = classIndex(fn.classAt(v))
-				let dyingCountValue = table.successor(s.dyingCountAt(c))
+				let dyingCountValue = table.successor(table.itemAt(s.dyingCount, at: c))
 				try s.dyingCount.set(c, value: dyingCountValue) otherwise panic("Spiller.dyingCount: an index past the end")
 				s.deadList.push(r)
 			end 'dies'
 		end 'reads'
 		for d in 0 upto s.ops.writeLen 'writes'
 			let c = classIndex(fn.classAt(vregIndex(s.ops.writeAt(d))))
-			let writeCountValue = table.successor(s.writeCountAt(c))
+			let writeCountValue = table.successor(table.itemAt(s.writeCount, at: c))
 			try s.writeCount.set(c, value: writeCountValue) otherwise panic("Spiller.writeCount: an index past the end")
 		end 'writes'
 		let shares = sharesDying(fn.instrAt(k), reusedDies: s.deadList.contains(fn.instrAt(k).b), otherDies: s.deadList.contains(fn.instrAt(k).c))
 		for c in 0 upto classCount 'classes'
-			let dying = s.dyingCountAt(c)
+			let dying = table.itemAt(s.dyingCount, at: c)
 			let across = try s.sCountAt(c) - dying otherwise panic("backend: more values die than are in registers")
-			let writes = s.writeCountAt(c)
+			let writes = table.itemAt(s.writeCount, at: c)
 			makeRoom(fn, s: s, b: b, k: k, i: i, relief: relief, c: c, across: across, dying: dying, writes: writes, shares: shares, before: false)
 		end 'classes'
 		for j in 0 upto s.deadList.count() 'dead'
-			let r = s.deadListAt(j)
+			let r = table.itemAt(s.deadList, at: j)
 			leave(fn, s: s, r: r)
 		end 'dead'
 		for d in 0 upto s.ops.writeLen 'defined'
@@ -2268,7 +2184,7 @@ function makeRoom(mutates fn MirFunction, mutates s Spiller, b Count, k Count, i
 	var free = s.scan.poolAt(c)
 	var freeAcross = free
 	if relief == Relief.all or call 'measured'
-		free = s.scan.freeOfMask(c, mask: s.scan.physBeforeAt(i) or s.scan.physAfterAt(i))
+		free = s.scan.freeOfMask(c, mask: table.itemAt(s.scan.physBefore, at: i) or table.itemAt(s.scan.physAfter, at: i))
 		freeAcross = free
 		if not before then freeAcross = s.scan.freeAcrossAt(i, c: c)
 	end 'measured'
@@ -2279,7 +2195,7 @@ function makeRoom(mutates fn MirFunction, mutates s Spiller, b Count, k Count, i
 	var t = across
 	var gathered = false
 	while true 'over'
-		let held = try t - s.outCountAt(c) otherwise panic("backend: more values out of their registers than live")
+		let held = try t - table.itemAt(s.outCount, at: c) otherwise panic("backend: more values out of their registers than live")
 		if addCounts(held, b: need) <= free and held <= freeAcross then return
 		if callAfter != noDistance and crossing <= keptByCall then return
 		if not gathered 'gather'
@@ -2328,7 +2244,7 @@ function bracketClose(fn MirFunction, s Spiller, b Count, k Count) returns Count
 	let until = fn.blockAt(b).endAt
 	let waited = not (0 as RegMask) if s.graph.comesBackAt(b) else implicitDefs(fn.instrAt(k), convs: s.convs)
 	var at = table.successor(k)
-	while at < until and (s.scan.physBeforeAt(try at - first otherwise panic("backend: a point before its block")) and waited) != 0 'read'
+	while at < until and (table.itemAt(s.scan.physBefore, at: try at - first otherwise panic("backend: a point before its block")) and waited) != 0 'read'
 		at = table.successor(at)
 	end 'read'
 	return at
@@ -2353,7 +2269,7 @@ function crossingCall(fn MirFunction, mutates s Spiller, c Count, callAt Count, 
 		let j = countOfIndex(s.inSAt(v))
 		if nextUseOf(s, j: j) <= callAt 'later'
 			leaveMovable(s, v: v, c: c)
-		end 'later' else if not s.fwdOutAt(v) and readsOn(s, j: j, endAt: endAt) 'crosses'
+		end 'later' else if not table.itemAt(s.fwdOut, at: v) and readsOn(s, j: j, endAt: endAt) 'crosses'
 			n = table.successor(n)
 		end 'crosses'
 	end 'members'
@@ -2362,13 +2278,13 @@ end 'crossingCall'
 
 // readsOn is whether the j-th value in registers is read further down the block that ends at endAt, or leaves it.
 function readsOn(s Spiller, j Count, endAt Count) returns bool
-	return nextUseOf(s, j: j) < endAt or s.sOutAt(j)
+	return nextUseOf(s, j: j) < endAt or table.itemAt(s.sOut, at: j)
 end 'readsOn'
 
 // nextUseOf is where the j-th value in registers is next read, or noDistance where the layout does not show it.
 function nextUseOf(s Spiller, j Count) returns Count
-	let cursor = s.sCursorAt(j)
-	if cursor < s.lv.usesOf.rowEnd(s.sOwnerAt(j)) then return s.entryAt(cursor)
+	let cursor = table.itemAt(s.sCursor, at: j)
+	if cursor < s.lv.usesOf.rowEnd(table.itemAt(s.sOwner, at: j)) then return s.entryAt(cursor)
 	return noDistance
 end 'nextUseOf'
 
@@ -2376,8 +2292,8 @@ end 'nextUseOf'
 // of b's loop in the layout, that leaves a register of class c holding nothing; or noDistance where there is none.
 function nextClobberingCall(fn MirFunction, mutates s Spiller, b Count, from Count, c Count) returns Count
 	if not s.callsFound then s.findCalls(fn)
-	if from < fn.blockAt(b).endAt then return s.callFromAt(addCounts(pointSlots(from), b: c))
-	return s.loopCallAfterAt(addCounts(pointSlots(b), b: c))
+	if from < fn.blockAt(b).endAt then return table.itemAt(s.callFrom, at: addCounts(pointSlots(from), b: c))
+	return table.itemAt(s.loopCallAfter, at: addCounts(pointSlots(b), b: c))
 end 'nextClobberingCall'
 
 function clobbersClass(fn MirFunction, convs Conventions, k Count, class RegClass) returns bool
@@ -2423,7 +2339,7 @@ function firstPlainFrom(fn MirFunction, mutates s Spiller, b Count)
 	while p > first 'back'
 		let k = p - 1
 		var plain = k
-		if definesFromNothing(fn.instrAt(k)) then plain = s.plainFromAt(p - first)
+		if definesFromNothing(fn.instrAt(k)) then plain = table.itemAt(s.plainFrom, at: p - first)
 		try s.plainFrom.set(k - first, value: plain) otherwise panic("Spiller.plainFrom: an index past the end")
 		p = k
 	end 'back'
@@ -2470,21 +2386,21 @@ function gatherVictims(fn MirFunction, mutates s Spiller, b Count, k Count, c Co
 	let atCall = relief == Relief.calls and callAfter == noDistance
 	if not atCall and table.itemAt(s.movableCount, at: c) == 0 then return
 	let l = s.graph.loops.loopOfAt(b)
-	let plain = s.plainFromAt(try k - fn.blockAt(b).first otherwise panic("backend: a point before its block"))
+	let plain = table.itemAt(s.plainFrom, at: try k - fn.blockAt(b).first otherwise panic("backend: a point before its block"))
 	let members = s.sReg.count() if atCall else s.movable.count()
 	for m in 0 upto members 'members'
 		s.result.victimSteps = table.successor(s.result.victimSteps)
 		let r = s.sRegAt(m) if atCall else table.itemAt(s.movable, at: m)
 		let v = vregIndex(r)
-		if classIndex(fn.classAt(v)) != c or s.readStampAt(v) == s.readMark or s.fwdOutAt(v) then continue 'members'
+		if classIndex(fn.classAt(v)) != c or table.itemAt(s.readStamp, at: v) == s.readMark or table.itemAt(s.fwdOut, at: v) then continue 'members'
 		let j = countOfIndex(s.inSAt(v))
 		// What an instruction inside the bracket reads stays.
 		if bracket and nextUseOf(s, j: j) < close then continue 'members'
-		if s.isMade(r) and s.madeOutAt(v) and not bracket then continue 'members'
+		if s.isMade(r) and table.itemAt(s.madeOut, at: v) and not bracket then continue 'members'
 		var tier = tierPlain as Count
 		if s.isConstant(r) 'constant'
 			tier = tierConstant
-		end 'constant' else if s.storedAt(vregIndex(s.rootAt(v))) 'stored'
+		end 'constant' else if table.itemAt(s.stored, at: vregIndex(s.rootAt(v))) 'stored'
 			tier = tierStored
 		end 'stored' else if l != ir.noLoop and not s.graph.loops.holds(countOfIndex(l), node: s.defBlockOf(r)) 'outside'
 			tier = tierStored

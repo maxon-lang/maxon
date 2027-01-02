@@ -40,7 +40,7 @@ function familyRoot(vm Vm, t Count) returns Count
 		if s != 0 and vm.strands.rootAt(s) != at 'member'
 			at = vm.strands.rootAt(s)
 		end 'member' else if vm.threadAt(at).job != 0 'worker'
-			at = vm.parallels.callerAt(vm.threadAt(at).job)
+			at = table.itemAt(vm.parallels.caller, at: vm.threadAt(at).job)
 		end 'worker' else 'root'
 			return at
 		end 'root'
@@ -200,7 +200,7 @@ end 'wakeDue'
 
 // sleeperAt is the thread at a place of sleepers.
 function sleeperAt(vm Vm, at Count) returns Count
-	return try vm.sleepers.get(at) otherwise panic("interp: a place {at} past the sleepers")
+	return table.itemAt(vm.sleepers, at: at)
 end 'sleeperAt'
 
 // advanceClock moves the clock to the earliest timer, a sleep's or one that posts a message, or to the stop that ends the process,
@@ -276,7 +276,7 @@ function beginCoroutine(mutates vm Vm, t Count, row Count) throws Halt
 	try vm.promises.started.set(row, value: true) otherwise panic("Promises.started: an index past the end")
 	clearArguments(vm)
 	for i in 0 upto vm.threadAt(t).startN.count() 'args'
-		vm.argN.push((try vm.threads.get(t) otherwise panic("Vm.threads: an index past the end")).startNAt(i))
+		vm.argN.push(table.itemAt(vm.threadAt(t).startN, at: i))
 		vm.argR.push((try vm.threads.get(t) otherwise panic("Vm.threads: an index past the end")).startRAt(i))
 	end 'args'
 	try enterFrame(vm, fn: callee, dst: ReturnTarget.discard, err: ReturnTarget.discard)
@@ -291,7 +291,7 @@ function keepOutcome(mutates vm Vm, t Count, row Count) throws Halt
 		let r = vm.threadAt(t).startRAt(i)
 		if r > 0 and table.hasArg(vm.threadAt(t).moved, place: i, wide: vm.threadAt(t).movedWide) then try drop(vm, o: r as Count)
 	end 'moved'
-	if vm.prog.fnPlacesResultAt(vm.threadAt(t).name) and vm.threadAt(t).retR == 0 'unreturned'
+	if table.itemAt(vm.prog.fnPlacesResult, at: vm.threadAt(t).name) and vm.threadAt(t).retR == 0 'unreturned'
 		let box = vm.threadAt(t).startRAt(table.predecessor(vm.threadAt(t).startR.count()))
 		if box <= 0 then panic("interp: a coroutine whose async call made no box for its result")
 		try drop(vm, o: box as Count)
@@ -311,7 +311,7 @@ end 'SelectionMode'
 function selectsCompletion(vm Vm, mode SelectionMode, row Count) returns bool
 	return match mode 'mode'
 		anyFinished gives true
-		anySuccess gives vm.promises.errNAt(row) == 0 and vm.promises.errRAt(row) == 0
+		anySuccess gives table.itemAt(vm.promises.errN, at: row) == 0 and vm.promises.errRAt(row) == 0
 		everyCompletion gives false
 	end 'mode'
 end 'selectsCompletion'
@@ -556,7 +556,7 @@ function giveValue(mutates vm Vm, f ir.IrFunction, x ir.Instr, row Count)
 		vm.setRef(x.dst, o: none)
 		return
 	end 'none'
-	let n = vm.promises.valueNAt(row)
+	let n = table.itemAt(vm.promises.valueN, at: row)
 	let w = vm.promises.valueRAt(row)
 	vm.setWords(x.dst, n: n, w: w)
 	try vm.promises.valueR.set(row, value: 0) otherwise panic("Promises.valueR: an index past the end")
@@ -607,7 +607,7 @@ function entryAsyncError(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let o = try promiseArg(vm, f: f, x: x, what: "the error of an await")
 	let row = vm.h.oDataAt(o)
 	requireFinished(vm, row: row, what: "the error")
-	let n = vm.promises.errNAt(row)
+	let n = table.itemAt(vm.promises.errN, at: row)
 	let w = vm.promises.errRAt(row)
 	vm.setWords(result(x), n: n, w: w)
 	try vm.promises.errR.set(row, value: 0) otherwise panic("Promises.errR: an index past the end")
@@ -731,7 +731,7 @@ function entrySchedQuiesce(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Ha
 		return
 	end 'answered'
 	let row = promiseRowOf(vm, t: t)
-	if row != 0 and promiseCancelled(vm, row: row) 'cancelled'
+	if row != 0 and table.itemAt(vm.promises.cancelled, at: row) 'cancelled'
 		giveCount(vm, x: x, n: liveOthers(vm, t: t))
 		return
 	end 'cancelled'
@@ -765,11 +765,6 @@ function promiseRowOf(vm Vm, t Count) returns Count
 	let thread = try vm.threads.get(t) otherwise panic("interp: no thread {t}")
 	return thread.promise
 end 'promiseRowOf'
-
-// promiseCancelled is whether the promise at row has been cancelled.
-function promiseCancelled(vm Vm, row Count) returns bool
-	return try vm.promises.cancelled.get(row) otherwise panic("interp: no promise at row {row}")
-end 'promiseCancelled'
 
 // entrySleep parks the thread that runs on a timer of the clock.
 function entrySleep(mutates vm Vm, f ir.IrFunction, x ir.Instr)
@@ -933,11 +928,11 @@ type ServiceTable
 	end 'named'
 
 	function objectAt(at Count) returns borrowed Count
-		return try objects.get(at) otherwise panic("ServiceTable.objects: an index past the end")
+		return table.itemAt(objects, at: at)
 	end 'objectAt'
 
 	function generationAt(at Count) returns borrowed Count
-		return try generations.get(at) otherwise panic("ServiceTable.generations: an index past the end")
+		return table.itemAt(generations, at: at)
 	end 'generationAt'
 end 'ServiceTable'
 
@@ -2200,7 +2195,7 @@ type Views
 
 	// close ends a view, which holds no behaviour from here on, and gives the array of its messages, or 0.
 	function close(mutates self, at Count) returns Count
-		let array = self.arrayAt(at)
+		let array = table.itemAt(self.arrays, at: at)
 		self.writeRow(PutRow.row, at: pool.held(at), behaviours: project.CountList.create(0), opened: false)
 		return array
 	end 'close'
@@ -2214,12 +2209,8 @@ type Views
 		return try held.get(pool.held(at)) otherwise panic("Views.held: an index past the end")
 	end 'heldAt'
 
-	function arrayAt(at Count) returns borrowed Count
-		return try arrays.get(at) otherwise panic("Views.arrays: an index past the end")
-	end 'arrayAt'
-
 	function isOpen(at Count) returns bool
-		return try open.get(at) otherwise panic("Views.open: an index past the end")
+		return table.itemAt(open, at: at)
 	end 'isOpen'
 end 'Views'
 

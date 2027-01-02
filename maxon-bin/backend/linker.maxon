@@ -148,44 +148,32 @@ type LinkUnit
 		return LinkUnit{layout: layout, liveCode: liveCode, liveData: liveData, cut: cut, chains: project.CountList.create(0), codeAt: codeAt, dataAt: dataAt, codeBase: 0 as Count, dataBase: 0 as Count, constBase: 0 as Count, codeSize: 0 as Count, dataSize: 0 as Count, constSize: 0 as Count, hasCode: false, hasData: false, hasConst: false, firstID: 0 as Count, targets: targets, dataPieces: dataPieces, codeIds: codeIds}
 	end 'make'
 
-	function codeIdAt(at Count) returns borrowed Count
-		return try codeIds.get(at) otherwise panic("LinkUnit.codeIds: an index past the end")
-	end 'codeIdAt'
-
-	function codeAtAt(at Count) returns borrowed Count
-		return try codeAt.get(at) otherwise panic("LinkUnit.codeAt: an index past the end")
-	end 'codeAtAt'
-
 	function dataAtAt(at Count) returns borrowed Count
-		return try dataAt.get(at) otherwise panic("LinkUnit.dataAt: an index past the end")
+		return table.itemAt(dataAt, at: at)
 	end 'dataAtAt'
 
-	function dataPieceAt(at Count) returns borrowed Count
-		return try dataPieces.get(at) otherwise panic("LinkUnit.dataPieces: an index past the end")
-	end 'dataPieceAt'
-
 	function liveCodeAt(at Count) returns borrowed bool
-		return try liveCode.get(at) otherwise panic("LinkUnit.liveCode: an index past the end")
+		return table.itemAt(liveCode, at: at)
 	end 'liveCodeAt'
 
 	function liveDataAt(at Count) returns borrowed bool
-		return try liveData.get(at) otherwise panic("LinkUnit.liveData: an index past the end")
+		return table.itemAt(liveData, at: at)
 	end 'liveDataAt'
 
 	function pieceAt(at Count) returns borrowed Count
-		return try layout.pieces.get(at) otherwise panic("LinkUnit.pieces: an index past the end")
+		return table.itemAt(layout.pieces, at: at)
 	end 'pieceAt'
 
 	function readOnlyAt(at Count) returns borrowed bool
-		return try layout.readOnly.get(at) otherwise panic("LinkUnit.readOnly: an index past the end")
+		return table.itemAt(layout.readOnly, at: at)
 	end 'readOnlyAt'
 
 	function sectionAt(at Count) returns borrowed CodeSection
-		return try layout.sections.get(at) otherwise panic("LinkUnit.sections: an index past the end")
+		return table.itemAt(layout.sections, at: at)
 	end 'sectionAt'
 
 	function cutAt(at Count) returns borrowed bool
-		return try cut.get(at) otherwise panic("LinkUnit.cut: an index past the end")
+		return table.itemAt(cut, at: at)
 	end 'cutAt'
 
 	function hasCheck(at Count) returns bool
@@ -219,16 +207,12 @@ type LinkUnit
 
 	// placedStart is where in the image's code a live section starts.
 	function placedStart(at Count) returns Count
-		return addCounts(codeBase, b: self.codeAtAt(at))
+		return addCounts(codeBase, b: table.itemAt(codeAt, at: at))
 	end 'placedStart'
 
 	function targetAt(at Count) returns borrowed Count
-		return try targets.get(at) otherwise panic("LinkUnit.targets: an index past the end")
+		return table.itemAt(targets, at: at)
 	end 'targetAt'
-
-	function wideAt(at Count) returns borrowed bool
-		return try layout.wide.get(at) otherwise panic("LinkUnit.wide: an index past the end")
-	end 'wideAt'
 end 'LinkUnit'
 
 typealias LinkUnitList = Array with LinkUnit
@@ -942,8 +926,8 @@ function addLivePointers(l LinkUnit, u CodeUnit, unit Count, defined LinkTargetL
 	let dataCount = u.data.pointers.count()
 	let codeCount = u.data.codePointers.count()
 	while d < dataCount or c < codeCount 'words'
-		if c >= codeCount or (d < dataCount and u.data.pointerAt(d).pos < u.data.codePointerAt(c).pos) 'data'
-			let pointer = u.data.pointerAt(d).clone()
+		if c >= codeCount or (d < dataCount and table.itemAt(u.data.pointers, at: d).pos < u.data.codePointerAt(c).pos) 'data'
+			let pointer = table.itemAt(u.data.pointers, at: d).clone()
 			d = table.successor(d)
 			if let held = try livePieceOfWord(l, offset: pointer.pos) 'kept'
 				let piece = held
@@ -1184,7 +1168,7 @@ function takeReached(links LinkUnitList, symbols SymbolIds, mutates defined Link
 		let option = pending.pop()
 		if hasWitness(links, symbols: symbols, defined: defined, witness: option.witness) 'taken'
 			for one in option.saved 'saved'
-				if refusals.hasRead(one.id) then swapped.push(ReadSwap.make(targetOf(defined, id: one.id).clone(), own: one.target.clone()))
+				if table.itemAt(refusals.read, at: one.id) then swapped.push(ReadSwap.make(targetOf(defined, id: one.id).clone(), own: one.target.clone()))
 			end 'saved'
 			restore(defined, saved: option.saved)
 		end 'taken' else 'waits'
@@ -1224,7 +1208,7 @@ function forgetUnnamed(mutates links LinkUnitList, left LinkTargetList, defined 
 	end 'left'
 	for id in 0 upto defined.count() 'named'
 		let now = targetOf(defined, id: id)
-		if now.kind != LinkTargetKind.linkCode or not refusals.hasRead(id) then continue 'named'
+		if now.kind != LinkTargetKind.linkCode or not table.itemAt(refusals.read, at: id) then continue 'named'
 		try (try links.get(now.unit) otherwise panic("links: index out of range")).liveCode.set(now.part, value: true) otherwise panic("LinkUnit.liveCode: an index past the end")
 	end 'named'
 end 'forgetUnnamed'
@@ -1309,11 +1293,6 @@ type MarkFindings
 	function takeMet(mutates self) returns bool
 		return exchange(met, value: false)
 	end 'takeMet'
-
-	// hasRead is whether the mark read the definition of the symbol of id.
-	function hasRead(id Count) returns bool
-		return try read.get(id) otherwise panic("MarkFindings.read: an id past the end")
-	end 'hasRead'
 
 	function any() returns bool
 		return texts.count() > 0
@@ -1459,7 +1438,7 @@ function codeNamedThroughData(links LinkUnitList, units LinkUnits, defined LinkT
 	let l = linkAt(links, i: at.unit)
 	let next = table.successor(at.index)
 	for j in l.sectionAt(at.index).dataFixups upto l.sectionAt(next).dataFixups 'data'
-		addPieceCode(links, units: units, defined: defined, unit: at.unit, piece: l.dataPieceAt(j), named: named)
+		addPieceCode(links, units: units, defined: defined, unit: at.unit, piece: table.itemAt(l.dataPieces, at: j), named: named)
 	end 'data'
 	for j in l.sectionAt(at.index).symbolFixups upto l.sectionAt(next).symbolFixups 'symbols'
 		let t = targetOf(defined, id: l.targetAt(j))
@@ -1481,7 +1460,7 @@ end 'addPieceCode'
 
 // namedCodeAt is the code that the code pointer at place at of the unit's data, in a live piece, names.
 function namedCodeAt(l LinkUnit, u CodeUnit, at Count, defined LinkTargetList) returns NamedCode
-	return NamedCode.make(u.data.codePointerAt(at).symbol.clone(), target: targetOf(defined, id: l.codeIdAt(at)).clone())
+	return NamedCode.make(u.data.codePointerAt(at).symbol.clone(), target: targetOf(defined, id: table.itemAt(l.codeIds, at: at)).clone())
 end 'namedCodeAt'
 
 // liveNamedCode is the code whose addresses the live data of the link holds, whichever section refers to it.
@@ -1645,7 +1624,7 @@ function place(mutates l LinkUnit, boundary Count)
 		let length = try l.pieceAt(p + 1) - l.pieceAt(p) otherwise panic("link: a piece that ends before it starts")
 		if l.readOnlyAt(p) 'constant'
 			l.hasConst = true
-			l.constSize = placePiece(l.dataAt, p: p, size: l.constSize, alignment: vectorAlignment if l.wideAt(p) else linkDataAlignment, length: length)
+			l.constSize = placePiece(l.dataAt, p: p, size: l.constSize, alignment: vectorAlignment if table.itemAt(l.layout.wide, at: p) else linkDataAlignment, length: length)
 		end 'constant' else 'data'
 			l.hasData = true
 			l.dataSize = placePiece(l.dataAt, p: p, size: l.dataSize, alignment: linkDataAlignment, length: length)
@@ -2207,7 +2186,7 @@ function patchUnit(mutates run CodeRun, links LinkUnitList, unit Count, u CodeUn
 		for j in begin.dataFixups upto finish.dataFixups 'dataFixups'
 			let fixup = u.asm.dataFixupAt(j)
 			if fixup.pos < from or fixup.pos >= to then continue 'dataFixups'
-			let destination = pieceRva(l, piece: l.dataPieceAt(j), offset: fixup.dataOffset, image: image)
+			let destination = pieceRva(l, piece: table.itemAt(l.dataPieces, at: j), offset: fixup.dataOffset, image: image)
 			let pos = placedWithin(fixup.pos, code: begin.code, finish: to, kept: from, start: start)
 			linkPatch(run.code, kind: fixup.kind, pos: after(run.origin, at: pos), textRva: textRva, target: destination)
 		end 'dataFixups'

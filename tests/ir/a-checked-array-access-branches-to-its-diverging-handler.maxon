@@ -1,0 +1,86 @@
+// expect-ir: literal has 1 bounds
+// expect-ir: interpolated has 1 bounds
+// expect-ir: panicBlock has 1 bounds
+// expect-ir: callExpression has 1 bounds
+// expect-ir: callBlock has 1 bounds
+// expect-ir: recover has no bounds
+// expect-ir: mixedExit has no bounds
+// expect-ir: replace has 1 bounds
+// expect-ir: replace has 1 dropat
+// expect-ir: replace has 1 drop
+// expect-ir: replace calls badIndex
+// expect-ir: sum has no bounds
+// expect-ir: sum has some elemat
+// expect-ir: sum does not call callBlock
+// expect-ir: sum does not call badIndex
+//> 1 1 2
+//> 1 2 0
+//> new 3
+//> 1 4
+
+typealias Counts = Array with Count
+
+function badIndex(at Count)
+	panic("bad index {at}")
+end 'badIndex'
+
+function literal(xs Counts, at Count) returns Count
+	return try xs.get(at) otherwise panic("bad index")
+end 'literal'
+
+function interpolated(xs Counts, at Count) returns Count
+	return try xs.get(at) otherwise panic("bad index {at}")
+end 'interpolated'
+
+function panicBlock(xs Counts, at Count) returns Count
+	return try xs.get(at) otherwise 'outside'
+		panic("bad index")
+	end 'outside'
+end 'panicBlock'
+
+function callExpression(xs Counts, at Count) returns Count
+	return try xs.get(at) otherwise badIndex(at)
+end 'callExpression'
+
+function callBlock(xs Counts, at Count) returns Count
+	return try xs.get(at) otherwise 'outside'
+		badIndex(at)
+	end 'outside'
+end 'callBlock'
+
+function recover(xs Counts, at Count) returns Count
+	return try xs.get(at) otherwise 0
+end 'recover'
+
+function mixedExit(xs Counts, at Count) returns Count
+	return try xs.get(at) otherwise 'missing'
+		if at > 2 then return 4
+		panic("missing")
+	end 'missing'
+end 'mixedExit'
+
+function replace(mutates xs Array with String, at Count, consumes value String)
+	try xs.set(at, value: value) otherwise 'outside'
+		badIndex(at)
+	end 'outside'
+end 'replace'
+
+function sum(xs Counts) returns Count
+	var total = 0 as Count
+	for i in 0 upto xs.count() 'each'
+		total = total xor callBlock(xs, at: i)
+	end 'each'
+	return total
+end 'sum'
+
+function main() returns ExitCode
+	let xs = [1, 2] as Counts
+	print("{literal(xs, at: 0)} {interpolated(xs, at: 0)} {panicBlock(xs, at: 1)}\n")
+	print("{callExpression(xs, at: 0)} {callBlock(xs, at: 1)} {recover(xs, at: 2)}\n")
+	var words = ["old"]
+	replace(words, at: 0, value: "new")
+	let first = try words.get(0) otherwise panic("array lost its element")
+	print("{first} {sum(xs)}\n")
+	print("{mixedExit(xs, at: 0)} {mixedExit(xs, at: 3)}\n")
+	return 0
+end 'main'

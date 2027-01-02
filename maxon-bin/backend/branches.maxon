@@ -168,11 +168,6 @@ type BlockLayout
 		return table.itemAt(leads, at: b) if b < leads.count() else ir.noSpan
 	end 'leadOf'
 
-	// entersFromOther is whether a branch enters block b from the code of another statement than its first span's.
-	function entersFromOther(b Count) returns bool
-		return try otherEntries.get(b) otherwise panic("BlockLayout.otherEntries: an index past the end")
-	end 'entersFromOther'
-
 	// instructionsOf is how many instructions of fn other than jumps have the span: the code its statement has of its own.
 	function instructionsOf(mutates self, fn MirFunction, span ir.Word) returns Count
 		if not codeSpansFound 'find'
@@ -212,7 +207,7 @@ type BlockLayout
 	// allocation adds before its first span is the code of that statement, and in a block with none, such as the copies on
 	// an edge, the code of the statement whose branch enters it.
 	function entrySpan(b Count) returns borrowed ir.Word
-		return try entrySpans.get(b) otherwise panic("BlockLayout.entrySpans: an index past the end")
+		return table.itemAt(entrySpans, at: b)
 	end 'entrySpan'
 
 	// entryContinues is whether the entry span of block b is not its own but the statement's whose branch enters it.
@@ -335,11 +330,6 @@ type BlockLayout
 		end 'blocks'
 	end 'followBranches'
 
-	// mayBePassed is whether a run of the function may go past the block at a position of order.
-	function mayBePassed(pos Count) returns bool
-		return try passedBy.get(pos) otherwise panic("backend: a position past the layout")
-	end 'mayBePassed'
-
 	// loopEndOf is, for the head of a loop at a position of order, the position past the last block that branches back to it.
 	function loopEndOf(pos Count) returns Count
 		let block = try order.get(pos) otherwise panic("backend: a position past the layout")
@@ -409,7 +399,7 @@ type BlockLayout
 
 	// positionOf is the position of block b noted by findPositions.
 	function positionOf(b Count) returns Count
-		return try position.get(b) otherwise panic("backend: a block past the function's")
+		return table.itemAt(position, at: b)
 	end 'positionOf'
 
 	// findExits finds the blocks that leave the path the code goes on along. A block is an exit when it ends in a return or
@@ -472,7 +462,7 @@ type BlockLayout
 
 	// skipsBlock is whether no chain of jumps puts block b in the layout, since it only jumps on.
 	function skipsBlock(b Count) returns bool
-		return try forwards.get(b) otherwise panic("backend: a block past the function's")
+		return table.itemAt(forwards, at: b)
 	end 'skipsBlock'
 
 	// isExit is whether block b, whose branches findExits has counted, is an exit. A cold or seldom block is laid out last as
@@ -603,19 +593,15 @@ type BlockLayout
 	end 'findFlags'
 
 	function codeAtAt(at Count) returns borrowed Count
-		return try codeAt.get(at) otherwise panic("BlockLayout.codeAt: an index past the end")
+		return table.itemAt(codeAt, at: at)
 	end 'codeAtAt'
 
 	function codeEndAt(at Count) returns borrowed Count
-		return try codeEnd.get(at) otherwise panic("BlockLayout.codeEnd: an index past the end")
+		return table.itemAt(codeEnd, at: at)
 	end 'codeEndAt'
 
-	function flagsLiveAfterAt(at Count) returns borrowed bool
-		return try flagsLiveAfter.get(at) otherwise panic("BlockLayout.flagsLiveAfter: an index past the end")
-	end 'flagsLiveAfterAt'
-
 	function orderAt(at Count) returns borrowed MBlockID
-		return try order.get(at) otherwise panic("BlockLayout.order: an index past the end")
+		return table.itemAt(order, at: at)
 	end 'orderAt'
 end 'BlockLayout'
 
@@ -797,7 +783,7 @@ function encodeLaidOut(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayo
 		if notes and pos == head and pos < past then lay.replays.begin(u.asm.pos(), replay: replay, last: more == 0)
 		let describe = notes and more == 0
 		if describe 'entered'
-			if lay.entersFromOther(b as Count) then u.noteBlockStart()
+			if table.itemAt(lay.otherEntries, at: b as Count) then u.noteBlockStart()
 			if not fallsIn 'notFallen'
 				let entry = lay.replays.compact(u.asm.pos())
 				u.noteSpan(lay.entrySpan(b as Count), at: entry, continues: lay.entryContinues(b as Count))
@@ -838,7 +824,7 @@ function encodeLaidOut(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayo
 			end 'row'
 		end 'instrs'
 		if u.asm.symbolFixups.count() > firstCall 'calls'
-			u.asm.noteCallRun(firstCall, chance: chanceIn(fn.blockAt(b as Count), passedBy: lay.mayBePassed(pos)))
+			u.asm.noteCallRun(firstCall, chance: chanceIn(fn.blockAt(b as Count), passedBy: table.itemAt(lay.passedBy, at: pos)))
 		end 'calls'
 		if pos == 0 and lay.entryMark and u.asm.pos() == lastAt then encodeNop(u.asm.code, arch: arch)
 		if describe 'end'

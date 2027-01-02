@@ -943,7 +943,7 @@ end 'refitMerge'
 function mergeCondSlot(l Lowerer, merge ast.NodeID) returns Count
 	var i = 0 as Count
 	while i < l.mergeConds.count() 'pairs'
-		if l.mergeConds.get(i) == merge as Count then return l.mergeCondAt(table.successor(i))
+		if l.mergeConds.get(i) == merge as Count then return table.itemAt(l.mergeConds, at: table.successor(i))
 		i = table.successor(table.successor(i))
 	end 'pairs'
 	panic("ir: a use builds again a merge whose let did not run first")
@@ -1389,6 +1389,10 @@ function fitsByte(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
 	end 'holding'
 end 'fitsByte'
 
+function callDiverges(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns bool
+	return info.kind.runsItsFunction() and info.fn != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).facts.diverges
+end 'callDiverges'
+
 function visitCallExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID) returns Reg
 	let c = callSite(l, p: p, node: node)
 	let kind = c.info(p).kind
@@ -1401,7 +1405,7 @@ function visitCallExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		let result = lowerCall(l, p: p, ms: ms, c: c)
 		// A call of a function that never comes back ends its block, as a panic does, wherever it stands: an otherwise's value
 		// is one, whose join then has no value from it.
-		if kind != ast.CallKind.callBound and c.info(p).fn != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info(p).fn).facts.diverges 'never'
+		if callDiverges(p, ms: ms, info: c.info(p)) 'never'
 			seal(l, t: newTrap())
 			return konst(l, value: 0 as Word)
 		end 'never'
@@ -2519,10 +2523,6 @@ type Select
 	static function make(result Count, join BlockID, consumes targets BlockIDList) returns Select
 		return Select{result: result, join: join, targets: targets}
 	end 'make'
-
-	function targetAt(at Count) returns borrowed BlockID
-		return try targets.get(at) otherwise panic("Select.targets: an index past the end")
-	end 'targetAt'
 end 'Select'
 
 // selectStart ends the block with the switch over index, which has an arm for each of count values, held in a slot made as form.
@@ -2547,7 +2547,7 @@ end 'selectStart'
 
 // selectArm makes the block of an arm the one that is being lowered.
 function selectArm(mutates l Lowerer, s Select, i Count)
-	l.cur = s.targetAt(i)
+	l.cur = table.itemAt(s.targets, at: i)
 end 'selectArm'
 
 // selectStore ends an arm with its value.

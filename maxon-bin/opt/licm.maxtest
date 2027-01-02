@@ -74,6 +74,12 @@ function bufferOf(mutates built Counting, into ir.BlockID, src ir.Reg) returns i
 	return data
 end 'bufferOf'
 
+function byteAddress(mutates c Counting, block ir.BlockID, data ir.Reg, index ir.Reg) returns ir.Reg
+	let address = c.bp.b.f.newAddress()
+	c.bp.b.emit(block, i: ir.newElemAddrAt(address, data: data, index: index, stride: ir.byteStride, disp: ir.noDisplacement, units: false))
+	return address
+end 'byteAddress'
+
 // A loop that two edges enter gets a preheader, whose parameters pass the header its own: a local the header's parameter
 // only joined holds the preheader's from the preheader's start, which no meet of the edges into it would give. What the
 // code assigns there, and a definition anywhere else that names the parameter, is not the preheader's.
@@ -600,8 +606,7 @@ function expectBuffersRead(write LoopedWrite, growth LoopedGrowth, stayed Count)
 	let named = c.bp.elementPlace(p, t: p.builtins.countTy)
 	let word = c.bp.wordElement(body, data: tableData, index: at, place: named)
 	let bytesData = bufferOf(c, into: body, src: bytes)
-	let address = c.bp.b.f.newAddress()
-	c.bp.b.emit(body, i: ir.newElemAddrAt(address, data: bytesData, index: i, stride: ir.byteStride, disp: ir.noDisplacement, units: false))
+	let address = byteAddress(c, block: body, data: bytesData, index: i)
 	match write 'write'
 		wholeWord then c.bp.b.emit(body, i: ir.newStoreAt(address, src: word, place: ir.rawAccess()))
 		halfWord then c.bp.b.emit(body, i: ir.newStoreRaw(address, src: word, width: ir.RawWidth.width32))
@@ -637,14 +642,19 @@ test 'a loop that stores through element addresses and may grow or own an array 
 	end 'growths'
 end 'a loop that stores through element addresses and may grow or own an array reads its buffers on each pass'
 
+function finishCounted(p ast.Project, mutates c Counting, i ir.Reg, result ir.Reg, head Count, body Count, latch Count, exit Count) returns ir.IrFunction
+	let next = c.added(body, left: i, right: c.one)
+	c.below(body, value: next, body: latch, exit: exit)
+	c.jump(latch, to: head, args: ir.regs1(next))
+	var f = c.found(exit, result: result)
+	_ = hoistVerified(p, f: f, c: c)
+	return f
+end 'finishCounted'
+
 // finishAndExpectInLoop counts i at the end of the loop's body, returns result past it, runs the pass and holds the loop to holding want
 // instructions of op. It gives the function.
 function finishAndExpectInLoop(p ast.Project, mutates c Counting, i ir.Reg, result ir.Reg, op ir.Opcode, want Count, label String) returns ir.IrFunction
-	let next = c.added(writesBody, left: i, right: c.one)
-	c.below(writesBody, value: next, body: writesLatch, exit: writesExit)
-	c.jump(writesLatch, to: writesBody, args: ir.regs1(next))
-	var f = c.found(writesExit, result: result)
-	_ = hoistVerified(p, f: f, c: c)
+	let f = finishCounted(p, c: c, i: i, result: result, head: writesBody, body: writesBody, latch: writesLatch, exit: writesExit)
 	expectInLoop(f, op: op, want: want, label: label)
 	return f
 end 'finishAndExpectInLoop'
@@ -774,6 +784,71 @@ test 'a division stays under the branch that proves its operands, and leaves its
 		end 'segs'
 	end 'proofs'
 end 'a division stays under the branch that proves its operands, and leaves its loop only behind a guard that does'
+
+enum FailureMessage
+	callsWithArray
+	parameter
+	literal
+end 'FailureMessage'
+
+function expectStoredBeforeFailure(check bool, message FailureMessage)
+	var p = ir.irProject()
+	var c = Counting.open(p, count: table.successor(dividesBlocks))
+	let entry = c.block(dividesEntry)
+	let head = c.block(dividesHead)
+	let body = c.block(dividesBody)
+	let failure = c.block(dividesBlocks)
+	c.jump(dividesFailure, to: dividesBlocks, args: ir.RegList.create(0))
+	let edge = c.block(dividesFailure)
+	let bytes = c.bp.loadedParam(entry, param: 0, form: ir.RegForm.managed)
+	let arg = c.bp.loadedParam(entry, param: 1, form: ir.RegForm.code if message == FailureMessage.callsWithArray else ir.RegForm.string)
+	let index = c.bp.loadedParam(entry, param: 2)
+	let data = bufferOf(c, into: entry, src: bytes)
+	c.jump(dividesEntry, to: dividesHead, args: ir.regs1(c.zero))
+	let i = c.bp.param(head)
+	let address = byteAddress(c, block: head, data: data, index: i)
+	c.bp.b.emit(head, i: ir.newStoreByteAt(address, src: c.one, place: ir.rawByte()))
+	if check 'bounds'
+		c.bp.b.emit(head, i: ir.newBounds(index, length: c.ten, fail: edge))
+		c.bp.b.terminate(head, t: ir.newJump(body))
+	end 'bounds' else 'branch'
+		c.bp.branchOn(head, op: ir.CmpOp.cmpLt, left: index, right: c.ten, ifTrue: body, ifFalse: edge)
+	end 'branch'
+	var called as ir.Instr
+	if message == FailureMessage.callsWithArray 'call'
+		let answer = c.bp.b.f.newReg(ir.IrKind.kindScalar)
+		called = c.bp.b.callCode(answer, args: [arg, bytes])
+	end 'call' else 'report'
+		let site = c.bp.b.f.newReg(ir.IrKind.kindString)
+		let text = c.bp.b.str(site, text: "outside")
+		c.bp.b.emit(failure, i: text)
+		let detail = site if message == FailureMessage.literal else arg
+		called = c.bp.b.callRuntime(ir.noReg, symbol: ir.Rt.rtPanicAt, args: [site, detail], routine: ast.noFunc, proven: false)
+	end 'report'
+	let handlerOp = called.op
+	c.bp.b.emit(failure, i: called)
+	c.bp.b.terminate(failure, t: ir.newTrap())
+	let f = finishCounted(p, c: c, i: i, result: i, head: dividesHead, body: dividesBody, latch: dividesLatch, exit: dividesExit)
+	var analysis = Analysis.new()
+	analysis.dominance(f)
+	var segmentOf = Array.create(0) as Array with Count
+	segmentsByInstr(analysis.flow, count: f.instrs.count(), segmentOf: segmentOf)
+	let stored = table.itemAt(segmentOf, at: onlyOf(f, op: ir.Opcode.opStoreByteAt, label: "store"))
+	let seen = table.itemAt(segmentOf, at: onlyOf(f, op: handlerOp, label: "handler"))
+	if analysis.flow.graph.dominates(stored, b: seen) == (message == FailureMessage.literal) then panic("only the literal trap may move ahead of the store")
+end 'expectStoredBeforeFailure'
+
+test 'a bounds failure sees its preceding element store unless the trap is literal'
+	for message in FailureMessage.allCases 'messages'
+		expectStoredBeforeFailure(true, message: message)
+	end 'messages'
+end 'a bounds failure sees its preceding element store unless the trap is literal'
+
+test 'a branch failure sees its preceding element store unless the trap is literal'
+	for message in FailureMessage.allCases 'messages'
+		expectStoredBeforeFailure(false, message: message)
+	end 'messages'
+end 'a branch failure sees its preceding element store unless the trap is literal'
 
 // The loop writes by the drop alone, or stores another field of the box before it.
 test 'a read of a box leaves a loop that drops the box only where drops end no reads'
