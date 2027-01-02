@@ -178,9 +178,9 @@ release's version as its heading when the release is cut.
   and the `Ys` of a loop's first lap, or of another `var`, was read as an `Xs`.
   Fix: declare a second variable for the other value, or re-brand the use with `as`.
 - Each name and part of a `var`, an item of a tuple included, takes the brand of the first value stored there that brands
-  it, and a later store of another brand there is `E3005`: after `slot.0 = ys`, `takesXs(slot.0)` is `E3005`. Of `var`s
-  that store one another (`b = a`, `a = b`), the earliest store into any of them that brings a brand of its own decides
-  it for them. A `var` that holds one part's brand takes the rest from a later store: after
+  it, and a later store of another brand there is `E3005`: after `slot.0 = ys`, `takesXs(slot.0)` is `E3005`. Of `var`s,
+  or items of the tuples that they hold, that store one another (`b = a`, `a = b`), the earliest store into any of them
+  that brings a brand of its own decides it for them. A `var` that holds one part's brand takes the rest from a later store: after
   `var slot = Two.make([1], b: ys)` and `slot = partX`, `PartX` being a `Two with (Xs, Array with Count)`, `slot` is a
   `PartX`, so `slot` where another typealias of that instance is wanted is `E3005`, and so is a later store that
   conflicts. A type assigned to a `var` of an interface brings the brand that its head writes of it, as one given to a

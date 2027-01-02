@@ -389,15 +389,16 @@ typealias RingStores = Array with RingStore
 
 typealias RingOrders = Array with RingStores
 
-// ringOrders are the stores into different members of size, in every order, each of each of values, from least of them up.
-function ringOrders(size Count, values Count, least Count) returns RingOrders
+// ringOrders are the stores into places places, into one of them only once unless repeats, in every order, each of each of
+// values, of from least to longest of them.
+function ringOrders(places Count, values Count, least Count, longest Count, repeats bool = false) returns RingOrders
 	var orders = RingOrders.create(0)
 	var from = RingOrders from [RingStores.create(0)]
-	for length in 1 to size 'lengths'
+	for length in 1 to longest 'lengths'
 		var longer = RingOrders.create(0)
 		for order in from 'orders'
-			for member in 0 upto size 'members'
-				if order.containsWhere(function(store) gives store.member == member) then continue 'members'
+			for member in 0 upto places 'members'
+				if not repeats and order.containsWhere(function(store) gives store.member == member) then continue 'members'
 				for value in 0 upto values 'values'
 					var grown = order.clone()
 					grown.push(RingStore.make(member as Count, value: value as Count))
@@ -571,11 +572,128 @@ function addJoinedRings(mutates program LeafProgram, name String, values Leaves,
 	addRingEnd(program, name: name)
 end 'addJoinedRings'
 
+// ItemLinks is how two vars of a pair of items store each other, before their direct stores: whole, which makes a ring at each
+// item; item by item, which does too; with a ring at item 0 and item 1 of the second taking that of the first; and with
+// each var taking one item of the other, which is no ring.
+enum ItemLinks
+	whole
+	itemwise
+	crossed
+	apart
+end 'ItemLinks'
+
+// An ItemTake is an item that takes the same item of the other var, which stores into it none back.
+type ItemTake
+	var target as Count
+	var source as Count
+	var item as Count
+
+	static function make(target Count, source Count, item Count) returns Self
+		return Self{target: target, source: source, item: item}
+	end 'make'
+end 'ItemTake'
+
+typealias ItemTakes = Array with ItemTake
+
+// ringedItem is whether the two vars wait for each other at item.
+function ringedItem(links ItemLinks, item Count) returns bool
+	return match links 'links'
+		whole or
+		itemwise gives true
+		crossed gives item == 0
+		apart gives false
+	end 'links'
+end 'ringedItem'
+
+function itemTakes(links ItemLinks) returns ItemTakes
+	return match links 'links'
+		whole or
+		itemwise gives ItemTakes.create(0)
+		crossed gives ItemTakes from [ItemTake.make(1, source: 0, item: 1)]
+		apart gives ItemTakes from [ItemTake.make(0, source: 1, item: 0), ItemTake.make(1, source: 0, item: 1)]
+	end 'links'
+end 'itemTakes'
+
+function itemLinkLines(links ItemLinks) returns ProgramLines
+	return match links 'links'
+		whole gives ProgramLines from ["\tv0 = v1.clone()", "\tv1 = v0.clone()"]
+		itemwise gives ProgramLines from ["\tv0.0 = v1.0.clone()", "\tv1.0 = v0.0.clone()", "\tv0.1 = v1.1.clone()", "\tv1.1 = v0.1.clone()"]
+		crossed gives ProgramLines from ["\tv0.0 = v1.0.clone()", "\tv1.0 = v0.0.clone()", "\tv1.1 = v0.1.clone()"]
+		apart gives ProgramLines from ["\tv0.0 = v1.0.clone()", "\tv1.1 = v0.1.clone()"]
+	end 'links'
+end 'itemLinkLines'
+
+// An ItemBrand is what an item of a var names.
+enum ItemBrand
+	neither
+	xs
+	ys
+
+	function conflicts(other ItemBrand) returns bool
+		return self != ItemBrand.neither and other != ItemBrand.neither and self != other
+	end 'conflicts'
+end 'ItemBrand'
+
+typealias ItemBrands = Array with ItemBrand
+
+// itemSlot is where the model keeps what the item of the member names: one for both members where they wait for each other.
+function itemSlot(links ItemLinks, member Count, item Count) returns Count
+	let holder = 0 as Count if ringedItem(links, item: item) else member
+	return item if holder == 0 else table.successor(table.successor(item))
+end 'itemSlot'
+
+// addItemRing adds a function of two vars of two items that store each other as links says, and then take stores, each into
+// the item store.member mod 2 of the var store.member / 2, of xs or ys.
+function addItemRing(mutates program LeafProgram, name String, links ItemLinks, stores RingStores)
+	program.add("function {name}(consumes xs Xs, consumes ys Ys, consumes none Array with Count, n Count) returns Count")
+	program.add("\tvar v0 = (none.clone(), none.clone())")
+	program.add("\tvar v1 = (none.clone(), none.clone())")
+	program.addAll(itemLinkLines(links))
+	var held = ItemBrands.filled(4 as Count, value: ItemBrand.neither)
+	// A var that takes an item takes it first: what the other has of its own direct stores.
+	for take in itemTakes(links) 'takes'
+		var taken = ItemBrand.neither
+		for store in stores 'source'
+			if store.member / 2 != take.source or store.member mod 2 != take.item then continue 'source'
+			if taken == ItemBrand.neither then taken = ItemBrand.xs if store.value == 0 else ItemBrand.ys
+		end 'source'
+		try held.set(itemSlot(links, member: take.target, item: take.item), value: taken) otherwise panic("brandjoins: no item taken")
+	end 'takes'
+	for store in stores 'stores'
+		let member = store.member / 2
+		let item = store.member mod 2
+		let slot = itemSlot(links, member: member, item: item)
+		let value = ItemBrand.xs if store.value == 0 else ItemBrand.ys
+		let has = table.itemAt(held, at: slot)
+		program.add("\tv{member}.{item} = {value.name}.clone()", isRefused: has.conflicts(value))
+		if has == ItemBrand.neither then try held.set(slot, value: value) otherwise panic("brandjoins: no item {slot}")
+	end 'stores'
+	for member in 0 upto 2 'members'
+		for item in 0 upto 2 'items'
+			let has = table.itemAt(held, at: itemSlot(links, member: member as Count, item: item as Count))
+			program.add("\t_ = takesXs(v{member}.{item})", isRefused: has.conflicts(ItemBrand.xs))
+			program.add("\t_ = takesYs(v{member}.{item})", isRefused: has.conflicts(ItemBrand.ys))
+		end 'items'
+	end 'members'
+	addRingEnd(program, name: name)
+end 'addItemRing'
+
+test 'a ring of vars is found among the parts that wait for each other'
+	var program = ringProgram()
+	let orders = ringOrders(4, values: 2, least: 1, longest: 3, repeats: true)
+	for links in ItemLinks.allCases 'links'
+		for (i, order) in orders.enumerated() 'orders'
+			addItemRing(program, name: "items{links.name}{i}", links: links, stores: order)
+		end 'orders'
+	end 'links'
+	assertJudged(program)
+end 'a ring of vars is found among the parts that wait for each other'
+
 test 'a ring of vars is of what its direct stores bring, in the order that they are written'
 	let values = ringValues()
 	var program = ringProgram()
 	for shape in RingShape.allCases 'shapes'
-		for (i, order) in ringOrders(ringSize(shape), values: 3, least: 1).enumerated() 'orders'
+		for (i, order) in ringOrders(ringSize(shape), values: 3, least: 1, longest: ringSize(shape)).enumerated() 'orders'
 			addRing(program, name: "ring{shape}{i}", shape: shape, link: RingLink.copied, values: values, order: order, through: false, downstream: false)
 		end 'orders'
 	end 'shapes'
@@ -587,13 +705,13 @@ test 'a ring is settled alike whatever a member waits through, and with chains i
 	var program = ringProgram()
 	for link in RingLink.allCases 'links'
 		for shape in [RingShape.pair, RingShape.cycle] 'shapes'
-			for (i, order) in ringOrders(ringSize(shape), values: values.count(), least: ringSize(shape)).enumerated() 'orders'
+			for (i, order) in ringOrders(ringSize(shape), values: values.count(), least: ringSize(shape), longest: ringSize(shape)).enumerated() 'orders'
 				if i mod 7 != 0 then continue 'orders'
 				addRing(program, name: "linked{link}{shape}{i}", shape: shape, link: link, values: values, order: order, through: false, downstream: false)
 			end 'orders'
 		end 'shapes'
 	end 'links'
-	for (i, order) in ringOrders(2, values: values.count(), least: 1).enumerated() 'orders'
+	for (i, order) in ringOrders(2, values: values.count(), least: 1, longest: 2).enumerated() 'orders'
 		addRing(program, name: "through{i}", shape: RingShape.pair, link: RingLink.copied, values: values, order: order, through: true, downstream: false)
 		addRing(program, name: "downstream{i}", shape: RingShape.pair, link: RingLink.copied, values: values, order: order, through: false, downstream: true)
 	end 'orders'
@@ -603,7 +721,7 @@ end 'a ring is settled alike whatever a member waits through, and with chains in
 test 'two rings joined by a link are settled one after the other, and vars branded before they store each other are no ring'
 	let values = ringValues()
 	var program = ringProgram()
-	let orders = ringOrders(2, values: 3, least: 1)
+	let orders = ringOrders(2, values: 3, least: 1, longest: 2)
 	for (i, inner) in orders.enumerated() 'inner'
 		for (j, outer) in orders.enumerated() 'outer'
 			if (i + j) mod 5 != 0 then continue 'outer'

@@ -1288,7 +1288,7 @@ end 'JoinedBrands'
 // isInertBrand is whether a value or a place of brand b meets every brand (brandsConflict): it carries none, or one that
 // meets by its parts (mergesByParts) and whose parts' brands are all inert, as a typealias of a tuple of no brands does,
 // which only names the tuple. A place of an inert brand is still open to the first brand stored into it.
-function isInertBrand(c Checker, p ast.Project, ms ast.ModuleState, b ast.Branding) returns bool
+function isInertBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, b ast.Branding) returns bool
 	let brand = try b.brand() otherwise return true
 	if not mergesByParts(p, ms: ms, b: brand) then return false
 	var inert = Brands.create(0)
@@ -1297,14 +1297,22 @@ end 'isInertBrand'
 
 // holdsInertBrands is whether each part of the brand b is inert. inert holds the brands found so, so that a brand that
 // names one many times reads it once.
-function holdsInertBrands(c Checker, p ast.Project, ms ast.ModuleState, b ast.Brand, mutates inert Brands) returns bool
+function holdsInertBrands(c Checker, p ast.Project, mutates ms ast.ModuleState, b ast.Brand, mutates inert Brands) returns bool
+	if let slot = try ms.inertBrands.find(b as Count) 'known'
+		return ms.inertBrands.valueAt(slot)
+	end 'known'
+	var found = true
 	for i in 0 upto partCount(p, ms: ms, b: b) 'items'
 		let item = try partBrandAt(c, p: p, ms: ms, b: ast.Branding.branded(b), index: i).brand() otherwise continue 'items'
 		if inert.contains(item) then continue 'items'
-		if not mergesByParts(p, ms: ms, b: item) or not holdsInertBrands(c, p: p, ms: ms, b: item, inert: inert) then return false
+		if not mergesByParts(p, ms: ms, b: item) or not holdsInertBrands(c, p: p, ms: ms, b: item, inert: inert) 'branded'
+			found = false
+			break 'items'
+		end 'branded'
 		inert.push(item)
 	end 'items'
-	return true
+	if ms.keptBrands.has(b as Count) then ms.inertBrands.insert(b as Count, value: found)
+	return found
 end 'holdsInertBrands'
 
 function nameBrand(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.Branding
@@ -1357,6 +1365,8 @@ end 'keptBrand'
 function keptPartBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, b ast.Branding, mutates known SeenParts) returns ast.Branding
 	let brand = try b.brand() otherwise return b.clone()
 	if not ast.isPartsBrand(brand) then return b.clone()
+	// Every brand is kept once, however often a wider one that holds it is.
+	if ms.keptBrands.has(brand as Count) then return b.clone()
 	if let at = try known.placeOf(ast.noType, b: b) 'known'
 		return try known.found.get(at).clone() otherwise panic("found: index out of range")
 	end 'known'
@@ -1365,6 +1375,9 @@ function keptPartBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, b a
 		parts.push(keptPartBrand(c, p: p, ms: ms, b: partBrandAt(c, p: p, ms: ms, b: b, index: i), known: known))
 	end 'parts'
 	let kept = argumentsBrand(ms, parts: parts, name: nameBranding(p, ms: ms, b: brand))
+	if let made = try kept.brand() 'branded'
+		ms.keptBrands.insert(made as Count, value: true)
+	end 'branded'
 	known.add(ast.noType, b: b, held: kept.clone())
 	return kept
 end 'keptPartBrand'
@@ -2938,13 +2951,14 @@ end 'refusesAssignedBrand'
 // variable.
 typealias ItemPath = Array with Count
 
-// StoredPlace is the variable local, or the item of it at path, that a store writes.
+// StoredPlace is the variable local, which name names, or the item of it at path.
 type StoredPlace
 	var local as ast.LocalID
+	var name as ast.NodeID
 	var path as ItemPath
 
-	static function make(local ast.LocalID, consumes path ItemPath) returns Self
-		return Self{local: local, path: path}
+	static function make(local ast.LocalID, name ast.NodeID, consumes path ItemPath) returns Self
+		return Self{local: local, name: name, path: path}
 	end 'make'
 end 'StoredPlace'
 
@@ -2959,7 +2973,7 @@ function storedPlace(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID)
 		path.insert(0, value: c.typing.members.valueAt(slot).fieldIndex)
 		at = ast.throughPlace(ms.tree(), typing: c.typing, e: ast.memberExprObj(ms.tree(), id: at))
 	end 'item'
-	return StoredPlace.make(try namedLocal(c, e: at), path: path)
+	return StoredPlace.make(try namedLocal(c, e: at), name: at, path: path)
 end 'storedPlace'
 
 // itemType is the type of the item at path of a value of the type t.
@@ -3395,7 +3409,7 @@ typealias BrandStores = KeyedList with BrandStore
 
 // unbrandedVar is the var that e names, through a capture by its address too, where it carries no brand that refuses yet
 // (isInertBrand). It misses otherwise.
-function unbrandedVar(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.LocalID throws ast.Miss
+function unbrandedVar(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns ast.LocalID throws ast.Miss
 	let variable = writtenVariable(c, local: try namedLocal(c, e: e))
 	if not c.typing.localAt(variable as Count).isVar or not isInertBrand(c, p: p, ms: ms, b: c.typing.localAt(variable as Count).brand) then throw ast.Miss.notFound
 	return variable

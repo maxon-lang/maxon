@@ -81,6 +81,43 @@ function lateProgram(link LateLink, shape LateBody, count LateChain, closed bool
 	return "{lateHead}function late(consumes xs Xs, flag bool, n Count) returns Count\n{declared}{body}\treturn n if flag else takesXs(v0)\nend 'late'\n\nfunction main() returns ExitCode\n\t_ = late([1], flag: false, n: 1)\n\treturn 0\nend 'main'\n"
 end 'lateProgram'
 
+// A WideOrder is the order that the stores into the items of a wide tuple stand in, each of which but one takes the item
+// beside it.
+enum WideOrder
+	backwards
+	forwards
+	shuffled
+end 'WideOrder'
+
+// wideStep is a step of no common divisor with the lengths, which visits every item of one.
+let wideStep = 7 as LateChain
+
+// wideProgram is a program whose function has a tuple of count items, each read before the store that gives its brand.
+// closed has the item that takes a parameter take the other end too, which makes the items a ring.
+function wideProgram(order WideOrder, count LateChain, closed bool) returns String
+	var items = ""
+	var reads = ""
+	var chain = ""
+	for at in 0 upto count 'items'
+		items = "{items}[1 as Count], "
+		reads = "{reads}\t_ = takesXs(s.{at})\n"
+	end 'items'
+	let last = try (count - 1) as Count otherwise panic("latebrands: a tuple of no item")
+	for i in 0 upto last 'links'
+		let link = match order 'order'
+			backwards or
+			forwards gives i as Count
+			shuffled gives ((i as Count) * (wideStep as Count)) mod last
+		end 'order'
+		let stored = "s.{table.successor(link)} = s.{link}" if order == WideOrder.forwards else "s.{link} = s.{table.successor(link)}"
+		chain = "{chain}\t{stored}.clone()\n"
+	end 'links'
+	let first = 0 as Count if order == WideOrder.forwards else last
+	let other = last if order == WideOrder.forwards else 0 as Count
+	if closed then chain = "{chain}\ts.{first} = s.{other}.clone()\n"
+	return "{lateHead}function late(consumes xs Xs) returns Count\n\tvar s = ({items}1 as Count)\n{reads}{chain}\ts.{first} = xs\n\treturn takesXs(s.0)\nend 'late'\n\nfunction main() returns ExitCode\n\t_ = late([1])\n\treturn 0\nend 'main'\n"
+end 'wideProgram'
+
 // A LateCost is how often the body checked most often was checked, and what the checks read.
 type LateCost
 	var checks as Count
@@ -121,10 +158,15 @@ let longestRing = 80 as LateChain
 function assertBounded(link LateLink, shape LateBody, shorter LateChain = shortChain, longer LateChain = longChain, closed bool = false)
 	let short = acceptedCost(lateProgram(link, shape: shape, count: shorter, closed: closed))
 	let long = acceptedCost(lateProgram(link, shape: shape, count: longer, closed: closed))
-	if short.checks < 2 then panic("latebrands: {link.name} in {shape.name} makes no brand come late")
-	if long.checks > mostBodyChecks then panic("latebrands: {link.name} in {shape.name}: {longer} links took {long.checks} checks, more than {mostBodyChecks}")
-	if (try long.work * 2 otherwise panic("latebrands: a count past memory")) > (try short.work * 5 otherwise panic("latebrands: a count past memory")) then panic("latebrands: {link.name} in {shape.name} read {short.work} for {shorter} links and {long.work} for {longer}")
+	assertInProportion("{link.name} in {shape.name}", short: short, long: long, shorter: shorter, longer: longer)
 end 'assertBounded'
+
+// assertInProportion holds the costs of the chains what of shorter and of longer links to what assertBounded says.
+function assertInProportion(what String, short LateCost, long LateCost, shorter LateChain, longer LateChain)
+	if short.checks < 2 then panic("latebrands: {what} makes no brand come late")
+	if long.checks > mostBodyChecks then panic("latebrands: {what}: {longer} links took {long.checks} checks, more than {mostBodyChecks}")
+	if (try long.work * 2 otherwise panic("latebrands: a count past memory")) > (try short.work * 5 otherwise panic("latebrands: a count past memory")) then panic("latebrands: {what} read {short.work} for {shorter} links and {long.work} for {longer}")
+end 'assertInProportion'
 
 test 'no body of a program of a brand that comes late is checked more often than a chain'
 	for path in ["errors/a-use-before-a-store-in-what-a-message-holds-is-judged-by-the-brand-of-the-store.maxon", "errors/a-use-of-a-var-before-the-store-that-brands-it-is-judged-by-that-brand.maxon", "errors/a-var-linked-to-another-is-used-as-the-brand-it-settles-on.maxon", "errors/a-var-of-no-brand-given-to-a-mutates-parameter-takes-its-brand.maxon", "errors/a-var-takes-the-brand-of-the-first-store-written-though-a-later-one-settles-first.maxon", "run/a-var-that-a-later-store-brands-is-used-as-that-brand.maxon", "run/a-variable-takes-its-brand-in-the-order-written-from-a-store-in-what-a-message-holds.maxon"] 'cases'
@@ -156,3 +198,13 @@ test 'a ring of late brands is settled in a bounded number of checks, and costs 
 		assertBounded(link, shape: LateBody.flat, shorter: longChain, longer: longestRing, closed: true)
 	end 'links'
 end 'a ring of late brands is settled in a bounded number of checks, and costs what its length does'
+
+test 'a chain or a ring of late brands through the items of a wide tuple costs what its length does'
+	for order in WideOrder.allCases 'orders'
+		for closed in [false, true] 'shapes'
+			let short = acceptedCost(wideProgram(order, count: longChain, closed: closed))
+			let long = acceptedCost(wideProgram(order, count: longestRing, closed: closed))
+			assertInProportion("items {order.name}, closed {closed}", short: short, long: long, shorter: longChain, longer: longestRing)
+		end 'shapes'
+	end 'orders'
+end 'a chain or a ring of late brands through the items of a wide tuple costs what its length does'

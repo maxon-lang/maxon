@@ -1,0 +1,593 @@
+// The flows of the notes (BrandGraph) are settled part by part. A part is an item of a tuple that a variable holds, at any
+// depth, that is no tuple, and else the variable. A part waits for another where a store into it reads that one and can still
+// give it a brand that none of the earlier stores into it gives alone (waitingEdges). Parts that wait for each other are a
+// ring: the earliest store in source order that brings a brand from outside the ring settles it. A part in no ring is a ring
+// of one, which no store into it is inside, so the first written does.
+
+// A NodeRun is the parts numbered from first, count of them.
+type NodeRun
+	var first as Count
+	var count as Count
+
+	static function make(first Count, count Count) returns Self
+		return Self{first: first, count: count}
+	end 'make'
+
+	// at is the number of the part of the run that offset parts stand before.
+	function at(offset Count) returns Count
+		return table.sum(first, more: offset)
+	end 'at'
+end 'NodeRun'
+
+typealias ItemOffsets = table.IntMap with table.Places
+
+typealias Brandings = Array with ast.Branding
+
+typealias LocalBrands = table.IntMap with ast.Branding
+
+// FlowParts are parts of each flow, by their numbers.
+typealias FlowParts = table.IntMap with BoolIntMap
+
+// A PartFilter is which parts of a brand are kept (PartNodes.filtered): those of a rank up to rank, or the part of one number.
+union PartFilter
+	ranked(rank Count)
+	only(node Count)
+end 'PartFilter'
+
+// PartNodes numbers the parts of the variables that flows write, and ranks each: the settling of a rank admits the parts of it
+// and of the ranks before it.
+type PartNodes
+	// offsets are, for each tuple type met, where the parts of each of its items start among its own, and then how many it has.
+	var offsets as ItemOffsets
+	// firsts are the number of the first part of each variable.
+	var firsts as NoteSlots
+	var ranks as table.Places
+
+	static function new() returns Self
+		return Self{offsets: ItemOffsets.new(), firsts: NoteSlots.new(), ranks: table.Places.create(0)}
+	end 'new'
+
+	function offsetsSlot(mutates self, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Count
+		if let known = try offsets.find(t as Count) 'known'
+			return known
+		end 'known'
+		var starts = table.Places.create(0)
+		var next = 0 as Count
+		for i in 0 upto ast.typeArgsOf(ms.types, reads: p.types, t: t).count() 'items'
+			starts.push(next)
+			let item = partsIn(p, ms: ms, t: ast.typeArgAt(ms.types, reads: p.types, t: t, index: i))
+			next = table.sum(next, more: item)
+		end 'items'
+		starts.push(next)
+		offsets.insert(t as Count, value: starts)
+		return try offsets.find(t as Count) otherwise panic("check: a list just made is not there")
+	end 'offsetsSlot'
+
+	// offsetOf is how many parts of a tuple of the type t stand before its item at index, and with the index one past the
+	// last, how many it has.
+	function offsetOf(mutates self, p ast.Project, ms ast.ModuleState, t ast.TypeID, index Count) returns Count
+		let slot = offsetsSlot(p, ms: ms, t: t)
+		return try offsets.valueAt(slot).get(index) otherwise panic("check: a tuple of no item {index}")
+	end 'offsetOf'
+
+	function partsIn(mutates self, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Count
+		if not ast.isTupleType(ms.types, reads: p.types, t: t) then return 1
+		return offsetOf(p, ms: ms, t: t, index: ast.typeArgsOf(ms.types, reads: p.types, t: t).count())
+	end 'partsIn'
+
+	// run is the parts of the item at path of local, which are numbered where it has none.
+	function run(mutates self, c Checker, p ast.Project, ms ast.ModuleState, local ast.LocalID, path ItemPath) returns NodeRun
+		var t = c.typing.localAt(local as Count).ty
+		if not firsts.has(local as Count) 'new'
+			firsts.insert(local as Count, value: ranks.count())
+			for _ in 0 upto partsIn(p, ms: ms, t: t) 'parts'
+				ranks.push(0)
+			end 'parts'
+		end 'new'
+		var first = try firsts.get(local as Count) otherwise panic("check: a variable of no part")
+		for index in path 'items'
+			let before = offsetOf(p, ms: ms, t: t, index: index)
+			first = table.sum(first, more: before)
+			t = ast.typeArgAt(ms.types, reads: p.types, t: t, index: index)
+		end 'items'
+		return NodeRun.make(first, count: partsIn(p, ms: ms, t: t))
+	end 'run'
+
+	// filtered is b, the brand of a value of the type t whose first part is numbered node, with the parts that filter does not
+	// keep left out, and those of barred.
+	function filtered(mutates self, c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, b ast.Branding, node Count, filter PartFilter, barred BoolIntMap) returns ast.Branding
+		if not b.isBranded() then return b.clone()
+		if not ast.isTupleType(ms.types, reads: p.types, t: t) 'part'
+			let kept = match filter 'filter'
+				ranked(rank) gives table.itemAt(ranks, at: node) <= rank and not barred.has(node)
+				only(one) gives node == one
+			end 'filter'
+			return b.clone() if kept else ast.Branding.unbranded
+		end 'part'
+		var items = ast.BrandColumn.create(0)
+		var left = false
+		for i in 0 upto ast.typeArgsOf(ms.types, reads: p.types, t: t).count() 'items'
+			let item = partBrandAt(c, p: p, ms: ms, b: b, index: i)
+			let before = offsetOf(p, ms: ms, t: t, index: i)
+			let first = table.sum(node, more: before)
+			let kept = filtered(c, p: p, ms: ms, t: ast.typeArgAt(ms.types, reads: p.types, t: t, index: i), b: item, node: first, filter: filter, barred: barred)
+			left = left or not kept.equals(item)
+			items.push(kept)
+		end 'items'
+		return argumentsBrand(ms, parts: items) if left else b.clone()
+	end 'filtered'
+end 'PartNodes'
+
+// partBrands adds to found the brand of each part of b, the brand of a value of the type t, in the order of their numbers.
+function partBrands(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, b ast.Branding, mutates found Brandings)
+	if not ast.isTupleType(ms.types, reads: p.types, t: t) 'part'
+		found.push(b.clone())
+		return
+	end 'part'
+	for i in 0 upto ast.typeArgsOf(ms.types, reads: p.types, t: t).count() 'items'
+		partBrands(c, p: p, ms: ms, t: ast.typeArgAt(ms.types, reads: p.types, t: t, index: i), b: partBrandAt(c, p: p, ms: ms, b: b, index: i), found: found)
+	end 'items'
+end 'partBrands'
+
+// writtenBrands is partBrands of what b, a brand of the whole variable, has at the place that the flow at site writes.
+function writtenBrands(c Checker, p ast.Project, ms ast.ModuleState, site FlowSite, b ast.Branding) returns Brandings
+	var found = Brandings.create(0)
+	let t = itemType(p, ms: ms, t: c.typing.localAt(site.target as Count).ty, path: site.path)
+	partBrands(c, p: p, ms: ms, t: t, b: heldAtItem(c, p: p, ms: ms, held: b, path: site.path), found: found)
+	return found
+end 'writtenBrands'
+
+// A Levels is the level of each node of a graph, how many levels there are, and those that hold a ring of more parts than one.
+type Levels
+	var of as table.Places
+	var count as Count
+	var ringed as BoolIntMap
+
+	static function make(consumes of table.Places, count Count, consumes ringed BoolIntMap) returns Self
+		return Self{of: of, count: count, ringed: ringed}
+	end 'make'
+end 'Levels'
+
+// levelsOf puts the nodes of edges that lead to each other on one level, above all that they lead to. The nodes below parts
+// are parts; the others stand between parts, and raise no level.
+function levelsOf(edges table.NodeEdges, parts Count) returns Levels
+	// A component is numbered before every other that leads to it.
+	let component = table.componentsOf(edges)
+	var members = table.NodeEdges.create(0)
+	for node in 0 upto edges.count() 'grouped'
+		let number = table.itemAt(component, at: node)
+		while members.count() <= number 'more'
+			members.push(table.Places.create(0))
+		end 'more'
+		members.get(number).push(node)
+	end 'grouped'
+	var levels = table.Places.create(0)
+	// raises is how far each component raises one that leads to it.
+	var raises = table.Places.create(0)
+	var ringed = BoolIntMap.new()
+	var count = 0 as Count
+	for (number, nodes) in members.enumerated() 'components'
+		var level = 0 as Count
+		var held = 0 as Count
+		for node in nodes 'nodes'
+			if node < parts then held = table.successor(held)
+			for to in try edges.get(node) otherwise panic("check: no node {node}") 'edges'
+				let other = table.itemAt(component, at: to)
+				if other == number as Count then continue 'edges'
+				let below = table.itemAt(levels, at: other)
+				let raise = table.itemAt(raises, at: other)
+				let above = table.sum(below, more: raise)
+				if above > level then level = above
+			end 'edges'
+		end 'nodes'
+		levels.push(level)
+		raises.push(1 if held > 0 else 0)
+		if held > 1 then ringed.insert(level, value: true)
+		if level >= count then count = table.successor(level)
+	end 'components'
+	var of = table.Places.create(0)
+	for node in 0 upto edges.count() 'nodes'
+		of.push(table.itemAt(levels, at: table.itemAt(component, at: node)))
+	end 'nodes'
+	return Levels.make(of, count: count, ringed: ringed)
+end 'levelsOf'
+
+// flowsByLevel lists for each level the flows that write a part of it, in the order given. writes are the parts that each
+// flow writes, and levels the level of each part that counts.
+function flowsByLevel(flows table.Places, writes table.NodeEdges, levels NoteSlots, count Count) returns table.NodeEdges
+	var lists = table.NodeEdges.create(0)
+	for _ in 0 upto count 'levels'
+		lists.push(table.Places.create(0))
+	end 'levels'
+	for at in flows 'flows'
+		for node in try writes.get(at) otherwise panic("check: no flow {at}") 'parts'
+			let level = try levels.get(node) otherwise continue 'parts'
+			let list = try lists.get(level) otherwise panic("check: no level {level}")
+			if list.count() > 0 and table.itemAt(list, at: table.predecessor(list.count())) == at then continue 'parts'
+			(try lists.get(level) otherwise panic("check: no level {level}")).push(at)
+		end 'parts'
+	end 'flows'
+	return lists
+end 'flowsByLevel'
+
+// A FlowQueue makes flows, and again those of the ones made whose values read a part that has changed since.
+type FlowQueue
+	var made as BoolIntMap
+	var waiting as NoteIndexes
+	var queued as BoolIntMap
+	var next as Count
+	// rank is that of the parts being settled, unless every part is admitted.
+	var rank as Count
+	var everything as bool
+	// barred are the parts that a flow brings nothing before its turn.
+	var barred as FlowParts
+	var nothing as BoolIntMap
+
+	static function admitting(rank Count) returns Self
+		return Self{made: BoolIntMap.new(), waiting: NoteIndexes.create(0), queued: BoolIntMap.new(), next: 0, rank: rank, everything: false, barred: FlowParts.new(), nothing: BoolIntMap.new()}
+	end 'admitting'
+
+	static function unbounded() returns Self
+		var queue = Self.admitting(0)
+		queue.everything = true
+		return queue
+	end 'unbounded'
+
+	// apply makes the flow at at, and queues the readers of the parts that it changes.
+	function apply(mutates self, mutates c Checker, p ast.Project, mutates ms ast.ModuleState, graph BrandGraph, mutates parts PartNodes, at Count)
+		if not made.has(at) then made.insert(at, value: true)
+		let site = table.itemAt(graph.flows, at: at).clone()
+		var brought = broughtAtSite(c, p: p, ms: ms, graph: graph, site: site)
+		if not everything 'bounded'
+			let whole = parts.run(c, p: p, ms: ms, local: site.target, path: ItemPath.create(0))
+			let t = c.typing.localAt(site.target as Count).ty
+			if let slot = try barred.find(at) 'waits'
+				brought = parts.filtered(c, p: p, ms: ms, t: t, b: brought, node: whole.first, filter: PartFilter.ranked(rank), barred: barred.valueAt(slot))
+			end 'waits' else 'free'
+				brought = parts.filtered(c, p: p, ms: ms, t: t, b: brought, node: whole.first, filter: PartFilter.ranked(rank), barred: nothing)
+			end 'free'
+		end 'bounded'
+		let before = c.typing.localAt(site.target as Count).brand.clone()
+		if not takeFlow(c, p: p, ms: ms, site: site, brought: brought) then return
+		let readers = try graph.readers.get(site.target as Count) otherwise return
+		let now = c.typing.localAt(site.target as Count).brand.clone()
+		for reader in readers 'readers'
+			if queued.has(reader.flow) or not made.has(reader.flow) then continue 'readers'
+			if heldAtItem(c, p: p, ms: ms, held: before, path: reader.path).equals(heldAtItem(c, p: p, ms: ms, held: now, path: reader.path)) then continue 'readers'
+			queued.insert(reader.flow, value: true)
+			waiting.push(reader.flow)
+		end 'readers'
+	end 'apply'
+
+	// drain makes the flows queued, and those that they queue.
+	function drain(mutates self, mutates c Checker, p ast.Project, mutates ms ast.ModuleState, graph BrandGraph, mutates parts PartNodes)
+		while next < waiting.count() 'changed'
+			let at = table.itemAt(waiting, at: next)
+			next = table.successor(next)
+			try queued.remove(at) otherwise ignore
+			apply(c, p: p, ms: ms, graph: graph, parts: parts, at: at)
+		end 'changed'
+	end 'drain'
+
+	// spread makes the flows, in the order given, and after each those that it changes what they read.
+	function spread(mutates self, mutates c Checker, p ast.Project, mutates ms ast.ModuleState, graph BrandGraph, mutates parts PartNodes, flows table.Places)
+		for at in flows 'flows'
+			apply(c, p: p, ms: ms, graph: graph, parts: parts, at: at)
+			drain(c, p: p, ms: ms, graph: graph, parts: parts)
+		end 'flows'
+	end 'spread'
+end 'FlowQueue'
+
+// broughtByEach is what each of the flows brings as the brands stand, in their order.
+function broughtByEach(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, graph BrandGraph, flows table.Places) returns Brandings
+	var brought = Brandings.create(0)
+	for at in flows 'flows'
+		let site = table.itemAt(graph.flows, at: at).clone()
+		brought.push(broughtAtSite(c, p: p, ms: ms, graph: graph, site: site))
+	end 'flows'
+	return brought
+end 'broughtByEach'
+
+function brandingAt(brands Brandings, at Count) returns ast.Branding
+	return (try brands.get(at) otherwise panic("check: no brand at {at}")).clone()
+end 'brandingAt'
+
+// settleRing makes the flows into the parts of one rank: first all that they bring the parts that barred does not name, which
+// is what they carry from the parts that they wait for, that carry nothing yet, and then the rest of each, in source order,
+// each carried on before the next.
+function settleRing(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, graph BrandGraph, mutates parts PartNodes, flows table.Places, rank Count, consumes barred FlowParts)
+	var turns = table.Places.create(0)
+	for at in flows 'flows'
+		if barred.has(at) then turns.push(at)
+	end 'flows'
+	var queue = FlowQueue.admitting(rank)
+	queue.barred = barred
+	queue.spread(c, p: p, ms: ms, graph: graph, parts: parts, flows: flows)
+	for at in turns 'turns'
+		try queue.barred.remove(at) otherwise ignore
+		queue.apply(c, p: p, ms: ms, graph: graph, parts: parts, at: at)
+		queue.drain(c, p: p, ms: ms, graph: graph, parts: parts)
+	end 'turns'
+end 'settleRing'
+
+// barredAlone are, for flows into parts none of which reads another of them, the parts that each brings a brand alone.
+function barredAlone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, graph BrandGraph, mutates parts PartNodes, flows table.Places) returns FlowParts
+	var barred = FlowParts.new()
+	let alone = broughtByEach(c, p: p, ms: ms, graph: graph, flows: flows)
+	for (i, at) in flows.enumerated() 'flows'
+		let site = table.itemAt(graph.flows, at: at).clone()
+		let brought = writtenBrands(c, p: p, ms: ms, site: site, b: brandingAt(alone, at: i as Count))
+		let written = parts.run(c, p: p, ms: ms, local: site.target, path: site.path)
+		var own = BoolIntMap.new()
+		for offset in 0 upto written.count 'parts'
+			if brandingAt(brought, at: offset).isBranded() then own.insert(written.at(offset), value: true)
+		end 'parts'
+		if own.count() > 0 then barred.insert(at, value: own)
+	end 'flows'
+	return barred
+end 'barredAlone'
+
+function brandsOf(c Checker, locals ast.LocalIDList) returns LocalBrands
+	var brands = LocalBrands.new()
+	for local in locals 'locals'
+		brands.insert(local as Count, value: c.typing.localAt(local as Count).brand.clone())
+	end 'locals'
+	return brands
+end 'brandsOf'
+
+function brandOfLocal(brands LocalBrands, local ast.LocalID) returns ast.Branding
+	let slot = try brands.find(local as Count) otherwise panic("check: no brand of {local}")
+	return brands.valueAt(slot).clone()
+end 'brandOfLocal'
+
+function setBrand(mutates c Checker, local ast.LocalID, brand ast.Branding)
+	(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).brand = brand.clone()
+end 'setBrand'
+
+// A WaitGraph is the parts of one rank, numbered from 0, and what each waits for.
+type WaitGraph
+	var members as table.Places
+	var numbers as NoteSlots
+	var edges as table.NodeEdges
+
+	static function new() returns Self
+		return Self{members: table.Places.create(0), numbers: NoteSlots.new(), edges: table.NodeEdges.create(0)}
+	end 'new'
+
+	function add(mutates self, node Count)
+		if numbers.has(node) then return
+		numbers.insert(node, value: members.count())
+		members.push(node)
+		edges.push(table.Places.create(0))
+	end 'add'
+
+	// wait notes that the part numbered node waits for the one numbered source, where that is of this rank.
+	function wait(mutates self, node Count, source Count)
+		let from = try numbers.get(node) otherwise panic("check: a part of another rank waits")
+		let to = try numbers.get(source) otherwise return
+		(try edges.get(from) otherwise panic("check: a part with no edges")).push(to)
+	end 'wait'
+end 'WaitGraph'
+
+// A Carried is what a flow brings the parts that it writes, alone and once all that it reads carries what it comes to.
+type Carried
+	var alone as Brandings
+	var full as Brandings
+
+	static function make(consumes alone Brandings, consumes full Brandings) returns Self
+		return Self{alone: alone, full: full}
+	end 'make'
+end 'Carried'
+
+// waitingEdges adds what the parts of written that waiting names, by their offsets among them, wait for through the flow at
+// site. A copy of a place brings each part what the part at its offset has. A value that reads one part brings them what that
+// one has. Of another value that reads more, each part read is asked for what it alone brings, with the variables as they
+// stood; grown are their brands once they carry all that they come to.
+function waitingEdges(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, graph BrandGraph, mutates parts PartNodes, site FlowSite, written NodeRun, waiting table.Places, alone Brandings, grown LocalBrands, mutates waits WaitGraph)
+	for read in site.reads 'reads'
+		if not graph.isWritten(read.local) then continue 'reads'
+		let source = parts.run(c, p: p, ms: ms, local: read.local, path: read.path)
+		if site.direct and source.count == written.count 'copy'
+			for offset in waiting 'copied'
+				waits.wait(written.at(offset), source: source.at(offset))
+			end 'copied'
+			continue 'reads'
+		end 'copy'
+		if source.count == 1 'one'
+			for offset in waiting 'read'
+				waits.wait(written.at(offset), source: source.first)
+			end 'read'
+			continue 'reads'
+		end 'one'
+		let whole = parts.run(c, p: p, ms: ms, local: read.local, path: ItemPath.create(0))
+		let t = c.typing.localAt(read.local as Count).ty
+		let nothing = BoolIntMap.new()
+		for item in 0 upto source.count 'asked'
+			let part = source.at(item)
+			if not waits.numbers.has(part) then continue 'asked'
+			let stood = c.typing.localAt(read.local as Count).brand.clone()
+			let one = parts.filtered(c, p: p, ms: ms, t: t, b: brandOfLocal(grown, local: read.local), node: whole.first, filter: PartFilter.only(part), barred: nothing)
+			setBrand(c, local: read.local, brand: joinedWith(c, p: p, ms: ms, held: stood, got: one))
+			let told = broughtAtSite(c, p: p, ms: ms, graph: graph, site: site)
+			let got = writtenBrands(c, p: p, ms: ms, site: site, b: told)
+			setBrand(c, local: read.local, brand: stood)
+			for offset in waiting 'told'
+				let brought = brandingAt(got, at: offset)
+				if brought.isBranded() and not brought.equals(brandingAt(alone, at: offset)) then waits.wait(written.at(offset), source: part)
+			end 'told'
+		end 'asked'
+	end 'reads'
+end 'waitingEdges'
+
+// settleReaders settles the flows into the parts of one rank, some of which read one another. What each flow comes to carry
+// is found first, which tells the rings among the parts from parts that only read each other (waitingEdges). From the brands
+// that they had, each ring is then settled after those that it waits for. writes are the parts that each flow writes.
+function settleReaders(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, graph BrandGraph, mutates parts PartNodes, flows table.Places, writes table.NodeEdges, rank Count)
+	var locals = ast.LocalIDList.create(0)
+	var seen = BoolIntMap.new()
+	var waits = WaitGraph.new()
+	for at in flows 'flows'
+		let target = table.itemAt(graph.flows, at: at).target
+		if not seen.has(target as Count) 'new'
+			seen.insert(target as Count, value: true)
+			locals.push(target)
+		end 'new'
+		for node in try writes.get(at) otherwise panic("check: no flow {at}") 'parts'
+			if table.itemAt(parts.ranks, at: node) == rank then waits.add(node)
+		end 'parts'
+	end 'flows'
+	let alone = broughtByEach(c, p: p, ms: ms, graph: graph, flows: flows)
+	let stood = brandsOf(c, locals: locals)
+	var queue = FlowQueue.admitting(rank)
+	queue.spread(c, p: p, ms: ms, graph: graph, parts: parts, flows: flows)
+	let full = broughtByEach(c, p: p, ms: ms, graph: graph, flows: flows)
+	let grown = brandsOf(c, locals: locals)
+	for local in locals 'again'
+		setBrand(c, local: local, brand: brandOfLocal(stood, local: local))
+	end 'again'
+	// given is what the stores so far give each variable alone, and barred what each flow brings in its turn.
+	var given = LocalBrands.new()
+	var barred = FlowParts.new()
+	for (i, at) in flows.enumerated() 'stores'
+		let site = table.itemAt(graph.flows, at: at).clone()
+		var held = ast.Branding.unbranded
+		if let slot = try given.find(site.target as Count) 'stored'
+			held = given.valueAt(slot).clone()
+		end 'stored'
+		let written = parts.run(c, p: p, ms: ms, local: site.target, path: site.path)
+		let brought = brandingAt(alone, at: i as Count)
+		let carried = Carried.make(writtenBrands(c, p: p, ms: ms, site: site, b: brought), full: writtenBrands(c, p: p, ms: ms, site: site, b: brandingAt(full, at: i as Count)))
+		let before = writtenBrands(c, p: p, ms: ms, site: site, b: held)
+		if site.stores then given.insert(site.target as Count, value: joinedWith(c, p: p, ms: ms, held: held, got: brought))
+		var waiting = table.Places.create(0)
+		var early = BoolIntMap.new()
+		for offset in 0 upto written.count 'parts'
+			if table.itemAt(parts.ranks, at: written.at(offset)) != rank then continue 'parts'
+			let got = brandingAt(carried.full, at: offset)
+			if got.equals(brandingAt(carried.alone, at: offset)) then continue 'parts'
+			let has = brandingAt(before, at: offset)
+			if site.stores and joinedWith(c, p: p, ms: ms, held: has, got: got).equals(has) then continue 'parts'
+			waiting.push(offset)
+			if not brandingAt(carried.alone, at: offset).isBranded() then early.insert(written.at(offset), value: true)
+		end 'parts'
+		var late = BoolIntMap.new()
+		for node in try writes.get(at) otherwise panic("check: no flow {at}") 'written'
+			if table.itemAt(parts.ranks, at: node) == rank and not early.has(node) then late.insert(node, value: true)
+		end 'written'
+		if late.count() > 0 then barred.insert(at, value: late)
+		if waiting.count() > 0 then waitingEdges(c, p: p, ms: ms, graph: graph, parts: parts, site: site, written: written, waiting: waiting, alone: carried.alone, grown: grown, waits: waits)
+	end 'stores'
+	let rings = levelsOf(waits.edges, parts: waits.members.count())
+	var levels = NoteSlots.new()
+	for (i, node) in waits.members.enumerated() 'members'
+		let level = table.itemAt(rings.of, at: i as Count)
+		levels.insert(node, value: level)
+		table.setItemAt(parts.ranks, at: node, value: table.sum(rank, more: level))
+	end 'members'
+	for (level, ring) in flowsByLevel(flows, writes: writes, levels: levels, count: rings.count).enumerated() 'rings'
+		var waited = FlowParts.new()
+		for at in ring 'flows'
+			if let slot = try barred.find(at) 'barred'
+				waited.insert(at, value: barred.valueAt(slot).clone())
+			end 'barred'
+		end 'flows'
+		settleRing(c, p: p, ms: ms, graph: graph, parts: parts, flows: ring, rank: table.sum(rank, more: level as Count), barred: waited)
+	end 'rings'
+end 'settleReaders'
+
+// addReadEdges adds to edges that the parts of written read those of source: each the one at its offset where the value is a
+// copy of a place, and else all of them, through a node between them where both are many.
+function addReadEdges(mutates edges table.NodeEdges, written NodeRun, source NodeRun, copies bool)
+	if copies and source.count == written.count 'copy'
+		for offset in 0 upto written.count 'copied'
+			(try edges.get(written.at(offset)) otherwise panic("check: a part with no edges")).push(source.at(offset))
+		end 'copied'
+		return
+	end 'copy'
+	var through = written.clone()
+	if written.count > 1 and source.count > 1 'many'
+		through = NodeRun.make(edges.count(), count: 1)
+		edges.push(table.Places.create(0))
+		for offset in 0 upto written.count 'writes'
+			(try edges.get(written.at(offset)) otherwise panic("check: a part with no edges")).push(through.first)
+		end 'writes'
+	end 'many'
+	for from in 0 upto through.count 'from'
+		for to in 0 upto source.count 'to'
+			(try edges.get(through.at(from)) otherwise panic("check: a part with no edges")).push(source.at(to))
+		end 'to'
+	end 'from'
+end 'addReadEdges'
+
+// settleFlows makes the flows into each part after those into the parts that their values read, so that a chain of brands is
+// carried in one pass, whatever its direction.
+function settleFlows(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, graph BrandGraph)
+	var parts = PartNodes.new()
+	var all = table.Places.create(0)
+	for at in 0 upto graph.flows.count() 'flows'
+		all.push(at)
+	end 'flows'
+	let alone = broughtByEach(c, p: p, ms: ms, graph: graph, flows: all)
+	var writes = table.NodeEdges.create(0)
+	for (at, site) in graph.flows.enumerated() 'writes'
+		let written = parts.run(c, p: p, ms: ms, local: site.target, path: site.path)
+		var constant = true
+		for read in site.reads 'reads'
+			if graph.isWritten(read.local) then constant = false
+		end 'reads'
+		// What reads no variable brings the same whenever it is made, to the parts that it brands.
+		var brought = Brandings.create(0)
+		if constant then brought = writtenBrands(c, p: p, ms: ms, site: site, b: brandingAt(alone, at: at as Count))
+		var nodes = table.Places.create(0)
+		for offset in 0 upto written.count 'parts'
+			if not constant or brandingAt(brought, at: offset).isBranded() then nodes.push(written.at(offset))
+		end 'parts'
+		writes.push(nodes)
+	end 'writes'
+	let count = parts.ranks.count()
+	var edges = table.NodeEdges.create(0)
+	for _ in 0 upto count 'nodes'
+		edges.push(table.Places.create(0))
+	end 'nodes'
+	for site in graph.flows 'reading'
+		let written = parts.run(c, p: p, ms: ms, local: site.target, path: site.path)
+		for read in site.reads 'reads'
+			if not graph.isWritten(read.local) then continue 'reads'
+			addReadEdges(edges, written: written, source: parts.run(c, p: p, ms: ms, local: read.local, path: read.path), copies: site.direct)
+		end 'reads'
+	end 'reading'
+	let read = levelsOf(edges, parts: count)
+	// A level's ranks are its own and one for each ring that it can hold.
+	let stride = table.successor(count)
+	var levels = NoteSlots.new()
+	for node in 0 upto count 'ranked'
+		let level = table.itemAt(read.of, at: node)
+		levels.insert(node, value: level)
+		table.setItemAt(parts.ranks, at: node, value: try (level * stride) as Count otherwise panic("check: more ranks than a count holds"))
+	end 'ranked'
+	for (level, flows) in flowsByLevel(all, writes: writes, levels: levels, count: read.count).enumerated() 'levels'
+		let rank = try (level as Count * stride) as Count otherwise panic("check: more ranks than a count holds")
+		if read.ringed.has(level as Count) 'ringed'
+			settleReaders(c, p: p, ms: ms, graph: graph, parts: parts, flows: flows, writes: writes, rank: rank)
+			continue 'levels'
+		end 'ringed'
+		let alone = barredAlone(c, p: p, ms: ms, graph: graph, parts: parts, flows: flows)
+		settleRing(c, p: p, ms: ms, graph: graph, parts: parts, flows: flows, rank: rank, barred: alone)
+	end 'levels'
+end 'settleFlows'
+
+// settleCycles makes every flow once more, in the order noted, and then those whose values read a part that changed, until
+// none does: what a part that reads itself was read without.
+function settleCycles(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, graph BrandGraph)
+	var parts = PartNodes.new()
+	var queue = FlowQueue.unbounded()
+	for at in 0 upto graph.flows.count() 'flows'
+		queue.made.insert(at, value: true)
+	end 'flows'
+	for index in 0 upto c.brandNotes.count() 'notes'
+		redoBrandStep(c, p: p, ms: ms, index: index)
+		let at = try graph.flowAt.get(index) otherwise continue 'notes'
+		queue.apply(c, p: p, ms: ms, graph: graph, parts: parts, at: at)
+	end 'notes'
+	queue.drain(c, p: p, ms: ms, graph: graph, parts: parts)
+end 'settleCycles'

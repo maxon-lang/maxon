@@ -3989,7 +3989,9 @@ and [Constant Data](#constant-data)).
   that holds `a`. A `var` whose first store is another `var` of no brand yet takes the brand that one settles on. `var`s
   that wait for each other, as `a` and `b` do with `b = a` and `a = b` above the stores that brand them, are a ring: the
   earliest store in source order into any of them that brings a brand of its own, from outside the ring, settles it, name
-  by name and part by part. With `a = xs` and then `b = ys` below those two, `b = ys` is **E3005**. A store
+  by name and part by part. With `a = xs` and then `b = ys` below those two, `b = ys` is **E3005**. What waits is a
+  part, an item of a tuple that a `var` holds and else the `var`: `a = b` and `b = a` are a ring at each item, while
+  `a.0 = b.0` and `b.1 = a.1` are none. A store
   through an argument or a field gives a part no brand: where a part has none, `rows.push(ys)`,
   `map.insert(key, value: ys)`, `cell.put(ys)` and `cell.value = ys` leave it without one, and the value is read back as
   any typealias of its instance. Where the part has a brand, such a store is held to it. See

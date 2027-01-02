@@ -15,15 +15,19 @@ export let mostBodyChecks = 3 as Count
 // the variables whose brand a store added to after one, and seeds, by declaration (seedKey), the brand that each such
 // variable takes. noting is whether the check notes what brands come from (BrandNote), and statement is the one being
 // checked, which the notes are of.
+typealias ReadPaths = table.IntMap with ItemPath
+
 type LateBrands
 	var reads as ReadCounts
 	var grown as BoolIntMap
 	var seeds as SeededBrands
 	var noting as bool
 	var statement as ast.NodeID
+	// readPaths are, by the name that an item read starts at, the path of the item that the noting check read.
+	var readPaths as ReadPaths
 
 	static function none() returns Self
-		return Self{reads: ReadCounts.create(0), grown: BoolIntMap.new(), seeds: SeededBrands.new(), noting: false, statement: 0 as ast.NodeID}
+		return Self{reads: ReadCounts.create(0), grown: BoolIntMap.new(), seeds: SeededBrands.new(), noting: false, statement: 0 as ast.NodeID, readPaths: ReadPaths.new()}
 	end 'none'
 end 'LateBrands'
 
@@ -45,6 +49,8 @@ function checkBrandedBody(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		c.runOffs.truncate(runOffs)
 		around.restore(c)
 		c.lateBrands.noting = checks == 1
+		// A node is a name of one module alone.
+		c.lateBrands.readPaths = ReadPaths.new()
 		checks = table.successor(checks)
 		// The parameters are what remains declared.
 		for local in c.fnLocals.clone() 'params'
@@ -60,7 +66,7 @@ end 'checkBrandedBody'
 // noteOpenRead counts the read that the name e makes of a variable that a store may brand, through a capture of it too.
 function noteOpenRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
 	let named = try namedLocal(c, e: e) otherwise return
-	if c.lateBrands.noting then noteBrandStep(c, step: BrandStep.read(named))
+	if c.lateBrands.noting then noteBrandStep(c, step: BrandStep.read(named, name: e))
 	var variable = named
 	while c.typing.localAt(variable as Count).isCapture 'outward'
 		variable = capturedFrom(c, inner: variable)
@@ -71,6 +77,12 @@ function noteOpenRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	if at >= c.lateBrands.reads.count() then c.lateBrands.reads.growFilled(table.successor(at), value: 0 as Count)
 	table.countUp(c.lateBrands.reads, at: at)
 end 'noteOpenRead'
+
+// noteReadPart notes that the read e, where it is of an item, reads no other part of the variable that it starts at.
+function noteReadPart(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID)
+	let stored = try storedPlace(c, p: p, ms: ms, e: e) otherwise return
+	c.lateBrands.readPaths.insert(stored.name as Count, value: stored.path.clone())
+end 'noteReadPart'
 
 // dropOpenRead takes back the count of one read of variable: that of the argument of a 'mutates' parameter which gives the
 // variable a brand, and is judged as the store it is.

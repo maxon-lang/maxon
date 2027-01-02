@@ -2,11 +2,6 @@
 // check of the body learns one step of such a chain. So a body that has one is checked once more with what each brand
 // comes from noted (BrandNote), and the notes are settled (resettleBrands): each brand is derived after those that it is
 // derived from, by the functions that the check derives it with, which carries it through a chain of any length.
-//
-// A `var` waits for another where a store into it reads that one and can still give it a name or a part that none of its
-// earlier stores gives alone (waitingStores). `var`s that wait for each other are a ring: the earliest store in source order
-// that brings a brand from outside the ring settles it, part by part. A `var` in no ring is a ring of one, which no store
-// into it is inside, so the first written does.
 
 // BrandFlow is where the brand of a local comes from. expressionBrand names which expressions carry one.
 union BrandFlow
@@ -51,7 +46,8 @@ end 'Inference'
 
 // BrandStep is one thing that the check derived a brand by, in the order that it did.
 union BrandStep
-	read(local ast.LocalID)
+	// read is a read of local by the name at name.
+	read(local ast.LocalID, name ast.NodeID)
 	used(e ast.NodeID, t ast.TypeID)
 	inferred(inference Inference)
 	seenThrough(call ast.NodeID, want ast.TypeID, receiver ast.TypeID)
@@ -126,69 +122,79 @@ typealias SettledBrands = Array with SettledBrand
 
 typealias NoteIndexes = Array with Count
 
-typealias NoteLists = table.IntMap with NoteIndexes
-
 typealias NoteSlots = table.IntMap with Count
+
+// A PartRead is a read of local, of the item at path of it, which where the path is empty is all of it.
+type PartRead
+	var local as ast.LocalID
+	var path as ItemPath
+
+	static function make(local ast.LocalID, consumes path ItemPath) returns Self
+		return Self{local: local, path: path}
+	end 'make'
+end 'PartRead'
+
+typealias PartReads = Array with PartRead
+
+// A Reader is the flow at flow as it reads the item at path of a local.
+type Reader
+	var flow as Count
+	var path as ItemPath
+
+	static function make(flow Count, consumes path ItemPath) returns Self
+		return Self{flow: flow, path: path}
+	end 'make'
+end 'Reader'
+
+typealias Readers = Array with Reader
+
+typealias ReaderLists = table.IntMap with Readers
 
 // StatementNotes are the notes of one statement, in order, of which the first replayed are made again.
 type StatementNotes
 	var notes as NoteIndexes
-	var reads as ast.LocalIDList
+	var reads as PartReads
 	var replayed as Count
 
 	static function new() returns Self
-		return Self{notes: NoteIndexes.create(0), reads: ast.LocalIDList.create(0), replayed: 0}
+		return Self{notes: NoteIndexes.create(0), reads: PartReads.create(0), replayed: 0}
 	end 'new'
 end 'StatementNotes'
 
 typealias StatementNotesList = Array with StatementNotes
 
 // A FlowSite is a flow noted at the note index, whose value is read by the first before notes of the statement at
-// statement, which read its first reads locals, and which writes target: where it stores, as a value into a variable, and
-// else as what target is.
+// statement, and which writes the item at path of target: where it stores, as a value into a variable, and else as what target
+// is. reads are what its value reads, and direct is whether it is a copy of the one place that it reads.
 type FlowSite
 	var target as ast.LocalID
 	var stores as bool
 	var index as Count
 	var statement as Count
 	var before as Count
-	var reads as Count
+	var path as ItemPath
+	var reads as PartReads
+	var direct as bool
 
-	static function make(target ast.LocalID, stores bool, index Count, statement Count, before Count, reads Count) returns Self
-		return Self{target: target, stores: stores, index: index, statement: statement, before: before, reads: reads}
+	static function make(target ast.LocalID, stores bool, index Count, statement Count, before Count, consumes path ItemPath, consumes reads PartReads, direct bool) returns Self
+		return Self{target: target, stores: stores, index: index, statement: statement, before: before, path: path, reads: reads, direct: direct}
 	end 'make'
-
-	// localsRead are the locals read for the flow's value: by its statement before it, and what it captures.
-	function localsRead(c Checker, graph BrandGraph) returns ast.LocalIDList
-		let noted = try graph.statements.get(self.statement) otherwise panic("check: a flow of no statement")
-		var read = ast.LocalIDList.create(0)
-		for i in 0 upto self.reads 'reads'
-			read.push(table.itemAt(noted.reads, at: i))
-		end 'reads'
-		let flow = try flowOfStep(table.itemAt(c.brandNotes, at: self.index).step.clone()) otherwise panic("check: a flow site holds no flow")
-		if let outer = try capturedOuter(flow) 'source'
-			read.push(outer)
-		end 'source'
-		return read
-	end 'localsRead'
 end 'FlowSite'
 
 typealias FlowSites = Array with FlowSite
 
-// BrandGraph is the notes of a body by what depends on what: the flows into each local, by target, and the flows whose
-// values read each one, by readers.
+// BrandGraph is the notes of a body by what depends on what: the flows into each local, and those whose values read each one,
+// by readers.
 type BrandGraph
 	var statements as StatementNotesList
 	var flows as FlowSites
-	var targets as NoteLists
-	// written are the locals that targets has, in the order that their first flows were noted.
-	var written as ast.LocalIDList
-	var readers as NoteLists
+	var targets as BoolIntMap
+	var readers as ReaderLists
 	// flowAt finds the flow that was noted by the index of its note.
 	var flowAt as NoteSlots
 
-	static function of(c Checker) returns BrandGraph
-		var graph = Self{statements: StatementNotesList.create(0), flows: FlowSites.create(0), targets: NoteLists.new(), written: ast.LocalIDList.create(0), readers: NoteLists.new(), flowAt: NoteSlots.new()}
+	static function of(c Checker, p ast.Project, ms ast.ModuleState) returns BrandGraph
+		var graph = Self{statements: StatementNotesList.create(0), flows: FlowSites.create(0), targets: BoolIntMap.new(), readers: ReaderLists.new(), flowAt: NoteSlots.new()}
 		var slots = NoteSlots.new()
 		for (i, note) in c.brandNotes.enumerated() 'notes'
 			var slot = graph.statements.count()
@@ -198,15 +204,20 @@ type BrandGraph
 				slots.insert(note.statement as Count, value: slot)
 				graph.statements.push(StatementNotes.new())
 			end 'new'
-			graph.add(c, index: i as Count, slot: slot)
+			graph.add(c, p: p, ms: ms, index: i as Count, slot: slot)
 		end 'notes'
 		return graph
 	end 'of'
 
-	function add(mutates self, c Checker, index Count, slot Count)
+	// isWritten is whether a flow writes local.
+	function isWritten(local ast.LocalID) returns bool
+		return targets.has(local as Count)
+	end 'isWritten'
+
+	function add(mutates self, c Checker, p ast.Project, ms ast.ModuleState, index Count, slot Count)
 		match table.itemAt(c.brandNotes, at: index).step.clone() 'step'
-			read(local) then (try statements.get(slot) otherwise panic("check: a read of no statement")).reads.push(local)
-			flowed(local, flow, _) then addFlow(c, local: local, flow: flow, index: index, slot: slot)
+			read(local, name) then addRead(c, local: local, name: name, slot: slot)
+			flowed(local, flow, path) then addFlow(c, p: p, ms: ms, local: local, flow: flow, path: path, index: index, slot: slot)
 			used or
 			inferred or
 			seenThrough or
@@ -218,32 +229,66 @@ type BrandGraph
 		(try statements.get(slot) otherwise panic("check: a note of no statement")).notes.push(index)
 	end 'add'
 
-	function addFlow(mutates self, c Checker, local ast.LocalID, flow BrandFlow, index Count, slot Count)
+	function addRead(mutates self, c Checker, local ast.LocalID, name ast.NodeID, slot Count)
+		var path = ItemPath.create(0)
+		if let known = try c.lateBrands.readPaths.find(name as Count) 'item'
+			path = c.lateBrands.readPaths.valueAt(known).clone()
+		end 'item'
+		(try statements.get(slot) otherwise panic("check: a read of no statement")).reads.push(PartRead.make(local, path: path))
+	end 'addRead'
+
+	function addFlow(mutates self, c Checker, p ast.Project, ms ast.ModuleState, local ast.LocalID, flow BrandFlow, path ItemPath, index Count, slot Count)
 		var target = writtenVariable(c, local: local)
 		var stores = isMutableLocal(c.typing.localAt(target as Count))
-		let at = flows.count()
+		let statement = (try statements.get(slot) otherwise panic("check: a flow of no statement")).clone()
+		var reads = statement.reads.clone()
+		var direct = false
 		if let outer = try capturedOuter(flow) 'source'
 			// A capture is what it captures, and no store into it.
 			target = local
 			stores = false
-			addToList(readers, key: outer as Count, at: at)
 		end 'source'
-		let statement = (try statements.get(slot) otherwise panic("check: a flow of no statement")).clone()
-		flows.push(FlowSite.make(target, stores: stores, index: index, statement: slot, before: statement.notes.count(), reads: statement.reads.count()))
-		flowAt.insert(index, value: at)
-		if not targets.has(target as Count) then written.push(target)
-		addToList(targets, key: target as Count, at: at)
-		for read in statement.reads 'reads'
-			addToList(readers, key: read as Count, at: at)
+		if let read = try copiedRead(c, p: p, ms: ms, flow: flow) 'copy'
+			reads = [read]
+			direct = true
+		end 'copy'
+		let at = flows.count()
+		for read in reads 'reads'
+			addReader(read.local, reader: Reader.make(at, path: read.path.clone()))
 		end 'reads'
+		flows.push(FlowSite.make(target, stores: stores, index: index, statement: slot, before: statement.notes.count(), path: path.clone(), reads: reads, direct: direct))
+		flowAt.insert(index, value: at)
+		if not targets.has(target as Count) then targets.insert(target as Count, value: true)
 	end 'addFlow'
+
+	function addReader(mutates self, local ast.LocalID, consumes reader Reader)
+		if not readers.has(local as Count) then readers.insert(local as Count, value: Readers.create(0))
+		(try readers.get(local as Count) otherwise panic("check: a list just made is not there")).push(reader)
+	end 'addReader'
 end 'BrandGraph'
 
-// addToList adds at to the list of key in lists.
-function addToList(mutates lists NoteLists, key Count, at Count)
-	if not lists.has(key) then lists.insert(key, value: NoteIndexes.create(0))
-	(try lists.get(key) otherwise panic("check: a list just made is not there")).push(at)
-end 'addToList'
+// copiedRead is the read of the one place that flow is, or is a copy of. It misses where the flow is another value.
+function copiedRead(c Checker, p ast.Project, ms ast.ModuleState, flow BrandFlow) returns PartRead throws ast.Miss
+	match flow 'flow'
+		captured(outer) then return PartRead.make(outer, path: ItemPath.create(0))
+		value(e) then return try placeRead(c, p: p, ms: ms, e: e)
+		unbranded or
+		lent or
+		payload or
+		element or
+		walked or
+		caught then throw ast.Miss.notFound
+	end 'flow'
+end 'copiedRead'
+
+function placeRead(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns PartRead throws ast.Miss
+	var at = e
+	if let slot = try c.typing.calls.find(e as Count) 'call'
+		if c.typing.calls.valueAt(slot).kind == ast.CallKind.callCopy then at = try calleeObject(ms, call: e)
+	end 'call'
+	let place = try storedPlace(c, p: p, ms: ms, e: at)
+	return PartRead.make(place.local, path: place.path.clone())
+end 'placeRead'
 
 function capturedOuter(flow BrandFlow) returns ast.LocalID throws ast.Miss
 	match flow 'flow'
@@ -297,7 +342,7 @@ function forgetStepRecords(mutates ms ast.ModuleState, consumes step BrandStep)
 end 'forgetStepRecords'
 
 // broughtAtSite is what the flow at the site brings as the brands stand: to a variable that it stores into, at the place.
-// The notes of its statement that its value is read by are made again first.
+// The notes of its statement that its value is read by are made again first. It is kept (keptBrand).
 function broughtAtSite(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, graph BrandGraph, site FlowSite) returns ast.Branding
 	let statement = try graph.statements.get(site.statement) otherwise panic("check: a flow of no statement")
 	for k in 0 upto site.before 'replay'
@@ -305,20 +350,24 @@ function broughtAtSite(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	end 'replay'
 	ms.checkWork = try ms.checkWork + site.before otherwise panic("check: more notes than a count holds")
 	let flow = try flowOfStep(table.itemAt(c.brandNotes, at: site.index).step.clone()) otherwise panic("check: a flow site holds no flow")
-	if not site.stores then return broughtBrand(c, p: p, ms: ms, flow: flow)
-	let path = try pathOfStep(table.itemAt(c.brandNotes, at: site.index).step.clone()) otherwise panic("check: a flow site holds no flow")
-	return storedBrand(c, p: p, ms: ms, flow: flow, t: c.typing.localAt(site.target as Count).ty, path: path)
+	var brought = ast.Branding.unbranded
+	if site.stores 'store'
+		brought = storedBrand(c, p: p, ms: ms, flow: flow, t: c.typing.localAt(site.target as Count).ty, path: site.path)
+	end 'store' else 'bound'
+		brought = broughtBrand(c, p: p, ms: ms, flow: flow)
+	end 'bound'
+	// A tuple literal is a brand of its own, which stays though the brands of its items change.
+	return keptBrand(c, p: p, ms: ms, b: brought)
 end 'broughtAtSite'
 
-// makeFlow makes the flow at the site again: a variable takes what a store brings, and any other local has it. It is whether
-// the brand changed.
-function makeFlow(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, graph BrandGraph, site FlowSite) returns bool
-	let brought = broughtAtSite(c, p: p, ms: ms, graph: graph, site: site)
+// takeFlow gives the local that the flow at the site writes what it brought: a variable takes what a store brings, and any
+// other local has it. It is whether the brand changed.
+function takeFlow(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site FlowSite, brought ast.Branding) returns bool
 	if site.stores then return joinsStored(c, p: p, ms: ms, local: site.target, got: brought)
 	let held = c.typing.localAt(site.target as Count).brand.clone()
-	(try c.typing.locals.get(site.target as Count) otherwise panic("check: no element {site.target} in locals")).brand = brought
-	return not c.typing.localAt(site.target as Count).brand.equals(held)
-end 'makeFlow'
+	(try c.typing.locals.get(site.target as Count) otherwise panic("check: no element {site.target} in locals")).brand = brought.clone()
+	return not brought.equals(held)
+end 'takeFlow'
 
 // storedBrand is the brand that flow brings a variable of the type t that it stores into at path: a value's at the type of
 // the place (brandAtPlace).
@@ -352,223 +401,6 @@ function flowOfStep(consumes step BrandStep) returns BrandFlow throws ast.Miss
 	end 'step'
 end 'flowOfStep'
 
-// pathOfStep is the path of the flow that the step notes.
-function pathOfStep(consumes step BrandStep) returns ItemPath throws ast.Miss
-	match step 'step'
-		flowed(_, _, path) then return path.clone()
-		read or
-		used or
-		inferred or
-		seenThrough or
-		started or
-		sent or
-		conformed or
-		declared then throw ast.Miss.notFound
-	end 'step'
-end 'pathOfStep'
-
-// A LocalGroup is locals that are settled together, and the flows into them in the order noted.
-type LocalGroup
-	var locals as ast.LocalIDList
-	var flows as NoteIndexes
-
-	static function new() returns Self
-		return Self{locals: ast.LocalIDList.create(0), flows: NoteIndexes.create(0)}
-	end 'new'
-end 'LocalGroup'
-
-typealias LocalGroups = Array with LocalGroup
-
-typealias Brandings = Array with ast.Branding
-
-// groupsInOrder parts locals, and the flows into them, by the locals that read one another through the flows of reading,
-// each group after those that it reads.
-function groupsInOrder(c Checker, graph BrandGraph, locals ast.LocalIDList, flows NoteIndexes, reading NoteIndexes) returns LocalGroups
-	var nodes = NoteSlots.new()
-	var edges = table.NodeEdges.create(0)
-	for (node, local) in locals.enumerated() 'locals'
-		nodes.insert(local as Count, value: node as Count)
-		edges.push(table.Places.create(0))
-	end 'locals'
-	for at in reading 'reading'
-		let site = table.itemAt(graph.flows, at: at).clone()
-		let node = try nodes.find(site.target as Count) otherwise continue 'reading'
-		for read in site.localsRead(c, graph: graph) 'reads'
-			let to = try nodes.find(read as Count) otherwise continue 'reads'
-			(try edges.get(nodes.valueAt(node)) otherwise panic("check: a local with no edges")).push(nodes.valueAt(to))
-		end 'reads'
-	end 'reading'
-	// A component is numbered before every other that leads to it, which here is every one that reads it.
-	let component = table.componentsOf(edges)
-	var groups = LocalGroups.create(0)
-	for (node, local) in locals.enumerated() 'grouped'
-		let number = table.itemAt(component, at: node as Count)
-		while groups.count() <= number 'more'
-			groups.push(LocalGroup.new())
-		end 'more'
-		groups.get(number).locals.push(local)
-	end 'grouped'
-	for at in flows 'flows'
-		let node = try nodes.find(table.itemAt(graph.flows, at: at).target as Count) otherwise continue 'flows'
-		let number = table.itemAt(component, at: nodes.valueAt(node))
-		(try groups.get(number) otherwise panic("check: no group {number}")).flows.push(at)
-	end 'flows'
-	return groups
-end 'groupsInOrder'
-
-// A FlowQueue makes flows, and again those of the ones made whose values read a local whose brand has changed since.
-type FlowQueue
-	var made as BoolIntMap
-	var waiting as NoteIndexes
-	var queued as BoolIntMap
-	var next as Count
-
-	static function new() returns Self
-		return Self{made: BoolIntMap.new(), waiting: NoteIndexes.create(0), queued: BoolIntMap.new(), next: 0}
-	end 'new'
-
-	// apply makes the flow at at, and queues the readers of what it changes.
-	function apply(mutates self, mutates c Checker, p ast.Project, mutates ms ast.ModuleState, graph BrandGraph, at Count)
-		if not made.has(at) then made.insert(at, value: true)
-		let site = table.itemAt(graph.flows, at: at).clone()
-		if not makeFlow(c, p: p, ms: ms, graph: graph, site: site) then return
-		let readers = try graph.readers.get(site.target as Count) otherwise return
-		for reader in readers 'readers'
-			if queued.has(reader) or not made.has(reader) then continue 'readers'
-			queued.insert(reader, value: true)
-			waiting.push(reader)
-		end 'readers'
-	end 'apply'
-
-	// drain makes the flows queued, and those that they queue.
-	function drain(mutates self, mutates c Checker, p ast.Project, mutates ms ast.ModuleState, graph BrandGraph)
-		while next < waiting.count() 'changed'
-			let at = table.itemAt(waiting, at: next)
-			next = table.successor(next)
-			try queued.remove(at) otherwise ignore
-			apply(c, p: p, ms: ms, graph: graph, at: at)
-		end 'changed'
-	end 'drain'
-end 'FlowQueue'
-
-// makeSpreading makes the flows, in the order given, and after each those of the ones made so far that it changes what they
-// read.
-function makeSpreading(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, graph BrandGraph, flows NoteIndexes)
-	var queue = FlowQueue.new()
-	for at in flows 'flows'
-		queue.apply(c, p: p, ms: ms, graph: graph, at: at)
-		queue.drain(c, p: p, ms: ms, graph: graph)
-	end 'flows'
-end 'makeSpreading'
-
-// broughtByEach is what each of the flows brings as the brands stand, in their order.
-function broughtByEach(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, graph BrandGraph, flows NoteIndexes) returns Brandings
-	var brought = Brandings.create(0)
-	for at in flows 'flows'
-		let site = table.itemAt(graph.flows, at: at).clone()
-		let brand = broughtAtSite(c, p: p, ms: ms, graph: graph, site: site)
-		brought.push(keptBrand(c, p: p, ms: ms, b: brand))
-	end 'flows'
-	return brought
-end 'broughtByEach'
-
-function brandingAt(brands Brandings, at Count) returns ast.Branding
-	return (try brands.get(at) otherwise panic("check: no brand at {at}")).clone()
-end 'brandingAt'
-
-// waitingStores are the flows of flows, whose targets read one another, by which a local waits for what it reads: one whose
-// value carries something of theirs, and which can still give its target a name or a part that the earlier stores into it
-// give none of alone. alone is what each flow brings while the targets carry nothing, and full once they carry all that
-// they come to.
-function waitingStores(c Checker, p ast.Project, mutates ms ast.ModuleState, graph BrandGraph, flows NoteIndexes, alone Brandings, full Brandings) returns NoteIndexes
-	var waiting = NoteIndexes.create(0)
-	var given = LocalBrands.new()
-	for (i, at) in flows.enumerated() 'flows'
-		let site = table.itemAt(graph.flows, at: at).clone()
-		let brought = brandingAt(alone, at: i as Count)
-		let carried = brandingAt(full, at: i as Count)
-		var held = ast.Branding.unbranded
-		if let slot = try given.find(site.target as Count) 'stored'
-			held = given.valueAt(slot).clone()
-		end 'stored'
-		if not carried.equals(brought) and (not site.stores or not joinedWith(c, p: p, ms: ms, held: held, got: carried).equals(held)) then waiting.push(at)
-		if site.stores then given.insert(site.target as Count, value: joinedWith(c, p: p, ms: ms, held: held, got: brought))
-	end 'flows'
-	return waiting
-end 'waitingStores'
-
-typealias LocalBrands = table.IntMap with ast.Branding
-
-// settleRing makes the flows into a ring: first those that bring nothing from outside it, which carry nothing yet, and then
-// the rest in source order, each carried round the ring before the next.
-function settleRing(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, graph BrandGraph, flows NoteIndexes)
-	let alone = broughtByEach(c, p: p, ms: ms, graph: graph, flows: flows)
-	var order = NoteIndexes.create(0)
-	var outside = NoteIndexes.create(0)
-	for (i, at) in flows.enumerated() 'flows'
-		if brandingAt(alone, at: i as Count).isBranded() 'brings'
-			outside.push(at)
-		end 'brings' else 'waits'
-			order.push(at)
-		end 'waits'
-	end 'flows'
-	for at in outside 'outside'
-		order.push(at)
-	end 'outside'
-	makeSpreading(c, p: p, ms: ms, graph: graph, flows: order)
-end 'settleRing'
-
-// settleReaders settles a group of locals that read one another. What each flow comes to carry is found first, which tells
-// the rings among them from locals that only read each other (waitingStores). From the brands that they had, each ring is
-// then settled after those that it waits for.
-function settleReaders(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, graph BrandGraph, group LocalGroup)
-	let alone = broughtByEach(c, p: p, ms: ms, graph: graph, flows: group.flows)
-	var before = Brandings.create(0)
-	for local in group.locals 'before'
-		before.push(c.typing.localAt(local as Count).brand.clone())
-	end 'before'
-	makeSpreading(c, p: p, ms: ms, graph: graph, flows: group.flows)
-	let full = broughtByEach(c, p: p, ms: ms, graph: graph, flows: group.flows)
-	let waiting = waitingStores(c, p: p, ms: ms, graph: graph, flows: group.flows, alone: alone, full: full)
-	for (i, local) in group.locals.enumerated() 'again'
-		(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).brand = brandingAt(before, at: i as Count)
-	end 'again'
-	for ring in groupsInOrder(c, graph: graph, locals: group.locals, flows: group.flows, reading: waiting) 'rings'
-		settleRing(c, p: p, ms: ms, graph: graph, flows: ring.flows)
-	end 'rings'
-end 'settleReaders'
-
-// settleInOrder makes the flows into each local after those into the locals that their values read, so that a chain of
-// brands is carried in one pass, whatever its direction.
-function settleInOrder(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, graph BrandGraph)
-	var all = NoteIndexes.create(0)
-	for at in 0 upto graph.flows.count() 'flows'
-		all.push(at)
-	end 'flows'
-	for group in groupsInOrder(c, graph: graph, locals: graph.written, flows: all, reading: all) 'groups'
-		if group.locals.count() == 1 'single'
-			settleRing(c, p: p, ms: ms, graph: graph, flows: group.flows)
-			continue 'groups'
-		end 'single'
-		settleReaders(c, p: p, ms: ms, graph: graph, group: group)
-	end 'groups'
-end 'settleInOrder'
-
-// settleCycles makes every flow once more, in the order noted, and then those whose values read a local whose brand changed,
-// until none does: what a local that reads itself was read without.
-function settleCycles(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, graph BrandGraph)
-	var queue = FlowQueue.new()
-	for at in 0 upto graph.flows.count() 'flows'
-		queue.made.insert(at, value: true)
-	end 'flows'
-	for index in 0 upto c.brandNotes.count() 'notes'
-		redoBrandStep(c, p: p, ms: ms, index: index)
-		let at = try graph.flowAt.get(index) otherwise continue 'notes'
-		queue.apply(c, p: p, ms: ms, graph: graph, at: at)
-	end 'notes'
-	queue.drain(c, p: p, ms: ms, graph: graph)
-end 'settleCycles'
-
 // noteDeclared adds the variable local, declared with the brand base, to found, which slots finds it in by local. Where it
 // was declared before, the later declaration gives its base.
 function noteDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, base ast.Branding, mutates found SettledBrands, mutates slots NoteSlots)
@@ -601,7 +433,7 @@ function resettleBrands(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		end 'step'
 	end 'declared'
 	withdrawBrands(c, run: LeftRun.make(0, until: c.brandsTaken.count()))
-	var graph = BrandGraph.of(c)
+	var graph = BrandGraph.of(c, p: p, ms: ms)
 	for site in graph.flows 'bound'
 		if site.stores then continue 'bound'
 		(try c.typing.locals.get(site.target as Count) otherwise panic("check: no element {site.target} in locals")).brand = ast.Branding.unbranded
@@ -609,7 +441,7 @@ function resettleBrands(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	for variable in found 'bases'
 		c.typing.localAt(variable.local as Count).brand = variable.base.clone()
 	end 'bases'
-	settleInOrder(c, p: p, ms: ms, graph: graph)
+	settleFlows(c, p: p, ms: ms, graph: graph)
 	settleCycles(c, p: p, ms: ms, graph: graph)
 	for mutates variable in found 'settled'
 		variable.settled = keptBrand(c, p: p, ms: ms, b: c.typing.localAt(variable.local as Count).brand)
