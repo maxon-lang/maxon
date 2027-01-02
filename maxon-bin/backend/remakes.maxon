@@ -104,8 +104,9 @@ type Remakes
 	// The words that the ways read, each with its place here for its binding, and by IR register that place, or noValue.
 	var operands as MNamedList
 	var operandOf as project.CountList
-	// By operand, its records among those of the sweep (WordSweep), and then among these, which hold only code in which the area
-	// they may name is taken.
+	// By operand, the earlier one of the same value, whose records it has, or noValue; else its records among those of the sweep
+	// (WordSweep), and then among these, which hold only code in which the area they may name is taken.
+	var sameAs as project.CountList
 	var sweptFirst as project.CountList
 	var sweptPast as project.CountList
 	var recordFirst as project.CountList
@@ -122,7 +123,7 @@ type Remakes
 	var filledStop as project.CountList
 
 	static function new() returns Remakes
-		return Remakes{entries: EntryHarvest.new(), filledChanged: BoolList.create(0), wayFirst: project.CountList.create(0), wayPast: project.CountList.create(0), ways: RemakeList.create(0), values: project.CountList.create(0), operands: MNamedList.create(0), operandOf: project.CountList.create(0), sweptFirst: project.CountList.create(0), sweptPast: project.CountList.create(0), recordFirst: project.CountList.create(0), recordPast: project.CountList.create(0), recordStart: project.CountList.create(0), recordStop: project.CountList.create(0), recordPlace: Array.create(0), filledBinding: project.CountList.create(0), filledValue: project.CountList.create(0), filledFigure: project.CountList.create(0), filledStart: project.CountList.create(0), filledStop: project.CountList.create(0)}
+		return Remakes{entries: EntryHarvest.new(), filledChanged: BoolList.create(0), wayFirst: project.CountList.create(0), wayPast: project.CountList.create(0), ways: RemakeList.create(0), values: project.CountList.create(0), operands: MNamedList.create(0), operandOf: project.CountList.create(0), sameAs: project.CountList.create(0), sweptFirst: project.CountList.create(0), sweptPast: project.CountList.create(0), recordFirst: project.CountList.create(0), recordPast: project.CountList.create(0), recordStart: project.CountList.create(0), recordStop: project.CountList.create(0), recordPlace: Array.create(0), filledBinding: project.CountList.create(0), filledValue: project.CountList.create(0), filledFigure: project.CountList.create(0), filledStart: project.CountList.create(0), filledStop: project.CountList.create(0)}
 	end 'new'
 
 	// find finds the ways of f, which has just been selected.
@@ -130,6 +131,7 @@ type Remakes
 		ways.clear()
 		values.clear()
 		operands.clear()
+		sameAs.clear()
 		sweptFirst.clear()
 		sweptPast.clear()
 		entries.find(f, fn: fn, paramWordAt: paramWordAt, paramPlaces: paramPlaces)
@@ -238,9 +240,17 @@ type Remakes
 
 	// noteSwept says that the records of the next operand are those of the sweep from first up to past.
 	function noteSwept(mutates self, first Count, past Count)
+		sameAs.push(noValue)
 		sweptFirst.push(first)
 		sweptPast.push(past)
 	end 'noteSwept'
+
+	// noteSame says that the records of the next operand are those of the one at earlier, which is of the same value.
+	function noteSame(mutates self, earlier Count)
+		sameAs.push(earlier)
+		sweptFirst.push(0)
+		sweptPast.push(0)
+	end 'noteSame'
 
 	// takeRecords takes each operand's records from the sweep's, those at a place of the area only over the code that takes it.
 	function takeRecords(mutates self, words WordSweep, areaCode AreaStretches)
@@ -250,6 +260,14 @@ type Remakes
 		recordStop.clear()
 		recordPlace.clear()
 		for o in 0 upto operands.count() 'operands'
+			let earlier = table.itemAt(sameAs, at: o)
+			if earlier != noValue 'same'
+				let first = table.itemAt(recordFirst, at: earlier)
+				let past = table.itemAt(recordPast, at: earlier)
+				recordFirst.push(first)
+				recordPast.push(past)
+				continue 'operands'
+			end 'same'
 			recordFirst.push(recordStart.count())
 			for i in table.itemAt(sweptFirst, at: o) upto table.itemAt(sweptPast, at: o) 'records'
 				let place = mxdbg.MxdbgWordPlace.make(try words.outKind.get(i) otherwise panic("outKind: index out of range"), figure: try (try words.outValue.get(i) otherwise panic("outValue: index out of range")) as mxdbg.MxdbgRecordFigure otherwise panic("backend: a location past the sidecar's figure"))
