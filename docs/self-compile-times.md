@@ -2623,6 +2623,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-02 08:21:42 | c10f07e3 | The completion test counts awaitAnySuccess, awaitAll and awaitAllSettled among the methods of Array | 530186 | 9059 | 8683 | 6979 | 23053376 | 1520.2 | 1538.9 | eric-pc x64-windows | Cached +5.4% since 0a53bf7c, Lint +7.0% since 6eb6fc85, Instructions +1.84% since f4fb7c05 | 4689 | 129165 | 11.8 | 2.4 | 2.4 | 28539 | — | 253573707987 (index 89.067280, e46e3ea5) |
 | 2027-01-02 08:51:41 | a6e5f010 | A brand travels through inference | 531127 | 9116 | 8313 | 7007 | 23085376 | 1538.7 | 1556.9 | eric-pc x64-windows | Lint +3.0% since 6eb6fc85, Instructions +2.16% | 4590 | 129165 | 3.1 | 1.2 | 1.4 | 27501 | — | 254742864239 (index 89.350426, per 1000 lines) |
 | 2027-01-02 09:09:16 | 0a89648f | The test of the global atomic counters knows the finish of a program that awaits a group | 531128 | 9968 | 9975 | 7404 | 23085248 | 1545.0 | 1566.6 | eric-pc x64-windows | Peak MB +3.3% since 10187c16, Lint +6.0% since 6eb6fc85, Instructions +2.40% since a6e5f010 | 4728 | 129244 | 8.9 | 126.6 | 1.7 | 28319 | — | 253797192110 (index 89.562843, a6e5f010) |
+| 2027-01-02 09:49:04 | 6693426f | Share the compiler operations that differ only in their operands | 531119 | 9298 | 8738 | 6886 | 23089280 | 1554.8 | 1576.6 | eric-pc x64-windows | Peak MB +4.0% since 10187c16, Lint +3.6% since 6eb6fc85, Instructions +1.44% since a6e5f010 | 4579 | 129244 | 1.9 | 1.3 | 0.7 | 27663 | — | 255134196886 (index 88.721579, a6e5f010) |
 
 ## Accepted rises
 
@@ -4448,6 +4449,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-02 08:21:42 | c10f07e3 | eric-pc x64-windows | 6 | 52753279 | 10983.0 | 20734 | 1300.0 | 1.997 | 2.78 | 1.92 | — | 36706053 | 1.999 |
 | 2027-01-02 08:51:41 | a6e5f010 | eric-pc x64-windows | 6 | 52781710 | 11004.8 | 19000 | 1300.9 | 1.997 | 2.11 | 1.83 | — | 36714303 | 1.999 |
 | 2027-01-02 09:09:16 | 0a89648f | eric-pc x64-windows | 6 | 52782306 | 11004.8 | 19187 | 1303.9 | 1.997 | 2.21 | 1.86 | — | 36714891 | 1.999 |
+| 2027-01-02 09:49:04 | 6693426f | eric-pc x64-windows | 6 | 52793102 | 11005.7 | 18765 | 1309.0 | 1.997 | 2.38 | 1.86 | — | 36714891 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
