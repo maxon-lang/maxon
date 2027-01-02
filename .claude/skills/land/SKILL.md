@@ -101,14 +101,15 @@ once, before it fetches, checks or takes the machine's lock, naming which and th
       was checked, or gained only rows of `docs/self-compile-times.md`; **rebased** for anything else. A rebased tip is
       rechecked over what the rebase calls for (`check.rebasedPaths`): the exact paths that both your commits and main's
       change, the files whose conflict a tool resolved, and whether either side changed a generator, a file one reads or a
-      `*_gen.*` file. **Disjoint**, no shared path and no generator change: the focused gate runs over no path, so the compiler
-      through C1, `single-line ifs`, `layout`, and the case steps say they ran no case; `source tests` runs besides where your own
+      `*_gen.*` file. A **disjoint** rebase shares no path and changes no generator. Its recheck runs the compiler
+      through C1, `single-line ifs`, `layout` and the case steps. With **overlap**, the focused gate checks the shared
+      and resolved paths and runs `generators` for a generator change. In every recheck, `test files` includes the rows of
+      `heldlists.maxon` selected by your own changes. The step `source tests` runs where your own
       commits change a file below `maxon-bin/`, since main may bring the other half of what its tests hold to each other (a
-      constant, where your commits remove its row). **Overlap**: the
-      focused gate runs over that set alone, plus `generators` for a generator change. Of the set, documentation (a `.md`
+      constant, where your commits remove its row). Documentation in the recheck (a `.md`
       file outside `specs/` and `tests/`, or `releases_gen.maxon`, which holds the text of the release notes alone) is read
       by the checks of documents, `site pages`, `samples`, `canra specs` (a document below `.canra/`) and `layers`
-      (`docs/COMPILER.md`): no other test and no lint runs for it. The generated files are written again
+      (`docs/COMPILER.md`). A change to `docs/STDLIB_REFERENCE.md` also selects the reference audit. The generated files are written again
       (`gate generate`) and amended into your commit first when a tool resolved a conflict or a side changed a generator, and
       what the recheck writes again is amended in as in 1. A rebase conflict in a file a tool merges is resolved by it
       (`specs/passed.txt`: the union of the rows, none that a side deleted, the scopes of a row both sides hold
@@ -190,7 +191,7 @@ rebase over rows alone is tier `none`, and a conflict in the table is resolved b
 Only its last landing is a substantial one:
 
 - **An earlier landing is `gate land --earlier`.** It runs the least that keeps main usable: the compiler is built from its own sources
-  (`compiler through C1`), `single-line ifs` and `layout` run over the changed files, the cases that the diff changes pass (the case steps, `stdlib's tests` for a changed
+  (`compiler through C1`), `single-line ifs` and `layout` run over the changed files, the selected cases pass (the case steps including the tests selected by input, `stdlib's tests` for a changed
   test of theirs, and `debug info` for a changed program of that step or a changed file that checks under `--verify-ir`) and the support files that it changes are linted (`lint support files`), which no case step does for every
   target, and `server harness` runs for a changed source of the server tests. Six checks of the project run too, as on every
   landing, each where the change touches what it reads: `site pages` and `CI workflows`, before the compiler is built, then `lint maxon-bin` (with
@@ -231,8 +232,7 @@ step's subject, what the step tests, not everything that could change its verdic
 everything else is CI's, fixed forward. A gate test (`tools/gate/check/ci.maxtest`) holds every step that it leaves out or narrows to a
 job of CI's gate as the rows of `tools/scripts/targets/targets.tsv` make them, so a change of the table cannot leave one to no lane.
 
-**The rule: a landing runs the files of tests, the cases and the spec files that the diff itself changes, and nothing because it lies
-beside a changed file, names it or reads it.**
+**A landing runs the test files, cases and spec files the diff changes, plus the tests selected by input below.**
 
 **Always**, on every landing and in every round: the compiler through C1, `single-line ifs` over the changed files that are still there,
 `layout` (`fmt --check`) over those files, and the case steps below. The two read a scratch tree of those files and the `.maxonignore` files above
@@ -252,7 +252,28 @@ on four processors or more, and that step finds it made (`docs/COMPILER.md`, "Us
 | `tests/bench/*.maxon` | `corpus <them> --compile-only --verify-ir` for each of the four targets (`benchmark cases`) |
 | any other program of the corpus under `tests/`, `tests/fix/<stem>.fix` or `.fixed` | that program as a corpus case (a fix case by its `.fix` file) |
 | `specs/<f>.md`, a deleted one too, or a row of `specs/passed.txt` added, removed or rescoped | every test of that spec file (`spec cases`) |
-| any other path (a source, a support file, a `.maxon` file of a project of tests below `tests/`, a `.maxtest` file that declares no test), and a deleted case of any other kind | no case |
+| any other path (a source, a support file, a `.maxon` file of a project of tests below `tests/`, a `.maxtest` file that declares no test), and a deleted case of any other kind | no case of its own |
+
+**Additional tests by input.** The step `test files` adds each test file that still exists and whose inputs
+match a changed path in `tools/gate/check/heldlists.maxon`.
+A trailing slash covers the whole tree. Additions, edits, deletions and both paths of a rename count.
+Each test file runs once per step even if several inputs and the test itself change together.
+
+| Changed input | Test files |
+|---|---|
+| `stdlib/` or `docs/STDLIB_REFERENCE.md` | `maxon-bin/driver/stdlibreference.maxtest` |
+| `maxon-bin/ast/builtins_functions.tsv`, `stdlib/core/Array.maxon` or `stdlib/core/Interfaces.maxon` | `tests/servers/lsp/completion-members.maxtest` |
+| `runtime/` | `maxon-bin/driver/runtimestacks.maxtest` and `maxon-bin/driver/addressledger.maxtest` |
+| `tests/support/runtime/` | `maxon-bin/driver/runtimestacks.maxtest` |
+| `runtime/`, `maxon-bin/ir/linkswaps.maxon` or any of `linker.maxon`, `start.maxon`, `entry.maxon`, `entry_arm64.maxon`, `entry_linux.maxon`, `entry_macos.maxon` in `maxon-bin/backend/` | In `tests/servers/cli/`, `a-hello-world-links-only-the-listed-parts-of-the-runtime-and-refuses-a-reserved-first-argument.maxtest` and `a-program-that-profiles-itself-links-no-scheduler-no-monitor-and-no-heap.maxtest` |
+| `tests/runtime/a-program-that-profiles-itself-links-no-scheduler-no-monitor-and-no-heap.maxon` or the hello-world test file above | The profiling test above, which builds that program and uses the hello-world list |
+| `maxon-bin/mxdbg/`, `maxon-bin/driver/cache.maxon` or any of `unit.maxon`, `unitjoin.maxon`, `unitfile.maxon`, `lines.maxon`, `sidecar.maxon`, `debugtypes.maxon`, `locals.maxon`, `heldwords.maxon`, `statements.maxon` in `maxon-bin/backend/` | In `tests/servers/cli/`, `build-under-three-hash-seeds-and-at-one-worker-writes-the-same-cache-entries.maxtest` and `build-whose-runtime-is-compiled-before-beside-or-not-at-all-writes-the-same-executable.maxtest` |
+
+The same table applies to `--earlier` and `--completes`. In a recheck after a rebase, the branch's own paths
+also select rows, even on a disjoint rebase. The stamp for a recorded pass includes all inputs of the selected
+rows, including the test files themselves. A change to the reference alone invalidates a pass of the reference audit.
+The stack audit also reads `tests/runtime/`. A change there invalidates its recorded pass without selecting
+the audit on its own.
 
 `corpus cases` is one `corpus <cases> --verify-ir --debug-info` on the host (split where its paths would pass a command line's length on Windows) and
 one `corpus <cases> --behaviours --worker-counts=1,2,4` (the runner takes those that schedule). A program that names the host in
@@ -313,7 +334,7 @@ package and `npm ci`, when its directory's `node_modules/` holds another version
 from before a pull that moved a dependency).
 
 **In a round that rebased** (step 2.1 of the landing rounds) the focused gate runs over the paths the rebase calls for, not the branch's:
-none for a disjoint rebase, so the steps that always run, and `source tests` where your own commits change a file below `maxon-bin/`.
+none for a disjoint rebase. Your own paths still select rows of `heldlists.maxon` and, below `maxon-bin/`, `source tests`.
 
 **Left to CI**, named in one line: `selftest`, `maxon-dev compiles maxon` (a landing builds `maxon-dev` only where one of its
 own steps runs or builds it, and never compares the bytes the two compilers make), `gate's tests`, `server tests` and `coverage tests` (a changed file of tests of theirs

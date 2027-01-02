@@ -204,9 +204,8 @@ end 'generatorChange'
 // Rebased is what a landing's focused gate runs over on a tip it rebased onto a main that moved: the paths that both the landing and
 // main changed and those whose conflict a tool resolved, and the paths of either side that are a generator, one's input or a file one
 // writes, which call for the step `generators`. Of the shared paths, documentation (isDocumentation) is in documentPaths, which only
-// the steps that read documents are chosen by (Rule.readsDocuments). ownPaths is every path that the landing changes, which a step
-// that main can fail by changing another path is chosen by (Rule.whenOwnChange). A tip whose sides share no path and change no
-// generator is held by the steps that always run and by those.
+// the steps that read documents are chosen by (Rule.readsDocuments). Every path the landing changes (ownPaths) selects the tests
+// that hold it to a list and the steps of Rule.whenOwnChange, since main can break either by changing another path.
 export type Rebased
 	export var paths as StringArray
 	export var documentPaths as StringArray
@@ -390,9 +389,8 @@ end 'callsForChain'
 // What always runs is the compiler through C1, the layout and single-line ifs of the changed files,
 // and the change's own cases. By path run the proof that the compiler reproduces itself, the steps whose output the landing commits
 // and each step whose subject changed: a tree's lint, the compile of the library for every target, the tests of a module of the
-// library whose file of tests changed. `test files` runs the files of the compiler's and the gate's tests that the change edits
-// (Selection); those that read the compiler's sources are steps of their own. A step that takes from half a minute to minutes is
-// CI's, the debug info step apart, whose programs and source are tests themselves and whose build of maxon-dev holds the compiler's
+// library whose file of tests changed. `test files` runs changed files of tests and those that hold a changed path to a list
+// (Selection). The debug info step's programs and source are tests themselves, and its build of maxon-dev holds the compiler's
 // sources to a changed check. A test holds every step that this leaves out or narrows to a lane of CI's.
 function ruleOf(c Candidate) returns Rule
 	let name = c.name.clone()
@@ -560,8 +558,7 @@ export type Focused implements StepRunner
 	// documentPaths is the documentation that both sides of a rebase changed, which no rule but readsDocuments is matched with. A run of
 	// a branch's own changes has none: they are all in changed.
 	var documentPaths as StringArray
-	// ownPaths are the paths that the landing changes, which only whenOwnChange is matched with: those of changed, but on a rebased
-	// tip, whose changed are the paths its rebase calls for.
+	// ownPaths are the paths that the landing changes. On a rebased tip, changed holds only the paths its rebase calls for.
 	var ownPaths as StringArray
 	// root is the root of the repository whose change the run is for.
 	var root as String
@@ -838,11 +835,13 @@ export function rebasedRun(root String, r Rebased, part Part, mutates since Stri
 	let held = Part.earlier if part.isEarlier() else Part.only
 	var run = try pathsRun(root, paths: r.paths.clone(), since: since, part: held, generatorPaths: r.generatorPaths, documentPaths: r.documentPaths, table: table)
 	run.ownPaths = r.ownPaths.clone()
+	let lists = heldLists()
+	for path in r.ownPaths 'own'
+		run.selection.addHeldTests(path, lists: lists)
+	end 'own'
 	return run
 end 'rebasedRun'
 
-// pathsRun is the focused gate of the paths, the generator change and the documentation of a rebase, and the cases that the paths
-// select: documentation is no case.
 function pathsRun(root String, consumes paths StringArray, since String, part Part, generatorPaths StringArray, documentPaths StringArray, table hosts.Targets) returns Focused throws sys.Failure
 	let base = try part.base(root, mergeBase: since)
 	let selection = try Selection.make(root, changed: paths, since: since, base: base, landed: part.commits())

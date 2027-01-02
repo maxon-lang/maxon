@@ -113,10 +113,84 @@ test 'the focused gate always runs the build, the layout and the case steps'
 	if got != coreSteps then panic("a change of LICENSE chose {got}")
 end 'the focused gate always runs the build, the layout and the case steps'
 
-// A source of the compiler, its runtime or its library selects no case of the corpus: the change's own cases are what the focused gate
-// runs, and CI's lanes hold what the compiler makes of every program.
+let referenceTest = "maxon-bin/driver/stdlibreference.maxtest"
+
+let completionTest = "tests/servers/lsp/completion-members.maxtest"
+
+let stackTest = "maxon-bin/driver/runtimestacks.maxtest"
+
+let helloTest = "tests/servers/cli/a-hello-world-links-only-the-listed-parts-of-the-runtime-and-refuses-a-reserved-first-argument.maxtest"
+
+let profileTest = "tests/servers/cli/a-program-that-profiles-itself-links-no-scheduler-no-monitor-and-no-heap.maxtest"
+
+let profileProgram = "tests/runtime/a-program-that-profiles-itself-links-no-scheduler-no-monitor-and-no-heap.maxon"
+
+function linkedCases() returns String
+	return "test {helloTest}; test {profileTest}"
+end 'linkedCases'
+
+function runtimeCases() returns String
+	return "test {stackTest}; test maxon-bin/driver/addressledger.maxtest; {linkedCases()}"
+end 'runtimeCases'
+
+test 'each held list names a runnable file of tests and existing trees or files'
+	let rows = heldLists()
+	if rows.count() == 0 then panic("no held lists")
+	for row in rows 'rows'
+		if classify(repositoryRoot, path: row.test) != PathKind.testFile then panic("{row.test} is no case of test files")
+		let source = sys.readText(sys.inRoot(repositoryRoot, path: row.test))
+		if not "\n{source}".contains("\ntest '") then panic("{row.test} declares no test")
+		let files = [row.test.clone()]
+		let runs = suites.testFileRuns(repositoryRoot, files: files, declaring: files)
+		if runs.count() != 1 then panic("{row.test} has {runs.count()} runs")
+		if row.holds.count() == 0 then panic("{row.test} holds nothing")
+		for entry in row.stampInputs() 'entries'
+			let path = try entry.cutSuffix("/") otherwise entry
+			let p = sys.pathOf(sys.inRoot(repositoryRoot, path: path))
+			if entry.endsWith("/") 'tree'
+				if not Directory.isDirectory(p) then panic("{row.test} names no tree at {entry}")
+			end 'tree' else 'file'
+				if not File.exists(p) or Directory.isDirectory(p) then panic("{row.test} names no file at {entry}")
+			end 'file'
+		end 'entries'
+	end 'rows'
+end 'each held list names a runnable file of tests and existing trees or files'
+
+test 'a change of either side of a held list selects its tests once'
+	for change in ["stdlib/x.maxon", "docs/STDLIB_REFERENCE.md", "{referenceTest} stdlib/x.maxon docs/STDLIB_REFERENCE.md", "stdlib/x.maxon {referenceTest}"] 'library'
+		expectCases(change, host: hosts.target(), want: "test {referenceTest}")
+	end 'library'
+	expectCases("maxon-bin/ast/builtins_functions.tsv", host: hosts.target(), want: "test {completionTest}")
+	expectCases("stdlib/core/Array.maxon maxon-bin/ast/builtins_functions.tsv {completionTest}", host: hosts.target(), want: "test {referenceTest}; test {completionTest}")
+	expectCases("runtime/deleted.maxon", host: hosts.target(), want: runtimeCases())
+	for path in suites.words("maxon-bin/backend/linker.maxon maxon-bin/backend/start.maxon maxon-bin/backend/entry.maxon maxon-bin/backend/entry_arm64.maxon maxon-bin/backend/entry_linux.maxon maxon-bin/backend/entry_macos.maxon maxon-bin/ir/linkswaps.maxon") 'link'
+		expectCases(path, host: hosts.target(), want: linkedCases())
+	end 'link'
+	for path in suites.words("maxon-bin/mxdbg/sidecar.maxon maxon-bin/driver/cache.maxon maxon-bin/backend/unitfile.maxon") 'cache'
+		expectCases(path, host: hosts.target(), want: "test tests/servers/cli/build-under-three-hash-seeds-and-at-one-worker-writes-the-same-cache-entries.maxtest; test tests/servers/cli/build-whose-runtime-is-compiled-before-beside-or-not-at-all-writes-the-same-executable.maxtest")
+	end 'cache'
+	expectCases("docs/COMPILER.md maxon-bin/opt/compares.maxon maxon-bin/backend/align.maxon runtime-old/x.maxon docs/STDLIB_REFERENCE.md.bak", host: hosts.target(), want: "")
+end 'a change of either side of a held list selects its tests once'
+
+test 'the interfaces of Array select the member completion test'
+	expectCases("stdlib/core/Interfaces.maxon", host: hosts.target(), want: "test {referenceTest}; test {completionTest}")
+end 'the interfaces of Array select the member completion test'
+
+test 'the profile program selects its linked parts test beside its corpus case'
+	expectCases(profileProgram, host: hosts.target(), want: "corpus {profileProgram}; test {profileTest}")
+end 'the profile program selects its linked parts test beside its corpus case'
+
+test 'the hello parts list selects both tests that use it'
+	expectCases(helloTest, host: hosts.target(), want: linkedCases())
+end 'the hello parts list selects both tests that use it'
+
+test 'an ordinary runtime program selects its corpus case alone'
+	let program = "tests/runtime/green-timers.maxon"
+	expectCases(program, host: hosts.target(), want: "corpus {program}")
+end 'an ordinary runtime program selects its corpus case alone'
+
 test 'a change of the compiler, its runtime or its library selects no case of the corpus'
-	expectCases("maxon-bin/ir/ops.tsv runtime/textops.maxon runtime/no-such-file.maxon stdlib/bytes/bytes.maxon stdlib/no-such-module/a.maxon stdlib/net/tls/no-such.maxtest stdlib/README.md stdlib/files.txt maxon-bin/AGENTS.md", host: "x64-windows", want: "")
+	expectCases("maxon-bin/ir/ops.tsv runtime/textops.maxon runtime/no-such-file.maxon stdlib/bytes/bytes.maxon stdlib/no-such-module/a.maxon stdlib/net/tls/no-such.maxtest stdlib/README.md stdlib/files.txt maxon-bin/AGENTS.md", host: "x64-windows", want: "{runtimeCases()}; test {referenceTest}")
 	let got = chosen("maxon-bin/check/access.maxon").joined(separator: ", ")
 	if got != "site pages, compiler through C1, lint maxon-bin, layout, single-line ifs, duplication ledger, layers, source tests, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets, compiler reproduces itself" then panic("a change of the checker chose {got}")
 end 'a change of the compiler, its runtime or its library selects no case of the corpus'
@@ -320,15 +394,13 @@ test 'a change of the probes builds the stress programs and runs the archive pro
 	expectChosenBy(suites.archiveProbeStep, choosing: "stdlib/archive/tar/TarReader.maxon stdlib/compress/gzip/GzipReader.maxon tools/probes/tarfuzz.maxon tools/probes/goreference/main.go", notChoosing: "stdlib/bytes/bytes.maxon maxon-bin/check/access.maxon runtime/sched.maxon tools/gate/suites/archiveprobe.maxon docs/STDLIB_REFERENCE.md")
 end 'a change of the probes builds the stress programs and runs the archive probe'
 
-// A path that is no case selects none, a file of a project of tests of its own that is no case among them; a file of tests is a case of
-// its own, and a path of a project of the corpus selects the project.
-test 'a changed path selects its own case alone'
+test 'a changed path selects its own case and the lists that hold it'
 	expectCases("tests/servers/lsp/NOTES.md tests/servers/lsp/fixtures/slotcompiler/main.maxon.fixture", host: "x64-windows", want: "")
 	expectCases("tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest", host: "x64-windows", want: "test tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest")
-	expectCases("tools/benchrun/main.maxon runtime/sched.maxon maxon-bin/main.maxon", host: "x64-windows", want: "")
+	expectCases("tools/benchrun/main.maxon runtime/sched.maxon maxon-bin/main.maxon", host: "x64-windows", want: runtimeCases())
 	expectCases("tests/modules/a-borrowed-place-returned-across-modules/main.maxon", host: "x64-windows", want: "corpus tests/modules/a-borrowed-place-returned-across-modules")
 	expectCases("docs/COMPILER.md README.md tests/run/no-such-program.maxon", host: "x64-windows", want: "")
-end 'a changed path selects its own case alone'
+end 'a changed path selects its own case and the lists that hold it'
 
 test 'a program of the corpus is run, a project as a whole, and a fix case by its .fix file'
 	expectCases("tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon", host: "x64-windows", want: "corpus tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon")
@@ -337,9 +409,10 @@ test 'a program of the corpus is run, a project as a whole, and a fix case by it
 end 'a program of the corpus is run, a project as a whole, and a fix case by its .fix file'
 
 // A support file is no program, and the programs that name it are no cases of a change of it.
-test 'a support file is no case'
-	expectCases("tests/support/with_directive.maxon tests/support/runtime/with_directive.maxon tests/support/no-such-file.maxon tests/support/objects/static/elf/command.txt", host: "x64-windows", want: "")
-end 'a support file is no case'
+test 'a support file selects no corpus case and runtime support selects the stack test'
+	expectCases("tests/support/with_directive.maxon tests/support/no-such-file.maxon tests/support/objects/static/elf/command.txt", host: "x64-windows", want: "")
+	expectCases("tests/support/runtime/with_directive.maxon", host: "x64-windows", want: "test {stackTest}")
+end 'a support file selects no corpus case and runtime support selects the stack test'
 
 // The corpus refuses the files of a project of its own below tests/, as tests/servers/ is, as programs: its files of tests are its
 // cases, and a source of it is none.
@@ -459,8 +532,8 @@ end 'a test file is selected, a manual one too'
 // of tests, the base of the library as any other, so such a file of tests, a deleted one too, is no case of `test files`; the
 // other trees' files of tests and a manual file of the library are runs of `test files`.
 test 'a file of tests of the library is held by the stdlib tests step, not by test files'
-	expectCases("stdlib/crypto/curves/P256.maxtest stdlib/net/tls/no-such.maxtest stdlib/crypto/curves/NistCurves.maxon", host: "x64-windows", want: "")
-	expectCases("stdlib/crypto/curves/Dudect.manual.maxtest", host: "x64-windows", want: "test stdlib/crypto/curves/Dudect.manual.maxtest")
+	expectCases("stdlib/crypto/curves/P256.maxtest stdlib/net/tls/no-such.maxtest stdlib/crypto/curves/NistCurves.maxon", host: "x64-windows", want: "test {referenceTest}")
+	expectCases("stdlib/crypto/curves/Dudect.manual.maxtest", host: "x64-windows", want: "test {referenceTest}; test stdlib/crypto/curves/Dudect.manual.maxtest")
 	expectCases("maxon-bin/check/rules.maxtest tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest", host: "x64-windows", want: "test maxon-bin/check/rules.maxtest; test tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest")
 	expectChosenBy(suites.libraryTestsStep, choosing: "stdlib/crypto/curves/P256.maxtest stdlib/net/tls/no-such.maxtest", notChoosing: "stdlib/crypto/curves/NistCurves.maxon stdlib/net/tls/no-such-file.maxon stdlib/crypto/curves/Dudect.manual.maxtest stdlib/files.txt stdlib/bytes/bytes.maxon stdlib/core/Array.maxon stdlib/no-such-module/a.maxon maxon-bin/check/rules.maxtest tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest")
 end 'a file of tests of the library is held by the stdlib tests step, not by test files'
@@ -528,12 +601,11 @@ test 'a change of the library or of a test of it lints the library'
 	expectChosenBy("lint stdlib", choosing: "stdlib/net/net/LoopbackPorts.maxtest stdlib/net/net/dial.maxon stdlib/README.md tests/library/a-nameserver-is-asked-over-udp-first.maxon tests/support/with_directive.maxon", notChoosing: "specs/abs.md tests/run/no-such-program.maxon docs/COMPILER.md maxon-bin/check/access.maxon runtime/sched.maxon tools/gate/check/check.maxon")
 end 'a change of the library or of a test of it lints the library'
 
-// A change of a source calls for no file of tests, one of its own directory included: a landing runs the tests that its diff changes.
-test 'a changed or deleted source runs no file of tests'
-	expectCases("maxon-bin/check/access.maxon maxon-bin/check/a-deleted-source.maxon maxon-bin/opt/a-deleted-source.maxon tools/gate/check/check.maxon tools/gate/land/git.maxon tools/gen/main.maxon runtime/sched.maxon maxon-bin/main.maxon tools/benchrun/main.maxon tests/servers/harness/no-such.maxon stdlib/net/tls/TlsClient.maxon", host: "x64-windows", want: "")
+test 'a changed or deleted source selects only the lists that hold it'
+	expectCases("maxon-bin/check/access.maxon maxon-bin/check/a-deleted-source.maxon maxon-bin/opt/a-deleted-source.maxon tools/gate/check/check.maxon tools/gate/land/git.maxon tools/gen/main.maxon runtime/sched.maxon maxon-bin/main.maxon tools/benchrun/main.maxon tests/servers/harness/no-such.maxon stdlib/net/tls/TlsClient.maxon", host: "x64-windows", want: "{runtimeCases()}; test {referenceTest}")
 	expectCases("maxon-bin/check/access.tsv maxon-bin/check/NOTES.md", host: "x64-windows", want: "")
 	expectCases("maxon-bin/check/access.maxon maxon-bin/check/rules.maxtest", host: "x64-windows", want: "test maxon-bin/check/rules.maxtest")
-end 'a changed or deleted source runs no file of tests'
+end 'a changed or deleted source selects only the lists that hold it'
 
 // A step checks the changed files that are there, so a deleted one is none of them.
 test 'layout and single-line ifs check the changed files that are there'
@@ -688,7 +760,7 @@ function oneLineSources() returns StringArray
 	return suites.words("maxon-bin/ast/aliases.maxon maxon-bin/backend/align.maxon maxon-bin/dev/cells/cells.maxon maxon-bin/check/access.maxon maxon-bin/checkout/checkout.maxon maxon-bin/commandline/commandline.maxon maxon-bin/debugger/bytes.maxon maxon-bin/diag/describe.maxon maxon-bin/dev/buildcase.maxon maxon-bin/dev/fuzz/awaited.maxon maxon-bin/dev/interp/characters.maxon maxon-bin/ir/access.maxon maxon-bin/lsp/actions.maxon maxon-bin/opt/analyses.maxon maxon-bin/resolve/resolve.maxon maxon-bin/syntax/callables.maxon stdlib/collections/map/Map.maxon stdlib/core/Array.maxon stdlib/crypto/sha2/Hkdf.maxon stdlib/net/tls/RootCertificates.maxon stdlib/system/process/InterruptAlarm.maxon stdlib/text/json/Json.maxon runtime/Process.maxon tools/gate/check/cases.maxon tools/gate/land/clock.maxon tools/gate/suites/changedfiles.maxon tools/gate/sys/files.maxon tools/gate/programs/programs.maxon tools/gate/selftime/instructions.maxon tools/gen/main.maxon tools/convert/builders.maxon tools/benchrun/batch.maxon tools/stress/alloc-torture.maxon")
 end 'oneLineSources'
 
-test 'a change of one line in thirty directories with no test changed runs no test'
+test 'a change of one line in thirty directories with no test changed runs only the held lists'
 	let sources = oneLineSources()
 	var directories = StringArray.create(0)
 	for path in sources 'sources'
@@ -699,12 +771,12 @@ test 'a change of one line in thirty directories with no test changed runs no te
 	end 'sources'
 	if directories.count() < 30 then panic("the sources are of {directories.count()} directories")
 	let changed = sources.joined(separator: " ")
-	expectCases(changed, host: "x64-windows", want: "")
+	expectCases(changed, host: "x64-windows", want: "test {referenceTest}; test {completionTest}; {runtimeCases()}")
 	let planned = chosen(changed)
 	for step in ["real git tests", suites.driverTasksStep, suites.examplesStep, suites.lintSupportFilesStep, suites.growthStep, suites.schedulerFuzzStep, suites.libraryTestsStep] 'slow'
 		if planned.contains(step) then panic("{changed} chose {step}")
 	end 'slow'
-end 'a change of one line in thirty directories with no test changed runs no test'
+end 'a change of one line in thirty directories with no test changed runs only the held lists'
 
 // What the focused gate leaves to CI is never run by it, whatever changed.
 test 'the whole-tree steps are left to CI'
@@ -835,7 +907,7 @@ test 'a rebase that both sides change a document in runs the steps that read it'
 	expectRebaseRuns(".claude/skills/land/SKILL.md", step: suites.sitePagesStep)
 end 'a rebase that both sides change a document in runs the steps that read it'
 
-test 'a rebase that both sides change documents in runs no test'
+test 'a rebase that both sides change documents outside the held lists in runs no test'
 	let rules = "docs/WRITING_MAXON_CODE.md"
 	expectDocumentation(rules, words: "overlap: {rules}; a generator change: {rules}", steps: "generators, site pages, compiler through C1, layout, single-line ifs, source tests, samples, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets")
 	expectDocumentation("docs/COMPILER.md tools/gate/README.md", words: "overlap: docs/COMPILER.md, tools/gate/README.md", steps: "site pages, compiler through C1, layout, single-line ifs, layers, source tests, samples, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets")
@@ -843,7 +915,31 @@ test 'a rebase that both sides change documents in runs no test'
 		let cases = casesRebased(sharedRebase(shared))
 		if cases != "" then panic("a rebase of {shared} runs {cases}")
 	end 'unread'
-end 'a rebase that both sides change documents in runs no test'
+end 'a rebase that both sides change documents outside the held lists in runs no test'
+
+test 'a recheck runs the held lists of its own paths even on a disjoint rebase'
+	let own = changedOf("stdlib/x.maxon tests/run/generics.maxon")
+	let r = rebasedPaths(repositoryRoot, own: own, over: changedOf("runtime/sched.maxon"), resolved: StringArray.create(0))
+	for part in [Part.only, Part.earlier, Part.last(["HEAD"])] 'parts'
+		var since = "HEAD"
+		let run = rebasedRun(repositoryRoot, r: r, part: part, since: since, table: hosts.fixtureTargets())
+		let got = run.selection.lines().joined(separator: "; ")
+		if got != "test {referenceTest}" then panic("a disjoint round runs {got}")
+	end 'parts'
+	for shared in ["docs/STDLIB_REFERENCE.md", "stdlib/core/Array.maxon"] 'shared'
+		let got = casesRebased(sharedRebase(shared))
+		let expected = "test {referenceTest}; test {completionTest}" if shared == "stdlib/core/Array.maxon" else "test {referenceTest}"
+		if got != expected then panic("a round sharing {shared} runs {got}")
+	end 'shared'
+end 'a recheck runs the held lists of its own paths even on a disjoint rebase'
+
+test 'a recheck runs a held test changed alone on the branch when main changes its input'
+	for input in ["maxon-bin/ast/builtins_functions.tsv", "stdlib/core/Array.maxon", "stdlib/core/Interfaces.maxon"] 'inputs'
+		let r = rebasedPaths(repositoryRoot, own: changedOf(completionTest), over: changedOf(input), resolved: StringArray.create(0))
+		let got = casesRebased(r)
+		if got != "test {completionTest}" then panic("a round over {input} runs {got}")
+	end 'inputs'
+end 'a recheck runs a held test changed alone on the branch when main changes its input'
 
 test 'a rebase that both sides change a gate test file in runs that file'
 	for path in ["tools/gate/check/focused.maxtest", "tools/gate/land/landing.manual.maxtest"] 'files'
@@ -930,12 +1026,14 @@ function withoutPages(steps String) returns String
 	return steps.replace("{suites.sitePagesStep}, ", with: "")
 end 'withoutPages'
 
-// The task's first landing changes a source, a program and the row of a spec file that it leaves alone, another task's then changes a
-// program and a row, and the branch changes a document and a program of its own.
+// The rename out of the runtime calls for its list by the old path and a corpus case by the new one. Only one of the runtime's
+// files of tests is present in this repository.
 test 'an earlier landing builds the compiler and runs its own cases, and the last one holds the whole task and no other work'
 	let root = try sys.temporaryDirectory("maxon-part-") otherwise panic("no directory")
 	_ = gitAt(root, args: ["init", "--quiet"])
 	put(root, path: "specs/passed.txt", text: "abs.md: abs.float\n")
+	put(root, path: stackTest, text: "test 'stack'\nend 'stack'\n")
+	put(root, path: "runtime/b.maxon", text: "b\n")
 	let start = committed(root)
 	put(root, path: "maxon-bin/a.maxon", text: "a\n")
 	put(root, path: "tests/run/first.maxon", text: "a\n")
@@ -944,15 +1042,14 @@ test 'an earlier landing builds the compiler and runs its own cases, and the las
 	put(root, path: "tests/run/between.maxon", text: "b\n")
 	put(root, path: "specs/passed.txt", text: "abs.md: abs.float\nbits.md: bits.and\ncasts.md: casts.int\n")
 	let between = committed(root)
-	put(root, path: "runtime/b.maxon", text: "b\n")
-	put(root, path: "tests/run/second.maxon", text: "b\n")
+	_ = gitAt(root, args: ["mv", "runtime/b.maxon", "tests/run/second.maxon"])
 	let second = committed(root)
 	put(root, path: "docs/c.md", text: "c\n")
 	put(root, path: "tests/run/last.maxon", text: "c\n")
 	_ = committed(root)
 	let (earlierSteps, earlierCases) = stepsOfPart(root, part: Part.earlier, since: between)
 	if earlierSteps != landedWith("{suites.layoutStep}, {suites.singleLineIfStep}, {suites.duplicationLedgerStep}") then panic("an earlier landing runs {earlierSteps}")
-	if earlierCases != "corpus tests/run/last.maxon; corpus tests/run/second.maxon" then panic("an earlier landing's cases are {earlierCases}")
+	if earlierCases != "corpus tests/run/last.maxon; corpus tests/run/second.maxon; test {stackTest}" then panic("an earlier landing's cases are {earlierCases}")
 	let (onlySteps, onlyCases) = stepsOfPart(root, part: Part.only, since: second)
 	if onlySteps.contains(chainStep().name) or onlyCases != "corpus tests/run/last.maxon" then panic("the only landing runs {onlySteps} over {onlyCases}")
 	for commits in [[first.clone(), second.clone()], [second.clone(), first.clone()]] 'orders'
@@ -961,7 +1058,7 @@ test 'an earlier landing builds the compiler and runs its own cases, and the las
 		for step in ["layout", "lint maxon-bin", "lint runtime", suites.duplicationLedgerStep, suites.sourceTestsStep, chainStep().name.clone()] 'steps'
 			if not steps.contains(step) then panic("the last landing runs no {step}: {steps}")
 		end 'steps'
-		if cases != "corpus tests/run/first.maxon; corpus tests/run/last.maxon; corpus tests/run/second.maxon; spec bits.md" then panic("the last landing's cases are {cases}")
+		if cases != "corpus tests/run/first.maxon; corpus tests/run/last.maxon; corpus tests/run/second.maxon; test {stackTest}; spec bits.md" then panic("the last landing's cases are {cases}")
 		let base = try part.base(root, mergeBase: second) otherwise panic("no base")
 		if base != start then panic("the task's base is {base}, want {start}")
 	end 'orders'

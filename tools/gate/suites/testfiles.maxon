@@ -141,6 +141,8 @@ export type NamedTests implements stamp.Stamped
 	var files as StringArray
 	// reads are the paths that the chosen tests read beside what their run compiles.
 	var reads as StringArray
+	// A deletion can itself call for a test, so the path may be absent at either stamp.
+	export var optionalReads as StringArray
 	export var runs as TestRuns
 	var development as Development
 
@@ -162,7 +164,7 @@ export type NamedTests implements stamp.Stamped
 			unneeded then break
 			built(named) then runEnv.upsert(compilers.developmentCompilerVariable.clone(), value: named.clone())
 		end 'development'
-		return NamedTests{root: root.clone(), compiler: compiler.clone(), env: runEnv, target: target.clone(), files: held, reads: reads, runs: runs, development: development.clone()}
+		return NamedTests{root: root.clone(), compiler: compiler.clone(), env: runEnv, target: target.clone(), files: held, reads: reads, optionalReads: StringArray.create(0), runs: runs, development: development.clone()}
 	end 'of'
 
 	// compilerOf is the compiler of the run of the arguments, whose second is the directory that it runs.
@@ -214,8 +216,7 @@ export type NamedTests implements stamp.Stamped
 		return stamp.Reuse.keyed(lines.joined(separator: "\n"))
 	end 'stamp'
 
-	// inputs are the paths that the runs read: the root of each run's project, the runtime and the library, and reads; every file that git
-	// lists where a project is the repository.
+	// A run whose project is the repository can read any file that git lists.
 	function inputs() returns StringArray throws sys.Failure
 		var roots = compilers.libraryTrees()
 		roots.append(reads.clone())
@@ -224,6 +225,13 @@ export type NamedTests implements stamp.Stamped
 			if not roots.contains(project) then roots.push(project)
 		end 'files'
 		if roots.contains(workingDirectory) then return try sys.gitListed(root)
+		for path in optionalReads 'optional'
+			for tree in roots 'trees'
+				if path == tree or isBelow(path, dir: tree) then continue 'optional'
+			end 'trees'
+			let at = try sys.absolutePath(root, path: path)
+			if File.exists(at) or Directory.isDirectory(at) then roots.push(path.clone())
+		end 'optional'
 		return roots
 	end 'inputs'
 end 'NamedTests'

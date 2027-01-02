@@ -1,0 +1,60 @@
+// Changes on opposite sides of a contract can break a test even on a disjoint rebase. Each round therefore checks the rows
+// called for by every path the landing changes (Rebased.ownPaths), including deletions and both sides of a rename.
+
+// HeldList is a row: a file of tests, and what it holds. An entry that ends in `/` is a tree, and any other one file.
+type HeldList
+	var test as String
+	var holds as StringArray
+	var stampOnly as StringArray
+
+	static function of(test String, holds String, consumes stampOnly StringArray = StringArray.create(0)) returns HeldList
+		return HeldList{test: test.clone(), holds: suites.words(holds), stampOnly: stampOnly}
+	end 'of'
+
+	function stampInputs() returns StringArray
+		var inputs = holds.clone()
+		inputs.append(stampOnly.clone())
+		return inputs
+	end 'stampInputs'
+
+	// calledBy is whether a change of the path calls for the file.
+	function calledBy(path String) returns bool
+		if path == test then return true
+		for held in holds 'holds'
+			if path == held or (held.endsWith("/") and path.startsWith(held)) then return true
+		end 'holds'
+		return false
+	end 'calledBy'
+end 'HeldList'
+
+typealias HeldLists = Array with HeldList
+
+function heldLists() returns HeldLists
+	let hello = "tests/servers/cli/a-hello-world-links-only-the-listed-parts-of-the-runtime-and-refuses-a-reserved-first-argument.maxtest"
+	let profiled = "tests/runtime/a-program-that-profiles-itself-links-no-scheduler-no-monitor-and-no-heap.maxon"
+	let linked = "runtime/ maxon-bin/backend/linker.maxon maxon-bin/backend/start.maxon maxon-bin/backend/entry.maxon maxon-bin/backend/entry_arm64.maxon maxon-bin/backend/entry_linux.maxon maxon-bin/backend/entry_macos.maxon maxon-bin/ir/linkswaps.maxon"
+	let records = "maxon-bin/mxdbg/ maxon-bin/driver/cache.maxon maxon-bin/backend/unit.maxon maxon-bin/backend/unitjoin.maxon maxon-bin/backend/unitfile.maxon maxon-bin/backend/lines.maxon maxon-bin/backend/sidecar.maxon maxon-bin/backend/debugtypes.maxon maxon-bin/backend/locals.maxon maxon-bin/backend/heldwords.maxon maxon-bin/backend/statements.maxon"
+	var rows = HeldLists.create(0)
+	rows.push(HeldList.of("maxon-bin/driver/stdlibreference.maxtest", holds: "stdlib/ docs/STDLIB_REFERENCE.md"))
+	rows.push(HeldList.of("tests/servers/lsp/completion-members.maxtest", holds: "maxon-bin/ast/builtins_functions.tsv stdlib/core/Array.maxon stdlib/core/Interfaces.maxon"))
+	// The stack test reads the corpus but costs too much to run for every change of a program.
+	rows.push(HeldList.of("maxon-bin/driver/runtimestacks.maxtest", holds: "runtime/ tests/support/runtime/", stampOnly: ["tests/runtime/"]))
+	rows.push(HeldList.of("maxon-bin/driver/addressledger.maxtest", holds: "runtime/"))
+	rows.push(HeldList.of(hello, holds: linked))
+	rows.push(HeldList.of("tests/servers/cli/a-program-that-profiles-itself-links-no-scheduler-no-monitor-and-no-heap.maxtest", holds: "{linked} {profiled} {hello}"))
+	rows.push(HeldList.of("tests/servers/cli/build-under-three-hash-seeds-and-at-one-worker-writes-the-same-cache-entries.maxtest", holds: records))
+	rows.push(HeldList.of("tests/servers/cli/build-whose-runtime-is-compiled-before-beside-or-not-at-all-writes-the-same-executable.maxtest", holds: records))
+	return rows
+end 'heldLists'
+
+// The tests read these inputs beside what they compile, so a recorded pass stands only while they are unchanged.
+function heldListsOf(files StringArray) returns StringArray
+	var held = StringArray.create(0)
+	for list in heldLists() 'lists'
+		if not files.contains(list.test) then continue 'lists'
+		for entry in list.stampInputs() 'holds'
+			once(held, path: try entry.cutSuffix("/") otherwise entry)
+		end 'holds'
+	end 'lists'
+	return held
+end 'heldListsOf'

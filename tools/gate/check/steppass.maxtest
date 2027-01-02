@@ -146,7 +146,9 @@ function testsOf(root String, file String, env EnvMap, target String) returns su
 	let compiler = try sys.absolute(root, path: compilers.compilerPath()) otherwise panic("no compiler")
 	var files = StringArray.create(0)
 	files.push(file.clone())
-	return try suites.NamedTests.of(root, compiler: compiler, env: env, target: target, files: files, declaring: files) otherwise panic("no runs of {file}")
+	var tests = try suites.NamedTests.of(root, compiler: compiler, env: env, target: target, files: files, declaring: files) otherwise panic("no runs of {file}")
+	tests.optionalReads = heldListsOf(files)
+	return tests
 end 'testsOf'
 
 function statedBy(tests suites.NamedTests) returns String
@@ -162,6 +164,40 @@ end 'statedBy'
 function stampIn(root String, file String) returns String
 	return statedBy(testsOf(root, file: file, env: sys.noEnvironment(), target: hosts.target()))
 end 'stampIn'
+
+function expectHeldStamp(file String, input String) throws TestFailure
+	let root = tree()
+	writeIn(root, path: "tests/servers/servers.maxproj", text: "a")
+	writeIn(root, path: file, text: "a")
+	let unrelated = stampIn(root, file: compilerTest)
+	let tests = testsOf(root, file: file, env: sys.noEnvironment(), target: hosts.target())
+	let missing = statedBy(tests)
+	writeIn(root, path: input, text: "first")
+	let first = statedBy(tests)
+	if first == missing then panic("adding {input} left the stamp of {file}")
+	writeIn(root, path: input, text: "second")
+	if statedBy(tests) == first then panic("editing {input} left the stamp of {file}")
+	try Expect.equal(stampIn(root, file: compilerTest), expected: unrelated, message: "a test that reads no {input}")
+	sys.remove(FilePath.joinedSpelling(root, name: input))
+	try Expect.equal(statedBy(tests), expected: missing, message: "the stamp without {input}")
+	sys.removeTree(root)
+end 'expectHeldStamp'
+
+test 'only the reference test follows edits, additions and deletions of the library reference'
+	expectHeldStamp(referenceTest, input: "docs/STDLIB_REFERENCE.md")
+end 'only the reference test follows edits, additions and deletions of the library reference'
+
+test 'the runtime stacks stamp follows the runtime support tree'
+	expectHeldStamp(stackTest, input: "tests/support/runtime/helper.maxon")
+end 'the runtime stacks stamp follows the runtime support tree'
+
+test 'the runtime stacks stamp follows programs even when they do not select it'
+	expectHeldStamp(stackTest, input: "tests/runtime/program.maxon")
+end 'the runtime stacks stamp follows programs even when they do not select it'
+
+test 'the linked parts stamp follows the profile program'
+	expectHeldStamp(profileTest, input: profileProgram)
+end 'the linked parts stamp follows the profile program'
 
 // expectAfterChange writes the file and holds the stamp of each of the two tests to having changed or not.
 function expectAfterChange(root String, path String, compilerChanges bool, gateChanges bool)

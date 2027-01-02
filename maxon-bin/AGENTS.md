@@ -121,7 +121,7 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   several machines land one at a time), and the next round, at most `--rounds` (default 5), rebases over the new main and, when
   main gained more than rows of the self compile times, runs the focused gate again. Never push to `main` around it.
 - **Before a landing, the focused gate passes, through `gate land`.** It runs the files of tests, the cases and the spec files that the
-  diff itself changes, and nothing because it lies beside a changed file, names it or reads it. It also runs the compiler through C1,
+  diff itself changes. It also runs the tests selected by input in `tools/gate/check/heldlists.maxon`, the compiler through C1,
   the layout and single-line ifs of the changed files and the steps whose subject changed, the chain among them for a change of the
   compiler, its runtime, its library or the seed pin. The full gate
   (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's, whose red is fixed forward. Nothing else is required: no test written first, no test per change, no timing by hand.
