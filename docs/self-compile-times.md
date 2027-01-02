@@ -2641,6 +2641,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-02 14:04:47 | 657eb093 | Separate missing optimizer entries from the indices they hold | 531991 | 11740 | 18310 | 7391 | 23176064 | 1554.5 | 1577.8 | eric-pc x64-windows | Cached +4.5% since 0a53bf7c, Peak MB +3.8% since 10187c16, Lint +5.5% since 817e4670, Instructions +2.88% since a6e5f010 | 4665 | 129244 | 7.2 | 2.4 | 1.9 | 28226 | — | 258797406837 (index 89.977236, a6e5f010) |
 | 2027-01-02 14:15:17 | 140656bf | A call of a function value and a view's toArray keep their brands | 532024 | 9034 | 8836 | 7242 | 23177152 | 1532.6 | 1552.5 | eric-pc x64-windows | C2 +5.0% since 1d83f8db, Cached +4.0% since 0a53bf7c, Lint +5.4% since 817e4670, Instructions +2.40% since a6e5f010 | 4643 | 129244 | 2.5 | 1.3 | 0.4 | 28183 | — | 256750520973 (index 89.560992, a6e5f010) |
 | 2027-01-02 14:34:28 | ff8767a6 | The model of the ranges generator forgets what the checker does of a method call and of a test it may find dead | 532024 | 12593 | 8952 | 7041 | 23177152 | 1542.3 | 1561.2 | eric-pc x64-windows | Cached +4.8% since 0a53bf7c, Lint +4.4% since 817e4670, Instructions +1.99% since a6e5f010 | 4678 | 129244 | 10.4 | 1.2 | 2.1 | 27933 | — | 259139922056 (index 89.202440, a6e5f010) |
+| 2027-01-02 14:43:51 | e01923e4 | Reduce repeated work in debug lowering, optimization and location tracking | 532096 | 9089 | 8470 | 7377 | 23179072 | 1545.4 | 1571.0 | eric-pc x64-windows | Cached +6.9% since 0a53bf7c, Peak MB +3.2% since 10187c16, Lint +6.6% since 817e4670, Instructions +2.73% since a6e5f010 | 4772 | 129244 | 7.2 | 2.6 | 1.8 | 28526 | — | 255307021720 (index 89.853395, a6e5f010) |
 
 ## Accepted rises
 
@@ -4484,6 +4485,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-02 14:04:47 | 657eb093 | eric-pc x64-windows | 6 | 52728802 | 10973.9 | 24265 | 1299.4 | 1.997 | 2.41 | 1.91 | — | 36582213 | 1.999 |
 | 2027-01-02 14:15:17 | 140656bf | eric-pc x64-windows | 6 | 52729860 | 10973.9 | 19046 | 1306.7 | 1.997 | 2.56 | 1.90 | — | 36583271 | 1.999 |
 | 2027-01-02 14:34:28 | ff8767a6 | eric-pc x64-windows | 6 | 52729860 | 10973.9 | 19218 | 1302.6 | 1.997 | 2.57 | 1.91 | — | 36583271 | 1.999 |
+| 2027-01-02 14:43:51 | e01923e4 | eric-pc x64-windows | 6 | 52428247 | 10811.0 | 19156 | 1312.1 | 1.997 | 2.26 | 1.84 | — | 36583271 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
