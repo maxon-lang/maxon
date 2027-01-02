@@ -4687,3 +4687,31 @@ Each loop's proof counts the full tree at every call site. Letting those copies 
 
 On Desky, building `maxon-bin` with the base and the final rule took 248.65 → 248.86 billion instructions
 (+0.08%) and 460.52 → 460.15 billion with `--verify-ir` (−0.08%), medians of three builds each.
+
+### Result — 2027-01-02, the arms of a value write the place that the whole is for (#1261)
+
+Each arm of a conditional, a match or a `try .. otherwise` made its value in an area of its own, and the join copied it. Now an arm
+writes the place of the whole, and one that was there before is copied there at its own edge.
+
+Linux x64, callgrind, `--no-debug-info`, base `a83012fa`. Instructions per turn of a loop, from runs of 6,400 and 70,400 turns, whose
+difference leaves the start of the program out. Every pair printed the same sums. No time was taken: the machine was shared.
+
+| Words | The whole | Conditional | Match of four | `try` | Three deep |
+|---:|---|---:|---:|---:|---:|
+| 8 | returned | 92.5 → 64.0 | 90.5 → 61.5 | 107.3 → 78.3 | 100.6 → 71.8 |
+| 8 | in a field of a box | 100.0 → 69.5 | 97.8 → 66.8 | 115.3 → 84.3 | 107.7 → 76.9 |
+| 32 | returned | 192.5 → 116.0 | 184.3 → 107.5 | 207.3 → 130.3 | 200.6 → 123.8 |
+| 32 | in a field of a box | 200.0 → 121.5 | 191.8 → 113.0 | 215.3 → 136.3 | 207.7 → 128.9 |
+
+A whole that stays a local of the loop is unchanged but for the match of 8 words (89.5 → 88.0): its words are read through the join, and
+nothing was copied. Where one arm gives a local that was lent before, two turns in three make the other: 88 → 84 for 2 words, 158 → 145
+for 8 and 382 → 337 for 32.
+
+**Two losers, and why.** Arms copied into their caller, whose record is then lent, first took more: 28.0 → 30.0 for 1 word and 32.5 → 33.0
+for 2. The address of the place was made once, ahead of the branch. It stood between the comparison and the branch, which then no longer
+fused, and it lived across the branch in a stack slot. Each arm now makes the address itself: 28.0 → 27.0 and 32.5 → 30.0, and
+56.5 → 42.0 for 8 words.
+
+**The first attempt gave wrong values.** `1a1863e4` held each arm against everything that writes the place but the other arms of its
+join, so an arm made before the branch was written over by one made behind it. `--verify-ir` and `--sanitize` were silent and the
+run cases passed. The ownership lane now draws such arms, and with that commit put back 55 of its seeds 1 to 120 are red.
