@@ -2614,6 +2614,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2027-01-02 06:32:16 | 10187c16 | maxon-dev compare draws programs of brands and interfaces | 529377 | 9501 | 8510 | 7055 | 23017472 | 1556.6 | 1577.4 | eric-pc x64-windows | Cached +4.1% since 0a53bf7c, Peak MB +4.4%, Lint +5.7% since 6eb6fc85, Instructions +2.52% since 0a53bf7c | 4628 | 128913 | 3.2 | 2.2 | 1.3 | 28147 | — | 254209043129 (index 89.661414, per 1000 lines) |
 | 2027-01-02 06:58:59 | 7920ff10 | The question whether a thread stands in a stop is of the trace, not of the dump | 529377 | 12328 | 10104 | 6885 | 23017536 | 1526.7 | 1544.6 | eric-pc x64-windows | Lint +4.0% since 6eb6fc85, Instructions +1.92% since 0a53bf7c | 4570 | 128913 | 4.6 | 4.2 | 2.8 | 27693 | — | 252762508370 (index 89.140624, 10187c16) |
 | 2027-01-02 07:16:45 | 21dc6f92 | Wait for the first successful promise in an array or Slots | 529595 | 9018 | 8331 | 6901 | 23024512 | 1541.8 | 1560.3 | eric-pc x64-windows | Cached +5.8% since 0a53bf7c, Peak MB +3.4% since 10187c16, Lint +3.7% since 6eb6fc85, Instructions +2.80% since 0a53bf7c | 4702 | 129063 | 4.9 | 2.0 | 2.3 | 27622 | — | 255091194944 (index 89.911609, per 1000 lines) |
+| 2027-01-02 07:25:13 | b5173933 | fix takes a project with a README on top, and rewrite refuses a root of marked programs | 529661 | 9250 | 8694 | 6778 | 23026944 | 1544.7 | 1565.7 | eric-pc x64-windows | Cached +5.1% since 0a53bf7c, Peak MB +3.6% since 10187c16, Lint +0.9% since 6eb6fc85, Instructions +1.33% since 0a53bf7c | 4672 | 129063 | 2.4 | 2.8 | 1.5 | 26882 | — | 253289266761 (index 88.628646, 21dc6f92) |
 
 ## Accepted rises
 
@@ -4430,6 +4431,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2027-01-02 06:32:16 | 10187c16 | eric-pc x64-windows | 6 | 52726573 | 10963.7 | 19062 | 1301.8 | 1.997 | 2.43 | 1.88 | — | 36731177 | 1.999 |
 | 2027-01-02 06:58:59 | 7920ff10 | eric-pc x64-windows | 6 | 52726568 | 10963.8 | 18890 | 1302.9 | 1.997 | 2.35 | 1.88 | — | 36731177 | 1.999 |
 | 2027-01-02 07:16:45 | 21dc6f92 | eric-pc x64-windows | 6 | 52720226 | 10974.3 | 19703 | 1301.3 | 1.997 | 2.15 | 1.82 | — | 36706023 | 1.999 |
+| 2027-01-02 07:25:13 | b5173933 | eric-pc x64-windows | 6 | 52720226 | 10974.3 | 19109 | 1302.1 | 1.997 | 2.01 | 1.81 | — | 36706023 | 1.999 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
